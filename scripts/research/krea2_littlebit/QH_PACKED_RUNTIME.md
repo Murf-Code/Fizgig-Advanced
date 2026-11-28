@@ -11,3 +11,18 @@ Core qh_runtime.py commit 4565103346811ac30a0f2f623b96718fdcd69b98 blob 83928dd9
 ## Independent review request (Astra/Grok)
 
 Review exact commits above and native_runner.py compact_loader, native_codec.py Frozen/install, qh_runtime.py, qh_prepare.py, qh_runtime_check.py on research/krea2-littlebit at https://github.com/Murf-Code/Fizgig-Advanced. Prior QH-4B 57/57 results in QH_ALLOCATION.md at 659437bbd43b48d11bcf4bb67c4ae7892dd365f3. Challenge custom backward rounding, saved packed parameter lifetime during classic swapping, mask indexing/corruption checks and spec equality, LoRA original-coordinate/standard export compatibility, packed transfer/allocator overhead, preparation provenance and weight-only fallback generalization. Propose bounded speed improvements that keep exact decoded values and don't persist dense BF16 weights. Need full 28-block CUDA swap equivalence and short 0.25MP real training smoke before claiming readiness; measure minimum swaps at .25/.5/.75/1MP, dedicated/shared device memory, warm step time, learning on matched stock evaluation. No claim independent review occurred.
+
+
+## Completed full eligible-model preparation (2026-11-28)
+
+User prepare-report.json SHA256 888caa2579523240d324ad6d48abf534b7da7b628f92a87e28962ee39debd99f, status completed, torch2.15.0+cu134, total919.016s (15m19s). Raw SHA f99bb0ff8e362b77342bc4994e0c50906fe7ef7074864b181b7d48d2fa6d03d7, allocation SHA 65f5fd7e9e28c2fa341d2c824859523ccc592b67a3bc8d3f37decc5b087efcca match prior recorded QH-4B. Inventory 224 BF16 projections, eight per block across all28 blocks, 12,155,092,992 eligible weights. Each of three archives covers exact inventory; all 672 projection byte counts sum to reported payloads. Reference eligible INT8 bytes 12,161,859,584.
+
+| Archive | Payload bytes | File bytes | Effective bits | Saving vs INT8 payload | Summed projection seconds |
+|---|---:|---:|---:|---:|---:|
+| qh2 | 3418619904 | 3418666656 | 2.25 | 71.89065% | 226.278 |
+| qh3 | 4938006528 | 4938054048 | 3.25 | 59.39760% | 226.283 |
+| qh-mix25 | 3798384128 | 3798432624 | 2.4999457465 | 68.76806% | 328.531 |
+
+File SHA256 qh2 d457aee4645229325bb2a89e3c1f0983e3f1b157e525c77dc78dfb9b73fd67fc; qh3 a8e7cb2664cc53e6312216ff61f6b26a775c2b50bfc6c573684962a64d4aad22; qh-mix25 43ebbf9da23e17afcd6958b68d2bef2c88abf8b2ba5327fb64705fcc32223d7c. Aggregate file size 12,155,153,328 B. Mixed uses exact three expected locked task-targeted projections (key0, key14, MLPup0) and221 weight-only. Report parsed locally, archive contents and hashes not independently verified because actual safetensors not uploaded. No CUDA preflight log, real swap, training or measured GPU VRAM in this report. Original raw still required.
+
+Preparation option commit 0e7437c72fd97047c094201db1bfff6b08ee4ebc adds opt-in q4-had and q6-had using existing geometry_codec format and native encode/validate (the H4 reference codecs); no change to qh runtime or default three model set. Separate fresh directory for Q4; never overwrite completed qh-models. Source reviewed, new option not executed locally. Existing Q6 archive may be reused if matching raw hash/format. Q4 projected eligible payload 6,457,393,152 B (4.25 bits); not yet prepared. Next collect actual qh_runtime_check.py CUDA output and real training pilot, include Q4/stock/Q6 controls. Heterogeneous follow-up remains as documented.
