@@ -18,7 +18,7 @@ LEGACY_CASES=tuple(CASES)
 CASES.update({k:(k,0) for k in ("qh2","qh3","qh-mix25")})
 QH_CASES=("stock","q4-had","qh3","qh-mix25","qh2","q6-had")
 QH_MPS=("0.25","0.50","0.75","1.00")
-QH_IMPLEMENTATION="qh-v1-reuse"
+QH_IMPLEMENTATION="qh-v2-headroom"
 IMPLEMENTATION = "independent-v5-gpu-smoke"
 EPOCHS = 1
 SWAPS = 22  # fixed deployment evaluation only; all training starts resident
