@@ -21,7 +21,7 @@ def norm_error(a,b):
             "bitwise":torch.equal(a,b)}
 
 
-def run(swaps, codec_name="q6-had"):
+def run(swaps, codec_name="q6-had", grouped=False, width=256):
     from fizgig.families.registry import get
     from fizgig.families.lora import FamilyLoRA,TRAINABLE
     from fizgig.krea2.model import SingleMMDiTConfig,SingleStreamDiT
@@ -29,7 +29,7 @@ def run(swaps, codec_name="q6-had"):
     from fizgig.training.optimizers import create_optimizer
     dev=torch.device("cuda:0")
     torch.manual_seed(812)
-    config=SingleMMDiTConfig(features=256,tdim=64,txtdim=128,heads=4,kvheads=2,
+    config=SingleMMDiTConfig(features=width,tdim=64,txtdim=128,heads=4,kvheads=2,
                     multiplier=2,layers=28,patch=2,channels=16,txtlayers=2,txtheads=2,txtkvheads=2)
     model=SingleStreamDiT(config,attn_mode="torch",split_attn=False).bfloat16().requires_grad_(False)
     driver=get("krea2").load_driver()
@@ -41,7 +41,11 @@ def run(swaps, codec_name="q6-had"):
     from research_trace import fingerprint
     for k,m in layers.items():
         p,s=encode(m.weight.detach(),codec_name,rank=0,group=64)
-        install(m,p,s)
+        if grouped:
+            from grouped_q6 import install_grouped
+            install_grouped(m,p,s,k)
+        else:
+            install(m,p,s)
         if k.endswith(".attn.wk.weight"): payload_hashes.append(fingerprint(p))
     if len(set(payload_hashes))!=28: raise RuntimeError("test requires distinct block weights")
     del layers,m,p
@@ -138,7 +142,10 @@ def main():
     p.add_argument("--repo",type=Path,required=True)
     p.add_argument("--out",type=Path,required=True)
     p.add_argument("--codec",choices=("q6-had","q4-had","qh2","qh3","qh-mix25"),default="q6-had")
+    p.add_argument("--grouped-q4",action="store_true",help="Compare legacy and measured Q4 grouping at width512, then test new repeat/swap parity")
     a=p.parse_args()
+    if a.grouped_q4 and a.codec!="q4-had":
+        p.error("--grouped-q4 requires --codec q4-had")
     sys.path.insert(0,str(a.repo/"src"))
     a.out.parent.mkdir(parents=True,exist_ok=True)
     report={"status":"running","scope":"reduced random Krea2; rank4; two Muon updates; "+a.codec,
@@ -148,9 +155,19 @@ def main():
         if not torch.cuda.is_available(): raise RuntimeError("CUDA required")
         report["device"]=torch.cuda.get_device_name(0)
         report["torch"]=torch.__version__
-        base=run(0,a.codec); gc.collect(); torch.cuda.empty_cache()
-        again=run(0,a.codec); gc.collect(); torch.cuda.empty_cache()
-        exchanged=run(22,a.codec); gc.collect(); torch.cuda.empty_cache()
+        width=512 if a.grouped_q4 else 256
+        report["width"]=width
+        report["grouped_q4"]=a.grouped_q4
+        if a.grouped_q4:
+            report["policy"]={"mlp.down":[1024,False],"other":[512,True]}
+            legacy=run(0,a.codec,False,width); gc.collect(); torch.cuda.empty_cache()
+        base=run(0,a.codec,a.grouped_q4,width); gc.collect(); torch.cuda.empty_cache()
+        if a.grouped_q4:
+            report["grouped_vs_legacy"]=compare_runs(base,legacy)
+            report["grouped_vs_legacy_scope"]="finite numerical differences; no learning-retention threshold"
+            del legacy
+        again=run(0,a.codec,a.grouped_q4,width); gc.collect(); torch.cuda.empty_cache()
+        exchanged=run(22,a.codec,a.grouped_q4,width); gc.collect(); torch.cuda.empty_cache()
         repeat=compare_runs(again,base); swap=compare_runs(exchanged,base)
         failures=decide(repeat,swap)
         report.update(resident_repeat=repeat,swapped=swap,failures=failures,
