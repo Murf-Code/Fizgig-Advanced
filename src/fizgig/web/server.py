@@ -5020,7 +5020,10 @@ class Handler(BaseHTTPRequestHandler):
                 capture_bank = b.get("capture_bank", False)
                 if type(capture_bank) is not bool:
                     return self.json({"error": "Invalid calibration bank mode."}, 400)
-                configs = lb.settings(root, capture_bank=capture_bank)
+                qh_mp = b.get("qh_mp")
+                if qh_mp is not None and (not isinstance(qh_mp, str) or qh_mp not in lb.QH_MPS or capture_bank):
+                    return self.json({"error": "Invalid QH resolution or conflicting calibration mode."}, 400)
+                configs = lb.settings(root, capture_bank=capture_bank, qh_mp=qh_mp)
                 entries = []
                 for vals in configs:
                     _, inputs, plan = _plan("krea2", vals, folder)
