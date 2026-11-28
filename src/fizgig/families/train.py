@@ -1590,7 +1590,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     match_rows, match_initial = [], None
     match_previous_active = set(range(28))
     if optimizer_match:
-        from fizgig.web.optimizer_match import START, optimizer_name, expected_updates, SOAP_SWEEP, SELECTIVE_BASE, PAIR_COMP_CASES, selective_arm
+        from fizgig.web.optimizer_match import START, optimizer_name, expected_updates, SOAP_SWEEP, SELECTIVE_BASE, PAIR_COMP_CASES, SPEED_CASE, selective_arm
         from fizgig.web.optimizer_match import require_recipe
         require_recipe({
             "case": optimizer_match in START,
@@ -2547,6 +2547,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if selective_global_replay:
             driver.configure_selective_global_replay(dit, net, warmup_updates=8, reactivate_every=8, score_decay=0.5,
                 effective_score=bool(optimizer_match and optimizer_match.endswith("-effective")))
+            driver._effective_speed_shadow = optimizer_match == "polora-speed-shadow-effective"
             logger.info("[selective-replay] all blocks train for the first 8 optimizer updates; then each block's "
                         "displacement since its last probe is scored against the fresh global-loss gradient. Uphill "
                         "blocks skip LoRA-factor gradients; all blocks are reactivated for one probe update every 8 "

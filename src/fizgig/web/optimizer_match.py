@@ -39,10 +39,14 @@ PAIR_COMP_CASES = {f"{name}-comp-{mode}-{selector}": name
                    for name in ("polora", "lora_tsd")
                    for selector in ("selective", "effective") for mode in ("off", "on")}
 SELECTIVE_BASE.update(PAIR_COMP_CASES)
+SPEED_CASE = 'polora-speed-shadow-effective'
+SELECTIVE_BASE[SPEED_CASE] = 'polora'
 START.update({case: SELECTIVE_RATES[name] for case, name in SELECTIVE_BASE.items()})
 
 
 def expected_updates(case):
+    if case == SPEED_CASE:
+        return 26
     if case in EFFECTIVE_SIX or case in PAIR_COMP_CASES:
         return 78
     return 65 if case in SOAP_SWEEP or case in SELECTIVE_BASE else EXPECTED_UPDATES
@@ -158,10 +162,22 @@ def pair_comp_settings(group, prompt):
     return rows
 
 
+def speed_settings(group):
+    group = Path(group)
+    case = SPEED_CASE
+    return [{**COMMON, "OPTIMIZER_TYPE": "polora", "LEARNING_RATE": "0.02",
+             "OPTIMIZER_ARGS": "magnitude_scale=3 compile=False", "MAX_TRAIN_EPOCHS": "2",
+             "KREA2_SELECTIVE_BLOCK_CHECK": True, "KREA2_SELECTIVE_COMPENSATION": False,
+             "SAMPLE_ENABLED": False, "SAMPLE_AT_FIRST": False,
+             "__optimizer_match": case, "LORA_NAME": f"{group.name}-{case}",
+             "LORA_OUTPUT_DIR": str(group / case)}]
+
+
 def attach(plan, values, family, resume=""):
     name = values["__optimizer_match"]
     group = Path(values["LORA_OUTPUT_DIR"]).parent
-    choices = (pair_comp_settings(group, values.get("SAMPLE_PROMPT", "")) if name in PAIR_COMP_CASES
+    choices = (speed_settings(group) if name == SPEED_CASE
+               else pair_comp_settings(group, values.get("SAMPLE_PROMPT", "")) if name in PAIR_COMP_CASES
                else effective_settings(group, values.get("SAMPLE_PROMPT", ""), epochs=6) if name in EFFECTIVE_SIX
                else effective_settings(group, values.get("SAMPLE_PROMPT", ""), epochs=5) if name in EFFECTIVE_CASES
                else selective_settings(group, values.get("SAMPLE_PROMPT", ""), [SELECTIVE_BASE[name]]) if name in SELECTIVE_BASE
@@ -403,6 +419,14 @@ def refresh(group):
         p = group / name / AUDIT
         runs.append(json.loads(p.read_text(encoding="utf-8")) if p.is_file()
                     else {"case": name, "status": "not_completed"})
+    if runs[0]["case"] == SPEED_CASE:
+        from fizgig.training.selective_effective_shadow import summarize
+        run = runs[0]
+        run["speed_summary"] = summarize(run.get("steps", []), run.get("status"))
+        report = {**manifest, "runs": runs, "experiment": "selective_effective_speed_shadow",
+                  "external_compensation": False, "pilot_only": True}
+        _write(group / REPORT, report)
+        return report
     if runs[0]["case"] in SELECTIVE_BASE:
         by_case = {r["case"]:r for r in runs}
         for r in runs:

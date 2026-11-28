@@ -344,12 +344,18 @@ class Krea2Driver(FamilyDriver):
 
         start = time.perf_counter()
         cosines, diagnostics = {}, {}
+        shadow = getattr(self, '_effective_speed_shadow', False)
+        if shadow:
+            from fizgig.training.selective_effective_shadow import ProbeAudit
+            audit = ProbeAudit(self._selective_optimizer_steps + 1)
         for index, params in self._selective_params_by_block.items():
             now = self._selective_flat(params)
             anchor = self._selective_anchor.get(index)
             self._selective_anchor[index] = now
             if anchor is None or anchor.shape != now.shape or not all(p.requires_grad and p.grad is not None for p in params):
                 diagnostics[index] = {"score": None, "observability": None, "reason": "missing_anchor_or_gradient"}
+                if shadow:
+                    audit.missing(index)
                 continue
             grad = torch.cat([p.grad.detach().float().reshape(-1) for p in params]).cpu()
             delta = now-anchor
@@ -361,12 +367,19 @@ class Krea2Driver(FamilyDriver):
             def part(flat,j):
                 return flat[offsets[j]:offsets[j+1]].view(params[j].shape)
             terms = []
+            fast_terms = []
             for j, scale in self._selective_pair_specs[index]:
-                try:
-                    terms.append(pair_terms(part(now,j),part(now,j+1),part(anchor,j),part(anchor,j+1),
-                                            part(grad,j),part(grad,j+1),scale))
-                except torch.linalg.LinAlgError:
-                    terms.append(None)
+                args = (part(now,j),part(now,j+1),part(anchor,j),part(anchor,j+1),
+                        part(grad,j),part(grad,j+1),scale)
+                if shadow:
+                    original, candidate = audit.pair(args)
+                    terms.append(original)
+                    fast_terms.append(candidate)
+                else:
+                    try:
+                        terms.append(pair_terms(*args))
+                    except torch.linalg.LinAlgError:
+                        terms.append(None)
             result = block_score(terms)
             if result["observability"] is not None and result["observability"] <= 1e-12:
                 result.update(score=None, reason="unobservable_displacement")
@@ -374,8 +387,16 @@ class Krea2Driver(FamilyDriver):
             diagnostics[index] = result
             if result["score"] is not None:
                 cosines[index] = result["score"]
-        return {"cosines": cosines, "effective_diagnostics": diagnostics,
-                "effective_probe_seconds": time.perf_counter()-start}
+            if shadow:
+                audit.block(index, result, fast_terms)
+        snapshot = {"cosines": cosines, "effective_diagnostics": diagnostics,
+                    "effective_probe_seconds": time.perf_counter()-start}
+        if shadow:
+            result, self._effective_shadow_ema = audit.finish(
+                self._selective_scores, getattr(self, "_effective_shadow_ema", None),
+                self._selective_score_decay, snapshot["effective_probe_seconds"])
+            snapshot["speed_shadow"] = result
+        return snapshot
 
     def finish_selective_optimizer_step(self, snapshot):
         """Score a probe and choose active blocks for the next optimizer window. Returns a status for logging."""

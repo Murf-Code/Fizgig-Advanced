@@ -108,3 +108,17 @@ def test_pair_comp_recipe(tmp_path):
         plan = SimpleNamespace(problems=[], stages=[SimpleNamespace(name="Training",cmd=[])])
         attach(plan,row,"krea2")
         assert plan.stages[0].cmd == ["--family_option", "optimizer_match="+row["__optimizer_match"]]
+
+
+def test_speed_shadow_recipe(tmp_path):
+    from types import SimpleNamespace
+    from fizgig.web.optimizer_match import speed_settings, expected_updates, selective_arm, attach, SPEED_CASE
+    row, = speed_settings(tmp_path / "speed")
+    assert row["__optimizer_match"] == SPEED_CASE
+    assert expected_updates(SPEED_CASE) == 26
+    assert selective_arm(SPEED_CASE)
+    assert row["MAX_TRAIN_EPOCHS"] == "2"
+    assert not row["SAMPLE_ENABLED"] and not row["KREA2_SELECTIVE_COMPENSATION"]
+    plan = SimpleNamespace(problems=[], stages=[SimpleNamespace(name="Training",cmd=[])])
+    attach(plan,row,"krea2")
+    assert plan.stages[0].cmd == ["--family_option", "optimizer_match="+SPEED_CASE]

@@ -24,6 +24,8 @@
   effective.type = "button"; compat.insertAdjacentElement("afterend", effective);
   const pairComp = make("button", button.className, "Test Mode · Selective LR compensation");
   pairComp.type = "button"; effective.insertAdjacentElement("afterend", pairComp);
+  const speed = make("button", button.className, "Test Mode · Astra speed");
+  speed.type = "button"; pairComp.insertAdjacentElement("afterend", speed);
   const optimizerChoices = [
     ["ademamix8bit", "AdEMAMix 8-bit", "0.00025"],
     ["pagedademamix8bit", "Paged AdEMAMix 8-bit", "0.00025"],
@@ -56,6 +58,7 @@
     const selective = mode === "selective";
     const geometry = mode === "effective";
     const compensation = mode === "pairComp";
+    const speedTest = mode === "speed";
     const dlg = make("dialog", "modal-window");
     researchDialog = dlg;
     dlg.setAttribute("aria-labelledby", "researchTestTitle");
@@ -66,12 +69,12 @@
     dlg.classList.add("research-test");
     dlg.append(sheet);
     const header = make("div", "modal-header");
-    const title = make("span", "", compensation ? "Selective LR compensation comparison" : geometry ? "Effective-weight Selective comparison" : selective ? "Selective optimizer comparison" : "SOAP learning-rate comparison");
+    const title = make("span", "", speedTest ? "Astra scoring speed diagnostic" : compensation ? "Selective LR compensation comparison" : geometry ? "Effective-weight Selective comparison" : selective ? "Selective optimizer comparison" : "SOAP learning-rate comparison");
     title.id = "researchTestTitle";
     const close = make("button", "btn", "✕"); close.type = "button"; close.setAttribute("aria-label","Close");
     header.append(title,close);
     const body = make("div", "modal-body");
-    body.append(make("p", "", compensation ? "Compare both finalist selectors with native LR compensation off and on for each optimizer. Same fixed prompts and six epochs." : geometry ? "Compare unrestricted, existing Selective and effective-weight Selective for PoLoRA and LoRA-TSD. No LR compensation." : selective
+    body.append(make("p", "", speedTest ? "One PoLoRA run, two epochs. Compare reference and accelerated Astra on identical real gradients. Only reference scores control training." : compensation ? "Compare both finalist selectors with native LR compensation off and on for each optimizer. Same fixed prompts and six epochs." : geometry ? "Compare unrestricted, existing Selective and effective-weight Selective for PoLoRA and LoRA-TSD. No LR compensation." : selective
       ? "Each selected optimizer runs twice: Global Replay, then Selective Global Replay. External LR compensation stays off."
       : "Compare SOAP-512 and Compact SOAP-32 at two learning rates each."));
     const checks = [];
@@ -98,6 +101,8 @@
       all.onclick = () => { checks.forEach(c => c.checked = true); update(); };
       none.onclick = () => { checks.forEach(c => c.checked = false); update(); };
       checks.forEach(c => c.addEventListener("change",update));
+    } else if (speedTest) {
+      body.append(make("p","field-hint","26 updates · three full probes · sample generation disabled. No changes to selection or compensation."));
     } else if (compensation) {
       body.append(make("p","field-hint","PoLoRA 0.02 · maximum 1.5×; LoRA-TSD 0.005 · maximum 1.25×. Magnitude 3 and TSD cap unchanged. Full probes use native LR."));
     } else if (geometry) {
@@ -117,18 +122,19 @@
     const summary = make("p",""); summary.setAttribute("aria-live","polite");
     const error = make("div","field-hint"); error.setAttribute("role","alert");
     error.style.color = "var(--danger)"; error.style.whiteSpace = "pre-wrap";
-    body.append(label,prompt,help,summary,error);
+    if (!speedTest) body.append(label,prompt,help);
+    body.append(summary,error);
     const footer = make("div","modal-footer");
     const cancel = make("button","btn","Cancel"), submit = make("button","btn btn-primary","Queue tests");
     cancel.type = submit.type = "button"; footer.append(cancel,submit);
     dlg.append(header,body,footer);
     let busy = false;
     function update() {
-      const count = compensation ? 8 : geometry ? 6 : selective ? checks.filter(c => c.checked).length * 2 : 4;
-      const epochs = geometry || compensation ? 6 : 5;
+      const count = speedTest ? 1 : compensation ? 8 : geometry ? 6 : selective ? checks.filter(c => c.checked).length * 2 : 4;
+      const epochs = speedTest ? 2 : geometry || compensation ? 6 : 5;
       summary.textContent = count + " runs · " + epochs + " epochs each · " + count * epochs * 13 + " training updates";
       submit.textContent = busy ? "Queueing…" : "Queue " + count + " tests";
-      submit.disabled = busy || count === 0 || !prompt.value.trim() || prompt.value.trim().length > 4000;
+      submit.disabled = busy || count === 0 || (!speedTest && (!prompt.value.trim() || prompt.value.trim().length > 4000));
     }
     function dismiss() { if (!busy) dlg.close(); }
     close.onclick = cancel.onclick = dismiss;
@@ -141,13 +147,13 @@
       try {
         const payload = {image_folder:folder,sample_prompt:prompt.value.trim()};
         if (selective) payload.optimizers = checks.filter(c => c.checked).map(c => c.value);
-        const res = await fetch(compensation ? "/api/queue/selective_pair_comp" : geometry ? "/api/queue/selective_effective" : selective ? "/api/queue/selective_compat" : "/api/queue/soap_sweep", {
+        const res = await fetch(speedTest ? "/api/queue/selective_speed" : compensation ? "/api/queue/selective_pair_comp" : geometry ? "/api/queue/selective_effective" : selective ? "/api/queue/selective_compat" : "/api/queue/soap_sweep", {
           method:"POST",headers:{"Content-Type":"application/json",
             "X-Fizgig-Token":document.querySelector('meta[name="fizgig-token"]').content},
           body:JSON.stringify(payload)});
         const data = await res.json();
         if (!res.ok || !data.ok) throw Error(data.error || (data.problems || []).join("; ") || "Could not queue tests");
-        note.textContent = data.count + (geometry || compensation ? " six-epoch" : " five-epoch") + " runs queued. Press Start queue. Report: " + data.output_dir;
+        note.textContent = data.count + (speedTest ? " two-epoch" : geometry || compensation ? " six-epoch" : " five-epoch") + " runs queued. Press Start queue. Report: " + data.output_dir;
         busy = false; dlg.close();
       } catch (e) {
         busy = false; close.disabled = cancel.disabled = false; error.textContent = e.message; update();
@@ -156,12 +162,13 @@
     document.body.append(dlg);
     update();
     dlg.showModal();
-    prompt.focus();
+    if (speedTest) submit.focus(); else prompt.focus();
   }
   soap.addEventListener("click",() => openResearch("soap",soap));
   compat.addEventListener("click",() => openResearch("selective",compat));
   effective.addEventListener("click",() => openResearch("effective",effective));
   pairComp.addEventListener("click",() => openResearch("pairComp",pairComp));
+  speed.addEventListener("click",() => openResearch("speed",speed));
   const skip = document.createElement("button");
   skip.type = "button";
   skip.className = button.className;
