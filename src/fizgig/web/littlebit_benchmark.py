@@ -14,6 +14,11 @@ CASES = {"stock": ("int8", 0), "nf4": ("nf4", 0),
          "lb2-r512-hqq": ("lb2-hqq", 512), "mixed": ("mixed", 0)}
 CASES["stock-repeat"] = ("int8",0)
 SMOKE_CASES=("stock","stock-repeat","q6-had")
+LEGACY_CASES=tuple(CASES)
+CASES.update({k:(k,0) for k in ("qh2","qh3","qh-mix25")})
+QH_CASES=("stock","q4-had","qh3","qh-mix25","qh2","q6-had")
+QH_MPS=("0.25","0.50","0.75","1.00")
+QH_IMPLEMENTATION="qh-v1-reuse"
 IMPLEMENTATION = "independent-v5-gpu-smoke"
 EPOCHS = 1
 SWAPS = 22  # fixed deployment evaluation only; all training starts resident
@@ -41,14 +46,22 @@ def sha(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def settings(root,full=False,capture_bank=False):
+def settings(root,full=False,capture_bank=False,qh_mp=None):
     root = Path(root).resolve()
+    if qh_mp is not None:
+        if qh_mp not in QH_MPS or capture_bank or full:
+            raise ValueError("Invalid QH resolution or conflicting mode")
+        return [{**COMMON,"DATASET_MEGAPIXELS":qh_mp,"__littlebit_case":case,
+                 "__littlebit_impl":QH_IMPLEMENTATION,"__littlebit_qh_mp":qh_mp,
+                 "BLOCKS_SWAP":"0","FAMILY_PRECISION":"INT8 (8-bit, fastest)",
+                 "LORA_NAME":root.name+"-"+case,"LORA_OUTPUT_DIR":str(root/case)}
+                for case in QH_CASES]
     return [{**COMMON, "__littlebit_case": case, "__littlebit_impl": IMPLEMENTATION,
              **({"__littlebit_capture_bank": True} if capture_bank else {}),
              "BLOCKS_SWAP": "0",
              "FAMILY_PRECISION": "4-bit NF4 (smallest)" if case=="nf4" else "INT8 (8-bit, fastest)",
              "LORA_NAME": root.name + "-" + case, "LORA_OUTPUT_DIR": str(root / case)}
-            for case in (("stock",) if capture_bank else (("stock","stock-repeat",*(k for k in CASES if k not in ("stock","stock-repeat"))) if full else SMOKE_CASES))]
+            for case in (("stock",) if capture_bank else (("stock","stock-repeat",*(k for k in LEGACY_CASES if k not in ("stock","stock-repeat"))) if full else SMOKE_CASES))]
 
 
 def arg(cmd, flag):
@@ -78,11 +91,16 @@ def adjust_plan(desc, values, plan, repo, resume=False):
     if not case or plan.problems:
         return plan
     try:
-        if values.get("__littlebit_impl") != IMPLEMENTATION:
+        qh=values.get("__littlebit_impl")==QH_IMPLEMENTATION
+        qh_mp=values.get("__littlebit_qh_mp")
+        if qh and (qh_mp not in QH_MPS or case not in QH_CASES or values.get("__littlebit_capture_bank")):
+            raise ValueError("Invalid fixed QH case")
+        if not qh and (values.get("__littlebit_impl") != IMPLEMENTATION or case not in LEGACY_CASES):
             raise ValueError("Old LittleBit queue version; remove the old entries and queue a fresh comparison.")
         if resume or desc.key != "krea2" or case not in CASES:
             raise ValueError("LittleBit comparisons must be fresh Krea2 runs; resume is not supported.")
-        if any(values.get(k) != v for k,v in COMMON.items()):
+        fixed={**COMMON,**({"DATASET_MEGAPIXELS":qh_mp} if qh else {})}
+        if any(values.get(k) != v for k,v in fixed.items()):
             raise ValueError("LittleBit comparison settings are fixed. Remove and queue again.")
         capture_bank=values.get("__littlebit_capture_bank",False)
         if type(capture_bank) is not bool or (capture_bank and case!="stock"):
@@ -142,8 +160,12 @@ def adjust_plan(desc, values, plan, repo, resume=False):
         prep_cmd = [cmd[0],str(prepare),"--raw",str(raw),
                     "--case",case,"--out",str(out),"--dataset",arg(cmd,"--dataset_config")]
         from fizgig.families.launch import Stage
-        plan.stages.insert(0, Stage("LittleBit projection screen",prep_cmd))
-        if case=="stock" and not capture_bank:
+        if qh and case!="stock":
+            prep_cmd=[cmd[0],str(prepare.with_name("qh_reuse.py")),"--raw",str(raw),
+                      "--case",case,"--out",str(out),"--dataset",arg(cmd,"--dataset_config"),
+                      "--archives",str(Path(repo)/"output_loras")]
+        plan.stages.insert(0, Stage("Verify prepared archive" if qh else "LittleBit projection screen",prep_cmd))
+        if case=="stock" and not capture_bank and not qh:
             plan.stages.insert(0,Stage("CUDA packed swap equivalence", [cmd[0],str(prepare.with_name("cuda_equivalence.py")),
                 "--repo",str(repo),"--out",str(out/"cuda-equivalence.json")]))
         stock_name = root.name + "-stock"
@@ -155,15 +177,15 @@ def adjust_plan(desc, values, plan, repo, resume=False):
             worker += ["--archive",str(archive)]
         if case != "stock":
             worker += ["--stock-trace",str(stock/"trace.json")]
-        if case in ("stock-repeat","q6-had"):
+        if not qh and case in ("stock-repeat","q6-had"):
             worker += ["--match-stock-swaps",str(stock/"fit-report.json")]
         stage.cmd = [*worker,"--",*cmd[2:]]
         if case=="stock-repeat":
             plan.stages.append(Stage("Stock repeatability report",[cmd[0],str(prepare.with_name("repeat_report.py")),
                 "--stock",str(stock),"--repeat",str(out),"--out",str(out/"repeatability.json")]))
         if case not in ("stock","stock-repeat"):
-            deployments=[("int8",SWAPS,"transfer.json"),("bf16",RAW_SWAPS,"transfer-bf16.json")]
-            if case=="q6-had": deployments.append(("compact",SWAPS,"transfer-compact.json"))
+            deployments=[("int8",SWAPS,"transfer.json")] if qh else [("int8",SWAPS,"transfer.json"),("bf16",RAW_SWAPS,"transfer-bf16.json")]
+            if case=="q6-had" and not qh: deployments.append(("compact",SWAPS,"transfer-compact.json"))
             for deployment,swaps,filename in deployments:
                 plan.stages.append(Stage(f"Development transfer on {deployment}", [
                     cmd[0],str(prepare.with_name("native_runner.py")),"evaluate","--repo",str(repo),"--dit",str(raw),
@@ -172,11 +194,13 @@ def adjust_plan(desc, values, plan, repo, resume=False):
                     "--compressed-lora",str(out/f"{name}.safetensors"),
                     "--out",str(out/filename),"--deployment",deployment,"--swaps",str(swaps),
                     "--split","development","--paired-horizons",*(["--archive",str(archive)] if deployment=="compact" else [])]))
-        if case=="q6-had":
+        if case=="q6-had" and not qh:
             plan.stages.append(Stage("Separate common-swap and residency timing", [
                 cmd[0],str(prepare.with_name("performance.py")),"--repo",str(repo),"--archive",str(archive),
                 "--stock",str(stock),"--candidate",str(out),"--out",str(out/"clean-performance.json"),"--",*cmd[2:]]))
-        if capture_bank:
+        if qh:
+            plan.console.append(f"[QH training] {case}: {qh_mp} MP, rank32, one epoch or 200 updates; fresh zero-first swap sweep; stock-base development transfer.")
+        elif capture_bank:
             plan.console.append("[LB-H3] Stock capture only: 80 unique training images, 32 valid token rows, three projections. Use 100+ distinct images.")
         else:
             plan.console.append(f"[LittleBit test] {case}: one epoch or 200 updates; matched common swaps for Q6; no retention cutoff.")
@@ -194,7 +218,7 @@ def atomic_json(path, data):
 def create(root, folder, configs):
     root = Path(root)
     root.mkdir(parents=True,exist_ok=False)
-    atomic_json(root/"littlebit-report.json",{"dataset":folder,"scope":"research feasibility","implementation":IMPLEMENTATION,
+    atomic_json(root/"littlebit-report.json",{"dataset":folder,"scope":"research feasibility","implementation":configs[0]["__littlebit_impl"],
         "cases":{v["__littlebit_case"]:{"status":"queued","settings":v} for v in configs}})
 
 
