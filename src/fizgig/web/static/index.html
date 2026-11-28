@@ -2565,7 +2565,7 @@
  function refresh(){
    bankLabel.hidden=!mode.checked;
    qhLabel.hidden=!mode.checked;mpLabel.hidden=!mode.checked||!qh.checked;
-   note.textContent=!mode.checked?"":bank.checked?"LB-H3 · stock INT8 only · 80 distinct captures · use 100+ diverse images":qh.checked?"QH · "+mp.value+" MP · six models · one epoch · zero swaps first · reuse prepared weights":"Krea2 · V5 GPU smoke · CUDA equivalence first · INT8 + repeat + Q6 Hadamard · common swaps · three-base scoring";
+   note.textContent=!mode.checked?"":bank.checked?"LB-H3 · stock INT8 only · 80 distinct captures · use 100+ diverse images":qh.checked?"QH · "+mp.value+" MP · six models · one epoch · VRAM-aware swap starts · reuse prepared weights":"Krea2 · V5 GPU smoke · CUDA equivalence first · INT8 + repeat + Q6 Hadamard · common swaps · three-base scoring";
  }
  mode.addEventListener("change",refresh);
  bank.addEventListener("change",()=>{if(bank.checked)qh.checked=false;refresh();});
