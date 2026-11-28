@@ -21,7 +21,7 @@ def norm_error(a,b):
             "bitwise":torch.equal(a,b)}
 
 
-def run(swaps):
+def run(swaps, codec_name="q6-had"):
     from fizgig.families.registry import get
     from fizgig.families.lora import FamilyLoRA,TRAINABLE
     from fizgig.krea2.model import SingleMMDiTConfig,SingleStreamDiT
@@ -40,7 +40,7 @@ def run(swaps):
     payload_hashes=[]
     from research_trace import fingerprint
     for k,m in layers.items():
-        p,s=encode(m.weight.detach(),"q6-had",rank=0,group=64)
+        p,s=encode(m.weight.detach(),codec_name,rank=0,group=64)
         install(m,p,s)
         if k.endswith(".attn.wk.weight"): payload_hashes.append(fingerprint(p))
     if len(set(payload_hashes))!=28: raise RuntimeError("test requires distinct block weights")
@@ -137,18 +137,20 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--repo",type=Path,required=True)
     p.add_argument("--out",type=Path,required=True)
+    p.add_argument("--codec",choices=("q6-had","q4-had","qh2","qh3","qh-mix25"),default="q6-had")
     a=p.parse_args()
     sys.path.insert(0,str(a.repo/"src"))
     a.out.parent.mkdir(parents=True,exist_ok=True)
-    report={"status":"running","scope":"reduced random Krea2; rank4; two Muon updates; Q6 Hadamard",
+    report={"status":"running","scope":"reduced random Krea2; rank4; two Muon updates; "+a.codec,
+            "codec":a.codec,
             "resident_swaps":0,"swapped_swaps":22}
     try:
         if not torch.cuda.is_available(): raise RuntimeError("CUDA required")
         report["device"]=torch.cuda.get_device_name(0)
         report["torch"]=torch.__version__
-        base=run(0); gc.collect(); torch.cuda.empty_cache()
-        again=run(0); gc.collect(); torch.cuda.empty_cache()
-        exchanged=run(22); gc.collect(); torch.cuda.empty_cache()
+        base=run(0,a.codec); gc.collect(); torch.cuda.empty_cache()
+        again=run(0,a.codec); gc.collect(); torch.cuda.empty_cache()
+        exchanged=run(22,a.codec); gc.collect(); torch.cuda.empty_cache()
         repeat=compare_runs(again,base); swap=compare_runs(exchanged,base)
         failures=decide(repeat,swap)
         report.update(resident_repeat=repeat,swapped=swap,failures=failures,
