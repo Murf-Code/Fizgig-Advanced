@@ -11,9 +11,10 @@ import grouped_q6 as grouped
 
 @pytest.mark.parametrize("m,n",[(128,64),(259,128),(513,256)])
 @pytest.mark.parametrize("batched",[False,True])
-def test_grouped_decode(m,n,batched):
+@pytest.mark.parametrize("name",["q4-had","q6-had"])
+def test_grouped_decode(m,n,batched,name):
     torch.manual_seed(42)
-    p,s=codec.encode(torch.randn(m,n).bfloat16(),"q6-had")
+    p,s=codec.encode(torch.randn(m,n).bfloat16(),name)
     ref=torch.cat([geo._decode_tile(p,s,i,min(i+128,m),torch.bfloat16,codec._unpack)
                    for i in range(0,m,128)])
     assert torch.equal(grouped.decode(p,s,0,m,torch.bfloat16,batched),ref)
