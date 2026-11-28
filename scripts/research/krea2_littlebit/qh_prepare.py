@@ -47,7 +47,7 @@ def main():
     ap.add_argument("--raw",type=Path,required=True)
     ap.add_argument("--out",type=Path,required=True)
     ap.add_argument("--allocation-report",type=Path,required=True)
-    ap.add_argument("--codec",choices=sorted(qh.NAMES),action="append")
+    ap.add_argument("--codec",choices=sorted(qh.NAMES | {"q4-had","q6-had"}),action="append")
     ap.add_argument("--threads",type=int,default=8)
     args=ap.parse_args()
     if args.threads<1: ap.error("positive threads required")
@@ -80,7 +80,8 @@ def main():
             report["eligible_inventory"]=inventory
             report["int8_eligible_bytes"]=sum(m*n+4*m for m,n in (v["shape"] for v in inventory.values()))
             for name in names:
-                specs={k:qh.spec(name,*v["shape"]) for k,v in inventory.items()}
+                specs={k:(qh.spec(name,*v["shape"]) if name in qh.NAMES else
+                          {"codec":name,"shape":v["shape"],"group":64}) for k,v in inventory.items()}
                 layouts=[{k.split(".",2)[2]:v for k,v in specs.items() if k.startswith(f"blocks.{i}.")} for i in range(28)]
                 if any(layout!=layouts[0] for layout in layouts): raise ValueError("incompatible classic swap layout")
                 payload={}; stats={}
