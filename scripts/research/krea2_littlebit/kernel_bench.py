@@ -1,4 +1,4 @@
-"""V6 stage 1: real archived Q6 projections, synthetic full-token inputs.
+"""V6 stage 1: real archived Q4/Q6 projections, synthetic full-token inputs.
 
 No compression, training, cache publication or model-loader changes.
 Run from checkout in the existing Fizgig venv. JSON records every attempt.
@@ -40,14 +40,20 @@ def measure(fn, warmup, repeat):
     base=torch.cuda.memory_allocated()
     reserved=torch.cuda.memory_reserved()
     times=[]
+    device_times=[]
     for _ in range(repeat):
         torch.cuda.synchronize()
+        begin,end=torch.cuda.Event(enable_timing=True),torch.cuda.Event(enable_timing=True)
         start=time.perf_counter()
+        begin.record()
         y=fn()
+        end.record()
         torch.cuda.synchronize()
         times.append((time.perf_counter()-start)*1000)
+        device_times.append(begin.elapsed_time(end))
         del y
     return {"median_ms":statistics.median(times),"samples_ms":times,
+            "cuda_event_median_ms":statistics.median(device_times),"cuda_event_samples_ms":device_times,
             "baseline_allocated_bytes":base,"baseline_reserved_bytes":reserved,
             "peak_allocated_bytes":torch.cuda.max_memory_allocated(),
             "peak_reserved_bytes":torch.cuda.max_memory_reserved(),
@@ -62,6 +68,8 @@ def attempt(f,b,y,dx,args):
         fx=b()
         err_b=error(fx,dx)
         del fx
+        if not (err_f["finite"] and err_b["finite"]):
+            return {"status":"nonfinite","forward_error":err_f,"backward_error":err_b}
         return {"status":"finished","forward_error":err_f,"backward_error":err_b,
                 "forward":measure(f,args.warmup,args.repeat),
                 "backward":measure(b,args.warmup,args.repeat)}
@@ -81,6 +89,10 @@ def main():
     ap.add_argument("--out",type=Path,required=True)
     ap.add_argument("--block",type=int,default=9,choices=range(28))
     ap.add_argument("--tokens",type=int,default=1280)
+    ap.add_argument("--families",nargs="+",choices=codec.MODULES,default=list(codec.MODULES))
+    ap.add_argument("--rows",nargs="+",type=int,default=[256,512,1024,2048,4096],
+                    help="Compute row counts, multiples of 128; full projection also tested")
+    ap.add_argument("--predecoded",action="store_true",help="Include projection-sized BF16 control")
     ap.add_argument("--warmup",type=int,default=2)
     ap.add_argument("--repeat",type=int,default=5)
     ap.add_argument("--budget-gib",type=float,default=None,
@@ -88,6 +100,8 @@ def main():
     args=ap.parse_args()
     if min(args.tokens,args.warmup,args.repeat)<=0:
         ap.error("positive tokens, warmup and repeat required")
+    if any(r<128 or r%128 for r in args.rows) or len(set(args.families))!=len(args.families):
+        ap.error("rows must be positive multiples of 128; families must be unique")
     if args.out.exists():
         ap.error("output already exists; choose a fresh report path")
     if not torch.cuda.is_available():
@@ -119,11 +133,12 @@ def main():
         specs=codec.manifest(a)
         if set(specs)!=codec.ELIGIBLE or set(a.keys())!=codec.ELIGIBLE:
             raise ValueError("expected complete 224-projection archive")
-        for family in codec.MODULES:
+        for family in args.families:
             key=f"blocks.{args.block}.{family}.weight"
             s=specs[key]
-            if s["codec"]!="q6-had":
-                raise ValueError("Q6-only archive required")
+            if s["codec"] not in ("q4-had","q6-had"):
+                raise ValueError("Q4 or Q6 archive required")
+            label=s["codec"].split("-")[0]
             host=a.get_tensor(key)
             codec.validate(host,s)
             w=raw.get_tensor(key)
@@ -139,18 +154,61 @@ def main():
             yf=lambda:geo.forward(x,p,s,codec._unpack,codec.factors)
             xb=lambda:geo.backward(dy,p,s,codec._unpack,codec.factors)
             y,dx=yf(),xb()
-            rec={"key":key,"shape":s["shape"],"q6_bytes":p.numel(),"arms":{}}
+            rec={"key":key,"shape":s["shape"],"codec":s["codec"],label+"_bytes":p.numel(),"arms":{}}
             report["projections"].append(rec)
-            rec["arms"]["q6-reference"]=attempt(yf,xb,y,dx,args)
+            rec["arms"][label+"-reference"]=attempt(yf,xb,y,dx,args)
+            if rec["arms"][label+"-reference"]["status"]!="finished":
+                save()
+                raise RuntimeError("Legacy reference failed")
+            rec["rotation"]=measure(lambda:geo.hadamard(x),args.warmup,args.repeat)
             save()
-            for rows in sorted(set(min(r,((m+127)//128)*128) for r in (256,512,1024,2048,4096,((m+127)//128)*128))):
+            full=((m+127)//128)*128
+            for rows in sorted(set(min(r,full) for r in (*args.rows,full))):
                 for batched in (False,True):
-                    name=f"q6-{'batched' if batched else 'grouped'}-{rows}"
+                    name=f"{label}-{'batched' if batched else 'grouped'}-{rows}"
                     clean()
                     rec["arms"][name]=attempt(lambda:grouped.forward(x,p,s,rows,batched),
                                                lambda:grouped.backward(dy,p,s,rows,batched),y,dx,args)
-                    print(name,rec["arms"][name].get("status"),flush=True)
+                    arm=rec["arms"][name]
+                    if arm["status"]=="finished":
+                        try:
+                            exact=True
+                            for i in range(0,m,rows):
+                                j=min(i+rows,m)
+                                slab=grouped.decode(p,s,i,j,x.dtype,batched)
+                                for k in range(i,j,128):
+                                    end=min(k+128,j)
+                                    ref=geo._decode_tile(p,s,k,end,x.dtype,codec._unpack)
+                                    exact &= torch.equal(slab[k-i:end-i],ref)
+                                    del ref
+                                del slab
+                            arm["decoded_bitwise"]=exact
+                            if not exact: arm["status"]="decode_mismatch"
+                            else: arm["decode_first_slab"]=measure(lambda:grouped.decode(p,s,0,min(rows,m),x.dtype,batched),args.warmup,args.repeat)
+                        except torch.cuda.OutOfMemoryError as e:
+                            arm.update(status="cuda_oom",error=str(e))
+                    print(name,arm.get("status"),flush=True)
                     save()
+            if args.predecoded:
+                clean()
+                arm=rec["arms"]["predecoded-bf16"]={}
+                dense=None
+                try:
+                    # This intentionally retains one projection, not a block/model.
+                    dense=grouped.decode(p,s,0,m,x.dtype,False)
+                    arm.update(attempt(lambda:torch.nn.functional.linear(geo.hadamard(x),dense),
+                                       lambda:geo.hadamard((dy@dense).float()).to(dy.dtype),y,dx,args))
+                    arm["decoded_resident_bytes"]=dense.nbytes
+                    z=geo.hadamard(x)
+                    arm["gemm_forward_only"]=measure(lambda:torch.nn.functional.linear(z,dense),args.warmup,args.repeat)
+                    arm["gemm_backward_only"]=measure(lambda:dy@dense,args.warmup,args.repeat)
+                    del z
+                except torch.cuda.OutOfMemoryError as e:
+                    arm.update(status="cuda_oom",error=str(e))
+                finally:
+                    del dense
+                    clean()
+                save()
             del p
             clean()
             # Native W8A8 control, actual Fizgig input-gradient implementation.
@@ -169,7 +227,7 @@ def main():
             rec["arms"]["stock-int8"]["backward_graph"]="prebuilt retained native graph; included in memory baseline"
             del stock_y,z
             # Stock errors are relative to Q6, not an equivalence gate.
-            rec["arms"]["stock-int8"]["error_reference"]="q6-reference (different quantization)"
+            rec["arms"]["stock-int8"]["error_reference"]=label+"-reference (different quantization)"
             save()
             del layer,x,dy,y,dx,yf,xb
             clean()
