@@ -13,6 +13,37 @@ import tomllib
 SWAP_STEPS = (0, 4, 8, 12, 16, 20, 22, 24, 26)
 OOM_EXIT = 86
 
+def probe_single_gpu():
+    """No CUDA context in the parent; ambiguous/missing devices use normal sweep."""
+    if os.environ.get("CUDA_VISIBLE_DEVICES") not in (None,"0") or os.environ.get("FIZGIG_SIM_VRAM_GB"):
+        return None
+    try:
+        result=subprocess.run(["nvidia-smi","--query-gpu=name,memory.total",
+                               "--format=csv,noheader,nounits"],
+                              capture_output=True,text=True,timeout=5,check=True)
+        rows=[line.rsplit(",",1) for line in result.stdout.splitlines() if line.strip()]
+        if len(rows)==1 and len(rows[0])==2:
+            return {"name":rows[0][0].strip(),"total_mib":int(rows[0][1].strip())}
+    except (OSError,subprocess.SubprocessError,ValueError):
+        pass
+    return None
+
+def qh_schedule(case,gpu):
+    """Use measured 4070 Ti priors, not an assertion of the minimum swap count."""
+    if case not in ("stock","q6-had","q4-had","qh3","qh-mix25","qh2"):
+        raise ValueError("Unknown QH case")
+    known=bool(gpu and gpu["name"]=="NVIDIA GeForce RTX 4070 Ti"
+               and 12000<=gpu["total_mib"]<=12300)
+    start={"stock":16,"q6-had":12}.get(case,0) if known else 0
+    schedule=tuple(n for n in SWAP_STEPS if n>=start)
+    policy={"name":"qh-measured-prior-v1","gpu":gpu,"start_swaps":start,
+            "skipped_lower_counts":[n for n in SWAP_STEPS if n<start],
+            "reason":("Prior 0.25 MP 4070 Ti fit: stock 16, Q6 12; "
+                      "different workload, not a proven minimum") if start else
+                     "Zero-first for smaller codecs or unknown GPU",
+            "minimum_scope":"first successful count on tested schedule only"}
+    return schedule,policy
+
 
 def arg(cmd, flag):
     if cmd.count(flag) != 1 or cmd.index(flag) + 1 == len(cmd):
@@ -31,7 +62,7 @@ def atomic_json(path, value):
     os.replace(tmp, path)
 
 
-def run_sweep(command, out, launch=subprocess.run, schedule=None):
+def run_sweep(command, out, launch=subprocess.run, schedule=None, policy=None):
     """Train from scratch at each tested swap count; retry only explicit CUDA OOM.
 
     command invokes the native worker and ends in -- followed by trainer flags.
@@ -64,6 +95,9 @@ def run_sweep(command, out, launch=subprocess.run, schedule=None):
     (work/"holdout-original.json").write_bytes(hold_bytes)
     info = {"schedule": list(schedule), "attempts": [], "selected_swaps": None,
             "status": "running"}
+    if policy is not None:
+        info["residency_policy"]=policy
+        print(f"[QH fit] {policy['reason']}; testing {list(schedule)}",flush=True)
     atomic_json(report, info)
     try:
         for swaps in schedule:
@@ -146,6 +180,7 @@ def main():
     p.add_argument("--stock-trace", type=Path)
     p.add_argument("--capture-bank",action="store_true")
     p.add_argument("--match-stock-swaps",type=Path)
+    p.add_argument("--qh-smart-fit",action="store_true")
     argv = sys.argv[1:]
     cut = argv.index("--")
     a = p.parse_args(argv[:cut])
@@ -158,17 +193,22 @@ def main():
     if a.stock_trace:
         command += ["--stock-trace",str(a.stock_trace)]
     if a.capture_bank:
-        if a.case!="stock" or a.archive or a.stock_trace or a.match_stock_swaps:
+        if a.case!="stock" or a.archive or a.stock_trace or a.match_stock_swaps or a.qh_smart_fit:
             raise ValueError("capture bank requires a fresh stock-only run")
         command += ["--capture-bank"]
     command += ["--",*args]
     schedule=None
+    policy=None
+    if a.qh_smart_fit:
+        if a.match_stock_swaps:
+            p.error("QH smart fit cannot be combined with matched stock swaps")
+        schedule,policy=qh_schedule(a.case,probe_single_gpu())
     if a.match_stock_swaps:
         ref=json.loads(a.match_stock_swaps.read_text(encoding="utf-8"))
         if ref.get("status")!="finished" or ref.get("selected_swaps") not in SWAP_STEPS:
             raise ValueError("completed stock fit report required")
         schedule=(ref["selected_swaps"],)
-    sys.exit(run_sweep(command, arg(args, "--output_dir"),schedule=schedule))
+    sys.exit(run_sweep(command, arg(args, "--output_dir"),schedule=schedule,policy=policy))
 
 
 if __name__ == "__main__":
