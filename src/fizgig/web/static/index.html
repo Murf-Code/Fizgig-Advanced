@@ -1054,6 +1054,8 @@
                 <button class="btn" id="btnQueue" title="Checked like Start, then lined up: it starts when the runs before it finish">Add to queue</button>
                 <label title="Krea2 Raw only; fixed research comparison"><input type="checkbox" id="littlebitMode"> LittleBit Test Mode</label>
                 <label id="littlebitBankLabel" hidden title="Collect 80 unique stock INT8 calibration images; no compressed comparison"><input type="checkbox" id="littlebitBank"> Calibration only (LB-H3)</label>
+                <label id="littlebitQHLabel" hidden title="Reuse prepared Q2/Q3/Q4 and Q6 archives"><input type="checkbox" id="littlebitQH"> QH training</label>
+                <label id="littlebitMPLabel" hidden>Resolution <select id="littlebitMP"><option value="0.25">0.25 MP</option><option value="0.50">0.50 MP</option><option value="0.75">0.75 MP</option><option value="1.00">1 MP</option></select></label>
                 <span id="littlebitNote" role="status"></span>
                 <button class="btn btn-warning" id="btnPause">Pause</button>
                 <button class="btn" id="btnSampleNow" style="display:none" title="Make the previews now, after the current training step, without waiting for the epoch to end">Sample now</button>
@@ -2556,29 +2558,35 @@
 (function(){
  const mode=document.getElementById("littlebitMode"), queue=document.getElementById("btnQueue"),
        note=document.getElementById("littlebitNote"), bank=document.getElementById("littlebitBank"),
-       bankLabel=document.getElementById("littlebitBankLabel");
+       bankLabel=document.getElementById("littlebitBankLabel"), qh=document.getElementById("littlebitQH"),
+       qhLabel=document.getElementById("littlebitQHLabel"), mp=document.getElementById("littlebitMP"),
+       mpLabel=document.getElementById("littlebitMPLabel");
  let busy=false;
  function refresh(){
    bankLabel.hidden=!mode.checked;
-   note.textContent=!mode.checked?"":bank.checked?"LB-H3 · stock INT8 only · 80 distinct captures · use 100+ diverse images":"Krea2 · V5 GPU smoke · CUDA equivalence first · INT8 + repeat + Q6 Hadamard · common swaps · three-base scoring";
+   qhLabel.hidden=!mode.checked;mpLabel.hidden=!mode.checked||!qh.checked;
+   note.textContent=!mode.checked?"":bank.checked?"LB-H3 · stock INT8 only · 80 distinct captures · use 100+ diverse images":qh.checked?"QH · "+mp.value+" MP · six models · one epoch · zero swaps first · reuse prepared weights":"Krea2 · V5 GPU smoke · CUDA equivalence first · INT8 + repeat + Q6 Hadamard · common swaps · three-base scoring";
  }
- mode.addEventListener("change",refresh);bank.addEventListener("change",refresh);refresh();
+ mode.addEventListener("change",refresh);
+ bank.addEventListener("change",()=>{if(bank.checked)qh.checked=false;refresh();});
+ qh.addEventListener("change",()=>{if(qh.checked)bank.checked=false;refresh();});
+ mp.addEventListener("change",refresh);refresh();
  document.addEventListener("click",async event=>{
    if(!mode.checked || !queue.contains(event.target))return;
    event.preventDefault();event.stopImmediatePropagation();
    if(busy)return;
    const folder=document.getElementById("imageFolder").value.trim();
    if(!folder){note.textContent="Select your Krea2 dataset.";return;}
-   busy=true;mode.disabled=true;bank.disabled=true;queue.disabled=true;
+   busy=true;mode.disabled=true;bank.disabled=true;qh.disabled=true;mp.disabled=true;queue.disabled=true;
    try{
      const response=await fetch("/api/queue/littlebit",{method:"POST",headers:{"Content-Type":"application/json",
        "X-Fizgig-Token":document.querySelector('meta[name="fizgig-token"]').content},
-       body:JSON.stringify({image_folder:folder,capture_bank:bank.checked})});
+       body:JSON.stringify({image_folder:folder,capture_bank:bank.checked,qh_mp:qh.checked?mp.value:null})});
      const result=await response.json();
      if(!result.ok)throw new Error(result.error||(result.problems||[]).join("; ")||"Could not queue test");
      note.textContent=result.ids.length+" fixed cases queued. Report: "+result.report;
    }catch(error){note.textContent=error.message||String(error);}
-   finally{busy=false;mode.disabled=false;bank.disabled=false;queue.disabled=false;}
+   finally{busy=false;mode.disabled=false;bank.disabled=false;qh.disabled=false;mp.disabled=false;queue.disabled=false;}
  },true);
 })();
 </script>
