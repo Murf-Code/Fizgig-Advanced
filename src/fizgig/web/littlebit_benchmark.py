@@ -171,6 +171,8 @@ def adjust_plan(desc, values, plan, repo, resume=False):
         stock_name = root.name + "-stock"
         stock = root / "stock"
         worker = [cmd[0],str(prepare.with_name("fit_queue.py")),"--repo",str(repo),"--case",case]
+        if qh:
+            worker += ["--qh-smart-fit"]
         if capture_bank:
             worker += ["--capture-bank"]
         if case not in ("stock","stock-repeat","nf4"):
@@ -199,7 +201,7 @@ def adjust_plan(desc, values, plan, repo, resume=False):
                 cmd[0],str(prepare.with_name("performance.py")),"--repo",str(repo),"--archive",str(archive),
                 "--stock",str(stock),"--candidate",str(out),"--out",str(out/"clean-performance.json"),"--",*cmd[2:]]))
         if qh:
-            plan.console.append(f"[QH training] {case}: {qh_mp} MP, rank32, one epoch or 200 updates; fresh zero-first swap sweep; stock-base development transfer.")
+            plan.console.append(f"[QH training] {case}: {qh_mp} MP, rank32, one epoch or 200 updates; VRAM-aware fresh swap sweep; stock-base development transfer.")
         elif capture_bank:
             plan.console.append("[LB-H3] Stock capture only: 80 unique training images, 32 valid token rows, three projections. Use 100+ distinct images.")
         else:
