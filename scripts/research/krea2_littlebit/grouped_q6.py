@@ -50,3 +50,35 @@ def backward(dy,p,s,rows,batched=True):
         j=min(i+rows,m)
         dx.add_((dy[...,i:j]@decode(p,s,i,j,dy.dtype,batched)).float())
     return geo.hadamard(dx).to(dy.dtype)
+
+
+# Opt-in research adapter for the numerical preflight only. Native training
+# dispatch stays unchanged until the full-model gates have passed.
+class GroupedFrozen(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx,x,p,s,rows,batched):
+        ctx.save_for_backward(p)
+        ctx.config=(s,rows,batched)
+        return forward(x,p,s,rows,batched)
+
+    @staticmethod
+    def backward(ctx,dy):
+        p,=ctx.saved_tensors
+        s,rows,batched=ctx.config
+        return backward(dy,p,s,rows,batched),None,None,None,None
+
+
+def _grouped_forward(self,x):
+    rows,batched=self._grouped_compute
+    y=GroupedFrozen.apply(x,self.weight.data,self._compact_spec,rows,batched)
+    return y if self.bias is None else y+self.bias.to(y.dtype)
+
+
+def install_grouped(module,p,s,key):
+    if s["codec"]!="q4-had":
+        raise ValueError("Measured grouping policy is Q4-only")
+    codec.install(module,p,s)
+    # Shape-family policy from the block-0 RTX4070Ti benchmark.
+    # No persistent dense decode or device-pointer cache.
+    module._grouped_compute=(1024,False) if key.endswith(".mlp.down.weight") else (512,True)
+    module.forward=_grouped_forward.__get__(module,type(module))
