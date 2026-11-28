@@ -29,18 +29,22 @@ def probe_single_gpu():
     return None
 
 def qh_schedule(case,gpu):
-    """Use measured 4070 Ti priors, not an assertion of the minimum swap count."""
+    """Use conservative 4070 Ti headroom starts; preserve other GPU schedules."""
     if case not in ("stock","q6-had","q4-had","qh3","qh-mix25","qh2"):
         raise ValueError("Unknown QH case")
     known=bool(gpu and gpu["name"]=="NVIDIA GeForce RTX 4070 Ti"
                and 12000<=gpu["total_mib"]<=12300)
-    start={"stock":16,"q6-had":12}.get(case,0) if known else 0
+    # The first full-size pilot suffered multi-minute updates even without OOM.
+    # Prefer more headroom on this GPU; these are conservative hypotheses,
+    # not measured optimal counts. Do not change unrelated GPU schedules.
+    start={"stock":22,"q6-had":20,"q4-had":12,"qh3":8,
+           "qh-mix25":4,"qh2":4}[case] if known else 0
     schedule=tuple(n for n in SWAP_STEPS if n>=start)
-    policy={"name":"qh-measured-prior-v1","gpu":gpu,"start_swaps":start,
+    policy={"name":"qh-headroom-v2","gpu":gpu,"start_swaps":start,
             "skipped_lower_counts":[n for n in SWAP_STEPS if n<start],
-            "reason":("Prior 0.25 MP 4070 Ti fit: stock 16, Q6 12; "
-                      "different workload, not a proven minimum") if start else
-                     "Zero-first for smaller codecs or unknown GPU",
+            "reason":("Conservative 4070 Ti headroom after severe non-OOM pilot slowdowns; "
+                      "proposed starts, not measured optimal counts") if known else
+                     "Zero-first for unknown or other GPU",
             "minimum_scope":"first successful count on tested schedule only"}
     return schedule,policy
 
