@@ -1,4 +1,4 @@
-"""Research-only Q6 compute grouping; preserve the original 128-row archive."""
+"""Research-only Q4/Q6 compute grouping; preserve the original 128-row archive."""
 import torch
 import torch.nn.functional as F
 import geometry_codec as geo
@@ -8,8 +8,8 @@ import native_codec as codec
 def decode(p, s, start, end, dtype, batched):
     m, n = s["shape"]
     t = geo.TILE
-    if s["codec"] != "q6-had" or start % t or end > m or start >= end or (end != m and end % t):
-        raise ValueError("invalid Q6 compute tile")
+    if s["codec"] not in ("q4-had","q6-had") or start % t or end > m or start >= end or (end != m and end % t):
+        raise ValueError("invalid Q4/Q6 compute tile")
     if not batched:
         return torch.cat([geo._decode_tile(p, s, i, min(i+t, end), dtype, codec._unpack)
                           for i in range(start, end, t)], dim=0)
@@ -21,10 +21,11 @@ def decode(p, s, start, end, dtype, batched):
         stride = geo._tile_bytes(s, t)
         offset = geo._tile_bytes(s, start)
         body = p[offset:offset+full*stride].reshape(full, stride)
-        cut = t*n*6//8
-        q = codec._unpack(body[:, :cut].contiguous().flatten(), full*t*n, 6)
+        bits = int(s["codec"][1])
+        cut = t*n*bits//8
+        q = codec._unpack(body[:, :cut].contiguous().flatten(), full*t*n, bits)
         scale = body[:, cut:].contiguous().view(torch.bfloat16).reshape(full*t, n//64, 1).to(dtype)
-        chunks.append(((q.reshape(full*t,n//64,64)-31).to(dtype)*scale).reshape(full*t,n))
+        chunks.append(((q.reshape(full*t,n//64,64)-((1<<(bits-1))-1)).to(dtype)*scale).reshape(full*t,n))
     tail = start+full*t
     if tail < end:
         chunks.append(geo._decode_tile(p,s,tail,end,dtype,codec._unpack))
