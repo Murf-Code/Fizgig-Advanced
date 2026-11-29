@@ -16,6 +16,15 @@ from qh_reuse import hash_with_progress
 from fit_queue import atomic_json
 
 
+def high_error(a,b):
+    a,b=a.double(),b.double()
+    if not bool(torch.isfinite(a).all() and torch.isfinite(b).all()):
+        return {"finite":False,"relative_l2":None,"max_abs":None}
+    d=a-b
+    return {"finite":True,"relative_l2":float(d.norm())/max(float(b.norm()),1e-30),
+            "max_abs":float(d.abs().max())}
+
+
 def h64(device):
     h=torch.ones((1,1),dtype=torch.float32,device=device)
     for _ in range(6):
@@ -125,6 +134,9 @@ def interleaved(arms,warmup,repeat):
             except torch.cuda.OutOfMemoryError as e:
                 r.update(status="cuda_oom",error=str(e))
                 clean()
+            except (TypeError,NotImplementedError,RuntimeError) as e:
+                if k!="workspace_fp32_partial": raise
+                r.update(status="unsupported_or_failed",error=str(e))
     for r in out.values():
         if r["status"]=="finished":
             r["median_ms"]=statistics.median(r["samples_ms"])
@@ -179,10 +191,11 @@ def main():
             "seed":42,"device":torch.cuda.get_device_name(),"torch":torch.__version__,"cuda":torch.version.cuda,
             "allocator_budget_gib":args.budget_gib,"initial_free_bytes":free,"physical_bytes":total,
             "tf32":False,"bf16_reduced_precision_reduction":False,
-            "warmup":args.warmup,"repeat":args.repeat,"projections":[]}
+            "warmup":args.warmup,"repeat":args.repeat,"projections":[],
+            "reserve_scope":"shared caching allocator across interleaved arms; not isolated per-arm reservation"}
     def save(): atomic_json(args.out,report)
     try:
-        with torch.no_grad(),safe_open(str(args.archive),framework="pt",device="cpu") as a:
+        with torch.no_grad(),safe_open(str(args.archive),framework="pt",device="cpu") as a, safe_open(str(args.raw),framework="pt",device="cpu") as raw:
             specs=codec.manifest(a)
             if set(specs)!=codec.ELIGIBLE or set(a.keys())!=codec.ELIGIBLE or (a.metadata() or {}).get("source_sha256")!=raw_hash:
                 raise ValueError("archive identity mismatch")
@@ -191,7 +204,9 @@ def main():
             for family in ("mlp.up","mlp.down"):
                 key="blocks.0."+family+".weight"
                 s=specs[key]
-                if s["codec"]!="q4-had": raise ValueError("Q4 required")
+                sl=raw.get_slice(key)
+                if s["codec"]!="q4-had" or sl.get_dtype()!="BF16" or sl.get_shape()!=s["shape"]:
+                    raise ValueError("Q4 archive/raw layout mismatch")
                 p=a.get_tensor(key).cuda()
                 codec.validate(p,s)
                 m,n=s["shape"]
@@ -212,11 +227,11 @@ def main():
                         if rr[mode]["status"]=="finished":
                             z=fn()
                             rr[mode].update(error=error(z,ref),bitwise=torch.equal(z,ref),
-                                            fp64_sample_error=error(z[:8],ref64))
+                                            fp64_sample_error=high_error(z[:8],ref64))
                             del z
                     rec["rotation"][label]=rr
                     del ref,ref64,funcs
-                del u
+                del u,v
                 save()
                 print(key,"complete decode sweeps",flush=True)
                 funcs={str(dr):(lambda dr=dr:sweep(p,s,dr,1536)) for dr in (128,256,384,512)}
@@ -271,7 +286,7 @@ def main():
                     for name,r in timing.items():
                         if r["status"]=="finished":
                             z=funcs[name]()
-                            r.update(legacy_error=error(z,ref),fp64_sample_error=error(z[:8],high))
+                            r.update(legacy_error=error(z,ref),fp64_sample_error=high_error(z[:8],high))
                             if not r["legacy_error"]["finite"]: r["status"]="nonfinite"
                             del z
                         rec["integrated"].setdefault(name,{})[phase]=r
