@@ -19,6 +19,9 @@ CASES.update({k:(k,0) for k in ("qh2","qh3","qh-mix25")})
 QH_CASES=("stock","q4-had","qh3","qh-mix25","qh2","q6-had")
 QH_MPS=("0.25","0.50","0.75","1.00")
 QH_IMPLEMENTATION="qh-v2-headroom"
+PRECISION_IMPLEMENTATION="lb-precision-retest-v1"
+PRECISION_CASES=tuple(k+suffix for k in ("stock","q4-had","lb1-r512","lb2-r512") for suffix in ("","-fp32"))
+CASES.update({k:("precision-retest",0) for k in PRECISION_CASES if k not in CASES})
 IMPLEMENTATION = "independent-v5-gpu-smoke"
 EPOCHS = 1
 SWAPS = 22  # fixed deployment evaluation only; all training starts resident
@@ -46,8 +49,14 @@ def sha(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def settings(root,full=False,capture_bank=False,qh_mp=None):
+def settings(root,full=False,capture_bank=False,qh_mp=None,precision_retest=False):
     root = Path(root).resolve()
+    if precision_retest:
+        if capture_bank or full or qh_mp is not None:
+            raise ValueError("Conflicting precision retest mode")
+        return [{**COMMON,"__littlebit_case":case,"__littlebit_impl":PRECISION_IMPLEMENTATION,
+                 "BLOCKS_SWAP":"0","FAMILY_PRECISION":"INT8 (8-bit, fastest)",
+                 "LORA_NAME":root.name+"-"+case,"LORA_OUTPUT_DIR":str(root/case)} for case in PRECISION_CASES]
     if qh_mp is not None:
         if qh_mp not in QH_MPS or capture_bank or full:
             raise ValueError("Invalid QH resolution or conflicting mode")
@@ -92,10 +101,13 @@ def adjust_plan(desc, values, plan, repo, resume=False):
         return plan
     try:
         qh=values.get("__littlebit_impl")==QH_IMPLEMENTATION
+        retest=values.get("__littlebit_impl")==PRECISION_IMPLEMENTATION
+        if retest and (case not in PRECISION_CASES or values.get("__littlebit_capture_bank") or values.get("__littlebit_qh_mp") is not None):
+            raise ValueError("Invalid precision retest case")
         qh_mp=values.get("__littlebit_qh_mp")
         if qh and (qh_mp not in QH_MPS or case not in QH_CASES or values.get("__littlebit_capture_bank")):
             raise ValueError("Invalid fixed QH case")
-        if not qh and (values.get("__littlebit_impl") != IMPLEMENTATION or case not in LEGACY_CASES):
+        if not qh and not retest and (values.get("__littlebit_impl") != IMPLEMENTATION or case not in LEGACY_CASES):
             raise ValueError("Old LittleBit queue version; remove the old entries and queue a fresh comparison.")
         if resume or desc.key != "krea2" or case not in CASES:
             raise ValueError("LittleBit comparisons must be fresh Krea2 runs; resume is not supported.")
@@ -160,33 +172,39 @@ def adjust_plan(desc, values, plan, repo, resume=False):
         prep_cmd = [cmd[0],str(prepare),"--raw",str(raw),
                     "--case",case,"--out",str(out),"--dataset",arg(cmd,"--dataset_config")]
         from fizgig.families.launch import Stage
-        if qh and case!="stock":
+        if retest:
+            prep_cmd=[cmd[0],str(prepare.with_name("prepare_precision_retest.py")),"--raw",str(raw),
+                      "--case",case,"--out",str(out),"--dataset",arg(cmd,"--dataset_config"),
+                      "--archives",str(Path(repo)/"output_loras")]
+        elif qh and case!="stock":
             prep_cmd=[cmd[0],str(prepare.with_name("qh_reuse.py")),"--raw",str(raw),
                       "--case",case,"--out",str(out),"--dataset",arg(cmd,"--dataset_config"),
                       "--archives",str(Path(repo)/"output_loras")]
-        plan.stages.insert(0, Stage("Verify prepared archive" if qh else "LittleBit projection screen",prep_cmd))
-        if case=="stock" and not capture_bank and not qh:
+        plan.stages.insert(0, Stage("Matched precision archive preparation" if retest else "Verify prepared archive" if qh else "LittleBit projection screen",prep_cmd))
+        if case=="stock" and not capture_bank and not qh and not retest:
             plan.stages.insert(0,Stage("CUDA packed swap equivalence", [cmd[0],str(prepare.with_name("cuda_equivalence.py")),
                 "--repo",str(repo),"--out",str(out/"cuda-equivalence.json")]))
         stock_name = root.name + "-stock"
         stock = root / "stock"
         worker = [cmd[0],str(prepare.with_name("fit_queue.py")),"--repo",str(repo),"--case",case]
-        if qh:
+        if qh or (retest and case=="stock"):
             worker += ["--qh-smart-fit"]
+        if retest:
+            worker += ["--muon-precision","fp32" if case.endswith("-fp32") else "native"]
         if capture_bank:
             worker += ["--capture-bank"]
-        if case not in ("stock","stock-repeat","nf4"):
+        if case not in ("stock","stock-repeat","nf4","stock-fp32"):
             worker += ["--archive",str(archive)]
         if case != "stock":
             worker += ["--stock-trace",str(stock/"trace.json")]
-        if not qh and case in ("stock-repeat","q6-had"):
+        if (retest and case!="stock") or (not qh and case in ("stock-repeat","q6-had")):
             worker += ["--match-stock-swaps",str(stock/"fit-report.json")]
         stage.cmd = [*worker,"--",*cmd[2:]]
         if case=="stock-repeat":
             plan.stages.append(Stage("Stock repeatability report",[cmd[0],str(prepare.with_name("repeat_report.py")),
                 "--stock",str(stock),"--repeat",str(out),"--out",str(out/"repeatability.json")]))
         if case not in ("stock","stock-repeat"):
-            deployments=[("int8",SWAPS,"transfer.json")] if qh else [("int8",SWAPS,"transfer.json"),("bf16",RAW_SWAPS,"transfer-bf16.json")]
+            deployments=[("int8",SWAPS,"transfer.json")] if qh or retest else [("int8",SWAPS,"transfer.json"),("bf16",RAW_SWAPS,"transfer-bf16.json")]
             if case=="q6-had" and not qh: deployments.append(("compact",SWAPS,"transfer-compact.json"))
             for deployment,swaps,filename in deployments:
                 plan.stages.append(Stage(f"Development transfer on {deployment}", [
@@ -200,7 +218,9 @@ def adjust_plan(desc, values, plan, repo, resume=False):
             plan.stages.append(Stage("Separate common-swap and residency timing", [
                 cmd[0],str(prepare.with_name("performance.py")),"--repo",str(repo),"--archive",str(archive),
                 "--stock",str(stock),"--candidate",str(out),"--out",str(out/"clean-performance.json"),"--",*cmd[2:]]))
-        if qh:
+        if retest:
+            plan.console.append(f"[Precision retest] {case}: 28 attention-K projections only; all other base weights native INT8; rank32, 0.25MP, one epoch; matched stock swaps and data; no runtime optimization changes.")
+        elif qh:
             plan.console.append(f"[QH training] {case}: {qh_mp} MP, rank32, one epoch or 200 updates; VRAM-aware fresh swap sweep; stock-base development transfer.")
         elif capture_bank:
             plan.console.append("[LB-H3] Stock capture only: 80 unique training images, 32 valid token rows, three projections. Use 100+ distinct images.")
