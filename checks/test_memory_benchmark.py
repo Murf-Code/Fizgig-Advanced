@@ -206,6 +206,7 @@ def test_highres_queue_and_bucket_guard(tmp_path):
         assert len(cases) == 6
         assert [(v['NETWORK_DIM'], v['MAX_TRAIN_EPOCHS']) for v in cases] == [('16','1'),('16','5'),('16','5'),('32','1'),('32','5'),('32','5')]
         assert all(v['BLOCKS_SWAP']==str(swap) and v['DATASET_MEGAPIXELS']=='1.00'
+                   and v['ENABLE_BUCKET'] is True and v['BUCKET_NO_UPSCALE'] is False
                    and v['FAMILY_EMA']=='0.98 (recommended)' and 'momentum_storage=fp32' in v['OPTIMIZER_ARGS'] for v in cases)
         assert m.highres_gate(cases[1]['__geometry_compare'], {}) is not None
         assert m.quality_control(cases[2]['__geometry_compare']) == cases[1]['__geometry_compare']
@@ -224,7 +225,7 @@ def test_highres_three_auto_holdouts():
         memory_config=[dict(full_quality_case=case, mode='off', swap=24,
             offloader='LoRAStreamOffloader', checkpointing=True, early_gradient_clear=False, suite_features=[])],
         quality_inputs=[dict(steps_per_epoch=29, holdout_keys=['a','b','c'], holdout_selected_count=3,
-                             prompts=prompts, sample_seed=1234, buckets=['1024x1024'], ema_decay=.98)],
+                             prompts=prompts, sample_seed=1234, buckets=['1024x1024'], bucket_no_upscale=False, ema_decay=.98)],
         quality_epochs=[dict(epoch=1, updates=29, state_by_dtype={'torch.float32':100},
                              optimizer_state=100, training_seconds=90., cuda_peaks_bytes=[100,200])],
         validation=[dict(step=i*29, loss=.1) for i in range(2)],
@@ -234,6 +235,8 @@ def test_highres_three_auto_holdouts():
     assert settings['VALIDATION_IMAGES']=='4'
     assert m.verify_full_quality(case, run) is None
     assert m.highres_gate('hires-r16-control24', {case:run}) is None
+    bad=deepcopy(run); bad['quality_inputs'][0]['bucket_no_upscale']=True
+    assert m.verify_full_quality(case, bad)
     bad=deepcopy(run); bad['quality_inputs'][0]['holdout_selected_count']=4
     assert m.verify_full_quality(case, bad)
     bad=deepcopy(run); bad.update(status='failed', reason='actual bucket check failed')

@@ -2046,12 +2046,14 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         quality_extra = {}
         if highres:
             actual_buckets = bucket_resolutions(group.datasets)
+            if not group.datasets or any(not ds.enable_bucket or ds.bucket_no_upscale for ds in group.datasets):
+                raise RuntimeError("ROUND9Q GATE: 1 MP research requires bucketing with upscaling enabled")
             if not highres_bucket_ok(actual_buckets):
                 raise RuntimeError("ROUND9Q GATE: actual training buckets below 0.8 MP or none reaches 0.9 MP: "+str(actual_buckets))
             selected = len((holdout_list or {}).get("paths") or [])
             if not selected or len(val_held) != selected:
                 raise RuntimeError(f"ROUND9Q GATE: selected {selected} holdouts but loaded {len(val_held)}; complete validation caches required")
-            quality_extra = dict(buckets=actual_buckets, ema_decay=float(ema_decay),
+            quality_extra = dict(buckets=actual_buckets, bucket_no_upscale=False, ema_decay=float(ema_decay),
                                  holdout_selected_count=selected)
         logger.info('[geometry-quality-input] %s', json.dumps(dict(steps_per_epoch=steps_per_epoch,
             holdout_keys=sorted(val_held), prompts=list(sample_prompts or []), sample_seed=int(sample_seed), **quality_extra),

@@ -356,9 +356,11 @@ def verify_full_quality(case, run, reference=None):
     settings = run.get('settings', {})
     if high and (str(settings.get('NETWORK_DIM')) != str(rank) or str(settings.get('NETWORK_ALPHA')) != str(rank)
                  or str(settings.get('BLOCKS_SWAP')) != str(swap) or settings.get('DATASET_MEGAPIXELS') != '1.00'
+                 or settings.get('ENABLE_BUCKET') is not True or settings.get('BUCKET_NO_UPSCALE') is not False
+                 or manifest.get('bucket_no_upscale') is not False
                  or settings.get('FAMILY_EMA') != '0.98 (recommended)' or manifest.get('ema_decay') != 0.98
                  or not highres_bucket_ok(manifest.get('buckets', []))):
-        return 'High-resolution rank, swap, EMA or actual training buckets mismatch.'
+        return 'High-resolution rank, swap, EMA, upscaling or actual training buckets mismatch.'
     steps = manifest.get('steps_per_epoch',0)
     holdouts = manifest.get('holdout_keys', [])
     prompts = [p.strip() for p in settings.get('SAMPLE_PROMPT','').splitlines() if p.strip()]
