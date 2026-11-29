@@ -27,20 +27,22 @@ FIXED_CASES = (
     ('fixed-control','fp32',0), ('fixed-repeat','fp32',0),
     ('fixed-sync','fp32',512), ('fixed-async','fp32',512),
 )
-FIXED_NAMES = {case for case, _, _ in FIXED_CASES}
-CASE_MAP = {name:(storage, activation) for name,storage,activation in CASES + PAIR_CASES + ASYNC_CASES + FIXED_CASES}
+PROFILE_CASES = (('profile-control','fp32',0), ('profile-async','fp32',512))
+PROFILE_NAMES = {case for case, _, _ in PROFILE_CASES}
+FIXED_NAMES = {case for case, _, _ in FIXED_CASES + PROFILE_CASES}
+CASE_MAP = {name:(storage, activation) for name,storage,activation in CASES + PAIR_CASES + ASYNC_CASES + FIXED_CASES + PROFILE_CASES}
 
 
-def settings(group, output_root, common, paired=False, async_test=False, fixed_test=False):
+def settings(group, output_root, common, paired=False, async_test=False, fixed_test=False, profile_test=False):
     result=[]
-    for case, storage, activation in (FIXED_CASES if fixed_test else ASYNC_CASES if async_test else PAIR_CASES if paired else CASES):
+    for case, storage, activation in (PROFILE_CASES if profile_test else FIXED_CASES if fixed_test else ASYNC_CASES if async_test else PAIR_CASES if paired else CASES):
         args=' '.join(arg for arg in common['OPTIMIZER_ARGS'].split() if not arg.startswith('chunk_memory_mib='))
         args += f' chunk_memory_mib={CHUNK_MEMORY_MIB}'
         if storage!='fp32': args += f' momentum_storage={storage} momentum_block=64'
         result.append({**common,'__geometry_compare':case,'OPTIMIZER_TYPE':'muon_me',
                        'OPTIMIZER_ARGS':args,'LORA_NAME':f'{group}-{case}',
                        'LORA_OUTPUT_DIR':os.path.join(output_root,group,case),
-                       'NETWORK_DIM':'64','NETWORK_ALPHA':'64','BLOCKS_SWAP':str(FIXED_BLOCKS_SWAP if fixed_test else 22),
+                       'NETWORK_DIM':'64','NETWORK_ALPHA':'64','BLOCKS_SWAP':str(FIXED_BLOCKS_SWAP if fixed_test or profile_test else 22),
                        'DATASET_MEGAPIXELS':'0.25','MAX_TRAIN_EPOCHS':'1',
                        'COMPILE_BLOCKS':'Off','SAMPLE_ENABLED':False,'SAMPLE_AT_FIRST':False,
                        'SAVE_STATE':False,'SAVE_STATE_ON_TRAIN_END':False,
@@ -65,7 +67,7 @@ def apply_flags(cmd,case):
         cmd.extend(['--family_option',f'geometry_memory_pair={case}'])
     if case in FIXED_NAMES:
         cmd.extend(['--family_option',f'geometry_fixed_probe={case}'])
-    if case in ('pair-activation-async','fixed-async'):
+    if case in ('pair-activation-async','fixed-async','profile-async'):
         cmd.extend(['--family_option','geometry_activation_mode=async'])
 
 
@@ -144,16 +146,18 @@ def verify_fixed_run(case,run):
     requested = (run.get('settings') or {}).get('BLOCKS_SWAP')
     if requested is None or str(config[-1].get('swap')) != str(requested):
         return 'Fixed-state block-swap configuration mismatch.'
-    mode='async' if case=='fixed-async' else 'sync' if case=='fixed-sync' else 'off'
+    mode='async' if case in ('fixed-async','profile-async') else 'sync' if case=='fixed-sync' else 'off'
     if config[-1].get('activation_mode')!=mode:
         return 'Unexpected fixed activation mode.'
     if mode=='async' and (config[-1].get('activation_preflight') or {}).get('passed') is not True:
         return 'Missing CUDA async activation preflight.'
-    expected=[(s,t) for s in ('zero_up','nonzero_up') for t in (1,2,3)]
-    if fit.get('updates')!=0 or fit.get('trials')!=6 or len(complete)!=1 or [ (r.get('state'),r.get('trial')) for r in rows]!=expected:
+    repeats=2 if case in PROFILE_NAMES else 3
+    total=2*repeats
+    expected=[(s,t) for s in ('zero_up','nonzero_up') for t in range(1,repeats+1)]
+    if fit.get('updates')!=0 or fit.get('trials')!=total or len(complete)!=1 or [ (r.get('state'),r.get('trial')) for r in rows]!=expected:
         return 'Incomplete fixed-state backward trials.'
     meta=complete[0]
-    if meta.get('trials')!=6 or meta.get('optimizer_updates')!=0 or not meta.get('sample') or not meta.get('modules'):
+    if meta.get('trials')!=total or meta.get('optimizer_updates')!=0 or not meta.get('sample') or not meta.get('modules'):
         return 'Invalid fixed-state manifest.'
     inputs={r.get('input_sha256') for r in rows}
     if len(inputs)!=1 or not next(iter(inputs)):
@@ -172,6 +176,15 @@ def verify_fixed_run(case,run):
                 return 'Fixed async transfer mismatch.'
     for phase in ('forward','backward'):
         actual=[r.get('step') for r in run.get('memory_phases',[]) if r.get('phase')==phase and r.get('ok') and r.get('peak_bytes')]
-        if actual!=list(range(1,7)):
+        if actual!=list(range(1,total+1)):
             return 'Incomplete fixed phase peaks.'
+    if case in PROFILE_NAMES:
+        profiles=[r for r in rows if 'peak_profile' in r]
+        if len(profiles)!=1 or profiles[0]['step']!=total:
+            return 'Missing final backward allocation profile.'
+        profile=profiles[0]['peak_profile']
+        back=next(r for r in run['memory_phases'] if r['phase']=='backward' and r['step']==total)
+        if (profile.get('validated') is not True or profile.get('peak_allocated_bytes')!=back['peak_bytes'][0]
+            or not profile.get('events') or sum(g['bytes'] for g in profile.get('groups',[]))+profile.get('other_bytes',0)!=back['peak_bytes'][0]):
+            return 'Backward allocation profile failed reconciliation.'
     return None

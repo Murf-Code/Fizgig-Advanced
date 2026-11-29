@@ -1591,10 +1591,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         raise ValueError("Geometry feasibility requires fresh rank 16/32/64 Krea 2 PoLoRA or LoRA-TSD, alpha=rank, one epoch, accumulation 1.")
     if pair_case and (not memory_fit or pair_case not in ("pair-fp32-control", "pair-fp32-repeat", "pair-bf16", "pair-int8-64", "pair-splitmax-64", "pair-activation-sync", "pair-activation-async")):
         raise ValueError("paired correctness requires the fixed memory research queue")
-    if fixed_case and (pair_case or not memory_fit or fixed_case not in ("fixed-control", "fixed-repeat", "fixed-sync", "fixed-async")
-                       or activation_mib != (512 if fixed_case in ("fixed-sync", "fixed-async") else 0)):
+    if fixed_case and (pair_case or not memory_fit or fixed_case not in ("fixed-control", "fixed-repeat", "fixed-sync", "fixed-async", "profile-control", "profile-async")
+                       or activation_mib != (512 if fixed_case in ("fixed-sync", "fixed-async", "profile-async") else 0)):
         raise ValueError("invalid fixed-state backward diagnostic configuration")
-    if (activation_mode == "async") != (pair_case == "pair-activation-async" or fixed_case == "fixed-async"):
+    if (activation_mode == "async") != (pair_case == "pair-activation-async" or fixed_case in ("fixed-async", "profile-async")):
         raise ValueError("async activation is restricted to research arms")
     driver = desc.load_driver()
     driver.set_options({k:v for k,v in (family_options or {}).items() if k not in ("geometry_feasibility_steps", "geometry_optimizer_timing", "geometry_memory_phase", "geometry_activation_mib", "geometry_host_floor_mib", "geometry_memory_require_h2d", "geometry_memory_pair", "geometry_activation_mode", "geometry_fixed_probe")})      # before the data: an option may shape the dataset

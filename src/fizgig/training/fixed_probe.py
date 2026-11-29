@@ -51,8 +51,11 @@ def run_fixed(driver, dit, targets, optimizer, latents, cond, keys, *, case, out
             raise RuntimeError('fixed diagnostic requires fresh standard zero-up LoRA')
     def manifest():
         return fingerprint({k:(float(s),[fingerprint(p) for p in ps]) for k,(ps,s) in targets.items()})
-    root = Path(output_dir).parent/'fixed-control'/'.fixed-reference'
-    control = case == 'fixed-control'
+    profile = case.startswith('profile-')
+    repeats = 2 if profile else REPEATS
+    control_case = 'profile-control' if profile else 'fixed-control'
+    root = Path(output_dir).parent/control_case/'.fixed-reference'
+    control = case == control_case
     if control: root.mkdir(parents=True,exist_ok=False)
     else:
         if not (root/'complete.json').is_file(): raise RuntimeError('fixed reference incomplete')
@@ -72,7 +75,7 @@ def run_fixed(driver, dit, targets, optimizer, latents, cond, keys, *, case, out
             meta['states'][state]=signature
             if refmeta is not None and signature!=refmeta['states'][state]:
                 raise RuntimeError('fixed adapter state mismatch')
-            for trial in range(1,REPEATS+1):
+            for trial in range(1,repeats+1):
                 step=meta['trials']+1
                 optimizer.zero_grad(set_to_none=True)
                 rec=dict(state=state,trial=trial,step=step,factor_sha256=signature)
@@ -86,15 +89,19 @@ def run_fixed(driver, dit, targets, optimizer, latents, cond, keys, *, case, out
                 sync()
                 rec['forward_start']=allocator_boundary(device,params,optimizer)
                 devices=[device.index if device.index is not None else torch.cuda.current_device()] if device.type=='cuda' else []
-                with torch.random.fork_rng(devices=devices):
-                    torch.manual_seed(int(seed)+1927)
-                    with phase('forward',step):
-                        loss,_=driver.training_loss(dit,latents,cond,gen,min_t=min_t,max_t=max_t)
-                        sync()
-                    rec['forward_end']=allocator_boundary(device,params,optimizer)
-                    with phase('backward',step):
-                        loss.backward()
-                        sync()
+                from .backward_profile import backward_trace
+                with backward_trace(device, profile and state == 'nonzero_up' and trial == repeats) as trace:
+                    with torch.random.fork_rng(devices=devices):
+                        torch.manual_seed(int(seed)+1927)
+                        with phase('forward',step):
+                            loss,_=driver.training_loss(dit,latents,cond,gen,min_t=min_t,max_t=max_t)
+                            sync()
+                        rec['forward_end']=allocator_boundary(device,params,optimizer)
+                        if trace is not None: trace.mark()
+                        with phase('backward',step):
+                            loss.backward()
+                            sync()
+                        if trace is not None: rec['peak_profile']=trace.finish(params)
                 driver._geometry_pair_input=None
                 driver._geometry_fixed_output=None
                 rec['backward_end']=allocator_boundary(device,params,optimizer)
