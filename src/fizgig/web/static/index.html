@@ -2486,34 +2486,75 @@
     const round10 = document.getElementById("btnGeometryRound10");
     const muonME = document.getElementById("btnGeometryMuonME");
     const memoryArchitecture = document.getElementById("btnGeometryMemory");
-    const queueBackwardSuite = async (folder, button) => {
+    let backwardSuiteDialog = null;
+    const queueBackwardSuite = (folder, button) => {
+      if (backwardSuiteDialog) return;
       const dialog = document.createElement("dialog");
-      dialog.style.cssText = "color:inherit;background:var(--panel,Canvas);border:1px solid var(--border,GrayText);border-radius:12px;padding:20px;width:min(460px,90vw)";
-      dialog.innerHTML = '<h3 style="margin-top:0">Backward optimization suite</h3><p>Two controls, five isolated candidates, then gated combined and 16-swap probes. Rank 64, 0.25 MP, 18 swaps, four backward trials per arm. No optimizer updates. Candidates may be rejected by the screening gates.</p><p role="status" style="white-space:pre-wrap"></p><div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" data-cancel>Cancel</button><button class="btn" data-start>Queue test</button></div>';
-      document.body.appendChild(dialog);
+      backwardSuiteDialog = dialog;
+      dialog.className = "modal-window research-test";
+      dialog.setAttribute("aria-labelledby", "backwardSuiteTitle");
+      Object.assign(dialog.style, {width:"620px", margin:"auto", padding:"0",
+        borderRadius:"12px", color:"var(--text-primary)", background:"var(--bg-deep)",
+        maxHeight:"85vh"});
+      dialog.innerHTML = `
+        <style>dialog.research-test::backdrop {background:color-mix(in srgb,var(--shadow,#000) 75%,transparent)}</style>
+        <div class="modal-header"><span id="backwardSuiteTitle">Backward optimization suite</span>
+          <button type="button" class="btn" data-close-dialog aria-label="Close">✕</button>
+        </div>
+        <div class="modal-body">
+          <p>Two controls, five isolated candidates, then conditional combined and 16-swap probes.</p>
+          <p class="field-hint">Rank 64 · 0.25 MP · 18 swaps initially · Four backward trials per arm · No optimizer updates</p>
+          <p class="field-hint" role="status" aria-live="polite" style="white-space:pre-wrap;overflow-wrap:anywhere"></p>
+          <div role="alert" style="color:var(--danger-text);white-space:pre-wrap;overflow-wrap:anywhere"></div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn" data-cancel>Cancel</button>
+          <button type="button" class="btn btn-primary" data-start>Queue tests</button>
+        </div>`;
       const status = dialog.querySelector('[role="status"]');
+      const error = dialog.querySelector('[role="alert"]');
       const start = dialog.querySelector('[data-start]');
       const cancel = dialog.querySelector('[data-cancel]');
-      cancel.onclick = () => dialog.close();
-      dialog.addEventListener("close", () => dialog.remove(), {once:true});
-      if (!folder) { status.textContent = "Select the Krea 2 training dataset first."; start.disabled = true; }
+      const close = dialog.querySelector('[data-close-dialog]');
+      let busy = false, queued = false;
+      const update = () => {
+        start.disabled = busy || queued || !folder;
+        start.textContent = busy ? "Queueing…" : queued ? "Queued" : "Queue tests";
+        cancel.disabled = close.disabled = busy;
+        cancel.textContent = queued ? "Close" : "Cancel";
+        button.disabled = busy;
+      };
+      const dismiss = () => { if (!busy) dialog.close(); };
+      close.onclick = cancel.onclick = dismiss;
+      dialog.addEventListener("cancel", e => { if (busy) e.preventDefault(); });
+      dialog.addEventListener("close", () => {
+        dialog.remove(); backwardSuiteDialog = null; button.focus();
+      }, {once:true});
+      dialog.addEventListener("keydown", e => {
+        if (e.key === "Enter" && !start.disabled && e.target === dialog) {
+          e.preventDefault(); start.click();
+        }
+      });
+      if (!folder) error.textContent = "Select the Krea 2 training dataset first.";
       start.onclick = async () => {
-        start.disabled = true; cancel.disabled = true; button.disabled = true;
-        const busy = e => e.preventDefault();
-        dialog.addEventListener("cancel",busy);
+        if (start.disabled || busy || queued) return;
+        busy = true; error.textContent = ""; update();
         try {
           const response = await fetch("/api/queue/geometry-backward-suite", {
             method:"POST", headers:{"Content-Type":"application/json","X-Fizgig-Token":document.querySelector('meta[name="fizgig-token"]').content},
             body:JSON.stringify({image_folder:folder})
           });
           const result = await response.json();
-          if (!result.ok) throw Error(result.error || (result.problems || []).join("\n") || "Could not queue test");
-          status.textContent = "Queued. Report folder:\n" + result.output;
-          cancel.textContent = "Close";
-        } catch (error) { status.textContent = error.message; start.disabled = false; }
-        finally { button.disabled = false; cancel.disabled = false; dialog.removeEventListener("cancel",busy); }
+          if (!response.ok || !result.ok) throw Error(result.error || (result.problems || []).join("\n") || "Could not queue test");
+          queued = true;
+          status.textContent = (result.ids?.length || 9) + " arms queued. The queue starts automatically if idle and not held. Report folder:\n" + result.output;
+        } catch (e) { error.textContent = e.message || String(e); }
+        finally { busy = false; update(); if (queued) cancel.focus(); }
       };
+      document.body.appendChild(dialog);
+      update();
       dialog.showModal();
+      (start.disabled ? cancel : start).focus();
     };
     const queueTest = async (mode) => {
       const feasibility = mode === "resolution";
