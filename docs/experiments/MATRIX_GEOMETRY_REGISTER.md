@@ -97,3 +97,6 @@ See [full results](MUON_SEVEN_RANK_CPU_20261127.md). Similar normalized error cu
 
 ### Round 7 implementation
 [Backward peak attribution](BACKWARD_PEAK_PROFILE_20261128.md), two arms, 18 swaps, eight trials, trace final trial only, exact allocator reconciliation. Two CPU tests passed, real CUDA pending. No optimizer or memory-saving change. Use **Profile backward memory**; common20 fallback if pressured.
+
+### Round 7 first attempt and repair
+Control at 18 swaps executed four backwards, no OOM/retry, peak device11.53/11.99 GiB; profiler unmatched free prevented reference, async blocked after successful preflight. Dataset changed to 100 images; no matched Round6 timing comparison. Repair 75f3c9a reconciles active requested bytes and delayed frees with matching counter, separately reports measured rounded allocated peak. Two CPU tests passed, CUDA retry pending. See [protocol and failure](BACKWARD_PEAK_PROFILE_20261128.md).
