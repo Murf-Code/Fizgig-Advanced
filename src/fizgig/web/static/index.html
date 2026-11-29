@@ -2559,7 +2559,7 @@
           const result = await response.json();
           if (!response.ok || !result.ok) throw Error(result.error || (result.problems || []).join("\n") || "Could not queue test");
           queued = true;
-          status.textContent = (result.ids?.length || (highres ? 6 : qualityMemory ? (dialog.querySelector("[data-full-quality]")?.checked ? 6 : 4) : updates ? 5 : swap15 ? 4 : 9)) + " arms queued. The queue starts automatically if idle and not held. Report folder:\n" + result.output;
+          status.textContent = (result.ids?.length || (fullValidation ? 8 : highres ? 6 : qualityMemory ? (dialog.querySelector("[data-full-quality]")?.checked ? 6 : 4) : updates ? 5 : swap15 ? 4 : 9)) + " arms queued. The queue starts automatically if idle and not held. Report folder:\n" + result.output;
         } catch (e) { error.textContent = e.message || String(e); }
         finally { busy = false; update(); if (queued) cancel.focus(); }
       };
