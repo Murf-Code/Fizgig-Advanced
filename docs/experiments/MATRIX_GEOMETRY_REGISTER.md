@@ -103,3 +103,6 @@ Control at 18 swaps executed four backwards, no OOM/retry, peak device11.53/11.9
 
 ### Round 7 successful retry
 [Reconciled profiles](BACKWARD_PEAK_PROFILE_20261128.md): 8/8 trials, 2/2 exact requested-byte peaks, 79,858 events, no OOM/retry at18 swaps, device11.75/11.73 GiB. Peak gradients796.766 MiB, INT8 backward line182 384.012 MiB, unidentified preexisting5444.918 MiB. Async forward -405 MiB but backward allocated -20.25 MiB. First intervention candidate in-place scaling fresh INT8->BF16 dequant buffer, then lossless gradient offload preserving global clipping. No measured saving yet, no16 swap until headroom, no production change. Sparse sampled gradient errors slightly larger async zero-up; further quality validation required.
+
+### Round 8 implementation
+[Backward optimization suite](BACKWARD_OPTIMIZATION_SUITE_20261128.md): nine queued arms, up to36 fixed backwards, five separate candidates then gated combined18/16. Six standalone CPU tests pass; GPU/full integration pending. Gradient stash not yet optimizer-compatible; no production changes. One button Test backward optimizations.
