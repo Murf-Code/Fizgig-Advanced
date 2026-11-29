@@ -4,6 +4,7 @@ import json
 
 STEPS = 20
 CHUNK_MEMORY_MIB = 192
+FIXED_BLOCKS_SWAP = 20
 CASES = (
     ('memory-fp32-control', 'fp32', 0),
     ('memory-bf16', 'bf16', 0),
@@ -39,7 +40,7 @@ def settings(group, output_root, common, paired=False, async_test=False, fixed_t
         result.append({**common,'__geometry_compare':case,'OPTIMIZER_TYPE':'muon_me',
                        'OPTIMIZER_ARGS':args,'LORA_NAME':f'{group}-{case}',
                        'LORA_OUTPUT_DIR':os.path.join(output_root,group,case),
-                       'NETWORK_DIM':'64','NETWORK_ALPHA':'64','BLOCKS_SWAP':'22',
+                       'NETWORK_DIM':'64','NETWORK_ALPHA':'64','BLOCKS_SWAP':str(FIXED_BLOCKS_SWAP if fixed_test else 22),
                        'DATASET_MEGAPIXELS':'0.25','MAX_TRAIN_EPOCHS':'1',
                        'COMPILE_BLOCKS':'Off','SAMPLE_ENABLED':False,'SAMPLE_AT_FIRST':False,
                        'SAVE_STATE':False,'SAVE_STATE_ON_TRAIN_END':False,
@@ -139,6 +140,10 @@ def verify_fixed_run(case,run):
     complete=run.get('fixed_complete',[])
     if not config or config[-1].get('fixed_case')!=case:
         return 'Missing fixed-state configuration.'
+    # Compare actual configuration with the saved queue settings, including older 22-swap reports.
+    requested = (run.get('settings') or {}).get('BLOCKS_SWAP')
+    if requested is None or str(config[-1].get('swap')) != str(requested):
+        return 'Fixed-state block-swap configuration mismatch.'
     mode='async' if case=='fixed-async' else 'sync' if case=='fixed-sync' else 'off'
     if config[-1].get('activation_mode')!=mode:
         return 'Unexpected fixed activation mode.'
