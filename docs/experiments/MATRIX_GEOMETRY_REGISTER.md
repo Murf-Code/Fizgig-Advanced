@@ -100,3 +100,6 @@ See [full results](MUON_SEVEN_RANK_CPU_20261127.md). Similar normalized error cu
 
 ### Round 7 first attempt and repair
 Control at 18 swaps executed four backwards, no OOM/retry, peak device11.53/11.99 GiB; profiler unmatched free prevented reference, async blocked after successful preflight. Dataset changed to 100 images; no matched Round6 timing comparison. Repair 75f3c9a reconciles active requested bytes and delayed frees with matching counter, separately reports measured rounded allocated peak. Two CPU tests passed, CUDA retry pending. See [protocol and failure](BACKWARD_PEAK_PROFILE_20261128.md).
+
+### Round 7 successful retry
+[Reconciled profiles](BACKWARD_PEAK_PROFILE_20261128.md): 8/8 trials, 2/2 exact requested-byte peaks, 79,858 events, no OOM/retry at18 swaps, device11.75/11.73 GiB. Peak gradients796.766 MiB, INT8 backward line182 384.012 MiB, unidentified preexisting5444.918 MiB. Async forward -405 MiB but backward allocated -20.25 MiB. First intervention candidate in-place scaling fresh INT8->BF16 dequant buffer, then lossless gradient offload preserving global clipping. No measured saving yet, no16 swap until headroom, no production change. Sparse sampled gradient errors slightly larger async zero-up; further quality validation required.
