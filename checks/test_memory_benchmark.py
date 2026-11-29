@@ -79,10 +79,10 @@ def test_fixed_queue_reinvests_headroom_without_changing_controls():
         assert {v['BLOCKS_SWAP'] for v in m.settings('g','out',common,**kwargs)}=={'22'}
     fixed=m.settings('g','out',common,fixed_test=True)
     assert len(fixed)==4
-    assert {v['BLOCKS_SWAP'] for v in fixed}=={'20'}
+    assert {v['BLOCKS_SWAP'] for v in fixed}=={'18'}
     assert {v['NETWORK_DIM'] for v in fixed}=={'64'}
     cfg=dict(fixed_case='fixed-control',activation_mode='off',swap=22)
-    run=dict(memory_config=[cfg],settings={'BLOCKS_SWAP':'20'})
+    run=dict(memory_config=[cfg],settings={'BLOCKS_SWAP':'18'})
     assert m.verify_fixed_run('fixed-control',run)=='Fixed-state block-swap configuration mismatch.'
-    cfg['swap']=20
+    cfg['swap']=18
     assert m.verify_fixed_run('fixed-control',run)=='Incomplete fixed-state backward trials.'

@@ -4,7 +4,7 @@ import json
 
 STEPS = 20
 CHUNK_MEMORY_MIB = 192
-FIXED_BLOCKS_SWAP = 20
+FIXED_BLOCKS_SWAP = 18
 CASES = (
     ('memory-fp32-control', 'fp32', 0),
     ('memory-bf16', 'bf16', 0),
