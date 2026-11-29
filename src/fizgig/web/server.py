@@ -2269,7 +2269,10 @@ def _littlebit_run_ended(result, lora, starter):
         from fizgig.web import littlebit_benchmark
         precision=values.get("__littlebit_impl")==littlebit_benchmark.PRECISION_IMPLEMENTATION
         try:
-            littlebit_benchmark.update(values, result, _run_log.get("path"))
+            recorded=littlebit_benchmark.update(values, result, _run_log.get("path"))
+            if precision and result=="finished" and recorded!="finished":
+                append_log("\n[Precision retest] Completion evidence missing or inconsistent; see littlebit-report.json.\n")
+                result="failed"
         except Exception:
             logger.exception("LittleBit comparison report could not be updated")
             if precision:
