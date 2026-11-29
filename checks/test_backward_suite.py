@@ -86,3 +86,30 @@ def test_round9_gate(tmp_path):
     c['performance']['vram_peak_gb']=11.5
     root.write_text(json.dumps(dict(runs=[a,b,c])))
     with pytest.raises(RuntimeError,match='headroom'): choose_updates('r9-perf-bf16-16',tmp_path/'perf16',16)
+
+
+def test_early_clear_matches_late_clear_and_preserves_pending():
+    from fizgig.training.backward_suite import forward_gradient_inventory
+    import copy
+    torch.manual_seed(42)
+    a=torch.nn.Linear(8,4);b=copy.deepcopy(a)
+    oa=torch.optim.SGD(a.parameters(),lr=.01,momentum=.95)
+    ob=torch.optim.SGD(b.parameters(),lr=.01,momentum=.95)
+    for step in range(4):
+        x=torch.randn(3,8)
+        old=forward_gradient_inventory(oa,list(a.parameters()),0,False)
+        new=forward_gradient_inventory(ob,list(b.parameters()),0,True)
+        assert old['before']==new['before'] and new['after']==0
+        la=a(x).square().mean();lb=b(x).square().mean()
+        oa.zero_grad(set_to_none=True)
+        la.backward();lb.backward()
+        assert all(torch.equal(p.grad,q.grad) for p,q in zip(a.parameters(),b.parameters()))
+        torch.nn.utils.clip_grad_norm_(a.parameters(),1.)
+        torch.nn.utils.clip_grad_norm_(b.parameters(),1.)
+        oa.step();ob.step()
+        assert all(torch.equal(p,q) for p,q in zip(a.parameters(),b.parameters()))
+        assert all(torch.equal(oa.state[p]['momentum_buffer'],ob.state[q]['momentum_buffer']) for p,q in zip(a.parameters(),b.parameters()))
+    old=[p.grad.clone() for p in b.parameters()]
+    inv=forward_gradient_inventory(ob,list(b.parameters()),1,True)
+    assert inv['before']==inv['after']>0
+    assert all(torch.equal(p.grad,g) for p,g in zip(b.parameters(),old))

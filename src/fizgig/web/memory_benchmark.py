@@ -24,8 +24,10 @@ ASYNC_CASES = (PAIR_CASES[0], PAIR_CASES[1], PAIR_CASES[-1],
                ('pair-activation-async', 'fp32', 512))
 R9_CASES = (('r9-control18','fp32',0), ('r9-repeat18','fp32',0),
             ('r9-perf-fp32-18','fp32',0), ('r9-perf-bf16-18','bf16',0), ('r9-perf-bf16-16','bf16',0))
+R9B_CASES = tuple((case,'fp32',0) for case in ('r9b-control21','r9b-repeat21','r9b-clear21','r9b-clear-perf21'))
+R9B_NAMES = {case for case, _, _ in R9B_CASES}
 R9_NAMES = {case for case, _, _ in R9_CASES}
-PAIR_NAMES = {case for case, _, _ in PAIR_CASES + ASYNC_CASES + R9_CASES}
+PAIR_NAMES = {case for case, _, _ in PAIR_CASES + ASYNC_CASES + R9_CASES + R9B_CASES}
 FIXED_CASES = (
     ('fixed-control','fp32',0), ('fixed-repeat','fp32',0),
     ('fixed-sync','fp32',512), ('fixed-async','fp32',512),
@@ -38,19 +40,22 @@ SWAP15_CASES = tuple(('suite-'+x,'fp32',0) for x in ('control','repeat','followu
 SWAP15_FEATURES = ('dequant','grad-offload','rmsnorm','swiglu')
 SUITE_NAMES = {case for case, _, _ in SUITE_CASES + SWAP15_CASES}
 FIXED_NAMES = {case for case, _, _ in FIXED_CASES + PROFILE_CASES + SUITE_CASES + SWAP15_CASES}
-CASE_MAP = {name:(storage, activation) for name,storage,activation in CASES + PAIR_CASES + ASYNC_CASES + FIXED_CASES + PROFILE_CASES + SUITE_CASES + SWAP15_CASES + R9_CASES}
+CASE_MAP = {name:(storage, activation) for name,storage,activation in CASES + PAIR_CASES + ASYNC_CASES + FIXED_CASES + PROFILE_CASES + SUITE_CASES + SWAP15_CASES + R9_CASES + R9B_CASES}
 
 
-def settings(group, output_root, common, paired=False, async_test=False, fixed_test=False, profile_test=False, suite_test=False, swap15_test=False, round9_test=False):
+def settings(group, output_root, common, paired=False, async_test=False, fixed_test=False, profile_test=False, suite_test=False, swap15_test=False, round9_test=False, round9b_test=False):
     result=[]
-    for case, storage, activation in (R9_CASES if round9_test else SWAP15_CASES if swap15_test else SUITE_CASES if suite_test else PROFILE_CASES if profile_test else FIXED_CASES if fixed_test else ASYNC_CASES if async_test else PAIR_CASES if paired else CASES):
+    for case, storage, activation in (R9B_CASES if round9b_test else R9_CASES if round9_test else SWAP15_CASES if swap15_test else SUITE_CASES if suite_test else PROFILE_CASES if profile_test else FIXED_CASES if fixed_test else ASYNC_CASES if async_test else PAIR_CASES if paired else CASES):
         args=' '.join(arg for arg in common['OPTIMIZER_ARGS'].split() if not arg.startswith('chunk_memory_mib='))
         args += f' chunk_memory_mib={CHUNK_MEMORY_MIB}'
+        if case in R9B_NAMES:
+            args=' '.join(a for a in args.split() if not a.startswith(('momentum_storage=', 'momentum_block=')))
+            args += ' momentum_storage=fp32'
         if storage!='fp32': args += f' momentum_storage={storage} momentum_block=64'
         result.append({**common,'__geometry_compare':case,'OPTIMIZER_TYPE':'muon_me',
                        'OPTIMIZER_ARGS':args,'LORA_NAME':f'{group}-{case}',
                        'LORA_OUTPUT_DIR':os.path.join(output_root,group,case),
-                       'NETWORK_DIM':'64','NETWORK_ALPHA':'64','BLOCKS_SWAP':str(15 if case=='suite-swap15' else 16 if case in ('suite-swap16','suite-followup16','r9-perf-bf16-16') else FIXED_BLOCKS_SWAP if fixed_test or profile_test or suite_test or swap15_test or round9_test else 22),
+                       'NETWORK_DIM':'64','NETWORK_ALPHA':'64','BLOCKS_SWAP':str(21 if case in R9B_NAMES else 15 if case=='suite-swap15' else 16 if case in ('suite-swap16','suite-followup16','r9-perf-bf16-16') else FIXED_BLOCKS_SWAP if fixed_test or profile_test or suite_test or swap15_test or round9_test else 22),
                        'DATASET_MEGAPIXELS':'0.25','MAX_TRAIN_EPOCHS':'1',
                        'COMPILE_BLOCKS':'Off','SAMPLE_ENABLED':False,'SAMPLE_AT_FIRST':False,
                        'SAVE_STATE':False,'SAVE_STATE_ON_TRAIN_END':False,
@@ -73,7 +78,7 @@ def apply_flags(cmd,case):
                 '--family_option',f'geometry_activation_mib={activation}','--family_option','geometry_host_floor_mib=6144'])
     if case in PAIR_NAMES:
         cmd.extend(['--family_option',f'geometry_memory_pair={case}'])
-    if case in R9_NAMES:
+    if case in R9_NAMES or case in R9B_NAMES:
         cmd.extend(['--family_option','geometry_optimizer_timing=1'])
     if case in FIXED_NAMES:
         cmd.extend(['--family_option',f'geometry_fixed_probe={case}'])
@@ -108,6 +113,27 @@ def verify_memory_run(case,run):
         return 'Missing or mismatched memory configuration telemetry.'
     if case in FIXED_NAMES:
         return verify_fixed_run(case,run)
+    if case in R9B_NAMES:
+        early = case in ('r9b-clear21','r9b-clear-perf21')
+        features = ['dequant','rmsnorm','swiglu'] if case == 'r9b-clear-perf21' else []
+        cfg = config[-1]
+        if cfg.get('pair_case') != case or cfg.get('swap') != 21 or cfg.get('suite_features') != features or cfg.get('early_gradient_clear') is not early:
+            return 'Round 9B configuration mismatch.'
+        if updates != STEPS or len(states) != STEPS:
+            return 'Round 9B requires all 20 optimizer updates.'
+        for state in states:
+            g = state.get('forward_gradients', {})
+            if (g.get('early_clear') is not early or g.get('pending') != 0
+                or not isinstance(g.get('before'), int) or not isinstance(g.get('after'), int)
+                or g['before'] < 0 or g['after'] < 0
+                or (early and g['after'] != 0) or (not early and g['before'] != g['after'])):
+                return 'Round 9B pre-forward gradient inventory mismatch.'
+            if set(state.get('state_by_dtype',{})) != {'torch.float32'} or not state.get('optimizer_state'):
+                return 'Round 9B must preserve FP32 optimizer state.'
+        if not any(s['forward_gradients']['before'] > 0 for s in states[1:]):
+            return 'Round 9B did not observe retained gradients.'
+        if any(row.get('pressure_after',{}).get(k,0) for row in phases for k in ('num_alloc_retries','num_ooms')):
+            return 'Round 9B allocator pressure observed; not a clean fit.'
     if case in R9_NAMES:
         expected_features = [] if case in ('r9-control18','r9-repeat18') else ['dequant','rmsnorm','swiglu']
         expected_swap = 16 if case == 'r9-perf-bf16-16' else 18

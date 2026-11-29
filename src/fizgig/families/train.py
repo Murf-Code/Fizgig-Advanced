@@ -1589,7 +1589,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                or int(max_train_epochs) != 1
                                or int(gradient_accumulation_steps) != 1 or resume_state_dir):
         raise ValueError("Geometry feasibility requires fresh rank 16/32/64 Krea 2 PoLoRA or LoRA-TSD, alpha=rank, one epoch, accumulation 1.")
-    from fizgig.training.backward_suite import UPDATE_CASES, choose_updates
+    from fizgig.training.backward_suite import UPDATE_CASES, QUALITY_CASES, EARLY_CLEAR_CASES, choose_updates, forward_gradient_inventory
+    quality_memory = pair_case in QUALITY_CASES
+    early_gradient_clear = pair_case in EARLY_CLEAR_CASES
     if pair_case and (not memory_fit or pair_case not in ("pair-fp32-control", "pair-fp32-repeat", "pair-bf16", "pair-int8-64", "pair-splitmax-64", "pair-activation-sync", "pair-activation-async", *UPDATE_CASES)):
         raise ValueError("paired correctness requires the fixed memory research queue")
     from fizgig.training.backward_suite import SUITE_NAMES
@@ -2391,7 +2393,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     dit, swapped = quant.load_base(driver, dit_path, device, precision, blocks_to_swap, send_only=send_only)
     if memory_research:
         actual_offloader = type(getattr(dit, "offloader", None)).__name__
-        logger.info("[geometry-memory-config] %s", json.dumps(dict(mode=memory_mode, activation_mib=activation_mib, activation_mode=activation_mode if activation_mib else "off", activation_preflight=activation_preflight, fixed_case=fixed_case, pair_case=pair_case, suite_features=list(suite_features), host_floor_mib=host_floor_mib, offloader=actual_offloader, swap=blocks_to_swap, checkpointing=gradient_checkpointing)))
+        logger.info("[geometry-memory-config] %s", json.dumps(dict(mode=memory_mode, activation_mib=activation_mib, activation_mode=activation_mode if activation_mib else "off", activation_preflight=activation_preflight, fixed_case=fixed_case, pair_case=pair_case, early_gradient_clear=early_gradient_clear, suite_features=list(suite_features), host_floor_mib=host_floor_mib, offloader=actual_offloader, swap=blocks_to_swap, checkpointing=gradient_checkpointing)))
         if memory_h2d and actual_offloader != "LoRAStreamOffloader":
             raise RuntimeError("memory research requires actual H2D-only offloader; fallback would invalidate comparison")
     if int8_rotated_backward:            # experimental, opt-in (modules/int8_train.py): an INT8 backward too
@@ -4328,6 +4330,12 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 _lrm *= next((m for pat, m in lr_boost if pat in _ik), 1.0)
             lr_acc.append(_lrm)
             _t_step = time.time()
+            # Research-only: move the existing zero_grad across the forward boundary.
+            # Keep the old path for every other training mode and for matched controls.
+            if quality_memory:
+                if pending != 0 or optimizer is None or slider or getattr(driver, "manual_loss_backward", False):
+                    raise RuntimeError("Round 9B requires ordinary single-microbatch optimizer updates")
+                forward_gradients = forward_gradient_inventory(optimizer, params, pending, early_gradient_clear)
             if i == 0:
                 step_clock["dirty"] = True     # an epoch's first step carries its start-up work
             latents = batch["latents"].to(device)
@@ -4427,7 +4435,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                         driver._geometry_pair_input = None
                 if "lr_mult" in _info and lr_acc:
                     lr_acc[-1] *= _info["lr_mult"]     # where the step landed (the H3 noise-band LR)
-                if pending == 0 and optimizer is not None:
+                if pending == 0 and optimizer is not None and not early_gradient_clear:
                     optimizer.zero_grad(set_to_none=True)
                 _fw = folder_loss_mult(batch.get("item_keys"), folder_weights)
                 _wb = watch.weigh(_info, batch.get("item_keys"), reg_keys, reg_lr_multiplier) if _many else None
@@ -4488,6 +4496,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                         else:
                             info["activation"] = {k:getattr(ab,k) for k in ("cap","live","peak","accepted","skipped","layout_skipped")}
                     info["step"] = global_step + 1
+                    if quality_memory:
+                        info["forward_gradients"] = forward_gradients
                     info["weight_transfers"] = dict(getattr(getattr(dit, "offloader", None), "transfers", {}))
                     logger.info("[geometry-memory-state] %s", json.dumps(info, separators=(",",":")))
             step_clock["t"] += time.time() - _t_step

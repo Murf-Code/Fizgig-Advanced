@@ -14,13 +14,30 @@ UPDATE_CASES = {'r9-control18': (18, ()), 'r9-repeat18': (18, ()),
                 'r9-perf-fp32-18': (18, PERFORMANCE_FEATURES),
                 'r9-perf-bf16-18': (18, PERFORMANCE_FEATURES),
                 'r9-perf-bf16-16': (16, PERFORMANCE_FEATURES)}
+QUALITY_CASES = {'r9b-control21': (21, ()), 'r9b-repeat21': (21, ()),
+                 'r9b-clear21': (21, ()), 'r9b-clear-perf21': (21, PERFORMANCE_FEATURES)}
+EARLY_CLEAR_CASES = {'r9b-clear21', 'r9b-clear-perf21'}
+UPDATE_CASES.update(QUALITY_CASES)
+
+
+def forward_gradient_inventory(optimizer, params, pending, enabled):
+    def payload():
+        return sum(p.grad.numel()*p.grad.element_size() for p in params if p.grad is not None)
+    before = payload()
+    if enabled and pending == 0:
+        optimizer.zero_grad(set_to_none=True)
+    after = payload()
+    if enabled and pending == 0 and after:
+        raise RuntimeError('Round 9B early gradient clear incomplete')
+    return dict(before=before, after=after, pending=pending, early_clear=enabled)
+
 
 
 def choose_updates(case, output_dir, swap):
     expected, features = UPDATE_CASES[case]
     if int(swap) != expected:
         raise ValueError('Round 9 swap mismatch')
-    if case == 'r9-control18':
+    if case in ('r9-control18','r9b-control21'):
         return features
     runs = {r['case']: r for r in json.loads((Path(output_dir).parent/'matrix-geometry-report.json').read_text(encoding='utf-8'))['runs']}
     def complete(name):
@@ -29,6 +46,11 @@ def choose_updates(case, output_dir, swap):
             or len(r.get('pair_steps', [])) != 20 or len(r.get('pair_complete', [])) != 1):
             raise RuntimeError('ROUND9 GATE: incomplete matched arm '+name)
         return r
+    if case in QUALITY_CASES:
+        complete('r9b-control21')
+        if case != 'r9b-repeat21':
+            complete('r9b-repeat21')
+        return features
     complete('r9-control18')
     if case != 'r9-repeat18':
         complete('r9-repeat18')
@@ -88,7 +110,7 @@ def lora_forward(ctx, x, wd, wu, scale):
 
 @contextmanager
 def research_ops(features):
-    # Only fixed diagnostic is patched; restore even on failure.
+    # Research diagnostics only; restore even on failure.
     from fizgig.modules.int8_train import _Int8FrozenLinear
     from fizgig.families.lora import _LoraLowp
     from fizgig.krea2.model import RMSNorm, SwiGLU

@@ -111,3 +111,15 @@ def test_round9_queue():
         assert 'geometry_optimizer_timing=1' in cmd
         assert ('momentum_storage=bf16' in v['OPTIMIZER_ARGS'])==('bf16' in v['__geometry_compare'])
         assert not any('geometry_fixed_probe=' in arg for arg in cmd)
+
+
+def test_round9b_fp32_queue():
+    c=m.settings('g','out',{'OPTIMIZER_ARGS':'chunk_memory_mib=128 momentum_storage=bf16 momentum_block=64'},round9b_test=True)
+    assert [v['__geometry_compare'] for v in c]==['r9b-control21','r9b-repeat21','r9b-clear21','r9b-clear-perf21']
+    for v in c:
+        assert v['BLOCKS_SWAP']=='21'
+        assert 'momentum_storage=fp32' in v['OPTIMIZER_ARGS']
+        assert 'momentum_storage=bf16' not in v['OPTIMIZER_ARGS']
+        cmd=[];m.apply_flags(cmd,v['__geometry_compare'])
+        assert 'geometry_memory_pair='+v['__geometry_compare'] in cmd
+        assert not any('geometry_fixed_probe=' in arg for arg in cmd)
