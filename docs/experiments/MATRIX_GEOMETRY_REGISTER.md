@@ -94,3 +94,6 @@ See [full results](MUON_SEVEN_RANK_CPU_20261127.md). Similar normalized error cu
 
 ### Round 6 completed at 20 swaps
 [Full fixed-state results](FIXED_BACKWARD_PROBE_20261127.md): 24/24 trials, zero updates/OOM/retries, 24/24 exact predictions; all gradient hashes distinct, sampled pooled error median A/A 1.265%, sync 1.245%, async 1.267%; no material extra sampled async error at tested states. Async F+B median 2.640s vs sync 2.938s, offload forward -405 MiB but backward -16.726 MiB. 168 restores, zero live. Continue backward allocation lifetime profiling; no unchanged repeat solely for 18 swaps. 18 remains unverified, 20 matched fallback. Not full training parity or release clearance.
+
+### Round 7 implementation
+[Backward peak attribution](BACKWARD_PEAK_PROFILE_20261128.md), two arms, 18 swaps, eight trials, trace final trial only, exact allocator reconciliation. Two CPU tests passed, real CUDA pending. No optimizer or memory-saving change. Use **Profile backward memory**; common20 fallback if pressured.
