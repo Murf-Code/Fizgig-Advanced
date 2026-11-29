@@ -57,3 +57,25 @@ Evidence: matrix-geometry-report(20261129-071007).json SHA256 851dd1275bf2731b2d
 | combined15 | — | — | — | — | — | — |
 
 Gate threshold .65 GiB, observed .42 GiB. 15 process exited code1 before loading model; report reason empty and failure_kind null, log contains explicit ROUND8B GATE rejection. Do not silently lower safety threshold or use earlier .94GiB headroom as current evidence. Warm timings are median paired phase times trials2–4; combined16 +33.96% vs control. Control-derived state envelopes7.443%/7.669%; 16 errors below both. No actual update, EMA, resume, new samples or general quality evidence. Data-wait100% remains invalid diagnostic indicator.
+
+## Round 9A — real-update GPU results (Nov 28 local)
+
+Round 9A GPU result (2026-11-28 local, geometry-backward-updates-20261128-231850-69b8cf): 4/5 arms executed, 80/100 planned real updates, no observed CUDA retries/OOM. BF16-16 blocked before model load by 1.1GiB headroom gate (11.34/11.99GiB at BF16-18, .65GiB remaining); not a crash or measured fit. FP32 combined three ops at18 fastest instrumented step2.4895s vs repeat3.0883s (-19.39% time), BF16 2.6363s. Initial FP32 control16.576s, shared peak1.785GiB vs repeat1.227, combined1.08; identical CUDA peaks controls, memory paging plausible not established directly; do not use slow first control for speed claims. FP32 combined peak allocated reduction325.968MiB/reserved406MiB, backward allocated501.847MiB lower, forward becomes peak. BF16 halves momentum from938446080 to469223040 bytes, optimizer mean after warmup207.95ms vs FP32 combined48.45ms. All actual input hashes and initial manifests matched. Critical unresolved numerical sensitivity: repeat FP32 pooled sampled effective-update relative errors21.462/73.856/91.939% at1/2/20; combined FP32 21.869/82.067/91.707%; BF16 21.266/73.512/91.138%. Even identical controls diverge strongly; tproj.1 first-step relative displacement error114.3% in repeat despite pooled gradient difference2.633%. These compare single-step displacements along diverging trajectories, not cumulative weights or BF16 isolated causal effect. No optimizer-quality parity, no proof of quality loss either; similar training losses insufficient. Keep FP32 preferred, run existing Round9B at21 with early clear; investigate first-update sensitivity with common captured gradients/factors and deterministic FP32 reference, separate isolated numerical vs clean speed and multi-epoch quality. BF16 optional research only; 15 not a requirement. No production change.
+
+Evidence: report(20261129-073404).json SHA256 938320a92decb15e7c9bd6c55510ccd20261a329f925a63e8118961c191bb4eb; comparison log SHA256 01ac099b8bf4af168b6ff3e8547ddbac3e2ff4f5286d34c3c2780429fda01e2b; ZIP SHA256 51fa5fdda5b134c25c4d48349800040a4efa5cf80aa021d8fa47079e0eaa8e36. ZIP CRC passed, embedded report/log byte identical. Queue elapsed12.717min. All four executed arms seed42, rank64/.25MP, 264 modules, 234.6M parameters, 96 train/4 holdouts, LR .0002, standard INT8, checkpointing, accumulation1, global clip1, EMA off. No samples/export, only baseline validation .16657. All completed 20 updates and three sampled horizons; four paired manifests match, all 20 input hashes per arm equal reference.
+
+| Arm | Allocated GiB | Reserved GiB | Device GiB | Shared GiB | Instrumented step s | Mean loss | Optimizer warm mean ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| control18 | 10.005 | 10.434 | 11.94 | 1.785 | 16.576 | .147065917 | 80.943 |
+| repeat18 | 10.005 | 10.434 | 11.82 | 1.227 | 3.0883 | .147027674 | 56.487 |
+| perf FP32-18 | 9.687 | 10.037 | 11.59 | 1.08 | 2.4895 | .147159803 | 48.452 |
+| perf BF16-18 | 9.256 | 9.766 | 11.34 | 1.08 | 2.6363 | .146987726 | 207.949 |
+| perf BF16-16 | — | — | — | — | — | — | — |
+
+| Arm | Pooled sampled gradient relative error %, steps 1/2/20 | Pooled sampled single-update relative error %, steps 1/2/20 |
+|---|---|---|
+| repeat18 | 2.633 / 83.609 / 102.806 | 21.462 / 73.856 / 91.939 |
+| perf FP32-18 | 2.742 / 108.484 / 100.437 | 21.869 / 82.067 / 91.707 |
+| perf BF16-18 | 3.355 / 78.909 / 75.523 | 21.266 / 73.512 / 91.138 |
+
+Pooled ratio sqrt(sum squared module errors / sum squared module reference norms), five sampled modules; no statistical equivalence claim. First step tproj.1 repeat gradient1.877% vs effective update114.296%, investigation target. Need common-gradient one-update isolation and precision/determinism controls before attributing difference to orthogonalization or any other cause. Max absolute per-step loss difference vs control .002299 repeat/.000634 FP32/.000883 BF16, not held-out results. Warm medians steps3–20 forward/backward/optimizer s: repeat1.1795/1.750/.063; perfFP32 .9845/1.367/.062; perfBF16 1.000/1.359/.204. Timings instrumented and single queue, no statistical inference. BF16-16 report status failed with empty reason, explicit gate traceback in log; UI classification still outstanding. Round9B already implemented, keep unchanged, review numerical divergence independently before production promotion.
