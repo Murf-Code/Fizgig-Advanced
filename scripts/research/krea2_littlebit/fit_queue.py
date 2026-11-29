@@ -183,6 +183,7 @@ def main():
     p.add_argument("--case", default="legacy")
     p.add_argument("--stock-trace", type=Path)
     p.add_argument("--capture-bank",action="store_true")
+    p.add_argument("--muon-precision",choices=("native","fp32"))
     p.add_argument("--match-stock-swaps",type=Path)
     p.add_argument("--qh-smart-fit",action="store_true")
     argv = sys.argv[1:]
@@ -192,6 +193,8 @@ def main():
     sys.path.insert(0, str(a.repo.resolve() / "src"))
     runner = Path(__file__).with_name("native_runner.py")
     command = [sys.executable, str(runner), "train", "--repo", str(a.repo), "--case", a.case]
+    if a.muon_precision:
+        command += ["--muon-precision",a.muon_precision]
     if a.archive:
         command += ["--archive",str(a.archive)]
     if a.stock_trace:
