@@ -19,7 +19,7 @@ CASES.update({k:(k,0) for k in ("qh2","qh3","qh-mix25")})
 QH_CASES=("stock","q4-had","qh3","qh-mix25","qh2","q6-had")
 QH_MPS=("0.25","0.50","0.75","1.00")
 QH_IMPLEMENTATION="qh-v2-headroom"
-PRECISION_IMPLEMENTATION="lb-precision-retest-v1"
+PRECISION_IMPLEMENTATION="lb-precision-retest-v2"
 PRECISION_CASES=tuple(k+suffix for k in ("stock","q4-had","lb1-r512","lb2-r512") for suffix in ("","-fp32"))
 CASES.update({k:("precision-retest",0) for k in PRECISION_CASES if k not in CASES})
 IMPLEMENTATION = "independent-v5-gpu-smoke"
@@ -251,6 +251,30 @@ def read_json(path):
     return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
 
 
+def precision_queue_problem(values):
+    """Require ordered completion and fresh output before starting a dependent arm.
+    Called by the actual queue starter, not by the initial UI plan preview.
+    """
+    if (values or {}).get("__littlebit_impl")!=PRECISION_IMPLEMENTATION:
+        return ""
+    case=values.get("__littlebit_case")
+    if case not in PRECISION_CASES:
+        return "Unknown precision retest case."
+    out=Path(values["LORA_OUTPUT_DIR"])
+    root=out.parent
+    report=read_json(root/"littlebit-report.json")
+    if not report or report.get("implementation")!=PRECISION_IMPLEMENTATION or set(report.get("cases",{}))!=set(PRECISION_CASES):
+        return "Precision retest manifest missing or outdated. Queue a fresh comparison."
+    if report["cases"][case]["status"]!="queued":
+        return f"{case} already started or ended; use a fresh comparison, not a repeated arm."
+    for prior in PRECISION_CASES[:PRECISION_CASES.index(case)]:
+        if report["cases"][prior]["status"]!="finished":
+            return f"Precision retest requires {prior} to finish first (current status: {report['cases'][prior]['status']}). Inspect its log."
+    if (out/"prepare.json").exists() or (out/"fit_attempts").exists() or (out/"compact.safetensors").exists():
+        return f"{case} has prior attempt files; start a fresh comparison to avoid mixing results."
+    return ""
+
+
 def update(values, status, log=None):
     case = (values or {}).get("__littlebit_case")
     if case not in CASES:
@@ -283,7 +307,8 @@ def update(values, status, log=None):
     entry["selected_swaps"] = (entry["fit"] or {}).get("selected_swaps")
     for p in out.glob(".perf_*.json"):
         entry["performance"] = read_json(p)
-    if log and Path(log).is_file() and out.is_dir():
+    if log and Path(log).is_file():
+        out.mkdir(parents=True,exist_ok=True)
         shutil.copyfile(log,out/"run.log")
     atomic_json(report,data)
     lines = []
@@ -304,11 +329,21 @@ def update(values, status, log=None):
             lines.append(p.read_text(encoding="utf-8",errors="replace")+"\n")
     (root/"littlebit-comparison.log").write_text("\n".join(lines),encoding="utf-8")
     terminal = {"finished","failed","screen_rejected","blocked","stopped"}
-    if all(r["status"] in terminal for r in data["cases"].values()):
-        with zipfile.ZipFile(root/"littlebit-results.zip","w",zipfile.ZIP_DEFLATED) as z:
+    complete=all(r["status"] in terminal for r in data["cases"].values())
+    precision=data.get("implementation")==PRECISION_IMPLEMENTATION
+    if complete or precision:
+        # Keep a usable diagnostic ZIP after every retest arm, including failures.
+        # An incomplete group is explicitly named partial; never imply success.
+        target=root/("littlebit-results.zip" if complete else "littlebit-partial-results.zip")
+        tmp=target.with_suffix(".tmp")
+        with zipfile.ZipFile(tmp,"w",zipfile.ZIP_DEFLATED) as z:
             for p in (report,root/"littlebit-comparison.log"):
                 z.write(p,p.name)
             for label in data["cases"]:
                 for p in (root/label).glob("*"):
                     if p.is_file() and p.suffix in (".json",".log"):
                         z.write(p,str(p.relative_to(root)))
+            if precision:
+                for p in (root/"_precision_archives").glob("*/prepare.json"):
+                    z.write(p,str(p.relative_to(root)))
+        os.replace(tmp,target)
