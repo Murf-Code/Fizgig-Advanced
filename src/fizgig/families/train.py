@@ -3174,12 +3174,19 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             py_rng = random.getstate()
             boundary("before-preview", epoch)
             try:
-                _previews(epoch)
-            finally:
-                restore_all([("CPU RNG", lambda: torch.set_rng_state(cpu_rng)),
-                             ("CUDA RNG", lambda: torch.cuda.set_rng_state(cuda_rng, device)),
-                             ("Python RNG", lambda: random.setstate(py_rng))])
-            boundary("after-preview", epoch, check=True, training=was_training, stamp=stamp)
+                try:
+                    _previews(epoch)
+                finally:
+                    restore_all([("CPU RNG", lambda: torch.set_rng_state(cpu_rng)),
+                                 ("CUDA RNG", lambda: torch.cuda.set_rng_state(cuda_rng, device)),
+                                 ("Python RNG", lambda: random.setstate(py_rng))])
+                boundary("after-preview", epoch, check=True, training=was_training, stamp=stamp)
+            except Exception:
+                try:
+                    boundary("preview-failed", epoch)
+                except Exception:
+                    logger.exception("[boundary] could not capture preview failure memory")
+                raise
             return
         parked = []
         try:
@@ -4063,8 +4070,15 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     def _strict_validation(epoch):
         stamp, was_training = optimizer_stamp(optimizer), dit.training
         boundary("before-validation", epoch)
-        out = validator.run(driver, dit, device, net, swapped=bool(swapped))
-        boundary("after-validation", epoch, check=True, training=was_training, stamp=stamp)
+        try:
+            out = validator.run(driver, dit, device, net, swapped=bool(swapped), strict=True)
+            boundary("after-validation", epoch, check=True, training=was_training, stamp=stamp)
+        except Exception:
+            try:
+                boundary("validation-failed", epoch)
+            except Exception:
+                logger.exception("[boundary] could not capture validation failure memory")
+            raise
         if out is None or not math.isfinite(out[0]):
             raise RuntimeError("1 MP boundary safety requires finite held-out validation")
         return out, False

@@ -214,7 +214,7 @@ class FixedValidation:
     def due(self, global_step):
         return self.every_steps > 0 and self.ready and global_step % self.every_steps == 0
 
-    def run(self, driver, dit, device, net=None, swapped=False):
+    def run(self, driver, dit, device, net=None, swapped=False, strict=False):
         """-> (mean loss, [mean at each timestep], seconds), or None when no image is kept yet. swapped: the DiT
         streams its blocks (block swap) - its forwards here run in the offloader's forward-only mode."""
         if not self.batches:
@@ -249,13 +249,23 @@ class FixedValidation:
                         per_img.setdefault(k, []).append(float(loss))
                     del latents, cond, refs
         finally:
-            for m, was in modes:
-                m.train(was)
-            if streaming:                     # back to the training layout (every block where training expects it)
-                driver.block_swap_mode(dit, inference=False)
-            torch.set_rng_state(cpu_rng)
-            if cuda_rng is not None:
-                torch.cuda.set_rng_state_all(cuda_rng)
+            if strict:
+                from fizgig.training.epoch_safety import restore_all
+                actions = [("validation model mode", lambda m=m, was=was: m.train(was)) for m, was in modes]
+                if streaming:
+                    actions.append(("validation H2D mode", lambda: driver.block_swap_mode(dit, inference=False)))
+                actions.append(("validation CPU RNG", lambda: torch.set_rng_state(cpu_rng)))
+                if cuda_rng is not None:
+                    actions.append(("validation CUDA RNG", lambda: torch.cuda.set_rng_state_all(cuda_rng)))
+                restore_all(actions)
+            else:
+                for m, was in modes:
+                    m.train(was)
+                if streaming:
+                    driver.block_swap_mode(dit, inference=False)
+                torch.set_rng_state(cpu_rng)
+                if cuda_rng is not None:
+                    torch.cuda.set_rng_state_all(cuda_rng)
         means = [sum(v) / len(v) for v in per_t if v]
         if not means:
             return None
