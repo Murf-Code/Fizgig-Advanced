@@ -22,3 +22,23 @@ Six standalone CPU tests passed in 1.82s on torch2.10.0+cpu: FP32/BF16/FP16 smal
 
 ## Independent review
 Astra: review exact commit https://github.com/Murf-Code/Fizgig-Advanced/tree/d8d71194e808af80aa5f83b094b3f4bcddd9b876, src/fizgig/training/backward_suite.py, fixed_probe.py, src/fizgig/families/train.py and src/fizgig/web/memory_benchmark.py. Challenge custom backward numerical equivalence under nonreentrant checkpointing and Krea2 frozen streaming, hook lifetime and offload host cap, combined gate and 16-swap safety. Suggest lossless bounded gradient restoration with exact global clipping/accum/EMA/resume, and whether fused kernels are worthwhile after isolated GPU screening. Independent review pending; no production changes.
+
+## GPU results — 2026-11-28 local
+
+Round 8 completed Nov 28 local (geometry-backward-suite-20261128-224109-d782f7): 9/9 arms, 36/36 fixed backwards, zero optimizer updates, allocator retries or OOM; one actual input hash, exact prediction/factor hashes per state, all 36 gradient hashes distinct. Four features selected (dequant, grad-offload, rmsnorm, swiglu), LoRA-temp rejected for peak increase. At18 swaps combined allocated/reserved reductions 920.461/976 MiB, sampled device 10.23 vs 11.62/11.69 GiB controls, shared peak 1.08 GiB; 16-swap combined finished at11.05 GiB, allocated/reserved 91.973/136 MiB below original18 control. Warm diagnostic F+B median 3.406s combined18 / 3.281s combined16 vs 2.547/2.562s controls; synchronous gradient stash dominates penalty (3.485s alone). No throughput/quality/resume claim. Next propose low-risk three-op combination without gradient stash and matched controls in real training after correctness review; gradient stash separately validate bounded optimizer restoration, clipping/accumulation/EMA/resume, then compare actual end-to-end speed and fit. No promotion or unchanged Round8 rerun.
+
+Evidence: user-uploaded matrix-geometry-report(20261129-065522).json SHA256 cf35e8051a7d07b309e89c85c825a4f89e6c35f181985e4e683635f7769a8653; comparison log SHA256 209ff4d3c3413062b87e5953b04f6625232cf4c90337715112b6139899422ab9; results ZIP SHA256 cb0ff1892cf472626be094dea64e4fbb408f3a3372bd7a44995352a251fe7b3a. ZIP CRC passed and embedded report/log byte-identical to separate uploads; all nine per-arm logs contained four fixed-trial records, no observed traceback/OOM/nonfinite errors. Queue elapsed 13.044 min. 96 train/4 development holdouts, seed42, rank/alpha64, 264 modules, W8A8, eager checkpointing, nominal LR .0002 with match_rms_adamw, weight_decay0, EMA off; LR immaterial with zero updates. Baseline validation .16657 for all arms; no post-training validation or samples.
+
+| Arm | Forward allocated saved MiB | Backward allocated saved MiB | Reserved saved MiB | Sampled device GiB | Warm F+B s | Pooled sampled gradient error range % |
+|---|---:|---:|---:|---:|---:|---:|
+| control18 | 0 | 0 | 0 | 11.62 | 2.547 | 0–3.937 |
+| repeat18 | 0 | 0 | 0 | 11.69 | 2.562 | 2.630–5.892 |
+| dequant | 0 | 143.887 | 192 | 11.45 | 2.516 | 2.577–4.550 |
+| grad-offload | 0 | 467.336 | 434 | 11.58 | 3.485 | 3.265–3.449 |
+| rmsnorm | 116.888 | 191.238 | 264 | 10.98 | 2.469 | 2.400–3.593 |
+| lora-temp | -1.750 | -4.500 | -62 | 11.30 | 2.438 | 2.346–2.966 |
+| swiglu | 87.875 | 134.125 | 84 | 11.13 | 2.422 | 2.268–4.070 |
+| combined18 | 205.712 | 920.461 | 976 | 10.23 | 3.406 | 1.995–2.505 |
+| combined16 | -620.851 | 91.973 | 136 | 11.05 | 3.281 | 2.269–3.974 |
+
+Savings against first control18; warm median of paired synchronized phase times for trials2–4, excludes optimizer and setup; do not claim speed differences significant. Device sampled total 11.99 GiB, combined18 headroom1.76 GiB and combined16 .94 GiB. Stash all12 enabled trials 528 tensors, 938446080 bytes (894.972 MiB) CPU, zero GPU gradient payload after backward, cap1024 MiB; no actual optimizer restoration. Pooled screening envelope 7.874% zero-up/11.785% nonzero-up from twice observed max controls, only five sampled modules; no bitwise gradient parity, no inference that combined is more numerically accurate. All predictions match, two fixed losses .216332912/.216222212. Data-wait100%/0ms training-step report is invalid for this diagnostic. Combined18 warm phase time +33.73% vs first control, stash alone +36.83%, combined16 +28.82%; three non-stash operations individually promising (small timing differences unproven). Do not assume their combined savings additive; new no-stash arm needed. Keep 18-swap initial control, conservative matched fallback if optimizer state creates pressure, condition lower swaps on complete update and sample/validation memory. Proposed, not implemented; independent review remains pending.
