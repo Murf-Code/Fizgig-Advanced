@@ -195,3 +195,19 @@ def test_full_quality_evidence_gate():
     for i,e in enumerate(broken['quality_epochs'],1): e['updates']=21*i
     for i,v in enumerate(broken['validation']): v['step']=21*i
     assert m.verify_full_quality(b['case'],broken,a)
+
+
+
+def test_highres_queue_and_bucket_guard(tmp_path):
+    from fizgig.web import geometry_benchmark as g, memory_benchmark as m
+    for swap in (24,26):
+        cases = g.highres_settings('g', str(tmp_path), swap)
+        assert len(cases) == 6
+        assert [(v['NETWORK_DIM'], v['MAX_TRAIN_EPOCHS']) for v in cases] == [('16','1'),('16','5'),('16','5'),('32','1'),('32','5'),('32','5')]
+        assert all(v['BLOCKS_SWAP']==str(swap) and v['DATASET_MEGAPIXELS']=='1.00'
+                   and v['FAMILY_EMA']=='0.98 (recommended)' and 'momentum_storage=fp32' in v['OPTIMIZER_ARGS'] for v in cases)
+        assert m.highres_gate(cases[1]['__geometry_compare'], {}) is not None
+        assert m.quality_control(cases[2]['__geometry_compare']) == cases[1]['__geometry_compare']
+    assert m.highres_bucket_ok(['1024x1024','800x1200'])
+    assert not m.highres_bucket_ok(['496x496'])
+    assert not m.highres_bucket_ok(['1024x1024','496x496'])

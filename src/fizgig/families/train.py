@@ -1594,12 +1594,17 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     full_quality_case = str((family_options or {}).get("geometry_full_quality", "") or "")
     full_quality = bool(full_quality_case)
     quality_memory = pair_case in QUALITY_CASES
-    early_gradient_clear = pair_case in EARLY_CLEAR_CASES or full_quality_case == "r9q-combined21"
+    from fizgig.web.memory_benchmark import HIGHRES_CASES, highres_bucket_ok
+    highres = HIGHRES_CASES.get(full_quality_case)
+    quality_rank, quality_swap, quality_arm = highres or (64, 21, "combined" if full_quality_case == "r9q-combined21" else "control")
+    quality_epochs = 1 if quality_arm == "preflight" else 5
+    early_gradient_clear = pair_case in EARLY_CLEAR_CASES or (full_quality and quality_arm == "combined")
     if full_quality and (full_quality_case not in FULL_QUALITY_CASES or pair_case or fixed_case or memory_research
                          or geometry_fit_steps or geometry_timing or desc.key != "krea2" or precision != "int8"
                          or int8_rotated_backward or str(optimizer_type).lower() != "muon_me"
-                         or int(network_dim) != 64 or int(network_alpha) != 64 or int(blocks_to_swap) != 21
-                         or int(max_train_epochs) != 5 or resume_state_dir or finetune):
+                         or int(network_dim) != quality_rank or int(network_alpha) != quality_rank or int(blocks_to_swap) != quality_swap
+                         or int(max_train_epochs) != quality_epochs or resume_state_dir or finetune
+                         or (highres and str(ema_decay) != "0.98")):
         raise ValueError("invalid full-quality FP32 research configuration")
     if pair_case and (not memory_fit or pair_case not in ("pair-fp32-control", "pair-fp32-repeat", "pair-bf16", "pair-int8-64", "pair-splitmax-64", "pair-activation-sync", "pair-activation-async", *UPDATE_CASES)):
         raise ValueError("paired correctness requires the fixed memory research queue")
@@ -2038,8 +2043,14 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             return next(low_iter[0])
     steps_per_epoch = len(loader)
     if full_quality:
+        quality_extra = {}
+        if highres:
+            actual_buckets = bucket_resolutions(group.datasets)
+            if not highres_bucket_ok(actual_buckets):
+                raise RuntimeError("ROUND9Q GATE: actual training buckets below 0.8 MP or none reaches 0.9 MP: "+str(actual_buckets))
+            quality_extra = dict(buckets=actual_buckets, ema_decay=float(ema_decay))
         logger.info('[geometry-quality-input] %s', json.dumps(dict(steps_per_epoch=steps_per_epoch,
-            holdout_keys=sorted(val_held), prompts=list(sample_prompts or []), sample_seed=int(sample_seed)),
+            holdout_keys=sorted(val_held), prompts=list(sample_prompts or []), sample_seed=int(sample_seed), **quality_extra),
             allow_nan=False, separators=(',', ':')))
     logger.info(f"{desc.display_name} training: {group.num_train_items} items, {max_train_epochs} epochs, "
                 f"{steps_per_epoch} steps/epoch")

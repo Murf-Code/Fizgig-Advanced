@@ -18,13 +18,24 @@ QUALITY_CASES = {'r9b-control21': (21, ()), 'r9b-repeat21': (21, ()),
                  'r9b-clear21': (21, ()), 'r9b-clear-perf21': (21, PERFORMANCE_FEATURES)}
 EARLY_CLEAR_CASES = {'r9b-clear21', 'r9b-clear-perf21'}
 UPDATE_CASES.update(QUALITY_CASES)
-FULL_QUALITY_CASES = ('r9q-control21', 'r9q-combined21')
+from fizgig.web.memory_benchmark import FULL_QUALITY_NAMES as FULL_QUALITY_CASES, HIGHRES_CASES
+
 
 
 def choose_full_quality(case, output_dir):
     if case not in FULL_QUALITY_CASES:
         raise ValueError('invalid full-quality arm')
     runs = {r['case']: r for r in json.loads((Path(output_dir).parent/'matrix-geometry-report.json').read_text(encoding='utf-8'))['runs']}
+    if case in HIGHRES_CASES:
+        from fizgig.web.memory_benchmark import highres_gate, quality_control, verify_full_quality
+        problem = highres_gate(case, runs)
+        if problem:
+            raise RuntimeError('ROUND9Q GATE: '+problem)
+        control = quality_control(case)
+        if control and (runs.get(control, {}).get('status') != 'finished'
+                        or verify_full_quality(control, runs[control])):
+            raise RuntimeError('ROUND9Q GATE: matched high-resolution control did not pass evidence checks')
+        return PERFORMANCE_FEATURES if control else ()
     for name in QUALITY_CASES:
         run = runs[name]
         if run.get('status') != 'finished' or (run.get('feasibility') or {}).get('updates') != 20:

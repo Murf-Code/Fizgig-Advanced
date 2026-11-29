@@ -28,7 +28,40 @@ R9_CASES = (('r9-control18','fp32',0), ('r9-repeat18','fp32',0),
             ('r9-perf-fp32-18','fp32',0), ('r9-perf-bf16-18','bf16',0), ('r9-perf-bf16-16','bf16',0))
 R9B_CASES = tuple((case,'fp32',0) for case in ('r9b-control21','r9b-repeat21','r9b-clear21','r9b-clear-perf21'))
 R9B_NAMES = {case for case, _, _ in R9B_CASES}
-FULL_QUALITY_NAMES = ('r9q-control21','r9q-combined21')
+LEGACY_FULL_QUALITY_NAMES = ('r9q-control21','r9q-combined21')
+HIGHRES_CASES = {f'hires-r{rank}-{arm}{swap}': (rank, swap, arm)
+                 for rank in (16,32) for swap in (24,26)
+                 for arm in ('preflight','control','combined')}
+FULL_QUALITY_NAMES = LEGACY_FULL_QUALITY_NAMES + tuple(HIGHRES_CASES)
+
+def highres_gate(case, runs):
+    rank, swap, arm = HIGHRES_CASES[case]
+    if arm == 'preflight':
+        return None
+    name = f'hires-r{rank}-preflight{swap}'
+    pre = runs.get(name, {})
+    if pre.get('status') != 'finished' or verify_full_quality(name, pre):
+        return 'Matched one-epoch preflight did not pass evidence checks.'
+    perf = pre.get('performance', {})
+    total, peak = perf.get('vram_total_gb'), perf.get('vram_peak_gb')
+    if (perf.get('vram_source') != 'nvml_device_used' or not finite_number(total, strictly=True)
+            or not finite_number(peak, strictly=True) or total - peak < 600/1024):
+        return 'Preflight requires 600 MiB sampled NVML device headroom. Requeue at 26 swaps if available.'
+    return None
+
+def highres_bucket_ok(buckets):
+    # Unique actual training shapes, not a target setting; conservative minimum.
+    try:
+        areas = [int(w)*int(h) for w,h in (b.split('x') for b in buckets)]
+    except (TypeError, ValueError, AttributeError):
+        return False
+    return bool(areas and min(areas) >= 800000 and max(areas) >= 900000)
+
+def quality_control(case):
+    if case in HIGHRES_CASES:
+        rank, swap, arm = HIGHRES_CASES[case]
+        return f'hires-r{rank}-control{swap}' if arm == 'combined' else None
+    return 'r9q-control21' if case == 'r9q-combined21' else None
 R9_NAMES = {case for case, _, _ in R9_CASES}
 PAIR_NAMES = {case for case, _, _ in PAIR_CASES + ASYNC_CASES + R9_CASES + R9B_CASES}
 FIXED_CASES = (
@@ -298,8 +331,11 @@ def verify_fixed_run(case,run):
 
 def verify_full_quality(case, run, reference=None):
     cfg = (run.get('memory_config') or [{}])[-1]
-    combined = case == 'r9q-combined21'
-    if (cfg.get('full_quality_case') != case or cfg.get('mode') != 'off' or cfg.get('swap') != 21
+    high = HIGHRES_CASES.get(case)
+    rank, swap, arm = high or (64,21,'combined' if case == 'r9q-combined21' else 'control')
+    combined = arm == 'combined'
+    count = 1 if arm == 'preflight' else 5
+    if (cfg.get('full_quality_case') != case or cfg.get('mode') != 'off' or cfg.get('swap') != swap
         or cfg.get('offloader') != 'LoRAStreamOffloader' or cfg.get('checkpointing') is not True
         or cfg.get('early_gradient_clear') is not combined
         or cfg.get('suite_features') != (['dequant','rmsnorm','swiglu'] if combined else [])):
@@ -307,13 +343,18 @@ def verify_full_quality(case, run, reference=None):
     if any(run.get(k) for k in ('memory_phases','pair_steps','optimizer_timing','feasibility')):
         return 'Full quality run unexpectedly used heavy diagnostic instrumentation.'
     epochs = run.get('quality_epochs', [])
-    if [e.get('epoch') for e in epochs] != list(range(1,6)):
-        return 'Full quality run requires five completed epochs.'
+    if [e.get('epoch') for e in epochs] != list(range(1,count+1)):
+        return 'Full quality run requires all scheduled epochs.'
     inputs = run.get('quality_inputs', [])
     if len(inputs) != 1:
         return 'Missing full quality input manifest.'
     manifest = inputs[0]
     settings = run.get('settings', {})
+    if high and (str(settings.get('NETWORK_DIM')) != str(rank) or str(settings.get('NETWORK_ALPHA')) != str(rank)
+                 or str(settings.get('BLOCKS_SWAP')) != str(swap) or settings.get('DATASET_MEGAPIXELS') != '1.00'
+                 or settings.get('FAMILY_EMA') != '0.98 (recommended)' or manifest.get('ema_decay') != 0.98
+                 or not highres_bucket_ok(manifest.get('buckets', []))):
+        return 'High-resolution rank, swap, EMA or actual training buckets mismatch.'
     steps = manifest.get('steps_per_epoch',0)
     holdouts = manifest.get('holdout_keys', [])
     prompts = [p.strip() for p in settings.get('SAMPLE_PROMPT','').splitlines() if p.strip()]
@@ -331,7 +372,7 @@ def verify_full_quality(case, run, reference=None):
     if any(set(e.get('state_by_dtype',{})) != {'torch.float32'} or not e.get('optimizer_state') for e in epochs):
         return 'Full quality run must preserve FP32 optimizer state.'
     vals=run.get('validation',[])
-    if len(vals) != 6 or [v.get('step') for v in vals] != [0]+[steps*i for i in range(1,6)]:
+    if len(vals) != count+1 or [v.get('step') for v in vals] != [0]+[steps*i for i in range(1,count+1)]:
         return 'Full quality run requires matched baseline and five epoch validations.'
     if any(not finite_number(v.get('loss')) for v in vals):
         return 'Nonfinite or missing validation loss.'
@@ -349,13 +390,13 @@ def verify_full_quality(case, run, reference=None):
         if m:
             samples.add(tuple(map(int, m.groups())))
     prompt_records = run.get('sample_prompts_by_epoch', {})
-    for epoch in range(6):
+    for epoch in range(count+1):
         if prompt_records.get(str(epoch)) != prompts or any((epoch,i,seed+i) not in samples for i in range(len(prompts))):
             return 'Missing matched prompt/seed sample at epoch '+str(epoch)
     if not finite_number((run.get('performance') or {}).get('step_ms'), strictly=True) or not finite_number(run.get('wall_seconds'), strictly=True):
         return 'Missing or invalid normal training performance telemetry.'
     if combined:
-        if not reference or reference.get('status') != 'finished' or verify_full_quality('r9q-control21',reference):
+        if not reference or reference.get('status') != 'finished' or verify_full_quality(quality_control(case),reference):
             return 'Missing verified full quality control.'
         if manifest != reference['quality_inputs'][0] or [e['updates'] for e in epochs] != [e['updates'] for e in reference['quality_epochs']]:
             return 'Full quality paired input/holdout/update schedule mismatch.'

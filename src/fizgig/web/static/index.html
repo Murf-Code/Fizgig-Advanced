@@ -1019,7 +1019,8 @@
                  <button class="btn" id="btnGeometryMemory" title="Five independent optimizations, gated combined and 16-swap probes">Test backward optimizations</button>
                  <button class="btn" id="btnGeometrySwap15" title="Four passing optimizations, matched 16 and conditional 15 swaps">Test 15-block swap</button>
                  <button class="btn" id="btnGeometryUpdates" title="Round 9A: actual Muon-ME updates with three backward optimizations and BF16 momentum">Test combined training</button>
-                 <button class="btn" id="btnGeometryQualityMemory" title="Round 9B: matched FP32 momentum and early gradient clearing">Test FP32 memory savings</button>
+                 <button class="btn" id="btnGeometryHighres" title="1 MP FP32 EMA rank 16 and 32, matched preflights and quality runs">Test 1 MP FP32</button>
+                  <button class="btn" id="btnGeometryQualityMemory" title="Round 9B: matched FP32 momentum and early gradient clearing">Test FP32 memory savings</button>
                 <button class="btn" id="btnGeometryRound10" title="Muon repeat and five experimental TSD variants">Test adaptive TSD</button>
                 <button class="btn" id="btnGeometryTSD" title="Short repaired LoRA-TSD balanced and unbalanced stability tests">Test LoRA-TSD stability</button>
                 <button class="btn" id="btnGeometryFit" title="PoLoRA ranks 16 and 32 at 0.25–1 MP, plus matched rank 64 controls">Test PoLoRA resolution</button>
@@ -2492,8 +2493,9 @@
     const swap15Button = document.getElementById("btnGeometrySwap15");
     const updateButton = document.getElementById('btnGeometryUpdates');
     const qualityMemoryButton = document.getElementById('btnGeometryQualityMemory');
+    const highresButton = document.getElementById("btnGeometryHighres");
     let backwardSuiteDialog = null;
-    const queueBackwardSuite = (folder, button, swap15 = false, updates = false, qualityMemory = false) => {
+    const queueBackwardSuite = (folder, button, swap15 = false, updates = false, qualityMemory = false, highres = false) => {
       if (backwardSuiteDialog) return;
       const dialog = document.createElement("dialog");
       backwardSuiteDialog = dialog;
@@ -2504,12 +2506,13 @@
         maxHeight:"85vh"});
       dialog.innerHTML = `
         <style>dialog.research-test::backdrop {background:color-mix(in srgb,var(--shadow,#000) 75%,transparent)}</style>
-        <div class="modal-header"><span id="backwardSuiteTitle">${qualityMemory ? "Rounds 9B–11 — FP32 memory, speed and quality" : updates ? "Round 9A — combined training" : swap15 ? "15-block swap feasibility" : "Backward optimization suite"}</span>
+        <div class="modal-header"><span id="backwardSuiteTitle">${highres ? "1 MP FP32 training — rank 16 and 32" : qualityMemory ? "Rounds 9B–11 — FP32 memory, speed and quality" : updates ? "Round 9A — combined training" : swap15 ? "15-block swap feasibility" : "Backward optimization suite"}</span>
           <button type="button" class="btn" data-close-dialog aria-label="Close">✕</button>
         </div>
         <div class="modal-body">
-          <p>${qualityMemory ? "Four matched 21-swap, 20-update probes: control, repeat, early clear, and early clear plus dequantization, RMSNorm and SwiGLU. The repeat includes a common-gradient CPU Muon-ME fork. Optional two fresh five-epoch runs measure normal speed and sample quality. FP32 momentum throughout; no gradient stash." : updates ? "Two FP32 controls at 18 swaps, three performance optimizations with FP32 and BF16 momentum at 18, then conditional BF16 at 16. No gradient stash. The 16-swap arm requires 1.1 GiB sampled headroom at 18." : swap15 ? "Two 18-swap controls, combined 16-swap repeat, then conditional 15-swap probe. Four previously screened optimizations; 15 requires at least 0.65 GiB sampled headroom at 16 swaps." : "Two controls, five isolated candidates, then conditional combined and 16-swap probes."}</p>
-          <p class="field-hint">Rank 64 · 0.25 MP · ${qualityMemory ? "Four short 20-update arms; optional two full five-epoch arms with validation and samples" : updates ? "20 actual optimizer updates per arm · No saved adapter or samples" : "Four backward trials per arm · No optimizer updates"}</p>
+          <p>${highres ? "Each rank: one fresh one-epoch control preflight, then matched five-epoch control and combined runs. EMA 0.98 and FP32 momentum. Preflight needs 600 MiB sampled dedicated headroom and actual buckets near 1 MP. If blocked, retry at 26 swaps; no automatic precision reduction." : qualityMemory ? "Four matched 21-swap, 20-update probes: control, repeat, early clear, and early clear plus dequantization, RMSNorm and SwiGLU. The repeat includes a common-gradient CPU Muon-ME fork. Optional two fresh five-epoch runs measure normal speed and sample quality. FP32 momentum throughout; no gradient stash." : updates ? "Two FP32 controls at 18 swaps, three performance optimizations with FP32 and BF16 momentum at 18, then conditional BF16 at 16. No gradient stash. The 16-swap arm requires 1.1 GiB sampled headroom at 18." : swap15 ? "Two 18-swap controls, combined 16-swap repeat, then conditional 15-swap probe. Four previously screened optimizations; 15 requires at least 0.65 GiB sampled headroom at 16 swaps." : "Two controls, five isolated candidates, then conditional combined and 16-swap probes."}</p>
+          <p class="field-hint">${highres ? "Ranks 16 / 32 · 1 MP · EMA enabled" : "Rank 64 · 0.25 MP"} · ${highres ? "Two preflights and four full runs" : qualityMemory ? "Four short 20-update arms; optional two full five-epoch arms with validation and samples" : updates ? "20 actual optimizer updates per arm · No saved adapter or samples" : "Four backward trials per arm · No optimizer updates"}</p>
+          ${highres ? '<label>Blocks to swap <select data-highres-swap><option value="24" selected>24</option><option value="26">26</option></select></label>' : ""}
           ${qualityMemory ? '<label><input type="checkbox" data-full-quality checked> Include two five-epoch speed and quality runs (after the short checks)</label>' : ""}
           <p class="field-hint" role="status" aria-live="polite" style="white-space:pre-wrap;overflow-wrap:anywhere"></p>
           <div role="alert" style="color:var(--danger-text);white-space:pre-wrap;overflow-wrap:anywhere"></div>
@@ -2547,14 +2550,14 @@
         if (start.disabled || busy || queued) return;
         busy = true; error.textContent = ""; update();
         try {
-          const response = await fetch(qualityMemory ? "/api/queue/geometry-quality-memory" : updates ? "/api/queue/geometry-backward-updates" : swap15 ? "/api/queue/geometry-backward-swap15" : "/api/queue/geometry-backward-suite", {
+          const response = await fetch(highres ? "/api/queue/geometry-highres" : qualityMemory ? "/api/queue/geometry-quality-memory" : updates ? "/api/queue/geometry-backward-updates" : swap15 ? "/api/queue/geometry-backward-swap15" : "/api/queue/geometry-backward-suite", {
             method:"POST", headers:{"Content-Type":"application/json","X-Fizgig-Token":document.querySelector('meta[name="fizgig-token"]').content},
-            body:JSON.stringify({image_folder:folder, include_quality:qualityMemory && !!dialog.querySelector("[data-full-quality]")?.checked})
+            body:JSON.stringify({image_folder:folder, swap:highres ? Number(dialog.querySelector("[data-highres-swap]").value) : undefined, include_quality:qualityMemory && !!dialog.querySelector("[data-full-quality]")?.checked})
           });
           const result = await response.json();
           if (!response.ok || !result.ok) throw Error(result.error || (result.problems || []).join("\n") || "Could not queue test");
           queued = true;
-          status.textContent = (result.ids?.length || (qualityMemory ? (dialog.querySelector("[data-full-quality]")?.checked ? 6 : 4) : updates ? 5 : swap15 ? 4 : 9)) + " arms queued. The queue starts automatically if idle and not held. Report folder:\n" + result.output;
+          status.textContent = (result.ids?.length || (highres ? 6 : qualityMemory ? (dialog.querySelector("[data-full-quality]")?.checked ? 6 : 4) : updates ? 5 : swap15 ? 4 : 9)) + " arms queued. The queue starts automatically if idle and not held. Report folder:\n" + result.output;
         } catch (e) { error.textContent = e.message || String(e); }
         finally { busy = false; update(); if (queued) cancel.focus(); }
       };
@@ -2605,6 +2608,7 @@
     memoryArchitecture.addEventListener("click", () => queueTest("memory-architecture"));
     swap15Button.addEventListener("click", () => queueBackwardSuite(document.getElementById("imageFolder").value.trim(), swap15Button, true));
     updateButton.addEventListener("click", () => queueBackwardSuite(document.getElementById("imageFolder").value.trim(), updateButton, false, true));
+    highresButton.addEventListener("click", () => queueBackwardSuite(document.getElementById("imageFolder").value.trim(), highresButton, false, false, false, true));
     qualityMemoryButton.addEventListener("click", () => queueBackwardSuite(document.getElementById("imageFolder").value.trim(), qualityMemoryButton, false, false, true));
   })();
   </script>

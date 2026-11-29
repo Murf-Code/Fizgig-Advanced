@@ -170,6 +170,18 @@ def quality_suite_settings(group, output_root):
     return short + full
 
 
+def highres_settings(group, output_root, swap=24):
+    if type(swap) is not int or swap not in (24,26):
+        raise ValueError("High-resolution swap must be 24 or 26.")
+    base = quality_suite_settings(group, output_root)[-2]
+    return [{**base, "__geometry_compare": case, "LORA_NAME": f"{group}-{case}",
+             "LORA_OUTPUT_DIR": os.path.join(output_root,group,case),
+             "NETWORK_DIM": str(rank), "NETWORK_ALPHA": str(rank),
+             "BLOCKS_SWAP": str(swap), "DATASET_MEGAPIXELS": "1.00",
+             "FAMILY_EMA": "0.98 (recommended)", "MAX_TRAIN_EPOCHS": "1" if arm=="preflight" else "5"}
+            for case,(rank,n,arm) in memory_benchmark.HIGHRES_CASES.items() if n==swap]
+
+
 def resolution_settings(group, output_root):
     v, = feasibility_settings(group, output_root)
     return [{**v, "__geometry_compare": case,
