@@ -275,6 +275,48 @@ def precision_queue_problem(values):
     return ""
 
 
+def precision_completion_problem(case,entry,cases):
+    """Successful process exits alone are not enough to publish a matched result."""
+    prep=entry.get("preparation") or {}
+    fit=entry.get("fit") or {}
+    trace=entry.get("trace") or {}
+    worker=next((a.get("worker",{}) for a in fit.get("attempts",[]) if a.get("status")=="finished"),{})
+    want="fp32" if case.endswith("-fp32") else "native"
+    if fit.get("status")!="finished" or worker.get("status")!="finished" or worker.get("muon_precision")!=want:
+        return "Missing successful matched precision training worker."
+    if not trace.get("completed_updates") or len(trace.get("steps",[]))!=trace["completed_updates"]:
+        return "Missing complete paired training trace."
+    if not worker.get("optimizer_groups"):
+        return "Missing actual optimizer configuration."
+    if case=="stock":
+        gate=entry.get("cuda_equivalence") or {}
+        if prep.get("status")!="stock_verified" or set(prep.get("shared_archives",{}))!={"q4-had","lb1-r512","lb2-r512"}:
+            return "Missing shared archive preparation."
+        if gate.get("status")!="passed" or len(gate.get("arms",{}))!=6:
+            return "Incomplete numerical preflight."
+        return ""
+    stock=cases["stock"]
+    sp=stock.get("preparation") or {}
+    sf=stock.get("fit") or {}
+    st=stock.get("trace") or {}
+    sw=next((a.get("worker",{}) for a in sf.get("attempts",[]) if a.get("status")=="finished"),{})
+    if (prep.get("raw_sha256")!=sp.get("raw_sha256") or prep.get("holdout_sha256")!=sp.get("holdout_sha256")
+        or fit.get("selected_swaps")!=sf.get("selected_swaps") or worker.get("optimizer_groups")!=sw.get("optimizer_groups")
+        or trace.get("initial_sha256")!=st.get("initial_sha256") or trace.get("completed_updates")!=st.get("completed_updates")
+        or [r.get("input_sha256") for r in trace["steps"]]!=[r.get("input_sha256") for r in st.get("steps",[])]):
+        return "Raw base, holdout, swaps, optimizer or paired input schedule differs from stock."
+    base=case.removesuffix("-fp32")
+    if base=="stock":
+        if prep.get("status")!="native_control": return "Invalid stock FP32 preparation."
+    elif (prep.get("status")!="ready" or prep.get("archive_sha256")!=sp.get("shared_archives",{}).get(base,{}).get("archive_sha256")):
+        return "Compressed arm does not match the shared verified archive."
+    transfer=entry.get("transfer") or {}
+    if (transfer.get("completed_updates")!=trace["completed_updates"] or transfer.get("source_sha256")!=sp.get("raw_sha256")
+        or transfer.get("deployment")!="int8" or transfer.get("split")!="development"):
+        return "Missing or inconsistent stock-base transfer evaluation."
+    return ""
+
+
 def update(values, status, log=None):
     case = (values or {}).get("__littlebit_case")
     if case not in CASES:
@@ -307,6 +349,10 @@ def update(values, status, log=None):
     entry["selected_swaps"] = (entry["fit"] or {}).get("selected_swaps")
     for p in out.glob(".perf_*.json"):
         entry["performance"] = read_json(p)
+    if data.get("implementation")==PRECISION_IMPLEMENTATION and status=="finished":
+        problem=precision_completion_problem(case,entry,data["cases"])
+        if problem:
+            entry.update(status="failed",completion_error=problem)
     if log and Path(log).is_file():
         out.mkdir(parents=True,exist_ok=True)
         shutil.copyfile(log,out/"run.log")
@@ -347,3 +393,4 @@ def update(values, status, log=None):
                 for p in (root/"_precision_archives").glob("*/prepare.json"):
                     z.write(p,str(p.relative_to(root)))
         os.replace(tmp,target)
+    return entry["status"]
