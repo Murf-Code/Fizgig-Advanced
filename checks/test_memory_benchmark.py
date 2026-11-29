@@ -212,3 +212,31 @@ def test_highres_queue_and_bucket_guard(tmp_path):
     assert m.highres_bucket_ok(['1024x1024','800x1200'])
     assert not m.highres_bucket_ok(['496x496'])
     assert not m.highres_bucket_ok(['1024x1024','496x496'])
+
+
+def test_highres_three_auto_holdouts():
+    from copy import deepcopy
+    from fizgig.web import geometry_benchmark as g
+    case = 'hires-r16-preflight24'
+    settings = g.highres_settings('g', 'out', 24)[0]
+    prompts = settings['SAMPLE_PROMPT'].splitlines()
+    run = dict(case=case, name=case, status='finished', wall_seconds=100., settings=settings,
+        memory_config=[dict(full_quality_case=case, mode='off', swap=24,
+            offloader='LoRAStreamOffloader', checkpointing=True, early_gradient_clear=False, suite_features=[])],
+        quality_inputs=[dict(steps_per_epoch=29, holdout_keys=['a','b','c'], holdout_selected_count=3,
+                             prompts=prompts, sample_seed=1234, buckets=['1024x1024'], ema_decay=.98)],
+        quality_epochs=[dict(epoch=1, updates=29, state_by_dtype={'torch.float32':100},
+                             optimizer_state=100, training_seconds=90., cuda_peaks_bytes=[100,200])],
+        validation=[dict(step=i*29, loss=.1) for i in range(2)],
+        samples=[f'{case}/sample/{case}_e{i:06d}_{j:02d}_20261129000000_{1234+j}.png' for i in range(2) for j in range(4)],
+        sample_prompts_by_epoch={str(i):prompts for i in range(2)},
+        performance=dict(step_ms=100., vram_source='nvml_device_used', vram_total_gb=12., vram_peak_gb=11.))
+    assert settings['VALIDATION_IMAGES']=='4'
+    assert m.verify_full_quality(case, run) is None
+    assert m.highres_gate('hires-r16-control24', {case:run}) is None
+    bad=deepcopy(run); bad['quality_inputs'][0]['holdout_selected_count']=4
+    assert m.verify_full_quality(case, bad)
+    bad=deepcopy(run); bad.update(status='failed', reason='actual bucket check failed')
+    assert 'actual bucket check failed' in m.highres_gate('hires-r16-control24', {case:bad})
+    bad=deepcopy(run); bad['performance']['vram_peak_gb']=11.8
+    assert '600 MiB' in m.highres_gate('hires-r16-control24', {case:bad})

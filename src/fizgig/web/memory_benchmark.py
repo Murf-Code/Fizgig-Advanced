@@ -41,8 +41,11 @@ def highres_gate(case, runs):
         return None
     name = f'hires-r{rank}-preflight{swap}'
     pre = runs.get(name, {})
-    if pre.get('status') != 'finished' or verify_full_quality(name, pre):
-        return 'Matched one-epoch preflight did not pass evidence checks.'
+    if pre.get('status') != 'finished':
+        return f"Matched one-epoch preflight {name}: {pre.get('status','missing')} — {pre.get('reason') or 'see original preflight log'}"
+    problem = verify_full_quality(name, pre)
+    if problem:
+        return f"Matched one-epoch preflight {name}: {problem}"
     perf = pre.get('performance', {})
     total, peak = perf.get('vram_total_gb'), perf.get('vram_peak_gb')
     if (perf.get('vram_source') != 'nvml_device_used' or not finite_number(total, strictly=True)
@@ -364,9 +367,16 @@ def verify_full_quality(case, run, reference=None):
         expected_holdouts = int(settings.get('VALIDATION_IMAGES',0))
     except (TypeError, ValueError):
         return 'Invalid expected quality settings.'
+    # The normal auto picker takes ~10% up to the requested cap, not exactly
+    # that cap. Require evidence that every actually selected picture is cached.
+    if high:
+        selected = manifest.get('holdout_selected_count')
+        if type(selected) is not int or not 1 <= selected <= expected_holdouts:
+            return 'High-resolution holdout selection is missing or outside the requested cap.'
+        expected_holdouts = selected
     if (not prompts or seed <= 0 or manifest.get('sample_seed') != seed or manifest.get('prompts') != prompts
-        or expected_holdouts <= 0 or len(holdouts) != expected_holdouts or len(set(holdouts)) != expected_holdouts
-        or not all(isinstance(k,str) and k for k in holdouts)):
+        or expected_holdouts <= 0 or len(holdouts) != expected_holdouts
+        or not all(isinstance(k,str) and k for k in holdouts) or len(set(holdouts)) != expected_holdouts):
         return 'Full quality holdout or prompt/seed mismatch.'
     if type(steps) is not int or steps <= 0 or any(e.get('updates') != steps*(i+1) for i,e in enumerate(epochs)):
         return 'Full quality optimizer update count mismatch.'

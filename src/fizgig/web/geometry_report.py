@@ -178,6 +178,13 @@ def update(output, case, status, *, log_path=None, reason="", wall_seconds=None)
                 run["reason"] = "CUDA out of memory (fixed settings; no automatic reduction)."
             if status == "failed" and "ROUND9Q GATE:" in locals().get("raw",""):
                 run["reason"] = next((line.strip() for line in raw.splitlines() if "RuntimeError: ROUND9Q GATE:" in line), "Full quality prerequisite blocked; see log.")
+            if (status == "failed" and case in memory_benchmark.HIGHRES_CASES
+                    and not run.get("failure_kind") and "ROUND9Q GATE:" not in locals().get("raw","")):
+                # Preserve the actual terminal exception for the next arm's gate.
+                errors = [line.strip() for line in locals().get("raw","").splitlines()
+                          if re.match(r"^[\w.]+(?:Error|Exception):", line.strip())]
+                if errors:
+                    run["reason"] = errors[-1]
             if status == "failed" and run.get("failure_kind") == "scratch_budget":
                 run["reason"] = "Optimizer scratch-budget preflight refused the configuration; not an allocation failure."
             perf = output / (".perf_" + run["name"] + ".json")
