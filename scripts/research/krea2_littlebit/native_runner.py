@@ -76,6 +76,7 @@ def main():
     p.add_argument("--case",default="legacy")
     p.add_argument("--stock-trace",type=Path)
     p.add_argument("--capture-bank",action="store_true")
+    p.add_argument("--muon-precision",choices=("native","fp32"))
     p.add_argument("--attempt-result",type=Path)
     p.add_argument("--dit",type=Path)
     p.add_argument("--snapshot",type=Path)
@@ -148,7 +149,28 @@ def main():
                 from wddm_memory import WddmMemory
                 monitor=WddmMemory()
             sys.argv=[sys.argv[0],*tail[1:]]
-            train.main()
+            if a.muon_precision:
+                from precision_muon import precision_mode
+                from fizgig.training import optimizers
+                from fizgig.training.muon import BatchedMuon
+                original_optimizer=optimizers.create_optimizer
+                def require_muon(*args,**kwargs):
+                    opt,label=original_optimizer(*args,**kwargs)
+                    if type(opt) is not BatchedMuon:
+                        raise RuntimeError("precision retest requires native BatchedMuon")
+                    metrics["optimizer_groups"]=[{k:v for k,v in g.items() if k!="params" and isinstance(v,(str,int,float,bool,tuple,type(None)))} for g in opt.param_groups]
+                    return opt,label
+                optimizers.create_optimizer=require_muon
+                metrics["muon_precision"]=a.muon_precision
+                metrics["tf32"]=False
+                metrics["bf16_reduced_precision_reduction"]=False
+                try:
+                    with precision_mode(a.muon_precision=="fp32"):
+                        train.main()
+                finally:
+                    optimizers.create_optimizer=original_optimizer
+            else:
+                train.main()
             if observer is not None:
                 observer.finish()
             metrics["status"] = "finished"
