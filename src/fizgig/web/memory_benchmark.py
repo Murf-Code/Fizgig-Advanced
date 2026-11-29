@@ -342,8 +342,7 @@ def verify_full_quality(case, run, reference=None):
         return 'Invalid epoch training timing or CUDA peak.'
     # Stock Krea2 preview names encode the actual epoch, prompt index and seed.
     # Prompt metadata is written after each completed preview round.
-    pattern = re.compile(re.escape(run.get('name','')) + r'_e(\d{6})_(\d{2})_\d{14}_(\d+)\.png
-)
+    pattern = re.compile(re.escape(run.get('name','')) + r'_e(\d{6})_(\d{2})_\d{14}_(\d+)\.png')
     samples = set()
     for path in run.get('samples', []):
         m = pattern.fullmatch(path.replace('\\','/').rsplit('/',1)[-1])
