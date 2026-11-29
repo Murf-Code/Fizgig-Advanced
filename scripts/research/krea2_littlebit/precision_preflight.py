@@ -24,16 +24,16 @@ def main():
     a.out.parent.mkdir(parents=True,exist_ok=True)
     if not torch.cuda.is_available(): ap.error("CUDA required")
     torch.set_num_threads(4)
-    report={"status":"running","scope":"reduced random Krea2, width256, rank4 LoRA, rank64 binary, two updates",
+    report={"status":"running","scope":"reduced random Krea2, width256, rank4 LoRA, Q4 group64 or rank64 binary, two updates",
             "device":torch.cuda.get_device_name(),"torch":torch.__version__,"arms":{}}
     try:
-        for name in ("littlebit","littlebit2"):
+        for name in ("q4-had","littlebit","littlebit2"):
             for mode in ("native","fp32"):
                 label=name+"/"+mode
                 print("[Precision preflight]",label,flush=True)
                 with precision_mode(mode=="fp32"):
                     def trial(swaps):
-                        rec=run(swaps,name,False,256,binary_rank=64)
+                        rec=run(swaps,name,False,256,binary_rank=0 if name=="q4-had" else 64)
                         gc.collect()
                         torch.cuda.empty_cache()
                         return rec
