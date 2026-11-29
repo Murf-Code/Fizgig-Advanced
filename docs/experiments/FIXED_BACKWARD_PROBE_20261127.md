@@ -16,3 +16,32 @@ User requested reinvesting recovered headroom into lower block swap for faster t
 
 ## Next fresh queue — 18 swaps (2026-11-28)
 User approved reducing to 18 after observing 10.8/12 GB displayed VRAM and 100% GPU utilization in the ongoing 20-swap fixed-repeat arm. This is a screenshot observation, not a completed 20-swap report or proof of headroom in every arm. Keep the existing 20-swap queue intact; do not restart it for this change. Fresh fixed-state queues use 18 in all four arms, older research routes still use 22. Two more resident blocks may add roughly 0.8 GiB (historical estimate), so monitor dedicated/shared memory, allocator retries and elapsed trials; revert the entire fresh queue to a common 20 if memory pressure defeats speed. No optimizer update or production default change. The normal training progress/data-wait display is misleading for repeated fixed-state diagnostics; UI telemetry correction remains separate. Regression assertions updated; execution pending. Review completed 20-swap evidence before deciding whether another fixed-state run is scientifically useful.
+
+## Completed Round 6 — 2026-11-28 local, 20 swapped blocks
+
+Run geometry-fixed-backward-20261128-213637-259b48; JSON/log/ZIP export suffix 20261129-054726. ZIP CRC passed, report and comparison log byte-identical to loose files, all raw phase/config/trial/complete JSON records matched parsed report. Four arms completed six trials each, 24 total, zero optimizer updates, queue elapsed 329.062 s. All four actual swap telemetry=20 (22 streaming blocks, ring2, pinned=False), rank/alpha64, nominal .25 MP, 264 modules, FP32 factor gradients, INT8 frozen base, cuDNN SDPA. Same first actual microbatch, one input fingerprint across all 24, one factor and one output fingerprint per state across all 12 corresponding trials; all prediction comparisons exact. Loss .19066694378852844 zero-up, .19041821360588074 nonzero-up. All 24 gradient hashes distinct, including ordinary repeats. No optimizer state, no CUDA allocation retries or OOMs observed; async preflight three cases passed. All backward-end gradient payloads 938446080 bytes (894.972 MiB).
+
+### Numerical results
+Pooled five-sampled-module relative error = 100*sqrt(sum squared error / sum squared reference norm); each compared to control trial1 of respective state. Exclude two control reference self-comparisons from summaries. Not a full-gradient relative norm.
+
+| Arm | Zero-up trial errors % | Nonzero-up trial errors % | Min/median/max non-self error % | Minimum sampled cosine | Max individual sampled error % |
+|---|---|---|---|---:|---:|
+| Control | 0,1.22770,1.21535 | 0,1.28694,1.26467 | 1.21535/1.24618/1.28694 | .99966773 | 2.57983 |
+| Repeat | 1.21405,1.23224,1.25770 | 1.30658,1.27163,1.41049 | 1.21405/1.26466/1.41049 | .99956389 | 2.96712 |
+| Sync | 1.23374,1.22075,1.27370 | 1.23234,1.26574,1.25709 | 1.22075/1.24542/1.27370 | .99960984 | 2.79364 |
+| Async | 1.21005,1.26453,1.25939 | 1.35360,1.26945,1.28021 | 1.21005/1.26699/1.35360 | .99953909 | 3.04146 |
+
+Async pooled errors comparable with A/A; individual maximum slightly exceeds repeat maximum, not evidence of material increase in this small sample. Exact output, no additional large fixed-state sampled gradient discrepancy. This supports proceeding with async as research candidate and makes trajectory amplification plausible for Round5, not proof of causal mechanism, bitwise backward equivalence, safety for all inputs, or learning equivalence. Real backward variation occurs upstream of optimizer. No gradient spectra or causal SDPA isolation here. One microbatch, two states (nonzero synthetic), three repetitions each; full gradient hashes but only five modules have quantitative metrics.
+
+### Memory and time
+| Arm | Forward peak allocated MiB | Backward peak allocated MiB | Reserved MiB | Sampled device GiB | Sampled process shared GPU GiB | Median synchronized F+B seconds (trials2–6) | Diagnostic wall s |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Control | 6716.233 | 7808.313 | 8122 | 10.95 | 1.080 | 2.594 | 38.469 |
+| Repeat | 6716.233 | 7808.313 | 8122 | 10.98 | 1.080 | 2.485 | 38.172 |
+| Sync | 6311.233 | 7791.587 | 8096 | 10.99 | 1.080 | 2.938 | 41.094 |
+| Async | 6311.233 | 7791.587 | 8096 | 10.91 | 1.518 | 2.640 | 38.953 |
+
+Both offload modes save 405 MiB forward, 16.726 MiB backward, 26 MiB reserved. Async 10.14% shorter median synchronized F+B interval than sync, 1.77% above control (6.24% above independent repeat). Includes synchronization and prediction hashing; excludes much diagnostic work (gradient CPU copies/hash/comparisons). No clean throughput or speed comparison against 22 swaps, since Round5 has optimizer updates/state. Async 168 accepted/restored, 2642411520 bytes each direction (2520 MiB), 420 MiB peak pinned payload, 512 MiB cap, no skips, live zero, no drain waits at finish. Sync 168 accepted and same peak. Sampled shared increase alone does not prove paging. Normal UI reports step_ms=0 and data wait=100% because repeated trials bypass normal step timing; not a real cache bottleneck. 
+
+### Decision
+Round6 at 20 swaps complete; do not repeat unchanged solely at 18. Preserve results. Async has adequate preliminary fixed-state evidence to continue isolated research, not production clearance. Backward allocated peak remains dominant; next priority allocation lifetime profiling (gradient storage, recomputation, dequantized weights/workspaces, allocator active vs reserved, weight/activation transfer lifetime), followed by a targeted intervention and clean matched training performance. Try 18 swaps for short next diagnostic only if fits, with common 20 fallback across matched arms; current full device peak ~11 GiB, estimated additional two resident blocks ~0.8 GiB leaves little margin; rank64 closed-loop training adds momentum, so 18 is not established safe. Rank16/32 genuine .75–1 MP target remains. No code changes in this documentation update; independent review, extended quality/resume, UI telemetry correction, combined architecture pending.

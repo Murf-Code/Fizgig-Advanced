@@ -91,3 +91,6 @@ See [full results](MUON_SEVEN_RANK_CPU_20261127.md). Similar normalized error cu
 
 ### Round 6 implementation
 [Fixed backward diagnostic](FIXED_BACKWARD_PROBE_20261127.md): 24 trials across four arms, no updates, two frozen factor states, actual input/output and gradient hashes, sampled exact error, allocator boundaries. Two standalone CPU tests pass; CUDA and integration pending. Next click Test fixed backward. Not full backward allocation lifetime attribution or production validation.
+
+### Round 6 completed at 20 swaps
+[Full fixed-state results](FIXED_BACKWARD_PROBE_20261127.md): 24/24 trials, zero updates/OOM/retries, 24/24 exact predictions; all gradient hashes distinct, sampled pooled error median A/A 1.265%, sync 1.245%, async 1.267%; no material extra sampled async error at tested states. Async F+B median 2.640s vs sync 2.938s, offload forward -405 MiB but backward -16.726 MiB. 168 restores, zero live. Continue backward allocation lifetime profiling; no unchanged repeat solely for 18 swaps. 18 remains unverified, 20 matched fallback. Not full training parity or release clearance.
