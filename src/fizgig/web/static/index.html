@@ -1016,7 +1016,7 @@
                 <button class="btn" id="btnQueue" title="Checked like Start, then lined up: it starts when the runs before it finish">Add to queue</button>
                 <button class="btn" id="btnGeometryQueue" title="Rank 16 six-way optimizer quality pilot, five epochs each">Queue optimizer comparison</button>
                 <button class="btn" id="btnGeometryMuonME" title="Rank 64 matched Muon-ME training and 16-block-swap stress tests">Test Muon-ME</button>
-                 <button class="btn" id="btnGeometryMemory" title="Trace live allocations at the backward peak; no optimizer updates">Profile backward memory</button>
+                 <button class="btn" id="btnGeometryMemory" title="Five independent optimizations, gated combined and 16-swap probes">Test backward optimizations</button>
                 <button class="btn" id="btnGeometryRound10" title="Muon repeat and five experimental TSD variants">Test adaptive TSD</button>
                 <button class="btn" id="btnGeometryTSD" title="Short repaired LoRA-TSD balanced and unbalanced stability tests">Test LoRA-TSD stability</button>
                 <button class="btn" id="btnGeometryFit" title="PoLoRA ranks 16 and 32 at 0.25–1 MP, plus matched rank 64 controls">Test PoLoRA resolution</button>
@@ -2486,6 +2486,35 @@
     const round10 = document.getElementById("btnGeometryRound10");
     const muonME = document.getElementById("btnGeometryMuonME");
     const memoryArchitecture = document.getElementById("btnGeometryMemory");
+    const queueBackwardSuite = async (folder, button) => {
+      const dialog = document.createElement("dialog");
+      dialog.style.cssText = "color:inherit;background:var(--panel,Canvas);border:1px solid var(--border,GrayText);border-radius:12px;padding:20px;width:min(460px,90vw)";
+      dialog.innerHTML = '<h3 style="margin-top:0">Backward optimization suite</h3><p>Two controls, five isolated candidates, then gated combined and 16-swap probes. Rank 64, 0.25 MP, 18 swaps, four backward trials per arm. No optimizer updates. Candidates may be rejected by the screening gates.</p><p role="status" style="white-space:pre-wrap"></p><div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" data-cancel>Cancel</button><button class="btn" data-start>Queue test</button></div>';
+      document.body.appendChild(dialog);
+      const status = dialog.querySelector('[role="status"]');
+      const start = dialog.querySelector('[data-start]');
+      const cancel = dialog.querySelector('[data-cancel]');
+      cancel.onclick = () => dialog.close();
+      dialog.addEventListener("close", () => dialog.remove(), {once:true});
+      if (!folder) { status.textContent = "Select the Krea 2 training dataset first."; start.disabled = true; }
+      start.onclick = async () => {
+        start.disabled = true; cancel.disabled = true; button.disabled = true;
+        const busy = e => e.preventDefault();
+        dialog.addEventListener("cancel",busy);
+        try {
+          const response = await fetch("/api/queue/geometry-backward-suite", {
+            method:"POST", headers:{"Content-Type":"application/json","X-Fizgig-Token":document.querySelector('meta[name="fizgig-token"]').content},
+            body:JSON.stringify({image_folder:folder})
+          });
+          const result = await response.json();
+          if (!result.ok) throw Error(result.error || (result.problems || []).join("\n") || "Could not queue test");
+          status.textContent = "Queued. Report folder:\n" + result.output;
+          cancel.textContent = "Close";
+        } catch (error) { status.textContent = error.message; start.disabled = false; }
+        finally { button.disabled = false; cancel.disabled = false; dialog.removeEventListener("cancel",busy); }
+      };
+      dialog.showModal();
+    };
     const queueTest = async (mode) => {
       const feasibility = mode === "resolution";
       const short = mode === "tsd";
@@ -2494,6 +2523,7 @@
       const memArch = mode === "memory-architecture";
       const button = memArch ? memoryArchitecture : memory ? muonME : adaptive ? round10 : short ? tsd : feasibility ? fit : pilot;
       const folder = document.getElementById("imageFolder").value.trim();
+      if (memArch) { await queueBackwardSuite(folder, button); return; }
       if (!folder) { alert("Select the Krea 2 training dataset first."); return; }
       if (!confirm(memArch
           ? "Queue two backward allocation profiles? Control and asynchronous offload, each four fixed-state trials, rank64, 0.25 MP, swap18. Trace the final backward peak with allocator reconciliation. No updates or saved adapters. Diagnostic timings are not throughput."

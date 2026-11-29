@@ -1591,11 +1591,19 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         raise ValueError("Geometry feasibility requires fresh rank 16/32/64 Krea 2 PoLoRA or LoRA-TSD, alpha=rank, one epoch, accumulation 1.")
     if pair_case and (not memory_fit or pair_case not in ("pair-fp32-control", "pair-fp32-repeat", "pair-bf16", "pair-int8-64", "pair-splitmax-64", "pair-activation-sync", "pair-activation-async")):
         raise ValueError("paired correctness requires the fixed memory research queue")
-    if fixed_case and (pair_case or not memory_fit or fixed_case not in ("fixed-control", "fixed-repeat", "fixed-sync", "fixed-async", "profile-control", "profile-async")
+    from fizgig.training.backward_suite import SUITE_NAMES
+    if fixed_case and (pair_case or not memory_fit or fixed_case not in ("fixed-control", "fixed-repeat", "fixed-sync", "fixed-async", "profile-control", "profile-async", *SUITE_NAMES)
                        or activation_mib != (512 if fixed_case in ("fixed-sync", "fixed-async", "profile-async") else 0)):
         raise ValueError("invalid fixed-state backward diagnostic configuration")
     if (activation_mode == "async") != (pair_case == "pair-activation-async" or fixed_case in ("fixed-async", "profile-async")):
         raise ValueError("async activation is restricted to research arms")
+    suite_features = ()
+    if fixed_case in SUITE_NAMES:
+        if int8_rotated_backward or int(blocks_to_swap) != (16 if fixed_case == "suite-swap16" else 18):
+            raise ValueError("Round 8 requires matched swap and ordinary INT8 backward")
+        from fizgig.training.backward_suite import choose
+        suite_features = choose(fixed_case, output_dir)
+        logger.info("[geometry-suite] %s selected=%s", fixed_case, list(suite_features))
     driver = desc.load_driver()
     driver.set_options({k:v for k,v in (family_options or {}).items() if k not in ("geometry_feasibility_steps", "geometry_optimizer_timing", "geometry_memory_phase", "geometry_activation_mib", "geometry_host_floor_mib", "geometry_memory_require_h2d", "geometry_memory_pair", "geometry_activation_mode", "geometry_fixed_probe")})      # before the data: an option may shape the dataset
     _method = str((family_options or {}).get("training_method", "") or "").strip()
@@ -2377,7 +2385,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     dit, swapped = quant.load_base(driver, dit_path, device, precision, blocks_to_swap, send_only=send_only)
     if memory_research:
         actual_offloader = type(getattr(dit, "offloader", None)).__name__
-        logger.info("[geometry-memory-config] %s", json.dumps(dict(mode=memory_mode, activation_mib=activation_mib, activation_mode=activation_mode if activation_mib else "off", activation_preflight=activation_preflight, fixed_case=fixed_case, host_floor_mib=host_floor_mib, offloader=actual_offloader, swap=blocks_to_swap, checkpointing=gradient_checkpointing)))
+        logger.info("[geometry-memory-config] %s", json.dumps(dict(mode=memory_mode, activation_mib=activation_mib, activation_mode=activation_mode if activation_mib else "off", activation_preflight=activation_preflight, fixed_case=fixed_case, suite_features=list(suite_features), host_floor_mib=host_floor_mib, offloader=actual_offloader, swap=blocks_to_swap, checkpointing=gradient_checkpointing)))
         if memory_h2d and actual_offloader != "LoRAStreamOffloader":
             raise RuntimeError("memory research requires actual H2D-only offloader; fallback would invalidate comparison")
     if int8_rotated_backward:            # experimental, opt-in (modules/int8_train.py): an INT8 backward too
@@ -4325,10 +4333,14 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 if _loss_mask(batch) is not None or any(k.startswith("latents_control_") for k in batch):
                     raise RuntimeError("fixed diagnostic requires ordinary unmasked training input")
                 torch.set_num_threads(min(4, torch.get_num_threads()))
-                meta = run_fixed(driver, dit, targets, optimizer, latents, driver.batch_cond(batch, device),
-                                 batch.get("item_keys") or [], case=fixed_case, output_dir=output_dir,
-                                 seed=seed, min_t=min_timestep, max_t=max_timestep, phase=_memory_phase,
-                                 emit=lambda marker, rec: logger.info("%s %s", marker, json.dumps(rec, allow_nan=False, separators=(",", ":"))))
+                from contextlib import nullcontext
+                from fizgig.training.backward_suite import research_ops
+                with research_ops(suite_features) if suite_features else nullcontext():
+                    meta = run_fixed(driver, dit, targets, optimizer, latents, driver.batch_cond(batch, device),
+                                     batch.get("item_keys") or [], case=fixed_case, output_dir=output_dir,
+                                     seed=seed, min_t=min_timestep, max_t=max_timestep, phase=_memory_phase,
+                                     emit=lambda marker, rec: logger.info("%s %s", marker, json.dumps(rec, allow_nan=False, separators=(",", ":"))),
+                                     suite_features=suite_features)
                 torch.cuda.synchronize(device)
                 allocated, reserved = _memory_training_peaks()
                 if geometry_updates or optimizer.state:

@@ -37,7 +37,7 @@ def allocator_boundary(device, params, optimizer):
 
 
 def run_fixed(driver, dit, targets, optimizer, latents, cond, keys, *, case, output_dir,
-              seed, min_t, max_t, phase, emit):
+              seed, min_t, max_t, phase, emit, suite_features=()):
     device = latents.device
     targets = dict(sorted(targets.items()))
     names = list(targets)
@@ -52,8 +52,9 @@ def run_fixed(driver, dit, targets, optimizer, latents, cond, keys, *, case, out
     def manifest():
         return fingerprint({k:(float(s),[fingerprint(p) for p in ps]) for k,(ps,s) in targets.items()})
     profile = case.startswith('profile-')
-    repeats = 2 if profile else REPEATS
-    control_case = 'profile-control' if profile else 'fixed-control'
+    suite = case.startswith('suite-')
+    repeats = 2 if profile or suite else REPEATS
+    control_case = 'suite-control' if suite else 'profile-control' if profile else 'fixed-control'
     root = Path(output_dir).parent/control_case/'.fixed-reference'
     control = case == control_case
     if control: root.mkdir(parents=True,exist_ok=False)
@@ -98,9 +99,13 @@ def run_fixed(driver, dit, targets, optimizer, latents, cond, keys, *, case, out
                             sync()
                         rec['forward_end']=allocator_boundary(device,params,optimizer)
                         if trace is not None: trace.mark()
-                        with phase('backward',step):
-                            loss.backward()
-                            sync()
+                        from .backward_suite import GradientStash
+                        with GradientStash(params, 'grad-offload' in suite_features) as stash:
+                            with phase('backward',step):
+                                loss.backward()
+                                sync()
+                        if suite:
+                            rec['gradient_offload']=stash.evidence()
                         if trace is not None: rec['peak_profile']=trace.finish(params)
                 driver._geometry_pair_input=None
                 driver._geometry_fixed_output=None
@@ -112,8 +117,7 @@ def run_fixed(driver, dit, targets, optimizer, latents, cond, keys, *, case, out
                 for k,(ps,_) in targets.items():
                     grads=[]
                     for p in ps:
-                        if p.grad is None: raise RuntimeError('missing fixed gradient '+k)
-                        g=p.grad.detach().to('cpu',copy=True)
+                        g=stash.read(p)
                         if not torch.isfinite(g).all(): raise RuntimeError('nonfinite fixed gradient '+k)
                         grads.append(g)
                     hashes[k]=fingerprint(grads)
