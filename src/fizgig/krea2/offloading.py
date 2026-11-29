@@ -922,6 +922,8 @@ class LoRAStreamOffloader:
         self.free_event = [None] * self.B  # slot -> cuda.Event recording when compute finished using the slot
         self._module_cache = {}  # block_idx -> [modules with swap weights]
 
+        self.strict_epoch_safety = False
+        self.epoch_ring_poisoned = False
         self._wait_ctx = "fwd"  # context tag for wait/load timing ("fwd" while in the forward loop, "bwd" in hooks)
         if self.debug:
             self._dbg_reset()
@@ -981,6 +983,7 @@ class LoRAStreamOffloader:
 
     def _load(self, rank: int, slot: int, ctx: str = "fwd"):
         """Stream the streaming block at ``rank`` into ring ``slot`` (H2D only), repointing weights."""
+        self._assert_epoch_ring()
         blk = self.stream_idx[rank]
 
         # already resident (e.g. ring survived a re-prepare): the slot content is still identical to the
@@ -999,7 +1002,14 @@ class LoRAStreamOffloader:
         # counter: safe under gradient checkpointing (weights are re-read at recompute time, and a slot is
         # only overwritten after its free_event); without checkpointing autograd raises a version error
         # instead of silently using stale-saved weights -- which the old per-tensor `.data.copy_` hid.
-        self.copier.submit(blk, self.ring_flat[slot], self.cpu_flat[blk], self.free_event[slot])
+        if self.strict_epoch_safety:
+            self.in_slot[slot] = None  # old ownership is invalid before any write can begin
+        try:
+            self.copier.submit(blk, self.ring_flat[slot], self.cpu_flat[blk], self.free_event[slot])
+        except BaseException:
+            if self.strict_epoch_safety:
+                self.epoch_ring_poisoned = True
+            raise
         self.transfers["h2d_copies"] += 1
         self.transfers["h2d_bytes"] += self.cpu_flat[blk].numel()
 
@@ -1015,8 +1025,28 @@ class LoRAStreamOffloader:
 
     # ------------------------------------------------------------------ public interface (mirrors ModelOffloader)
 
+    def _assert_epoch_ring(self):
+        if self.epoch_ring_poisoned:
+            raise RuntimeError("H2D ring ownership uncertain after transfer failure; restart required")
+
+    def fence_epoch_ring(self):
+        self._assert_epoch_ring()
+        try:
+            self.copier.sync()
+            if self.cuda_available:
+                torch.cuda.synchronize(self.device)
+        except BaseException:
+            if self.strict_epoch_safety:
+                self.epoch_ring_poisoned = True
+            raise
+
     def set_forward_only(self, forward_only: bool):
-        self.copier.sync()
+        if self.strict_epoch_safety:
+            # A failed forward may never record its usual release event.
+            # Fence compute and DMA before prepare resets slot events.
+            self.fence_epoch_ring()
+        else:
+            self.copier.sync()
         self.forward_only = forward_only
 
     def _record(self):
@@ -1046,6 +1076,8 @@ class LoRAStreamOffloader:
         if self.debug:
             print(f"[{self.block_type}] Prepare block devices before forward (H2D-only)")
 
+        if self.strict_epoch_safety:
+            self.fence_epoch_ring()
         first_time = not self.cpu_master  # device placement is only needed on the very first call
         cpu_device = torch.device("cpu")
         for i, b in enumerate(blocks):
@@ -1122,7 +1154,13 @@ class LoRAStreamOffloader:
             if self.debug:
                 self._cur[ctx]["self_heal"] += 1
             self._load(j, slot, ctx)
-        ev = self.copier.wait(block_idx)
+        self._assert_epoch_ring()
+        try:
+            ev = self.copier.wait(block_idx)
+        except BaseException:
+            if self.strict_epoch_safety:
+                self.epoch_ring_poisoned = True
+            raise
         if ev is None:
             return
         if not self.debug:

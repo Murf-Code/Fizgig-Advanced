@@ -1012,7 +1012,7 @@ def _dop_ft_loss(driver, dit, rows, cond, device):
 
 def _render_previews(driver, dit, net, vae, encoded, out_dir, epoch, *, output_name, steps, cfg, neg, width,
                      height, seed, ema=None, speed=None, lowmem=False, swapped=False, refs=None, slider=False,
-                     strengths=(), look=False, boundary=None):
+                     strengths=(), look=False, boundary=None, park_vae=False):
     """Previews on the RESIDENT training model: training adapter OFF (the deployment setup), the family's speed
     LoRA ON if one is loaded (it lives on CPU between previews). On small cards the DiT parks on CPU for the
     decode. File names match the other trainers so the GUI gallery reads them:
@@ -1031,8 +1031,8 @@ def _render_previews(driver, dit, net, vae, encoded, out_dir, epoch, *, output_n
     was_training = dit.training
     done = set()           # what this preview has changed, so the finally undoes exactly that, wherever it failed
     try:
-        net.set_enabled(ADAPTER, False)
         done.add("adapter")
+        net.set_enabled(ADAPTER, False)
         if speed is not None:
             done.add("speed")              # before the move: a move that runs out of memory still gets put back
             net.move_adapter(SPEED, device)
@@ -1089,7 +1089,8 @@ def _render_previews(driver, dit, net, vae, encoded, out_dir, epoch, *, output_n
         if boundary is not None:
             boundary("before-decode", epoch)
             done.add("vae")
-            vae.to(device)
+            if park_vae:
+                vae.to(device)
         per = len(mults)
         for i in range(len(lats) // per):
             p = os.path.join(out_dir, f"{output_name}_e{epoch:06d}_{i:02d}_{ts}_{seed + i}.png")
@@ -1107,6 +1108,9 @@ def _render_previews(driver, dit, net, vae, encoded, out_dir, epoch, *, output_n
     finally:
         if boundary is not None:
             from fizgig.training.epoch_safety import restore_all
+            # Fence before any cleanup that mutates device weights. If it
+            # fails, do not attempt unsafe recovery; strict caller aborts.
+            dit.offloader.fence_epoch_ring()
             actions = []
             if "eager" in done:
                 actions.append(("eager", lambda: _eager.__exit__(None, None, None)))
@@ -1115,7 +1119,9 @@ def _render_previews(driver, dit, net, vae, encoded, out_dir, epoch, *, output_n
             if slider or strengths:
                 actions.append(("multiplier", lambda: net.set_trainable_multiplier(1.0)))
             if "vae" in done:
-                actions.extend([("VAE feature cache", vae.clear_cache), ("VAE CPU park", lambda: vae.to("cpu"))])
+                actions.append(("VAE feature cache", vae.clear_cache))
+                if park_vae:
+                    actions.append(("VAE CPU park", lambda: vae.to("cpu")))
             if "decode_park" in done:
                 actions.append(("decode park", lambda: driver.unpark(dit, device, tok)))
             if "lowmem_park" in done:
@@ -1634,6 +1640,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     quality_memory = pair_case in QUALITY_CASES
     from fizgig.web.memory_benchmark import HIGHRES_CASES, highres_bucket_ok
     highres = HIGHRES_CASES.get(full_quality_case)
+    park_option = str((family_options or {}).get("geometry_park_vae", ""))
+    if highres and park_option not in ("0", "1"):
+        raise ValueError("Requeue 1 MP epoch safety v3 with an explicit VAE residency setting")
+    park_vae = bool(highres and park_option == "1")
     quality_rank, quality_swap, quality_arm = highres or (64, 21, "combined" if full_quality_case == "r9q-combined21" else "control")
     quality_epochs = 2 if quality_arm == "preflight" else 5
     early_gradient_clear = pair_case in EARLY_CLEAR_CASES or (full_quality and quality_arm == "combined")
@@ -1654,7 +1664,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         raise ValueError("async activation is restricted to research arms")
     suite_features = ()
     if full_quality:
-        suite_features = choose_full_quality(full_quality_case, output_dir)
+        suite_features = choose_full_quality(full_quality_case, output_dir, park_vae=park_vae if highres else None)
     if pair_case in UPDATE_CASES:
         if int8_rotated_backward or precision != "int8" or int(network_dim) != 64 or activation_mib:
             raise ValueError("Round 9 requires ordinary INT8, rank64 and no activation offload")
@@ -1667,7 +1677,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         suite_features = choose(fixed_case, output_dir)
         logger.info("[geometry-suite] %s selected=%s", fixed_case, list(suite_features))
     driver = desc.load_driver()
-    driver.set_options({k:v for k,v in (family_options or {}).items() if k not in ("geometry_feasibility_steps", "geometry_optimizer_timing", "geometry_memory_phase", "geometry_activation_mib", "geometry_host_floor_mib", "geometry_memory_require_h2d", "geometry_memory_pair", "geometry_activation_mode", "geometry_fixed_probe", "geometry_full_quality")})      # before the data: an option may shape the dataset
+    driver.set_options({k:v for k,v in (family_options or {}).items() if k not in ("geometry_feasibility_steps", "geometry_optimizer_timing", "geometry_memory_phase", "geometry_activation_mib", "geometry_host_floor_mib", "geometry_memory_require_h2d", "geometry_memory_pair", "geometry_activation_mode", "geometry_fixed_probe", "geometry_full_quality", "geometry_park_vae")})      # before the data: an option may shape the dataset
     _method = str((family_options or {}).get("training_method", "") or "").strip()
     if desc.key == "krea2" and _method and not getattr(driver, "global_replay", False):
         # a method from the test build that was not kept (Blockwise flow, Residual-path hybrid): train Standard
@@ -2092,7 +2102,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             if not selected or len(val_held) != selected:
                 raise RuntimeError(f"ROUND9Q GATE: selected {selected} holdouts but loaded {len(val_held)}; complete validation caches required")
             quality_extra = dict(buckets=actual_buckets, bucket_no_upscale=False, ema_decay=float(ema_decay),
-                                 holdout_selected_count=selected, epoch_safety=2)
+                                 holdout_selected_count=selected, epoch_safety=3, park_vae=park_vae)
         logger.info('[geometry-quality-input] %s', json.dumps(dict(steps_per_epoch=steps_per_epoch,
             holdout_keys=sorted(val_held), prompts=list(sample_prompts or []), sample_seed=int(sample_seed), **quality_extra),
             allow_nan=False, separators=(',', ':')))
@@ -2448,7 +2458,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         torch.cuda.empty_cache()
         if highres and ref_imgs:
             raise RuntimeError("1 MP boundary safety queue requires ordinary image previews")
-        vae = driver.load_vae(vae_path, torch.device("cpu") if highres else device)
+        vae = driver.load_vae(vae_path, torch.device("cpu") if park_vae else device)
         if ref_imgs:
             # one at a time: extra pictures have their own shapes, and a driver may stack its batch (Klein)
             ref_latents = [driver.encode_images(vae, [im])[0][None].cpu() for im in ref_imgs]
@@ -2474,6 +2484,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         logger.info("[geometry-memory-config] %s", json.dumps(dict(mode=memory_mode, activation_mib=activation_mib, activation_mode=activation_mode if activation_mib else "off", activation_preflight=activation_preflight, fixed_case=fixed_case, pair_case=pair_case, full_quality_case=full_quality_case, early_gradient_clear=early_gradient_clear, suite_features=list(suite_features), host_floor_mib=host_floor_mib, offloader=actual_offloader, swap=blocks_to_swap, checkpointing=gradient_checkpointing)))
         if (memory_h2d or full_quality) and actual_offloader != "LoRAStreamOffloader":
             raise RuntimeError("memory research requires actual H2D-only offloader; fallback would invalidate comparison")
+    if highres:
+        dit.offloader.strict_epoch_safety = True
+        ring_backing = tuple((id(x), x.data_ptr()) for x in dit.offloader.ring_flat)
     if int8_rotated_backward:            # experimental, opt-in (modules/int8_train.py): an INT8 backward too
         from fizgig.modules import int8_train as _i8
         if precision == "int8" and not getattr(driver, "int8_weight_only", False):
@@ -3079,7 +3092,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if not highres:
             return
         if check:
-            verify_boundary(dit, net, optimizer, ema, vae, device, dit.training if training is None else training)
+            verify_boundary(dit, net, optimizer, ema, vae, device, dit.training if training is None else training,
+                            park_vae=park_vae, ring_backing=ring_backing)
             if stamp is not None and optimizer_stamp(optimizer) != stamp:
                 raise RuntimeError("boundary optimizer state changed during evaluation/export")
         stats = torch.cuda.memory_stats(device)
@@ -3233,6 +3247,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             if speed_now is not None else 0
         strength_now = base_strength
         ov = _read_sample_override(output_dir)
+        if highres and ov:
+            raise RuntimeError("1 MP matched research previews do not permit live overrides")
         if ov and slider:       # a slider preview is its own prompt across strengths: an override never applies
             logger.info("[sample override] ignored - slider previews always show the slider's own prompt")
             ov = None
@@ -3274,6 +3290,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         _record_round(sample_dir, output_name, epoch, prompts)   # before any picture of this round appears
         nonlocal ckpt_previews
         on_ck = ckpt_previews is not None
+        if highres and on_ck:
+            raise RuntimeError("1 MP matched research requires resident-model previews")
         if ov and ov.get("checkpoint") is not None and not slider and encoded is not None:
             # the Samples tab's preview-model tick, changed while the run goes: unticked = this round on the training
             # model (with the tab's own steps and CFG), ticked = on the checkpoint, loaded the first time it's asked for
@@ -3371,7 +3389,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             last_prompt[0] = prompts[-1] if prompts else None
             _record_prompts(sample_dir, output_name, epoch, prompts)
             return
-        hp = _helper_previews(output_dir) if not (slider or ref_latents or finetune or calibration_active) else None
+        hp = _helper_previews(output_dir) if not (highres or slider or ref_latents or finetune or calibration_active) else None
         compare = None  # Check picture: this round renders here too, and the helper's is compared with it
         if hp and hp.get("compare") and hp["compare"] == compared[0]:
             hp = {**hp, "compare": 0}                   # that request was this run's already
@@ -3437,7 +3455,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                          seed=sd, ema=ema,
                          speed=speed_now, lowmem=lowmem,
                          swapped=bool(swapped), refs=ref_latents, slider=slider,
-                         boundary=boundary if highres else None,
+                         boundary=boundary if highres else None, park_vae=park_vae,
                          strengths=sample_strengths if epoch > 0 else (),   # before training the LoRA is all zero
                          look=(look_now := (_look_ready() if not ov or ov.get("look") is None   # as launched
                                             else ov["look"] != "" and _look_ready(ov["look"], ov.get("look_strength")))))

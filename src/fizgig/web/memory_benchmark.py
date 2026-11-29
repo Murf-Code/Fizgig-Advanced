@@ -46,6 +46,8 @@ def highres_gate(case, runs):
     problem = verify_full_quality(name, pre)
     if problem:
         return f"Matched two-epoch preflight {name}: {problem}"
+    if pre.get('settings', {}).get('__geometry_park_vae') is not runs.get(case, {}).get('settings', {}).get('__geometry_park_vae'):
+        return 'Preflight and training VAE residency settings differ.'
     perf = pre.get('performance', {})
     total, peak = perf.get('vram_total_gb'), perf.get('vram_peak_gb')
     if (perf.get('vram_source') != 'nvml_device_used' or not finite_number(total, strictly=True)
@@ -357,7 +359,9 @@ def verify_full_quality(case, run, reference=None):
     if high and (str(settings.get('NETWORK_DIM')) != str(rank) or str(settings.get('NETWORK_ALPHA')) != str(rank)
                  or str(settings.get('BLOCKS_SWAP')) != str(swap) or settings.get('DATASET_MEGAPIXELS') != '1.00'
                  or settings.get('ENABLE_BUCKET') is not True or settings.get('BUCKET_NO_UPSCALE') is not False
-                 or manifest.get('bucket_no_upscale') is not False or manifest.get('epoch_safety') != 2
+                 or manifest.get('bucket_no_upscale') is not False or manifest.get('epoch_safety') != 3
+                 or type(settings.get('__geometry_park_vae')) is not bool
+                 or manifest.get('park_vae') is not settings.get('__geometry_park_vae')
                  or settings.get('FAMILY_EMA') != '0.98 (recommended)' or manifest.get('ema_decay') != 0.98
                  or not highres_bucket_ok(manifest.get('buckets', []))):
         return 'High-resolution rank, swap, EMA, upscaling or actual training buckets mismatch.'

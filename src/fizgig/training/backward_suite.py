@@ -22,12 +22,14 @@ from fizgig.web.memory_benchmark import ALL_FULL_QUALITY_NAMES as FULL_QUALITY_C
 
 
 
-def choose_full_quality(case, output_dir):
+def choose_full_quality(case, output_dir, park_vae=None):
     if case not in FULL_QUALITY_CASES:
         raise ValueError('invalid full-quality arm')
     runs = {r['case']: r for r in json.loads((Path(output_dir).parent/'matrix-geometry-report.json').read_text(encoding='utf-8'))['runs']}
     if case in HIGHRES_CASES:
         from fizgig.web.memory_benchmark import highres_gate, quality_control, verify_full_quality
+        if type(park_vae) is not bool or runs.get(case, {}).get('settings', {}).get('__geometry_park_vae') is not park_vae:
+            raise RuntimeError('ROUND9Q GATE: unmatched VAE residency setting; requeue v3')
         problem = highres_gate(case, runs)
         if problem:
             raise RuntimeError('ROUND9Q GATE: '+problem)

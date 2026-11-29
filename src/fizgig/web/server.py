@@ -5105,7 +5105,10 @@ class Handler(BaseHTTPRequestHandler):
                 memory = paired or async_test or fixed_test or profile_test or suite_test or swap15_test or round9_test or round9b_test or path == "/api/queue/geometry-memory"
                 group = ("geometry-highres-" if highres else "geometry-quality-memory-" if round9b_test else "geometry-backward-updates-" if round9_test else "geometry-backward-swap15-" if swap15_test else "geometry-backward-suite-" if suite_test else "geometry-backward-profile-" if profile_test else "geometry-fixed-backward-" if fixed_test else "geometry-activation-async-" if async_test else "geometry-memory-paired-" if paired else "geometry-memory-" if memory else "geometry-muon-me-" if muon_me else "geometry-round10-" if round10 else "geometry-tsd-fit-" if tsd_fit else "geometry-quality-" if quality else "geometry-resolution-" if resolution else "geometry-r64-fit-" if feasibility else "geometry-pilot-") + datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(3)
                 root = os.path.join(default_output_dir(), "matrix_geometry_comparisons")
-                configs = (geometry_benchmark.highres_settings(group, root, swap) if highres else geometry_benchmark.quality_suite_settings(group, root) if round9b_test and b.get('include_quality') is True else
+                park_vae = b.get("park_vae", True)
+                if highres and type(park_vae) is not bool:
+                    return self.json({"error":"VAE parking must be boolean."},400)
+                configs = (geometry_benchmark.highres_settings(group, root, swap, park_vae) if highres else geometry_benchmark.quality_suite_settings(group, root) if round9b_test and b.get('include_quality') is True else
                            geometry_benchmark.memory_settings(group, root, paired=paired, async_test=async_test, fixed_test=fixed_test, profile_test=profile_test, suite_test=suite_test, swap15_test=swap15_test, round9_test=round9_test, round9b_test=round9b_test) if memory else
                            geometry_benchmark.muon_me_settings(group, root) if muon_me else
                            geometry_benchmark.round10_settings(group, root) if round10 else

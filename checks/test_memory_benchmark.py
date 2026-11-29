@@ -225,7 +225,7 @@ def test_highres_three_auto_holdouts():
         memory_config=[dict(full_quality_case=case, mode='off', swap=24,
             offloader='LoRAStreamOffloader', checkpointing=True, early_gradient_clear=False, suite_features=[])],
         quality_inputs=[dict(steps_per_epoch=29, holdout_keys=['a','b','c'], holdout_selected_count=3,
-                             prompts=prompts, sample_seed=1234, buckets=['1024x1024'], bucket_no_upscale=False, ema_decay=.98, epoch_safety=2)],
+                             prompts=prompts, sample_seed=1234, buckets=['1024x1024'], bucket_no_upscale=False, ema_decay=.98, epoch_safety=3, park_vae=True)],
         quality_epochs=[dict(epoch=i, updates=29*i, state_by_dtype={'torch.float32':100},
                              optimizer_state=100, training_seconds=90., cuda_peaks_bytes=[100,200]) for i in (1,2)],
         validation=[dict(step=i*29, loss=.1) for i in range(3)],
@@ -246,7 +246,7 @@ def test_highres_three_auto_holdouts():
     run['quality_boundaries'] = records
     assert settings['VALIDATION_IMAGES']=='4'
     assert m.verify_full_quality(case, run) is None
-    assert m.highres_gate('hires-r16-control24', {case:run}) is None
+    assert m.highres_gate('hires-r16-control24', {case:run, 'hires-r16-control24':dict(settings=settings)}) is None
     bad=deepcopy(run); bad['quality_boundaries'].pop()
     assert m.verify_full_quality(case, bad)
     bad=deepcopy(run); bad['quality_inputs'][0]['bucket_no_upscale']=True
@@ -254,6 +254,6 @@ def test_highres_three_auto_holdouts():
     bad=deepcopy(run); bad['quality_inputs'][0]['holdout_selected_count']=4
     assert m.verify_full_quality(case, bad)
     bad=deepcopy(run); bad.update(status='failed', reason='actual bucket check failed')
-    assert 'actual bucket check failed' in m.highres_gate('hires-r16-control24', {case:bad})
+    assert 'actual bucket check failed' in m.highres_gate('hires-r16-control24', {case:bad, 'hires-r16-control24':dict(settings=settings)})
     bad=deepcopy(run); bad['performance']['vram_peak_gb']=11.8
-    assert '600 MiB' in m.highres_gate('hires-r16-control24', {case:bad})
+    assert '600 MiB' in m.highres_gate('hires-r16-control24', {case:bad, 'hires-r16-control24':dict(settings=settings)})

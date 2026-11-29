@@ -170,11 +170,13 @@ def quality_suite_settings(group, output_root):
     return short + full
 
 
-def highres_settings(group, output_root, swap=24):
+def highres_settings(group, output_root, swap=24, park_vae=True):
     if type(swap) is not int or swap not in (24,26):
         raise ValueError("High-resolution swap must be 24 or 26.")
+    if type(park_vae) is not bool:
+        raise ValueError("VAE parking must be boolean.")
     base = quality_suite_settings(group, output_root)[-2]
-    return [{**base, "__geometry_compare": case, "LORA_NAME": f"{group}-{case}",
+    return [{**base, "__geometry_compare": case, "__geometry_park_vae": park_vae, "LORA_NAME": f"{group}-{case}",
              "LORA_OUTPUT_DIR": os.path.join(output_root,group,case),
              "NETWORK_DIM": str(rank), "NETWORK_ALPHA": str(rank),
              "BLOCKS_SWAP": str(swap), "DATASET_MEGAPIXELS": "1.00",
@@ -214,6 +216,12 @@ def adjust_plan(desc, values, plan):
     elif case in memory_benchmark.ALL_FULL_QUALITY_NAMES:
         memory_benchmark.pin_training_flags(cmd)
         cmd.extend(['--family_option',f'geometry_full_quality={case}'])
+        if case in memory_benchmark.HIGHRES_CASES:
+            parked = values.get('__geometry_park_vae')
+            if type(parked) is not bool:
+                plan.problems.append('Requeue epoch safety v3 with explicit VAE residency.')
+            else:
+                cmd.extend(['--family_option',f'geometry_park_vae={int(parked)}'])
         if '--sample_prompts' not in cmd:
             plan.problems.append('Full quality comparison requires usable sample prompts.')
     elif is_feasibility(case):

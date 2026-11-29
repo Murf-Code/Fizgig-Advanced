@@ -68,7 +68,7 @@ def optimizer_stamp(optimizer):
                  for p, state in optimizer.state.items() for key, v in state.items() if torch.is_tensor(v))
 
 
-def verify_boundary(dit, net, optimizer, ema, vae, device, training):
+def verify_boundary(dit, net, optimizer, ema, vae, device, training, *, park_vae=True, ring_backing=None):
     ema.assert_raw()
     params = list(net.parameters())
     if {id(p) for p in params} != {id(p) for g in optimizer.param_groups for p in g['params']}:
@@ -87,17 +87,18 @@ def verify_boundary(dit, net, optimizer, ema, vae, device, training):
         raise RuntimeError("boundary EMA device/precision mismatch")
     if dit.training != training:
         raise RuntimeError("boundary model training mode mismatch")
-    if vae is not None and any(t.device.type != 'cpu' for t in (*vae.parameters(), *vae.buffers())):
-        raise RuntimeError("boundary VAE not parked on CPU")
+    expected_vae = torch.device('cpu') if park_vae else device
+    if vae is not None and any(t.device != expected_vae for t in (*vae.parameters(), *vae.buffers())):
+        raise RuntimeError("boundary VAE residency mismatch")
     for name in ('speed_lora', 'preview_look'):
         if net.has(name):
             if net._frozen[name]['on'] or any(p.device.type != 'cpu' for w in net.wrapped.values()
                     if name in w.adapters for p in w.adapters[name].parameters()):
                 raise RuntimeError("boundary preview adapter not parked/disabled: " + name)
     off = dit.offloader
-    off.copier.sync()
-    if device.type == 'cuda':
-        torch.cuda.synchronize(device)
+    off.fence_epoch_ring()
+    if ring_backing is not None and tuple((id(x), x.data_ptr()) for x in off.ring_flat) != ring_backing:
+        raise RuntimeError("boundary H2D backing identity changed")
     if off.forward_only or len(set(off.in_slot)) != off.B or any(i not in off.stream_idx for i in off.in_slot):
         raise RuntimeError("boundary H2D ring ownership/mode mismatch")
     for i in off.stream_idx:

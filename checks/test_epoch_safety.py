@@ -56,3 +56,31 @@ def test_cleanup_attempts_all():
     with pytest.raises(RuntimeError):
         restore_all([("first", fail), ("second", lambda: calls.append(2))])
     assert calls == [1,2]
+
+
+def test_ring_uncertain_transfer_fails_closed():
+    from fizgig.krea2.offloading import LoRAStreamOffloader
+    # Exercise actual load path with a copy that writes bytes then raises.
+    from types import SimpleNamespace
+    off = LoRAStreamOffloader.__new__(LoRAStreamOffloader)
+    off.strict_epoch_safety = True
+    off.epoch_ring_poisoned = False
+    off.stream_idx = [0,1]
+    off.in_slot = [0]
+    off.ring_flat = [torch.zeros(8, dtype=torch.uint8)]
+    off.cpu_flat = {1: torch.ones(8, dtype=torch.uint8)}
+    off.cpu_master = {0: []}
+    off.ring_param = [[]]
+    off.free_event = [None]
+    off._bind = lambda *args: None
+    def broken(key, dst, src, event):
+        dst.copy_(src)
+        raise RuntimeError("injected DMA error")
+    off.copier = SimpleNamespace(submit=broken)
+    with pytest.raises(RuntimeError, match="injected DMA error"):
+        off._load(1,0)
+    assert off.epoch_ring_poisoned and off.in_slot == [None]
+    with pytest.raises(RuntimeError, match="ownership uncertain"):
+        off._load(0,0)
+    with pytest.raises(RuntimeError, match="ownership uncertain"):
+        off.fence_epoch_ring()
