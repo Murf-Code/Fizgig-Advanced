@@ -10,10 +10,11 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"scripts/research/krea
 import prepare_precision_retest as prep
 
 
-def test_fresh_q4_pair(tmp_path,monkeypatch):
+def test_shared_archives_before_training(tmp_path,monkeypatch):
     key="blocks.0.attn.wk.weight"
     monkeypatch.setattr(prep,"KEYS",{key})
     monkeypatch.setattr(prep.codec,"ELIGIBLE",{key})
+    monkeypatch.setattr(prep,"BINARY_RANK",16)
     raw=tmp_path/"raw.safetensors"
     torch.manual_seed(42)
     save_file({key:torch.randn(128,64).bfloat16()},str(raw))
@@ -28,15 +29,29 @@ def test_fresh_q4_pair(tmp_path,monkeypatch):
             "--out",str(root/case),"--archives",str(tmp_path/"absent"),"--case",case])
         prep.main()
         return json.loads((root/case/"prepare.json").read_text(encoding="utf-8"))
-    assert run("stock")["status"]=="stock_verified"
+    stock=run("stock")
+    assert stock["status"]=="stock_verified"
+    assert set(stock["shared_archives"])==set(prep.NAMES)
     (root/"littlebit-report.json").write_text(json.dumps({"cases":{"stock":{"status":"finished"}}}),encoding="utf-8")
-    first=run("q4-had")
-    second=run("q4-had-fp32")
-    assert first["status"]==second["status"]=="ready"
-    assert first["archive_origin"]=="fresh raw BF16 encoding"
-    assert second["reused"]
-    assert first["archive_sha256"]==second["archive_sha256"]
-    assert (root/"q4-had"/"compact.safetensors").read_bytes()==(root/"q4-had-fp32"/"compact.safetensors").read_bytes()
-    with safe_open(str(root/"q4-had"/"compact.safetensors"),framework="pt",device="cpu") as f:
-        assert set(f.keys())=={key}
-        prep.codec.validate(f.get_tensor(key),prep.codec.manifest(f)[key])
+    # FP32 arm deliberately runs first: sibling directory need not exist.
+    for base in prep.NAMES:
+        second=run(base+"-fp32")
+        assert not (root/base).exists()
+        first=run(base)
+        assert first["status"]==second["status"]=="ready"
+        assert first["archive_origin"]=="fresh raw BF16 encoding"
+        assert first["reused"] and second["reused"]
+        assert first["archive_sha256"]==second["archive_sha256"]
+        assert first["archive_sha256"]==stock["shared_archives"][base]["archive_sha256"]
+        assert (root/base/"compact.safetensors").read_bytes()==(root/(base+"-fp32")/"compact.safetensors").read_bytes()
+        with safe_open(str(root/base/"compact.safetensors"),framework="pt",device="cpu") as f:
+            assert set(f.keys())=={key}
+            prep.codec.validate(f.get_tensor(key),prep.codec.manifest(f)[key])
+    assert stock["shared_archives"]["lb1-r512"]["packed_bytes"]==stock["shared_archives"]["lb2-r512"]["packed_bytes"]
+    # A changed shared digest must be rejected, not silently re-encoded.
+    import pytest
+    source,_=prep.shared_paths(root,"q4-had")
+    with source.open("ab") as f:
+        f.write(b"x")
+    with pytest.raises(ValueError,match="identity mismatch"):
+        prep.verify_shared(root,"q4-had",stock["raw_sha256"],{key:[128,64]},stock["shared_archives"]["q4-had"]["archive_sha256"])
