@@ -99,3 +99,15 @@ def test_swap15_queue_preserves_round8():
         assert 'geometry_fixed_probe='+v['__geometry_compare'] in cmd
         assert v['NETWORK_DIM']==v['NETWORK_ALPHA']=='64'
         assert v['DATASET_MEGAPIXELS']=='0.25'
+
+
+def test_round9_queue():
+    c=m.settings('g','out',{'OPTIMIZER_ARGS':'chunk_memory_mib=128'},round9_test=True)
+    assert [(v['__geometry_compare'],v['BLOCKS_SWAP']) for v in c]==[
+        ('r9-control18','18'),('r9-repeat18','18'),('r9-perf-fp32-18','18'),('r9-perf-bf16-18','18'),('r9-perf-bf16-16','16')]
+    for v in c:
+        cmd=[];m.apply_flags(cmd,v['__geometry_compare'])
+        assert 'geometry_memory_pair='+v['__geometry_compare'] in cmd
+        assert 'geometry_optimizer_timing=1' in cmd
+        assert ('momentum_storage=bf16' in v['OPTIMIZER_ARGS'])==('bf16' in v['__geometry_compare'])
+        assert not any('geometry_fixed_probe=' in arg for arg in cmd)

@@ -66,8 +66,9 @@ class PairTrace:
         if not self.targets or steps < 1: raise ValueError('empty pair trace')
         self.out = Path(out)
         self.case = case
-        self.reference = case == 'pair-fp32-control'
-        self.root = self.out.parent / 'pair-fp32-control' / '.pair-reference'
+        control_case = 'r9-control18' if case.startswith('r9-') else 'pair-fp32-control'
+        self.reference = case == control_case
+        self.root = self.out.parent / control_case / '.pair-reference'
         self.horizons = sorted({1,min(2,steps),steps})
         names = list(self.targets)
         # Four evenly spaced targets plus the largest factor pair; deterministic and bounded.

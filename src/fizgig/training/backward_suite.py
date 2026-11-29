@@ -9,6 +9,38 @@ import torch.nn.functional as F
 FEATURES = ('dequant', 'grad-offload', 'rmsnorm', 'lora-temp', 'swiglu')
 SUITE_NAMES = tuple('suite-'+x for x in ('control', 'repeat', *FEATURES, 'combined', 'swap16', 'followup16', 'swap15'))
 FOLLOWUP_FEATURES = ('dequant', 'grad-offload', 'rmsnorm', 'swiglu')
+PERFORMANCE_FEATURES = ('dequant', 'rmsnorm', 'swiglu')
+UPDATE_CASES = {'r9-control18': (18, ()), 'r9-repeat18': (18, ()),
+                'r9-perf-fp32-18': (18, PERFORMANCE_FEATURES),
+                'r9-perf-bf16-18': (18, PERFORMANCE_FEATURES),
+                'r9-perf-bf16-16': (16, PERFORMANCE_FEATURES)}
+
+
+def choose_updates(case, output_dir, swap):
+    expected, features = UPDATE_CASES[case]
+    if int(swap) != expected:
+        raise ValueError('Round 9 swap mismatch')
+    if case == 'r9-control18':
+        return features
+    runs = {r['case']: r for r in json.loads((Path(output_dir).parent/'matrix-geometry-report.json').read_text(encoding='utf-8'))['runs']}
+    def complete(name):
+        r = runs[name]
+        if (r.get('status') != 'finished' or (r.get('feasibility') or {}).get('updates',0) != 20
+            or len(r.get('pair_steps', [])) != 20 or len(r.get('pair_complete', [])) != 1):
+            raise RuntimeError('ROUND9 GATE: incomplete matched arm '+name)
+        return r
+    complete('r9-control18')
+    if case != 'r9-repeat18':
+        complete('r9-repeat18')
+    if case == 'r9-perf-bf16-16':
+        prior = complete('r9-perf-bf16-18')
+        perf = prior.get('performance', {})
+        if (perf.get('vram_source') != 'nvml_device_used' or not perf.get('vram_total_gb')
+            or not perf.get('vram_peak_gb') or perf['vram_total_gb']-perf['vram_peak_gb'] < 1.1):
+            raise RuntimeError('ROUND9 GATE: 16 swaps needs 1.1 GiB sampled headroom at 18')
+        if any(row.get('pressure_after',{}).get(k,0) for row in prior.get('memory_phases',[]) for k in ('num_alloc_retries','num_ooms')):
+            raise RuntimeError('ROUND9 GATE: allocator pressure at 18 swaps')
+    return features
 
 
 def dequant(w, scale, dtype):

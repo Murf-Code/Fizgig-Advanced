@@ -1589,7 +1589,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                or int(max_train_epochs) != 1
                                or int(gradient_accumulation_steps) != 1 or resume_state_dir):
         raise ValueError("Geometry feasibility requires fresh rank 16/32/64 Krea 2 PoLoRA or LoRA-TSD, alpha=rank, one epoch, accumulation 1.")
-    if pair_case and (not memory_fit or pair_case not in ("pair-fp32-control", "pair-fp32-repeat", "pair-bf16", "pair-int8-64", "pair-splitmax-64", "pair-activation-sync", "pair-activation-async")):
+    from fizgig.training.backward_suite import UPDATE_CASES, choose_updates
+    if pair_case and (not memory_fit or pair_case not in ("pair-fp32-control", "pair-fp32-repeat", "pair-bf16", "pair-int8-64", "pair-splitmax-64", "pair-activation-sync", "pair-activation-async", *UPDATE_CASES)):
         raise ValueError("paired correctness requires the fixed memory research queue")
     from fizgig.training.backward_suite import SUITE_NAMES
     if fixed_case and (pair_case or not memory_fit or fixed_case not in ("fixed-control", "fixed-repeat", "fixed-sync", "fixed-async", "profile-control", "profile-async", *SUITE_NAMES)
@@ -1598,6 +1599,11 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     if (activation_mode == "async") != (pair_case == "pair-activation-async" or fixed_case in ("fixed-async", "profile-async")):
         raise ValueError("async activation is restricted to research arms")
     suite_features = ()
+    if pair_case in UPDATE_CASES:
+        if int8_rotated_backward or precision != "int8" or int(network_dim) != 64 or activation_mib:
+            raise ValueError("Round 9 requires ordinary INT8, rank64 and no activation offload")
+        suite_features = choose_updates(pair_case, output_dir, blocks_to_swap)
+        logger.info("[geometry-suite] %s selected=%s", pair_case, list(suite_features))
     if fixed_case in SUITE_NAMES:
         if int8_rotated_backward or int(blocks_to_swap) != (15 if fixed_case == "suite-swap15" else 16 if fixed_case in ("suite-swap16", "suite-followup16") else 18):
             raise ValueError("Backward suite requires matched swap and ordinary INT8 backward")
@@ -2385,7 +2391,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     dit, swapped = quant.load_base(driver, dit_path, device, precision, blocks_to_swap, send_only=send_only)
     if memory_research:
         actual_offloader = type(getattr(dit, "offloader", None)).__name__
-        logger.info("[geometry-memory-config] %s", json.dumps(dict(mode=memory_mode, activation_mib=activation_mib, activation_mode=activation_mode if activation_mib else "off", activation_preflight=activation_preflight, fixed_case=fixed_case, suite_features=list(suite_features), host_floor_mib=host_floor_mib, offloader=actual_offloader, swap=blocks_to_swap, checkpointing=gradient_checkpointing)))
+        logger.info("[geometry-memory-config] %s", json.dumps(dict(mode=memory_mode, activation_mib=activation_mib, activation_mode=activation_mode if activation_mib else "off", activation_preflight=activation_preflight, fixed_case=fixed_case, pair_case=pair_case, suite_features=list(suite_features), host_floor_mib=host_floor_mib, offloader=actual_offloader, swap=blocks_to_swap, checkpointing=gradient_checkpointing)))
         if memory_h2d and actual_offloader != "LoRAStreamOffloader":
             raise RuntimeError("memory research requires actual H2D-only offloader; fallback would invalidate comparison")
     if int8_rotated_backward:            # experimental, opt-in (modules/int8_train.py): an INT8 backward too
@@ -3018,6 +3024,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     from contextlib import nullcontext
     from fizgig.training.memory_telemetry import PhaseTelemetry, CudaCounters, optimizer_inventory
     memory_probe = PhaseTelemetry(CudaCounters(device), memory_mode) if memory_mode != 'off' else None
+    from fizgig.training.backward_suite import research_ops
+    def _update_research_ops():
+        return research_ops(suite_features) if pair_case in UPDATE_CASES and suite_features else nullcontext()
     def _memory_phase(name, step):
         return memory_probe.phase(name, step) if memory_probe is not None else nullcontext()
     def _memory_training_peaks():
@@ -4408,7 +4417,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     if pair_trace is not None:
                         driver._geometry_pair_input = lambda lat, c, noise, t: pair_trace.begin(
                             global_step + 1, batch.get("item_keys") or [], lat, c, noise, t)
-                    with _memory_phase("forward", global_step + 1):
+                    with _update_research_ops(), _memory_phase("forward", global_step + 1):
                         loss, _info = driver.training_loss(dit, latents, cond, gen, min_t=min_timestep, max_t=max_timestep,
                                                            **({"refs": refs} if refs else {}),
                                                            **({"loss_mask": _lm} if _lm is not None else {}),
@@ -4450,7 +4459,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                         raise RuntimeError("Global replay does not support batched loss weighting.")
                     driver.backward_training_loss(float(mult) / (accum if accum > 1 else 1))
                 else:
-                    with _memory_phase("backward", global_step + 1):
+                    with _update_research_ops(), _memory_phase("backward", global_step + 1):
                         (_scaled / accum if accum > 1 else _scaled).backward()
                 if _dc is not None and ftr is None:
                     dop_sum[0] += _dop_step(driver, dit, net, latents, _dc, gen, weight=dop_weight,

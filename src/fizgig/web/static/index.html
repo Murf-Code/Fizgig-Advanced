@@ -1018,6 +1018,7 @@
                 <button class="btn" id="btnGeometryMuonME" title="Rank 64 matched Muon-ME training and 16-block-swap stress tests">Test Muon-ME</button>
                  <button class="btn" id="btnGeometryMemory" title="Five independent optimizations, gated combined and 16-swap probes">Test backward optimizations</button>
                  <button class="btn" id="btnGeometrySwap15" title="Four passing optimizations, matched 16 and conditional 15 swaps">Test 15-block swap</button>
+                 <button class="btn" id="btnGeometryUpdates" title="Round 9A: actual Muon-ME updates with three backward optimizations and BF16 momentum">Test combined training</button>
                 <button class="btn" id="btnGeometryRound10" title="Muon repeat and five experimental TSD variants">Test adaptive TSD</button>
                 <button class="btn" id="btnGeometryTSD" title="Short repaired LoRA-TSD balanced and unbalanced stability tests">Test LoRA-TSD stability</button>
                 <button class="btn" id="btnGeometryFit" title="PoLoRA ranks 16 and 32 at 0.25–1 MP, plus matched rank 64 controls">Test PoLoRA resolution</button>
@@ -2488,8 +2489,9 @@
     const muonME = document.getElementById("btnGeometryMuonME");
     const memoryArchitecture = document.getElementById("btnGeometryMemory");
     const swap15Button = document.getElementById("btnGeometrySwap15");
+    const updateButton = document.getElementById('btnGeometryUpdates');
     let backwardSuiteDialog = null;
-    const queueBackwardSuite = (folder, button, swap15 = false) => {
+    const queueBackwardSuite = (folder, button, swap15 = false, updates = false) => {
       if (backwardSuiteDialog) return;
       const dialog = document.createElement("dialog");
       backwardSuiteDialog = dialog;
@@ -2500,12 +2502,12 @@
         maxHeight:"85vh"});
       dialog.innerHTML = `
         <style>dialog.research-test::backdrop {background:color-mix(in srgb,var(--shadow,#000) 75%,transparent)}</style>
-        <div class="modal-header"><span id="backwardSuiteTitle">${swap15 ? "15-block swap feasibility" : "Backward optimization suite"}</span>
+        <div class="modal-header"><span id="backwardSuiteTitle">${updates ? "Round 9A — combined training" : swap15 ? "15-block swap feasibility" : "Backward optimization suite"}</span>
           <button type="button" class="btn" data-close-dialog aria-label="Close">✕</button>
         </div>
         <div class="modal-body">
-          <p>${swap15 ? "Two 18-swap controls, combined 16-swap repeat, then conditional 15-swap probe. Four previously screened optimizations; 15 requires at least 0.65 GiB sampled headroom at 16 swaps." : "Two controls, five isolated candidates, then conditional combined and 16-swap probes."}</p>
-          <p class="field-hint">Rank 64 · 0.25 MP · Four backward trials per arm · No optimizer updates</p>
+          <p>${updates ? "Two FP32 controls at 18 swaps, three performance optimizations with FP32 and BF16 momentum at 18, then conditional BF16 at 16. No gradient stash. The 16-swap arm requires 1.1 GiB sampled headroom at 18." : swap15 ? "Two 18-swap controls, combined 16-swap repeat, then conditional 15-swap probe. Four previously screened optimizations; 15 requires at least 0.65 GiB sampled headroom at 16 swaps." : "Two controls, five isolated candidates, then conditional combined and 16-swap probes."}</p>
+          <p class="field-hint">Rank 64 · 0.25 MP · ${updates ? "20 actual optimizer updates per arm · No saved adapter or samples" : "Four backward trials per arm · No optimizer updates"}</p>
           <p class="field-hint" role="status" aria-live="polite" style="white-space:pre-wrap;overflow-wrap:anywhere"></p>
           <div role="alert" style="color:var(--danger-text);white-space:pre-wrap;overflow-wrap:anywhere"></div>
         </div>
@@ -2542,14 +2544,14 @@
         if (start.disabled || busy || queued) return;
         busy = true; error.textContent = ""; update();
         try {
-          const response = await fetch(swap15 ? "/api/queue/geometry-backward-swap15" : "/api/queue/geometry-backward-suite", {
+          const response = await fetch(updates ? "/api/queue/geometry-backward-updates" : swap15 ? "/api/queue/geometry-backward-swap15" : "/api/queue/geometry-backward-suite", {
             method:"POST", headers:{"Content-Type":"application/json","X-Fizgig-Token":document.querySelector('meta[name="fizgig-token"]').content},
             body:JSON.stringify({image_folder:folder})
           });
           const result = await response.json();
           if (!response.ok || !result.ok) throw Error(result.error || (result.problems || []).join("\n") || "Could not queue test");
           queued = true;
-          status.textContent = (result.ids?.length || (swap15 ? 4 : 9)) + " arms queued. The queue starts automatically if idle and not held. Report folder:\n" + result.output;
+          status.textContent = (result.ids?.length || (updates ? 5 : swap15 ? 4 : 9)) + " arms queued. The queue starts automatically if idle and not held. Report folder:\n" + result.output;
         } catch (e) { error.textContent = e.message || String(e); }
         finally { busy = false; update(); if (queued) cancel.focus(); }
       };
@@ -2599,6 +2601,7 @@
     muonME.addEventListener("click", () => queueTest("muon-me"));
     memoryArchitecture.addEventListener("click", () => queueTest("memory-architecture"));
     swap15Button.addEventListener("click", () => queueBackwardSuite(document.getElementById("imageFolder").value.trim(), swap15Button, true));
+    updateButton.addEventListener("click", () => queueBackwardSuite(document.getElementById("imageFolder").value.trim(), updateButton, false, true));
   })();
   </script>
 </body>

@@ -69,3 +69,20 @@ def test_swap15_gate(tmp_path):
     prior['performance']['vram_peak_gb']=11.05
     prior['memory_phases'][0]['pressure_after']['num_alloc_retries']=1; save()
     with pytest.raises(RuntimeError,match='pressure'): choose('suite-swap15',tmp_path/'suite-swap15')
+
+
+def test_round9_gate(tmp_path):
+    import json
+    from fizgig.training.backward_suite import choose_updates, PERFORMANCE_FEATURES
+    root=tmp_path/'matrix-geometry-report.json'
+    def complete(name):
+        return dict(case=name,status='finished',feasibility=dict(updates=20),pair_steps=[{}]*20,pair_complete=[{}])
+    a,b,c=[complete(n) for n in ('r9-control18','r9-repeat18','r9-perf-bf16-18')]
+    c['performance']=dict(vram_source='nvml_device_used',vram_total_gb=11.99,vram_peak_gb=10.8)
+    root.write_text(json.dumps(dict(runs=[a,b,c])))
+    assert choose_updates('r9-control18',tmp_path/'control',18)==()
+    assert choose_updates('r9-perf-fp32-18',tmp_path/'perf',18)==PERFORMANCE_FEATURES
+    assert choose_updates('r9-perf-bf16-16',tmp_path/'perf16',16)==PERFORMANCE_FEATURES
+    c['performance']['vram_peak_gb']=11.5
+    root.write_text(json.dumps(dict(runs=[a,b,c])))
+    with pytest.raises(RuntimeError,match='headroom'): choose_updates('r9-perf-bf16-16',tmp_path/'perf16',16)
