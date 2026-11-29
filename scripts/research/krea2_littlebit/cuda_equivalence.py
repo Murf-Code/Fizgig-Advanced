@@ -21,7 +21,7 @@ def norm_error(a,b):
             "bitwise":torch.equal(a,b)}
 
 
-def run(swaps, codec_name="q6-had", grouped=False, width=256):
+def run(swaps, codec_name="q6-had", grouped=False, width=256, fast=None):
     from fizgig.families.registry import get
     from fizgig.families.lora import FamilyLoRA,TRAINABLE
     from fizgig.krea2.model import SingleMMDiTConfig,SingleStreamDiT
@@ -41,7 +41,10 @@ def run(swaps, codec_name="q6-had", grouped=False, width=256):
     from research_trace import fingerprint
     for k,m in layers.items():
         p,s=encode(m.weight.detach(),codec_name,rank=0,group=64)
-        if grouped:
+        if fast is not None:
+            from q4_fast import install_fast
+            install_fast(m,p,s,k,fp32_partial=fast=="fp32-partial")
+        elif grouped:
             from grouped_q6 import install_grouped
             install_grouped(m,p,s,k)
         else:
@@ -143,7 +146,12 @@ def main():
     p.add_argument("--out",type=Path,required=True)
     p.add_argument("--codec",choices=("q6-had","q4-had","qh2","qh3","qh-mix25"),default="q6-had")
     p.add_argument("--grouped-q4",action="store_true",help="Compare legacy and measured Q4 grouping at width512, then test new repeat/swap parity")
+    p.add_argument("--fast-q4",action="store_true",help="Compare combined fast Q4 candidates with legacy and grouped; repeat and swap each candidate")
     a=p.parse_args()
+    if a.fast_q4 and (a.codec!="q4-had" or a.grouped_q4):
+        p.error("--fast-q4 requires Q4 and excludes --grouped-q4")
+    if a.fast_q4 and a.out.exists():
+        p.error("choose a fresh output path")
     if a.grouped_q4 and a.codec!="q4-had":
         p.error("--grouped-q4 requires --codec q4-had")
     sys.path.insert(0,str(a.repo/"src"))
@@ -155,6 +163,47 @@ def main():
         if not torch.cuda.is_available(): raise RuntimeError("CUDA required")
         report["device"]=torch.cuda.get_device_name(0)
         report["torch"]=torch.__version__
+        if a.fast_q4:
+            # Match the precision flags of the isolated workspace experiment.
+            torch.set_float32_matmul_precision("highest")
+            torch.backends.cuda.matmul.allow_tf32=False
+            torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction=False
+            width=512
+            report.update(width=width,fast_q4=True,tf32=False,
+                          bf16_reduced_precision_reduction=False,
+                          policy={"mlp.down":{"decode":256,"gemm":1024},
+                                  "other":{"decode":512,"gemm":512},
+                                  "rotation":{"forward":"bf16","backward":"fp32"}},
+                          candidates={},
+                          scope_note="same archive, reduced synthetic model; not learning retention")
+            def trial(label,swaps=0,grouped=False,fast=None):
+                print(f"[Q4 fast gate] {label}: swaps={swaps}",flush=True)
+                result=run(swaps,a.codec,grouped,width,fast)
+                gc.collect()
+                torch.cuda.empty_cache()
+                return result
+            legacy=trial("legacy")
+            old=trial("grouped",grouped=True)
+            report["grouped_vs_legacy"]=compare_runs(old,legacy)
+            atomic_json(a.out,report)
+            failures=[]
+            for name in ("bf16-partial","fp32-partial"):
+                base=trial(name,fast=name)
+                rec={"vs_legacy":compare_runs(base,legacy),
+                     "vs_grouped":compare_runs(base,old)}
+                report["candidates"][name]=rec
+                again=trial(name+" repeat",fast=name)
+                rec["resident_repeat"]=compare_runs(again,base)
+                del again
+                exchanged=trial(name+" swapped",22,fast=name)
+                rec["swapped"]=compare_runs(exchanged,base)
+                del exchanged,base
+                rec["failures"]=decide(rec["resident_repeat"],rec["swapped"])
+                rec["status"]="failed" if rec["failures"] else "passed"
+                failures.extend({"candidate":name,**e} for e in rec["failures"])
+                atomic_json(a.out,report)
+            report.update(status="failed" if failures else "passed",failures=failures)
+            return 1 if failures else 0
         width=512 if a.grouped_q4 else 256
         report["width"]=width
         report["grouped_q4"]=a.grouped_q4
