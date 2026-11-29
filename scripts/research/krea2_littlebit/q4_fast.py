@@ -2,6 +2,7 @@
 from functools import lru_cache
 import torch
 import torch.nn.functional as F
+from torch.autograd.function import once_differentiable
 import native_codec as codec
 import grouped_q6 as grouped
 import geometry_codec as geo
@@ -81,6 +82,7 @@ class FastFrozen(torch.autograd.Function):
         return forward(x,p,s,down)
 
     @staticmethod
+    @once_differentiable
     def backward(ctx,dy):
         p,=ctx.saved_tensors
         s,down,fp32_partial=ctx.config
