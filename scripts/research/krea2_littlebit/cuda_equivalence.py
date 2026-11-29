@@ -21,7 +21,7 @@ def norm_error(a,b):
             "bitwise":torch.equal(a,b)}
 
 
-def run(swaps, codec_name="q6-had", grouped=False, width=256, fast=None):
+def run(swaps, codec_name="q6-had", grouped=False, width=256, fast=None, replay_capture=None):
     from fizgig.families.registry import get
     from fizgig.families.lora import FamilyLoRA,TRAINABLE
     from fizgig.krea2.model import SingleMMDiTConfig,SingleStreamDiT
@@ -81,6 +81,26 @@ def run(swaps, codec_name="q6-had", grouped=False, width=256, fast=None):
         handles.extend([net.wrapped[k].register_forward_hook(fwd(k)),
                         net.wrapped[k].register_full_backward_hook(bwd(k))])
     gen=torch.Generator().manual_seed(381)
+    original_backward=None
+    if replay_capture is not None:
+        from fizgig.families.lora import _LoraLowp
+        a,b=net.wrapped["tproj.1"].adapters[TRAINABLE]
+        target_ptr=b.weight.data_ptr()
+        replay_capture.update(A=a.weight.detach().cpu().clone(),B=b.weight.detach().cpu().clone(),
+                              optimizer=type(optimizer).__name__)
+        group=next(g for g in optimizer.param_groups if any(p is b.weight for p in g["params"]))
+        replay_capture["group"]={k:v for k,v in group.items() if k!="params" and isinstance(v,(str,int,float,bool,tuple,type(None)))}
+        if optimizer.state.get(b.weight):
+            raise RuntimeError("replay requires fresh optimizer state")
+        original_backward=_LoraLowp.backward
+        def capture_backward(ctx,g):
+            x,xd,wd,wu=ctx.saved_tensors
+            if wu.data_ptr()==target_ptr and "cotangent" not in replay_capture:
+                replay_capture.update(x=x.detach().cpu().clone(),h=xd.detach().cpu().clone(),
+                                      cotangent=(g.to(x.dtype)*ctx.scale).detach().cpu().clone(),
+                                      scale=float(ctx.scale))
+            return original_backward(ctx,g)
+        _LoraLowp.backward=staticmethod(capture_backward)
     try:
         for step in range(2):
             observed.clear()
@@ -102,14 +122,23 @@ def run(swaps, codec_name="q6-had", grouped=False, width=256, fast=None):
                 for j,p in enumerate(w.adapters[TRAINABLE].parameters()):
                     if p.grad is None: raise RuntimeError(f"missing factor gradient {k}/{j}")
                     result[f"{k}.grad.{j}"]=p.grad.detach().cpu().clone()
+            if replay_capture is not None and step==0:
+                if "cotangent" not in replay_capture:
+                    raise RuntimeError("tproj.1 did not use the lowp backward path")
+                replay_capture.update(grad_A=result["tproj.1.grad.0"],grad_B=result["tproj.1.grad.1"])
             optimizer.step()
             torch.cuda.synchronize()
+            if replay_capture is not None and step==0:
+                a,b=net.wrapped["tproj.1"].adapters[TRAINABLE]
+                replay_capture.update(A_after=a.weight.detach().cpu().clone(),B_after=b.weight.detach().cpu().clone())
             # Effective rank-4 matrices are small in this reduced model. Compare BA directly.
             for k,w in net.wrapped.items():
                 a,b=w.adapters[TRAINABLE]
                 result[k+".BA"]=(b.weight.detach().float()@a.weight.detach().float()).cpu()
             records.append(result)
     finally:
+        if original_backward is not None:
+            _LoraLowp.backward=staticmethod(original_backward)
         for h in handles: h.remove()
         if swaps:
             model.offloader.set_forward_only(True)
