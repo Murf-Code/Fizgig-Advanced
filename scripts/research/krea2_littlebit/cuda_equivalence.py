@@ -94,12 +94,18 @@ def run(swaps, codec_name="q6-had", grouped=False, width=256, fast=None, replay_
             raise RuntimeError("replay requires fresh optimizer state")
         original_backward=_LoraLowp.backward
         def capture_backward(ctx,g):
-            x,xd,wd,wu=ctx.saved_tensors
+            # Non-reentrant checkpoint permits only one unpack of saved tensors.
+            # Reproduce the native _LoraLowp.backward arithmetic verbatim here,
+            # rather than calling it after inspecting the same context.
+            x, xd, wd, wu = ctx.saved_tensors
+            g = g.to(x.dtype) * ctx.scale
             if wu.data_ptr()==target_ptr and "cotangent" not in replay_capture:
                 replay_capture.update(x=x.detach().cpu().clone(),h=xd.detach().cpu().clone(),
-                                      cotangent=(g.to(x.dtype)*ctx.scale).detach().cpu().clone(),
+                                      cotangent=g.detach().cpu().clone(),
                                       scale=float(ctx.scale))
-            return original_backward(ctx,g)
+            gxd = g @ wu.to(x.dtype)
+            g2, xd2, gxd2, x2 = (a.reshape(-1, a.shape[-1]) for a in (g, xd, gxd, x))
+            return (gxd @ wd.to(x.dtype), (gxd2.t() @ x2).to(wd.dtype), (g2.t() @ xd2).to(wu.dtype), None)
         _LoraLowp.backward=staticmethod(capture_backward)
     try:
         for step in range(2):
