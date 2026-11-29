@@ -93,7 +93,7 @@ def create(root, dataset, configs):
         root.mkdir(parents=True, exist_ok=False)
         runs = [{"case": v["__geometry_compare"], "name": v["LORA_NAME"], "lr": v["LEARNING_RATE"],
                  "output": v["__geometry_compare"], "status": "queued", "logs": [],
-                 "settings": {k: x for k, x in v.items() if not k.startswith("__") or k == "__geometry_park_vae"}} for v in configs]
+                 "settings": {k: x for k, x in v.items() if not k.startswith("__") or k in ("__geometry_park_vae", "__geometry_full_validation")}} for v in configs]
         _save(root, {"version": 1, "dataset": str(dataset), "created_at": time.time(), "scope": ("Rounds 9B/9C/10/11: short FP32 paired and CPU common-gradient probes; two fresh five-epoch normal training comparisons" if any(r["case"] in memory_benchmark.LEGACY_FULL_QUALITY_NAMES for r in runs) else "High-resolution FP32 epoch safety v3 (explicit VAE residency): two-epoch EMA preflights and matched five-epoch rank16/32 control and combined arms" if any(r["case"] in memory_benchmark.HIGHRES_CASES for r in runs) else "Round 9B quality-first FP32 early-gradient-clear and backward operations; matched 21 swaps; instrumented timing" if any(r["case"] in memory_benchmark.R9B_NAMES for r in runs) else "Round 9A paired real optimizer updates; three backward operations and BF16 momentum; instrumented timing" if any(r["case"] in memory_benchmark.R9_NAMES for r in runs) else "Round 8B combined fixed-state 16/15 swap feasibility; zero updates" if any(r["case"] == "suite-swap15" for r in runs) else "Round 8 isolated backward optimization screening; conditional combined and lower-swap arms; zero updates" if any(r["case"] in memory_benchmark.SUITE_NAMES for r in runs) else "backward active requested-byte peak attribution; zero optimizer updates; traced final trial" if any(r["case"] in memory_benchmark.PROFILE_NAMES for r in runs) else "fixed-state backward diagnostic; zero optimizer updates; synchronized allocator boundaries" if any(r["case"] in memory_benchmark.FIXED_NAMES for r in runs) else "paired numerical diagnostic; sampled gradients and displacements; timings include instrumentation" if any(r["case"] in memory_benchmark.PAIR_NAMES for r in runs) else "one-seed feasibility pilot; provisional optimizer rates"), "runs": runs})
 
 
@@ -168,6 +168,20 @@ def update(output, case, status, *, log_path=None, reason="", wall_seconds=None)
                 run["logs"].append(dest.relative_to(root).as_posix())
                 raw = "\n".join((root / f).read_text(encoding="utf-8", errors="replace") for f in run["logs"])
                 run.update(parse_log(raw))
+            from fizgig.web.full_validation import CASES as diagnostics, verify as verify_diagnostic
+            if case in diagnostics:
+                evidence = [line.split("[geometry-full-validation] ",1)[1] for line in locals().get("raw","").splitlines()
+                            if "[geometry-full-validation] " in line]
+                try:
+                    run["full_validation"] = json.loads(evidence[-1]) if len(evidence)==1 else None
+                except ValueError:
+                    run["full_validation"] = None
+                if status == "finished":
+                    problem = verify_diagnostic(case, run["full_validation"])
+                    if problem:
+                        run.update(status="failed", reason=problem)
+                elif status == "failed":
+                    run["reason"] = "Correctness diagnostic failed; see traceback and partial evidence."
             if is_feasibility(case) and status == "finished" and not run.get("feasibility"):
                 run.update(status="failed", reason="Missing feasibility completion telemetry; do not infer GPU fit.")
             if case in memory_benchmark.CASE_MAP and run["status"] == "finished":

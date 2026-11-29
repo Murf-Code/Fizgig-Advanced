@@ -185,6 +185,16 @@ def highres_settings(group, output_root, swap=24, park_vae=True):
             for case,(rank,n,arm) in memory_benchmark.HIGHRES_CASES.items() if n==swap]
 
 
+def full_validation_settings(group, output_root):
+    from fizgig.web.full_validation import CASES as diagnostics
+    arms = highres_settings(group, output_root, 26, True)
+    for arm in arms:
+        arm["__geometry_full_validation"] = True
+    return [{**arms[0], "__geometry_compare": case, "LORA_NAME": f"{group}-{case}",
+             "LORA_OUTPUT_DIR": os.path.join(output_root,group,case), "MAX_TRAIN_EPOCHS": "1"}
+            for case in diagnostics] + arms
+
+
 def resolution_settings(group, output_root):
     v, = feasibility_settings(group, output_root)
     return [{**v, "__geometry_compare": case,
@@ -199,6 +209,29 @@ def resolution_settings(group, output_root):
 def adjust_plan(desc, values, plan):
     case = values.get("__geometry_compare")
     if not case:
+        return plan
+    from fizgig.web.full_validation import CASES as diagnostics
+    if case in diagnostics:
+        if desc.key != "krea2" or values.get("__geometry_full_validation") is not True:
+            raise ValueError("Invalid full validation diagnostic.")
+        if plan.problems:
+            return plan
+        stages = [stage for stage in plan.stages if stage.name == "Training"]
+        if len(stages) != 1:
+            plan.problems.append("Full validation requires one training launch template.")
+            return plan
+        cmd = stages[0].cmd
+        from pathlib import Path
+        from fizgig.families.launch import Stage
+        script = str(Path(__file__).resolve().parents[1] / "training" / "full_validation_cuda.py")
+        diagnostic = [cmd[0], "-u", script, "--case", case, "--output", values["LORA_OUTPUT_DIR"]]
+        if case == diagnostics[1]:
+            if "--vae" not in cmd:
+                plan.problems.append("Full validation needs the configured Krea 2 VAE.")
+                return plan
+            diagnostic += ["--vae", cmd[cmd.index("--vae")+1]]
+        plan.stages[:] = [Stage("CUDA correctness" if case == diagnostics[0] else "VAE residency", diagnostic)]
+        plan.console.append("[matrix geometry] " + case + ": independent CUDA diagnostic; no training.")
         return plan
     if desc.key != "krea2" or (case not in {x[0] for x in CASES + QUALITY_CASES + R10_CASES + MUON_ME_CASES} and case not in memory_benchmark.ALL_FULL_QUALITY_NAMES and not is_feasibility(case)):
         raise ValueError("Invalid Krea 2 matrix geometry comparison case.")

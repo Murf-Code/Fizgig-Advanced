@@ -30,6 +30,11 @@ def choose_full_quality(case, output_dir, park_vae=None):
         from fizgig.web.memory_benchmark import highres_gate, quality_control, verify_full_quality
         if type(park_vae) is not bool or runs.get(case, {}).get('settings', {}).get('__geometry_park_vae') is not park_vae:
             raise RuntimeError('ROUND9Q GATE: unmatched VAE residency setting; requeue v3')
+        if runs.get(case, {}).get("settings", {}).get("__geometry_full_validation") is True or "cuda-boundary-check" in runs:
+            from fizgig.web.full_validation import prerequisite
+            problem = prerequisite(runs, case)
+            if problem:
+                raise RuntimeError("ROUND9Q GATE: "+problem)
         problem = highres_gate(case, runs)
         if problem:
             raise RuntimeError('ROUND9Q GATE: '+problem)
