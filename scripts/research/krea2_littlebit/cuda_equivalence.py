@@ -21,7 +21,7 @@ def norm_error(a,b):
             "bitwise":torch.equal(a,b)}
 
 
-def run(swaps, codec_name="q6-had", grouped=False, width=256, fast=None, replay_capture=None):
+def run(swaps, codec_name="q6-had", grouped=False, width=256, fast=None, replay_capture=None, binary_rank=0):
     from fizgig.families.registry import get
     from fizgig.families.lora import FamilyLoRA,TRAINABLE
     from fizgig.krea2.model import SingleMMDiTConfig,SingleStreamDiT
@@ -40,7 +40,7 @@ def run(swaps, codec_name="q6-had", grouped=False, width=256, fast=None, replay_
     payload_hashes=[]
     from research_trace import fingerprint
     for k,m in layers.items():
-        p,s=encode(m.weight.detach(),codec_name,rank=0,group=64)
+        p,s=encode(m.weight.detach(),codec_name,rank=binary_rank,group=64)
         if fast is not None:
             from q4_fast import install_fast
             install_fast(m,p,s,k,fp32_partial=fast=="fp32-partial")
