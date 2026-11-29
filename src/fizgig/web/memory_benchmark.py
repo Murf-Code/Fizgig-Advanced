@@ -32,7 +32,8 @@ LEGACY_FULL_QUALITY_NAMES = ('r9q-control21','r9q-combined21')
 HIGHRES_CASES = {f'hires-r{rank}-{arm}{swap}': (rank, swap, arm)
                  for rank in (16,32) for swap in (24,26)
                  for arm in ('preflight','control','combined')}
-FULL_QUALITY_NAMES = LEGACY_FULL_QUALITY_NAMES + tuple(HIGHRES_CASES)
+FULL_QUALITY_NAMES = LEGACY_FULL_QUALITY_NAMES
+ALL_FULL_QUALITY_NAMES = FULL_QUALITY_NAMES + tuple(HIGHRES_CASES)
 
 def highres_gate(case, runs):
     rank, swap, arm = HIGHRES_CASES[case]

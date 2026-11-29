@@ -1,4 +1,4 @@
-# Matrix geometry research register — updated 2026-11-27
+# Matrix geometry research register — updated 2026-11-29
 
 Research only. Do not merge research code into release, WIP or Selective Global Replay. The completed Round 10/Muon-ME experiments are historical; consult the current memory pilot below before queueing. This register records prior experiments; it does not imply that their standalone prototypes have been integrated or that synthetic quality transfers to diffusion. Original brief: LoRA geometry, efficient learning, low VRAM, high resolution on a 12 GB GPU, compact standard-compatible export.
 
@@ -133,3 +133,6 @@ Independent reviewer reports all 19 prior CPU tests passed (PyTorch 2.10; no CUD
 
 ### High-resolution FP32 confirmation — user approved Nov 29
 New independent queue: rank16 then32, each one fresh one-epoch control preflight and five-epoch control/combined pair, 1.00 MP, 24 swaps default or explicit 26 (Krea2 driver cap), FP32 Muon-ME, EMA .98, same seed/prompts/holdouts, no compression or stash. Conservative actual-bucket screen requires all distinct training shapes >=.8 MP and at least one >=.9 MP; insufficient source resolution is a blocked test, not a fit result. Preflight must complete with validated samples, FP32 state and >=600 MiB sampled device headroom before long arms; no silent fallback, rerun at26 explicitly if needed. Existing queue preserved. A sample peak is not a hard memory guarantee. GPU and browser validation pending.
+
+### Combined 9B–11 completed, Nov 29 local
+Evidence: matrix-geometry-report(20261129-100219).json SHA256 6f79a4284da1ee451448ca0f12b3f65543a9d5312691e69e726901aeba5c71b8; results ZIP CRC verified, 48 PNGs. Six arms finished (4x20 + 2x480 updates). Five-epoch rank64/.25MP/21-swap FP32 control vs combined: normal loop 6.5485 vs 2.5248 s/update, whole job 3870.48 vs 1950.00s, peak allocated 9.129 vs 8.601 GiB, reserved 10.049 vs 8.975 GiB, sampled device 11.92 vs 11.67 GiB, shared GPU 1.58 vs 1.08 GiB. Validation baseline .16657 both, best control .16561 vs combined .16614, final .16929/.16826. Control slowdown plausibly paging, not established causal attribution; both finish above baseline, no generalization claim. User accepted advancing to 1 MP with EMA, lower ranks, higher swap. Do not claim release approval. Prior visual assessment qualitative, four prompts one seed each; retain independent visual review gate.

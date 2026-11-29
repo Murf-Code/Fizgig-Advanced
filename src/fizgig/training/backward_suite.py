@@ -18,7 +18,7 @@ QUALITY_CASES = {'r9b-control21': (21, ()), 'r9b-repeat21': (21, ()),
                  'r9b-clear21': (21, ()), 'r9b-clear-perf21': (21, PERFORMANCE_FEATURES)}
 EARLY_CLEAR_CASES = {'r9b-clear21', 'r9b-clear-perf21'}
 UPDATE_CASES.update(QUALITY_CASES)
-from fizgig.web.memory_benchmark import FULL_QUALITY_NAMES as FULL_QUALITY_CASES, HIGHRES_CASES
+from fizgig.web.memory_benchmark import ALL_FULL_QUALITY_NAMES as FULL_QUALITY_CASES, HIGHRES_CASES
 
 
 

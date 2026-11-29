@@ -188,7 +188,7 @@ def update(output, case, status, *, log_path=None, reason="", wall_seconds=None)
                     pass
             run["samples"] = sorted(f.relative_to(root).as_posix() for f in (output / "sample").rglob("*")
                                     if f.is_file() and f.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"))
-            if case in memory_benchmark.FULL_QUALITY_NAMES and run["status"] == "finished":
+            if case in memory_benchmark.ALL_FULL_QUALITY_NAMES and run["status"] == "finished":
                 try:
                     records = _read_json(output / "sample" / (".prompts_" + run["name"] + ".json"))
                     run["sample_prompts_by_epoch"] = {k:v for k,v in records.items() if k.isdigit()}

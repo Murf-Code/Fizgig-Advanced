@@ -200,6 +200,7 @@ def test_full_quality_evidence_gate():
 
 def test_highres_queue_and_bucket_guard(tmp_path):
     from fizgig.web import geometry_benchmark as g, memory_benchmark as m
+    assert len(g.quality_suite_settings('legacy', str(tmp_path))) == 6
     for swap in (24,26):
         cases = g.highres_settings('g', str(tmp_path), swap)
         assert len(cases) == 6

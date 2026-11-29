@@ -197,7 +197,7 @@ def adjust_plan(desc, values, plan):
     case = values.get("__geometry_compare")
     if not case:
         return plan
-    if desc.key != "krea2" or (case not in {x[0] for x in CASES + QUALITY_CASES + R10_CASES + MUON_ME_CASES} and case not in memory_benchmark.FULL_QUALITY_NAMES and not is_feasibility(case)):
+    if desc.key != "krea2" or (case not in {x[0] for x in CASES + QUALITY_CASES + R10_CASES + MUON_ME_CASES} and case not in memory_benchmark.ALL_FULL_QUALITY_NAMES and not is_feasibility(case)):
         raise ValueError("Invalid Krea 2 matrix geometry comparison case.")
     if plan.problems:
         return plan
@@ -210,7 +210,7 @@ def adjust_plan(desc, values, plan):
         plan.problems.append("Matrix geometry comparison requires a validation holdout.")
     if case in memory_benchmark.CASE_MAP:
         memory_benchmark.apply_flags(cmd, case)
-    elif case in memory_benchmark.FULL_QUALITY_NAMES:
+    elif case in memory_benchmark.ALL_FULL_QUALITY_NAMES:
         memory_benchmark.pin_training_flags(cmd)
         cmd.extend(['--family_option',f'geometry_full_quality={case}'])
         if '--sample_prompts' not in cmd:
