@@ -184,7 +184,10 @@ def verify_fixed_run(case,run):
             return 'Missing final backward allocation profile.'
         profile=profiles[0]['peak_profile']
         back=next(r for r in run['memory_phases'] if r['phase']=='backward' and r['step']==total)
-        if (profile.get('validated') is not True or profile.get('peak_allocated_bytes')!=back['peak_bytes'][0]
-            or not profile.get('events') or sum(g['bytes'] for g in profile.get('groups',[]))+profile.get('other_bytes',0)!=back['peak_bytes'][0]):
-            return 'Backward allocation profile failed reconciliation.'
+        if profile.get('validated') is not True:
+            return 'Backward requested-memory profile failed: '+str(profile.get('error','unknown mismatch'))
+        if (profile.get('measured_allocated_peak_bytes')!=back['peak_bytes'][0]
+            or not profile.get('peak_requested_bytes') or profile.get('peak_requested_bytes')!=profile.get('requested_counter_peak_bytes')
+            or not profile.get('events') or sum(g['bytes'] for g in profile.get('groups',[]))+profile.get('other_bytes',0)!=profile['peak_requested_bytes']):
+            return 'Backward requested-memory profile failed reconciliation.'
     return None

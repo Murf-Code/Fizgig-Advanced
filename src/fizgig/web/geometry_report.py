@@ -47,8 +47,8 @@ def _save(root, report):
         config = r.get("settings", {})
         gib = lambda key: round(fit[key] / 2**30, 3) if key in fit else "-"
         lines.append(" | ".join(map(str, [r["case"], config.get("NETWORK_DIM", "-"),
-                     config.get("DATASET_MEGAPIXELS", "-"), r["status"], fit.get("updates", perf.get("steps", "-")), fit.get("trials", "-"),
-                     perf.get("step_ms", "-"), gib("cuda_peak_allocated_bytes"), gib("cuda_peak_reserved_bytes"),
+                     config.get("DATASET_MEGAPIXELS", "-"), r["status"], fit.get("updates", "-") if r["case"] in memory_benchmark.FIXED_NAMES else fit.get("updates", perf.get("steps", "-")), fit.get("trials", len(r.get("fixed_trials", [])) if r["case"] in memory_benchmark.FIXED_NAMES else "-"),
+                     "-" if r["case"] in memory_benchmark.FIXED_NAMES else perf.get("step_ms", "-"), gib("cuda_peak_allocated_bytes"), gib("cuda_peak_reserved_bytes"),
                      perf.get("vram_peak_gb", "-"), perf.get("system_ram_peak_gib", "-"),
                      perf.get("process_shared_gpu_peak_gib", "-"),
                      val[-1]["loss"] if len(val) > 1 else "-"])))
@@ -86,7 +86,7 @@ def create(root, dataset, configs):
         runs = [{"case": v["__geometry_compare"], "name": v["LORA_NAME"], "lr": v["LEARNING_RATE"],
                  "output": v["__geometry_compare"], "status": "queued", "logs": [],
                  "settings": {k: x for k, x in v.items() if not k.startswith("__")}} for v in configs]
-        _save(root, {"version": 1, "dataset": str(dataset), "created_at": time.time(), "scope": ("backward allocated-peak attribution; zero optimizer updates; traced final trial" if any(r["case"] in memory_benchmark.PROFILE_NAMES for r in runs) else "fixed-state backward diagnostic; zero optimizer updates; synchronized allocator boundaries" if any(r["case"] in memory_benchmark.FIXED_NAMES for r in runs) else "paired numerical diagnostic; sampled gradients and displacements; timings include instrumentation" if any(r["case"] in memory_benchmark.PAIR_NAMES for r in runs) else "one-seed feasibility pilot; provisional optimizer rates"), "runs": runs})
+        _save(root, {"version": 1, "dataset": str(dataset), "created_at": time.time(), "scope": ("backward active requested-byte peak attribution; zero optimizer updates; traced final trial" if any(r["case"] in memory_benchmark.PROFILE_NAMES for r in runs) else "fixed-state backward diagnostic; zero optimizer updates; synchronized allocator boundaries" if any(r["case"] in memory_benchmark.FIXED_NAMES for r in runs) else "paired numerical diagnostic; sampled gradients and displacements; timings include instrumentation" if any(r["case"] in memory_benchmark.PAIR_NAMES for r in runs) else "one-seed feasibility pilot; provisional optimizer rates"), "runs": runs})
 
 
 def parse_log(text):
