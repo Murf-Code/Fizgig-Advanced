@@ -14,7 +14,7 @@ from safetensors import safe_open
 from safetensors.torch import save_file
 import native_codec as codec
 import geometry_codec as geo
-from qh_reuse import hash_with_progress,select_archive
+from qh_reuse import hash_with_progress
 from preparation_cache import link_or_copy
 from fit_queue import atomic_json
 
@@ -87,18 +87,14 @@ def main():
                 row.update(status="ready",case=a.case,reused=True)
                 return
             payload={}; specs={}
-            source=None
-            if base=="q4-had":
-                source,digest=select_archive(base,[a.archives,root.parent.parent],raw_hash)
-                row["parent_archive_sha256"]=digest
+            # Build only the selected K family directly from the raw base.
+            # This pilot must not depend on a previous full Q4 experiment,
+            # its archive location, or its preparation report.
+            row["archive_origin"]="fresh raw BF16 encoding"
             for i,key in enumerate(sorted(KEYS),1):
                 print(f"[Precision retest] {base}: {i}/28 {key}",flush=True)
                 w=raw.get_tensor(key)
-                if source:
-                    with safe_open(str(source),framework="pt",device="cpu") as q:
-                        p=q.get_tensor(key); spec=codec.manifest(q)[key]
-                else:
-                    p,spec=codec.encode(w,NAMES[base],rank=512,group=64)
+                p,spec=codec.encode(w,NAMES[base],rank=0 if base=="q4-had" else 512,group=64)
                 codec.validate(p,spec)
                 if spec["shape"]!=list(w.shape) or spec["codec"]!=NAMES[base]:
                     raise ValueError("unexpected packed projection")
