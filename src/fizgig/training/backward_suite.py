@@ -29,11 +29,14 @@ def choose_full_quality(case, output_dir):
         run = runs[name]
         if run.get('status') != 'finished' or (run.get('feasibility') or {}).get('updates') != 20:
             raise RuntimeError('ROUND9Q GATE: incomplete short arm '+name)
-    replay = runs['r9b-repeat21'].get('pair_steps', [{}])[0].get('common_gradient_cpu', {})
-    if not replay or not replay.get('modules'):
-        raise RuntimeError('ROUND9Q GATE: missing common-gradient CPU investigation')
-    if case == 'r9q-combined21' and runs['r9q-control21'].get('status') != 'finished':
-        raise RuntimeError('ROUND9Q GATE: full control did not finish')
+    from fizgig.web.memory_benchmark import verify_common_gradient, verify_full_quality
+    problem = verify_common_gradient(runs['r9b-repeat21'])
+    if problem:
+        raise RuntimeError('ROUND9Q GATE: '+problem)
+    if case == 'r9q-combined21':
+        control = runs['r9q-control21']
+        if control.get('status') != 'finished' or verify_full_quality('r9q-control21',control):
+            raise RuntimeError('ROUND9Q GATE: full control did not pass evidence checks')
     return PERFORMANCE_FEATURES if case == 'r9q-combined21' else ()
 
 

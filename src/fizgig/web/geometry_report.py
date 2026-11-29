@@ -43,7 +43,13 @@ def _save(root, report):
     for r in report["runs"]:
         perf = r.get("performance", {})
         val = r.get("validation", [])
-        fit = r.get("feasibility") or {}
+        fit = dict(r.get("feasibility") or {})
+        quality = r.get("quality_epochs", [])
+        if quality:
+            peaks = [e.get("cuda_peaks_bytes") for e in quality if len(e.get("cuda_peaks_bytes", [])) == 2]
+            if peaks:
+                fit.update(cuda_peak_allocated_bytes=max(p[0] for p in peaks),
+                           cuda_peak_reserved_bytes=max(p[1] for p in peaks), updates=quality[-1].get("updates"))
         config = r.get("settings", {})
         gib = lambda key: round(fit[key] / 2**30, 3) if key in fit else "-"
         lines.append(" | ".join(map(str, [r["case"], config.get("NETWORK_DIM", "-"),
@@ -60,6 +66,8 @@ def _save(root, report):
             lines.append("Memory phase peaks (allocated/reserved bytes): " + json.dumps(r["memory_phase_peaks_bytes"], sort_keys=True))
         if r.get("memory_states"):
             lines.append("Last memory inventory: " + json.dumps(r["memory_states"][-1], sort_keys=True))
+        if r.get("training_seconds_per_update") is not None:
+            lines.append(f"Training loop seconds/update: {r['training_seconds_per_update']:.4f}; whole job seconds/update: {r['whole_job_seconds_per_update']:.4f}")
         for f in r.get("logs", []):
             try:
                 lines.append((root / f).read_text(encoding="utf-8", errors="replace"))
@@ -181,7 +189,17 @@ def update(output, case, status, *, log_path=None, reason="", wall_seconds=None)
             run["samples"] = sorted(f.relative_to(root).as_posix() for f in (output / "sample").rglob("*")
                                     if f.is_file() and f.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"))
             if case in memory_benchmark.FULL_QUALITY_NAMES and run["status"] == "finished":
-                problem = memory_benchmark.verify_full_quality(case, run)
+                try:
+                    records = _read_json(output / "sample" / (".prompts_" + run["name"] + ".json"))
+                    run["sample_prompts_by_epoch"] = {k:v for k,v in records.items() if k.isdigit()}
+                except (OSError, ValueError, AttributeError):
+                    run["sample_prompts_by_epoch"] = {}
+                reference = next((r for r in report["runs"] if r["case"] == "r9q-control21"), None)
+                problem = memory_benchmark.verify_full_quality(case, run, reference)
+                if not problem:
+                    updates = run["quality_epochs"][-1]["updates"]
+                    run["training_seconds_per_update"] = sum(e["training_seconds"] for e in run["quality_epochs"])/updates
+                    run["whole_job_seconds_per_update"] = run["wall_seconds"]/updates
                 if problem:
                     run.update(status="failed", reason=problem)
             val = run.get("validation", [])

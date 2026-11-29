@@ -2037,6 +2037,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             low_iter[0] = iter(low_loader)
             return next(low_iter[0])
     steps_per_epoch = len(loader)
+    if full_quality:
+        logger.info('[geometry-quality-input] %s', json.dumps(dict(steps_per_epoch=steps_per_epoch,
+            holdout_keys=sorted(val_held), prompts=list(sample_prompts or []), sample_seed=int(sample_seed)),
+            allow_nan=False, separators=(',', ':')))
     logger.info(f"{desc.display_name} training: {group.num_train_items} items, {max_train_epochs} epochs, "
                 f"{steps_per_epoch} steps/epoch")
     _launch = uuid.uuid4().hex[:12]      # this launch: a re-run of the same name is a new training share
@@ -4649,7 +4653,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             inv = optimizer_inventory(optimizer)
             if set(inv['state_by_dtype']) != {'torch.float32'} or not inv['optimizer_state']:
                 raise RuntimeError('full quality optimizer state is not FP32')
-            inv.update(epoch=epoch+1, updates=geometry_updates, cuda_peaks_bytes=list(_memory_training_peaks()))
+            inv.update(epoch=epoch+1, updates=geometry_updates, cuda_peaks_bytes=list(_memory_training_peaks()),
+                       training_seconds=time.time()-t0)
             logger.info('[geometry-quality-epoch] %s', json.dumps(inv, allow_nan=False, separators=(',', ':')))
         logger.info(f"epoch {epoch + 1 + _off}/{max_train_epochs + _off}  avr_loss={recorder.moving_average:.4f}  "
                     f"step={global_step}  {(time.time() - t0) / max(1, steps_per_epoch):.2f}s/step  "

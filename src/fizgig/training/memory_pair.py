@@ -55,7 +55,8 @@ def compare(before, after, grads, reference):
     dnorm = product_norm(rd)
     derr = product_norm(d+[(-b,a) for b,a in rd])
     actual = product_norm(d)
-    return dict(grad_error=gerr, grad_reference=gnorm, grad_relative=gerr/gnorm if gnorm else None,
+    cosine = max(-1.,min(1.,(actual**2+dnorm**2-derr**2)/(2*actual*dnorm))) if actual and dnorm else None
+    return dict(update_cosine=cosine, grad_error=gerr, grad_reference=gnorm, grad_relative=gerr/gnorm if gnorm else None,
                 update_error=derr, update_reference=dnorm, update_norm=actual,
                 update_relative=derr/dnorm if dnorm else None)
 

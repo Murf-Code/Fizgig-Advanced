@@ -1,6 +1,8 @@
 """Fixed first-stage Krea 2 memory experiment: independent interventions."""
 import os
 import json
+import math
+import re
 
 STEPS = 20
 CHUNK_MEMORY_MIB = 192
@@ -92,9 +94,9 @@ def apply_flags(cmd,case):
 
 
 def parse_memory_log(text):
-    result={'memory_phases':[],'memory_states':[],'memory_config':[],'memory_losses':[],'pair_steps':[],'pair_complete':[],'fixed_trials':[],'fixed_complete':[], 'quality_epochs':[]}
+    result={'memory_phases':[],'memory_states':[],'memory_config':[],'memory_losses':[],'pair_steps':[],'pair_complete':[],'fixed_trials':[],'fixed_complete':[], 'quality_epochs':[], 'quality_inputs':[]}
     for line in text.splitlines():
-        for marker,key in (('[geometry-memory] ','memory_phases'),('[geometry-memory-state] ','memory_states'),('[geometry-memory-config] ','memory_config'),('[geometry-memory-loss] ','memory_losses'),('[geometry-pair-step] ','pair_steps'),('[geometry-pair-complete] ','pair_complete'),('[geometry-fixed-trial] ','fixed_trials'),('[geometry-fixed-complete] ','fixed_complete'),('[geometry-quality-epoch] ','quality_epochs')):
+        for marker,key in (('[geometry-memory] ','memory_phases'),('[geometry-memory-state] ','memory_states'),('[geometry-memory-config] ','memory_config'),('[geometry-memory-loss] ','memory_losses'),('[geometry-pair-step] ','pair_steps'),('[geometry-pair-complete] ','pair_complete'),('[geometry-fixed-trial] ','fixed_trials'),('[geometry-fixed-complete] ','fixed_complete'),('[geometry-quality-epoch] ','quality_epochs'),('[geometry-quality-input] ','quality_inputs')):
             if marker not in line:continue
             try:
                 value,_=json.JSONDecoder().raw_decode(line.split(marker,1)[1])
@@ -107,6 +109,36 @@ def parse_memory_log(text):
             key=rec.get('phase');prior=maxima.get(key,[0,0]);maxima[key]=[max(a,b) for a,b in zip(prior,peak)]
     result['memory_phase_peaks_bytes']=maxima
     return result
+
+
+def finite_number(value, minimum=0, strictly=False):
+    return (type(value) in (int, float) and math.isfinite(value)
+            and (value > minimum if strictly else value >= minimum))
+
+
+def verify_common_gradient(run):
+    replay = (run.get('pair_steps') or [{}])[0].get('common_gradient_cpu', {})
+    sample = (run.get('pair_complete') or [{}])[0].get('sample', [])
+    if (replay.get('device') != 'cpu' or replay.get('momentum') != 'fp32'
+        or replay.get('native_ns_compute') != 'bf16' or replay.get('raw_sampled_gradients') is not True
+        or len(sample) != 5 or len(set(sample)) != 5 or set(replay.get('modules',{})) != set(sample)):
+        return 'Missing or mismatched common-gradient CPU replay.'
+    for name, row in replay['modules'].items():
+        if row.get('same_gradient_bitwise') is not True:
+            return 'Common-gradient identity failed: '+name
+        for kind in ('same_gradient','measured_gradient_perturbation'):
+            metrics = row.get(kind, {})
+            for key in ('grad_error','grad_reference','update_error','update_reference','update_norm'):
+                if not finite_number(metrics.get(key)):
+                    return 'Invalid common-gradient metric: '+name+' '+key
+            for prefix in ('grad','update'):
+                ref = metrics[prefix+'_reference']
+                rel = metrics.get(prefix+'_relative')
+                if prefix+'_relative' not in metrics or (ref == 0 and rel is not None) or (ref > 0 and not finite_number(rel)):
+                    return 'Invalid common-gradient relative metric: '+name+' '+prefix
+            if kind == 'same_gradient' and (metrics['grad_error'] != 0 or metrics['update_error'] > max(1e-12, metrics['update_reference']*1e-10)):
+                return 'Common-gradient identity metric mismatch: '+name
+    return None
 
 
 def verify_memory_run(case,run):
@@ -156,9 +188,9 @@ def verify_memory_run(case,run):
         if len(rows)!=updates or sorted(r.get('step') for r in rows)!=list(range(1,updates+1)):
             return f'Incomplete {phase} phase telemetry.'
     if case == 'r9b-repeat21':
-        replay = (run.get('pair_steps') or [{}])[0].get('common_gradient_cpu', {})
-        if replay.get('device') != 'cpu' or set(replay.get('modules',{})) != set((run.get('pair_complete') or [{}])[0].get('sample',[])) or not replay.get('modules'):
-            return 'Missing common-gradient CPU replay.'
+        problem = verify_common_gradient(run)
+        if problem:
+            return problem
     if case in PAIR_NAMES:
         complete=run.get('pair_complete',[])
         traces=run.get('pair_steps',[])
@@ -264,7 +296,7 @@ def verify_fixed_run(case,run):
     return None
 
 
-def verify_full_quality(case, run):
+def verify_full_quality(case, run, reference=None):
     cfg = (run.get('memory_config') or [{}])[-1]
     combined = case == 'r9q-combined21'
     if (cfg.get('full_quality_case') != case or cfg.get('mode') != 'off' or cfg.get('swap') != 21
@@ -277,16 +309,61 @@ def verify_full_quality(case, run):
     epochs = run.get('quality_epochs', [])
     if [e.get('epoch') for e in epochs] != list(range(1,6)):
         return 'Full quality run requires five completed epochs.'
-    steps = epochs[0].get('updates',0)
-    if not isinstance(steps,int) or steps <= 0 or any(e.get('updates') != steps*(i+1) for i,e in enumerate(epochs)):
+    inputs = run.get('quality_inputs', [])
+    if len(inputs) != 1:
+        return 'Missing full quality input manifest.'
+    manifest = inputs[0]
+    settings = run.get('settings', {})
+    steps = manifest.get('steps_per_epoch',0)
+    holdouts = manifest.get('holdout_keys', [])
+    prompts = [p.strip() for p in settings.get('SAMPLE_PROMPT','').splitlines() if p.strip()]
+    try:
+        seed = int(settings.get('SAMPLE_SEED',0))
+        expected_holdouts = int(settings.get('VALIDATION_IMAGES',0))
+    except (TypeError, ValueError):
+        return 'Invalid expected quality settings.'
+    if (not prompts or seed <= 0 or manifest.get('sample_seed') != seed or manifest.get('prompts') != prompts
+        or expected_holdouts <= 0 or len(holdouts) != expected_holdouts or len(set(holdouts)) != expected_holdouts
+        or not all(isinstance(k,str) and k for k in holdouts)):
+        return 'Full quality holdout or prompt/seed mismatch.'
+    if type(steps) is not int or steps <= 0 or any(e.get('updates') != steps*(i+1) for i,e in enumerate(epochs)):
         return 'Full quality optimizer update count mismatch.'
     if any(set(e.get('state_by_dtype',{})) != {'torch.float32'} or not e.get('optimizer_state') for e in epochs):
         return 'Full quality run must preserve FP32 optimizer state.'
     vals=run.get('validation',[])
     if len(vals) != 6 or [v.get('step') for v in vals] != [0]+[steps*i for i in range(1,6)]:
         return 'Full quality run requires matched baseline and five epoch validations.'
-    if not run.get('samples'):
-        return 'Full quality run did not produce sample images.'
-    if not (run.get('performance') or {}).get('step_ms'):
-        return 'Missing normal training performance telemetry.'
+    if any(not finite_number(v.get('loss')) for v in vals):
+        return 'Nonfinite or missing validation loss.'
+    if any(not finite_number(e.get('training_seconds'), strictly=True)
+           or len(e.get('cuda_peaks_bytes', [])) != 2
+           or not all(finite_number(n, strictly=True) for n in e['cuda_peaks_bytes'])
+           for e in epochs):
+        return 'Invalid epoch training timing or CUDA peak.'
+    # Stock Krea2 preview names encode the actual epoch, prompt index and seed.
+    # Prompt metadata is written after each completed preview round.
+    pattern = re.compile(re.escape(run.get('name','')) + r'_e(\d{6})_(\d{2})_\d{14}_(\d+)\.png
+)
+    samples = set()
+    for path in run.get('samples', []):
+        m = pattern.fullmatch(path.replace('\\','/').rsplit('/',1)[-1])
+        if m:
+            samples.add(tuple(map(int, m.groups())))
+    prompt_records = run.get('sample_prompts_by_epoch', {})
+    for epoch in range(6):
+        if prompt_records.get(str(epoch)) != prompts or any((epoch,i,seed+i) not in samples for i in range(len(prompts))):
+            return 'Missing matched prompt/seed sample at epoch '+str(epoch)
+    if not finite_number((run.get('performance') or {}).get('step_ms'), strictly=True) or not finite_number(run.get('wall_seconds'), strictly=True):
+        return 'Missing or invalid normal training performance telemetry.'
+    if combined:
+        if not reference or reference.get('status') != 'finished' or verify_full_quality('r9q-control21',reference):
+            return 'Missing verified full quality control.'
+        if manifest != reference['quality_inputs'][0] or [e['updates'] for e in epochs] != [e['updates'] for e in reference['quality_epochs']]:
+            return 'Full quality paired input/holdout/update schedule mismatch.'
+        fixed = ('NETWORK_DIM','NETWORK_ALPHA','BLOCKS_SWAP','DATASET_MEGAPIXELS','SEED','BATCH_SIZE',
+                 'GRADIENT_ACCUMULATION','OPTIMIZER_TYPE','OPTIMIZER_ARGS','LEARNING_RATE','LR_SCHEDULER',
+                 'MAX_GRAD_NORM','FAMILY_EMA','FAMILY_PRECISION','SAMPLE_PROMPT','SAMPLE_SEED',
+                 'SAMPLE_WIDTH','SAMPLE_HEIGHT','SAMPLE_STEPS','VALIDATION_SEED','VALIDATION_IMAGES','VALIDATION_TIMESTEPS')
+        if any(settings.get(key) != reference['settings'].get(key) for key in fixed):
+            return 'Full quality paired settings mismatch.'
     return None

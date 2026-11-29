@@ -137,3 +137,61 @@ def test_full_quality_queue():
         assert not g.is_feasibility(v['__geometry_compare'])
     cmd=[]; m.pin_training_flags(cmd)
     assert '--gradient_checkpointing' in cmd and '--family_option' not in cmd
+
+
+def test_common_gradient_evidence_gate():
+    from copy import deepcopy
+    names=['a','b','c','d','e']
+    metrics=dict(grad_error=0.,grad_reference=1.,grad_relative=0.,
+                 update_error=0.,update_reference=1.,update_norm=1.,update_relative=0.)
+    row=dict(same_gradient_bitwise=True,same_gradient=metrics,
+             measured_gradient_perturbation={**metrics,'update_error':2.,'update_relative':2.})
+    run=dict(pair_complete=[dict(sample=names)],pair_steps=[dict(common_gradient_cpu=dict(
+        device='cpu',momentum='fp32',native_ns_compute='bf16',raw_sampled_gradients=True,
+        modules={k:deepcopy(row) for k in names}))])
+    assert m.verify_common_gradient(run) is None
+    rows=run['pair_steps'][0]['common_gradient_cpu']['modules']
+    rows['a']['same_gradient_bitwise']=False
+    assert m.verify_common_gradient(run)
+    rows['a']['same_gradient_bitwise']=True
+    rows['a']['same_gradient']['update_reference']=0.
+    rows['a']['same_gradient']['update_relative']=None
+    assert m.verify_common_gradient(run) is None
+    rows['a']['measured_gradient_perturbation']['grad_error']=float('nan')
+    assert m.verify_common_gradient(run)
+
+
+def test_full_quality_evidence_gate():
+    from copy import deepcopy
+    def arm(case):
+        combined=case=='r9q-combined21'
+        return dict(case=case,name=case,status='finished',wall_seconds=100.,
+            settings=dict(SAMPLE_PROMPT='first\nsecond',SAMPLE_SEED='1234',VALIDATION_IMAGES='2'),
+            memory_config=[dict(full_quality_case=case,mode='off',swap=21,
+                offloader='LoRAStreamOffloader',checkpointing=True,early_gradient_clear=combined,
+                suite_features=['dequant','rmsnorm','swiglu'] if combined else [])],
+            quality_inputs=[dict(steps_per_epoch=20,holdout_keys=['a','b'],
+                prompts=['first','second'],sample_seed=1234)],
+            quality_epochs=[dict(epoch=i,updates=20*i,state_by_dtype={'torch.float32':100},
+                optimizer_state=100,training_seconds=10.,cuda_peaks_bytes=[100,200]) for i in range(1,6)],
+            validation=[dict(step=i*20,loss=.1) for i in range(6)],
+            samples=[f'{case}/sample/{case}_e{i:06d}_{j:02d}_20261129000000_{1234+j}.png' for i in range(6) for j in range(2)],
+            sample_prompts_by_epoch={str(i):['first','second'] for i in range(6)},
+            performance=dict(step_ms=100.))
+    a=arm('r9q-control21'); b=arm('r9q-combined21')
+    assert m.verify_full_quality(a['case'],a) is None
+    assert m.verify_full_quality(b['case'],b,a) is None
+    broken=deepcopy(b); broken['samples']=broken['samples'][:2]
+    assert m.verify_full_quality(b['case'],broken,a)
+    broken=deepcopy(b); broken['performance']['step_ms']=-1
+    assert m.verify_full_quality(b['case'],broken,a)
+    broken=deepcopy(b); broken['validation'][-1]['loss']=float('nan')
+    assert m.verify_full_quality(b['case'],broken,a)
+    broken=deepcopy(b); broken['quality_inputs'][0]['holdout_keys']=['a','c']
+    assert m.verify_full_quality(b['case'],broken,a)
+    broken=deepcopy(b); broken['sample_prompts_by_epoch']['5']=['changed','second']
+    assert m.verify_full_quality(b['case'],broken,a)
+    broken=deepcopy(b); broken['quality_inputs'][0]['steps_per_epoch']=21
+    for i,e in enumerate(broken['quality_epochs'],1): e['updates']=21*i
+    for i,v in enumerate(broken['validation']): v['step']=21*i
+    assert m.verify_full_quality(b['case'],broken,a)
