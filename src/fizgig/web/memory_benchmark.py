@@ -52,15 +52,47 @@ HIGHRES_CASES.update({
 })
 
 
+# New optimizer-only closeout comparisons; existing full-validation queue is unchanged.
+_TSD13_ARGS = "magnitude_scale=3 balance=False max_delta_norm=0.1 ball_iters=1 tangent_lr_scale=2 budget=snr_inv tangent_clip=1.0"
+CLOSEOUT_RECIPES = {
+    'polora-unchunked': ('polora', '0.02', 'magnitude_scale=3 compile=False chunk_memory_mib=0 research_state_views=False', 'Polora'),
+    'polora-bounded': ('polora', '0.02', 'magnitude_scale=3 compile=False chunk_memory_mib=128 research_state_views=False', 'Polora'),
+    'tsd-r13-reference': ('lora_tsd', '0.005', _TSD13_ARGS + ' research_r13=reference', 'LoRATSD'),
+    'tsd-r13-compact': ('lora_tsd', '0.005', _TSD13_ARGS + ' research_r13=compact', 'LoRATSD'),
+}
+CLOSEOUT_CASES = {
+    f'hires-closeout-{recipe}-r{rank}-{arm}26': recipe
+    for rank in (16,32) for recipe in CLOSEOUT_RECIPES
+    for arm in ('preflight','combined')
+}
+HIGHRES_CASES.update({
+    f'hires-closeout-{recipe}-r{rank}-{arm}26': (rank,26,arm)
+    for rank in (16,32) for recipe in CLOSEOUT_RECIPES
+    for arm in ('preflight','combined')
+})
+
+def quality_combined(case):
+    return case in CLOSEOUT_CASES or HIGHRES_CASES.get(case,(0,0,''))[2] == 'combined' or case == 'r9q-combined21'
+
+def closeout_partner(case):
+    recipe = CLOSEOUT_CASES.get(case)
+    other = {'polora-bounded':'polora-unchunked','tsd-r13-compact':'tsd-r13-reference'}.get(recipe)
+    if other:
+        rank, swap, arm = HIGHRES_CASES[case]
+        return f'hires-closeout-{other}-r{rank}-{arm}{swap}'
+    return None
+
 def highres_arm(case, arm):
     rank, swap, _ = HIGHRES_CASES[case]
+    if case in CLOSEOUT_CASES:
+        return f'hires-closeout-{CLOSEOUT_CASES[case]}-r{rank}-{arm}{swap}'
     recipe = ME_HIGHRES_CASES.get(case)
     prefix = f'hires-{recipe}' if recipe else 'hires'
     return f'{prefix}-r{rank}-{arm}{swap}'
 
 
 def quality_recipe(case):
-    return ME_RECIPES.get(ME_HIGHRES_CASES.get(case))
+    return CLOSEOUT_RECIPES.get(CLOSEOUT_CASES.get(case)) or ME_RECIPES.get(ME_HIGHRES_CASES.get(case))
 
 
 def quality_state_ok(case, inventory):
@@ -68,6 +100,9 @@ def quality_state_ok(case, inventory):
     # CompactSOAP has one integer diagnostic counter per refreshed factor;
     # its actual floating state (including nested reflectors) remains FP32.
     allowed = {'torch.float32', 'torch.int64'} if ME_HIGHRES_CASES.get(case) == 'soap-compact' else {'torch.float32'}
+    if CLOSEOUT_CASES.get(case, '').startswith('tsd-'):
+        # Boundary check restricts FP64 state to named scalar SNR accumulators.
+        allowed = {'torch.float32', 'torch.float64'}
     return bool(inventory.get('optimizer_state')) and 'torch.float32' in dtypes and dtypes <= allowed
 
 
@@ -87,7 +122,7 @@ def highres_gate(case, runs):
         return f"Matched two-epoch preflight {name}: {problem}"
     if pre.get('settings', {}).get('__geometry_park_vae') is not runs.get(case, {}).get('settings', {}).get('__geometry_park_vae'):
         return 'Preflight and training VAE residency settings differ.'
-    if case in ME_HIGHRES_CASES:
+    if case in ME_HIGHRES_CASES or case in CLOSEOUT_CASES:
         fixed = ('OPTIMIZER_TYPE', 'OPTIMIZER_ARGS', 'LEARNING_RATE', 'NETWORK_DIM',
                  'NETWORK_ALPHA', 'BLOCKS_SWAP', 'SEED', 'FAMILY_EMA')
         if any(pre.get('settings', {}).get(k) != runs.get(case, {}).get('settings', {}).get(k) for k in fixed):
@@ -96,7 +131,7 @@ def highres_gate(case, runs):
     total, peak = perf.get('vram_total_gb'), perf.get('vram_peak_gb')
     if (perf.get('vram_source') != 'nvml_device_used' or not finite_number(total, strictly=True)
             or not finite_number(peak, strictly=True) or total - peak < 600/1024):
-        return 'Preflight requires 600 MiB sampled NVML device headroom. Requeue at 26 swaps if available.'
+        return 'Preflight requires 600 MiB sampled NVML device headroom. At 26 swaps this rank is capacity-blocked; do not reduce precision or bypass the gate.'
     return None
 
 def highres_bucket_ok(buckets):
@@ -108,6 +143,8 @@ def highres_bucket_ok(buckets):
     return bool(areas and min(areas) >= 800000 and max(areas) >= 900000)
 
 def quality_control(case):
+    if case in CLOSEOUT_CASES:
+        return None
     if case in HIGHRES_CASES:
         rank, swap, arm = HIGHRES_CASES[case]
         return highres_arm(case, 'control') if arm == 'combined' else None
@@ -383,7 +420,7 @@ def verify_full_quality(case, run, reference=None):
     cfg = (run.get('memory_config') or [{}])[-1]
     high = HIGHRES_CASES.get(case)
     rank, swap, arm = high or (64,21,'combined' if case == 'r9q-combined21' else 'control')
-    combined = arm == 'combined'
+    combined = quality_combined(case)
     count = 2 if arm == 'preflight' else 5
     if (cfg.get('full_quality_case') != case or cfg.get('mode') != 'off' or cfg.get('swap') != swap
         or cfg.get('offloader') != 'LoRAStreamOffloader' or cfg.get('checkpointing') is not True
@@ -460,6 +497,20 @@ def verify_full_quality(case, run, reference=None):
                     or rec['driver_total_bytes'] <= 0 or rec['driver_free_bytes'] > rec['driver_total_bytes']
                     or (phase == 'after-clear' and rec['gradient_bytes'] != 0)):
                 return 'Invalid epoch-boundary restoration or memory evidence: '+phase
+    if case in CLOSEOUT_CASES:
+        tsd = CLOSEOUT_CASES[case].startswith('tsd-')
+        for e in epochs:
+            probe = e.get('closeout_probe', {})
+            if not probe.get('samples') or not probe.get('counts'):
+                return 'Missing closeout optimizer probe.'
+            if tsd and (probe['counts'].get('prepasses') != e['updates']
+                        or probe['counts'].get('pairs', 0) <= 0):
+                return 'TSD internal clipping prepass was not exercised.'
+            if not tsd and (probe['counts'].get('whole',0) + probe['counts'].get('indexed',0) <= 0
+                            or probe['counts'].get('views',0)):
+                return 'PoLoRA execution-path mismatch.'
+        if tsd and cfg.get('research_r13') != ('compact' if CLOSEOUT_CASES[case].endswith('compact') else 'reference'):
+            return 'Wrong Round 13 source.'
     if any(not quality_state_ok(case, e) for e in epochs):
         return 'Full quality run must preserve FP32 optimizer state.'
     vals=run.get('validation',[])
@@ -486,7 +537,7 @@ def verify_full_quality(case, run, reference=None):
             return 'Missing matched prompt/seed sample at epoch '+str(epoch)
     if not finite_number((run.get('performance') or {}).get('step_ms'), strictly=True) or not finite_number(run.get('wall_seconds'), strictly=True):
         return 'Missing or invalid normal training performance telemetry.'
-    if combined:
+    if combined and case not in CLOSEOUT_CASES:
         if not reference or reference.get('status') != 'finished' or verify_full_quality(quality_control(case),reference):
             return 'Missing verified full quality control.'
         if manifest != reference['quality_inputs'][0] or [e['updates'] for e in epochs] != [e['updates'] for e in reference['quality_epochs']]:

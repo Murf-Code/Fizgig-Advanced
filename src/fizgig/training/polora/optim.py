@@ -483,6 +483,13 @@ class Polora(Optimizer):
                      if self.chunk_memory_mib else n)
             for offset in range(0, len(on), chunk):
                 part = on[offset:offset+chunk]
+                counts = getattr(self, '_closeout_counts', None)
+                if counts is not None:
+                    path = ('whole' if len(part) == n else 'views' if self.research_state_views
+                            and part[-1] - part[0] == len(part) - 1 else 'indexed')
+                    counts[path] += 1
+                    counts['pairs'] += len(part)
+                    counts['max_batch'] = max(counts['max_batch'], len(part))
                 if len(part) == n:
                     sA, sB = self._update_group(g.As, g.Bs, g.f32, g.M_A, g.M_B, g.Q, g.P, g.vA, g.vB,
                                                 lr, magnitude, log_now or record_now)

@@ -182,7 +182,25 @@ def highres_settings(group, output_root, swap=24, park_vae=True):
              "BLOCKS_SWAP": str(swap), "DATASET_MEGAPIXELS": "1.00",
              "ENABLE_BUCKET": True, "BUCKET_NO_UPSCALE": False,
              "FAMILY_EMA": "0.98 (recommended)", "MAX_TRAIN_EPOCHS": "2" if arm=="preflight" else "5"}
-            for case,(rank,n,arm) in memory_benchmark.HIGHRES_CASES.items() if n==swap and case not in memory_benchmark.ME_HIGHRES_CASES]
+            for case,(rank,n,arm) in memory_benchmark.HIGHRES_CASES.items() if n==swap and case not in memory_benchmark.ME_HIGHRES_CASES and case not in memory_benchmark.CLOSEOUT_CASES]
+
+
+def closeout_settings(group, output_root):
+    from fizgig.training.closeout_probe import check_r13_sources
+    check_r13_sources()
+    base = highres_settings(group, output_root, 26, True)[0]
+    arms = []
+    for case, recipe in memory_benchmark.CLOSEOUT_CASES.items():
+        rank, _, phase = memory_benchmark.HIGHRES_CASES[case]
+        opt, lr, args, _ = memory_benchmark.quality_recipe(case)
+        arms.append({**base, "__geometry_compare": case,
+                     "LORA_NAME": f"{group}-{case}",
+                     "LORA_OUTPUT_DIR": os.path.join(output_root, group, case),
+                     "NETWORK_DIM": str(rank), "NETWORK_ALPHA": str(rank),
+                     "MAX_TRAIN_EPOCHS": "2" if phase == "preflight" else "5",
+                     "OPTIMIZER_TYPE": opt, "OPTIMIZER_ARGS": args, "LEARNING_RATE": lr,
+                     "MAX_GRAD_NORM": "0" if opt == "lora_tsd" else "1.0"})
+    return arms
 
 
 def full_validation_settings(group, output_root):

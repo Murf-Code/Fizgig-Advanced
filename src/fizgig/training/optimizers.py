@@ -50,7 +50,7 @@ SOAP_ONLY_KEYS = ("shampoo_beta", "precondition_frequency", "max_precond_dim", "
                   "normalize_grads", "data_format", "correct_bias", "memory_mode", "chunk_rows", "compact_rank")
 LORA_TSD_ONLY_KEYS = ("ball_iters", "max_delta_norm", "ridge_eps", "balance", "zero_eps", "log_every",
                       "tangent_lr_scale", "polar", "polar_rank_tau", "tangent_decay", "tangent_horizon",
-                      "tangent_floor", "budget", "budget_min", "budget_beta")
+                      "tangent_floor", "budget", "budget_min", "budget_beta", "research_r13", "tangent_clip")
 # the Muon keys each pair-wise optimizer reads too (not stripped for it)
 _SHARED_MUON_KEYS = {"polora": ("ns_steps",), "lora_tsd": ("ns_steps", "momentum")}
 # PoLoRA's keys LoRA-TSD reads too (not stripped for it): magnitude_scale, pre-filled at 3 for both
@@ -542,8 +542,15 @@ def create_optimizer(name: str, params, lr: float, args_str: str = "",
             pairs = [tuple(p) for p in params_list]
             if not pairs or not all(len(p) == 2 and hasattr(p[0], "ndim") for p in pairs):
                 raise ValueError("LoRA-TSD needs (down, up) pairs - build them with polora_pairs(net)")
-            from fizgig.training.lora_tsd import LoRATSD
+            mode = kwargs.pop("research_r13", None)
+            if mode is None:
+                from fizgig.training.lora_tsd import LoRATSD
+            else:
+                from fizgig.training.closeout_probe import load_r13
+                LoRATSD = load_r13(mode)
             opt = LoRATSD(pairs, lr=lr, **kwargs)
+            if mode is not None:
+                opt._research_r13 = mode
         elif key == "soap":
             from fizgig.training.soap import SOAP
             mode = kwargs.pop("memory_mode", "default")

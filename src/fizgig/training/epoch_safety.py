@@ -101,6 +101,8 @@ def verify_boundary(dit, net, optimizer, ema, vae, device, training, *, park_vae
     for p, key, v in optimizer_tensor_state(optimizer):
         diagnostic = (optimizer.__class__.__name__ == 'CompactSOAP'
                       and key == ('refresh_repaired_count',) and v.ndim == 0 and v.dtype == torch.int64)
+        diagnostic = diagnostic or (getattr(optimizer, '_research_r13', None) in ('reference','compact')
+                      and key in (('tsd_inv_v',), ('tsd_inv_vf',)) and v.ndim == 0 and v.dtype == torch.float64)
         if v.device != p.device or (v.dtype != torch.float32 and not diagnostic):
             raise RuntimeError("boundary optimizer state device/precision mismatch: " + str(key))
     if any(s.device != p.device or s.dtype != torch.float32 for p, s in zip(params, ema.shadow)):

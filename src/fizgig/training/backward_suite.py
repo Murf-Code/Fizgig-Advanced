@@ -42,7 +42,8 @@ def choose_full_quality(case, output_dir, park_vae=None):
         if control and (runs.get(control, {}).get('status') != 'finished'
                         or verify_full_quality(control, runs[control])):
             raise RuntimeError('ROUND9Q GATE: matched high-resolution control did not pass evidence checks')
-        return PERFORMANCE_FEATURES if control else ()
+        from fizgig.web.memory_benchmark import quality_combined
+        return PERFORMANCE_FEATURES if quality_combined(case) else ()
     for name in QUALITY_CASES:
         run = runs[name]
         if run.get('status') != 'finished' or (run.get('feasibility') or {}).get('updates') != 20:

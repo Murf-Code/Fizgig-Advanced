@@ -1638,7 +1638,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     full_quality_case = str((family_options or {}).get("geometry_full_quality", "") or "")
     full_quality = bool(full_quality_case)
     quality_memory = pair_case in QUALITY_CASES
-    from fizgig.web.memory_benchmark import HIGHRES_CASES, highres_bucket_ok, quality_recipe, quality_state_ok
+    from fizgig.web.memory_benchmark import HIGHRES_CASES, CLOSEOUT_CASES, highres_bucket_ok, quality_recipe, quality_state_ok, quality_combined
     highres = HIGHRES_CASES.get(full_quality_case)
     me_recipe = quality_recipe(full_quality_case)
     expected_quality_optimizer = me_recipe[0] if me_recipe else 'muon_me'
@@ -1652,7 +1652,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     park_vae = bool(highres and park_option == "1")
     quality_rank, quality_swap, quality_arm = highres or (64, 21, "combined" if full_quality_case == "r9q-combined21" else "control")
     quality_epochs = 2 if quality_arm == "preflight" else 5
-    early_gradient_clear = pair_case in EARLY_CLEAR_CASES or (full_quality and quality_arm == "combined")
+    closeout = full_quality_case in CLOSEOUT_CASES
+    early_gradient_clear = pair_case in EARLY_CLEAR_CASES or (full_quality and quality_combined(full_quality_case))
     if full_quality and (full_quality_case not in FULL_QUALITY_CASES or pair_case or fixed_case or memory_research
                          or geometry_fit_steps or geometry_timing or desc.key != "krea2" or precision != "int8"
                          or int8_rotated_backward or str(optimizer_type).lower() != expected_quality_optimizer
@@ -2719,7 +2720,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         raise RuntimeError("full quality requires the exact FP32 research optimizer, not a fallback")
     if me_recipe:
         logger.info("[geometry-quality-optimizer] %s", json.dumps(
-            dict(optimizer_class=optimizer.__class__.__name__, optimizer_type=str(optimizer_type).lower())))
+            dict(optimizer_class=optimizer.__class__.__name__, optimizer_type=str(optimizer_type).lower(),
+                 research_r13=getattr(optimizer, "_research_r13", None))))
     if optimizer.__class__.__name__ == "CompressedMuonME":
         from fizgig.families.lora import TRAINABLE
         names = {id(p): f"{name}.{suffix}" for name, w in net.wrapped.items() if TRAINABLE in w.adapters
@@ -2734,6 +2736,12 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                   for w in net.wrapped.values() if TRAINABLE in w.adapters
                   and isinstance(w.adapters[TRAINABLE], torch.nn.Sequential)}
         optimizer.set_adapter_scales([scales[id(g["params"][0])] for g in optimizer.param_groups])
+    closeout_probe = None
+    if closeout:
+        from fizgig.training.closeout_probe import CloseoutProbe
+        if expected_quality_optimizer == 'lora_tsd' and (max_grad_norm or not optimizer.clips_internally):
+            raise RuntimeError('Round 13 requires internal tangent clipping only.')
+        closeout_probe = CloseoutProbe(optimizer, device)
     _polora = optimizer.__class__.__name__ == "Polora"
     if _polora:
         # PoLoRA: Adaptive LR and per-image LR move its learning rate, as with every other optimizer (Min/Max are real
@@ -3157,6 +3165,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     def _memory_phase(name, step):
         return memory_probe.phase(name, step) if memory_probe is not None else nullcontext()
     def _memory_training_peaks():
+        if closeout_probe is not None:
+            return closeout_probe.training_peaks()
         return memory_probe.training_peaks() if memory_probe is not None else (torch.cuda.max_memory_allocated(device), torch.cuda.max_memory_reserved(device))
 
     def _vram_record():
@@ -3795,7 +3805,11 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if geometry_timing:
             torch.cuda.synchronize(device)
             _geo_t0 = time.perf_counter()
+        if closeout_probe is not None:
+            closeout_probe.before(geometry_updates + 1)
         optimizer.step()
+        if closeout_probe is not None:
+            closeout_probe.after(geometry_updates + 1)
         if geometry_fit_steps or geometry_timing or full_quality:
             geometry_updates += 1
         if geometry_timing:
@@ -4451,6 +4465,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             memory_probe.epoch_reset()
         else:
             torch.cuda.reset_peak_memory_stats()
+        if closeout_probe is not None:
+            closeout_probe.epoch_reset()
         t0 = time.time()
         _theirs = (_share_split(seed, epoch + 1, _share_keys, share_now[0]["frac"]) if share_now[0] is not None
                    else None)                       # the helper's images this epoch (both sides draw the same)
@@ -4812,6 +4828,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 raise RuntimeError('full quality optimizer floating state is not FP32')
             inv.update(epoch=epoch+1, updates=geometry_updates, cuda_peaks_bytes=list(_memory_training_peaks()),
                        training_seconds=time.time()-t0)
+            if closeout_probe is not None:
+                inv['closeout_probe'] = closeout_probe.evidence()
             logger.info('[geometry-quality-epoch] %s', json.dumps(inv, allow_nan=False, separators=(',', ':')))
         logger.info(f"epoch {epoch + 1 + _off}/{max_train_epochs + _off}  avr_loss={recorder.moving_average:.4f}  "
                     f"step={global_step}  {(time.time() - t0) / max(1, steps_per_epoch):.2f}s/step  "
