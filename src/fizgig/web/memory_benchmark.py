@@ -32,6 +32,45 @@ LEGACY_FULL_QUALITY_NAMES = ('r9q-control21','r9q-combined21')
 HIGHRES_CASES = {f'hires-r{rank}-{arm}{swap}': (rank, swap, arm)
                  for rank in (16,32) for swap in (24,26)
                  for arm in ('preflight','control','combined')}
+# Each recipe gets its own preflight, control and combined arm at each rank.
+# CompactSOAP is an approximate optimizer, not a lossless SOAP equivalent.
+ME_RECIPES = {
+    'polora-reference': ('polora', '0.02', 'magnitude_scale=3 compile=False chunk_memory_mib=128 research_state_views=False', 'Polora'),
+    'polora-me': ('polora', '0.02', 'magnitude_scale=3 compile=False chunk_memory_mib=128 research_state_views=True', 'Polora'),
+    'soap-chunked': ('soap', '0.00025', 'memory_mode=chunked chunk_rows=128 max_precond_dim=512 weight_decay=0 precondition_frequency=10', 'ChunkedSOAP'),
+    'soap-compact': ('soap', '0.00025', 'memory_mode=compact compact_rank=32 max_precond_dim=512 weight_decay=0 precondition_frequency=10', 'CompactSOAP'),
+}
+ME_HIGHRES_CASES = {
+    f'hires-{recipe}-r{rank}-{arm}26': recipe
+    for recipe in ME_RECIPES for rank in (16, 32)
+    for arm in ('preflight', 'control', 'combined')
+}
+HIGHRES_CASES.update({
+    f'hires-{recipe}-r{rank}-{arm}26': (rank, 26, arm)
+    for recipe in ME_RECIPES for rank in (16, 32)
+    for arm in ('preflight', 'control', 'combined')
+})
+
+
+def highres_arm(case, arm):
+    rank, swap, _ = HIGHRES_CASES[case]
+    recipe = ME_HIGHRES_CASES.get(case)
+    prefix = f'hires-{recipe}' if recipe else 'hires'
+    return f'{prefix}-r{rank}-{arm}{swap}'
+
+
+def quality_recipe(case):
+    return ME_RECIPES.get(ME_HIGHRES_CASES.get(case))
+
+
+def quality_state_ok(case, inventory):
+    dtypes = set(inventory.get('state_by_dtype', {}))
+    # CompactSOAP has one integer diagnostic counter per refreshed factor;
+    # its actual floating state (including nested reflectors) remains FP32.
+    allowed = {'torch.float32', 'torch.int64'} if ME_HIGHRES_CASES.get(case) == 'soap-compact' else {'torch.float32'}
+    return bool(inventory.get('optimizer_state')) and 'torch.float32' in dtypes and dtypes <= allowed
+
+
 FULL_QUALITY_NAMES = LEGACY_FULL_QUALITY_NAMES
 ALL_FULL_QUALITY_NAMES = FULL_QUALITY_NAMES + tuple(HIGHRES_CASES)
 
@@ -39,7 +78,7 @@ def highres_gate(case, runs):
     rank, swap, arm = HIGHRES_CASES[case]
     if arm == 'preflight':
         return None
-    name = f'hires-r{rank}-preflight{swap}'
+    name = highres_arm(case, 'preflight')
     pre = runs.get(name, {})
     if pre.get('status') != 'finished':
         return f"Matched two-epoch preflight {name}: {pre.get('status','missing')} — {pre.get('reason') or 'see original preflight log'}"
@@ -48,6 +87,11 @@ def highres_gate(case, runs):
         return f"Matched two-epoch preflight {name}: {problem}"
     if pre.get('settings', {}).get('__geometry_park_vae') is not runs.get(case, {}).get('settings', {}).get('__geometry_park_vae'):
         return 'Preflight and training VAE residency settings differ.'
+    if case in ME_HIGHRES_CASES:
+        fixed = ('OPTIMIZER_TYPE', 'OPTIMIZER_ARGS', 'LEARNING_RATE', 'NETWORK_DIM',
+                 'NETWORK_ALPHA', 'BLOCKS_SWAP', 'SEED', 'FAMILY_EMA')
+        if any(pre.get('settings', {}).get(k) != runs.get(case, {}).get('settings', {}).get(k) for k in fixed):
+            return 'Preflight optimizer recipe or fixed settings differ.'
     perf = pre.get('performance', {})
     total, peak = perf.get('vram_total_gb'), perf.get('vram_peak_gb')
     if (perf.get('vram_source') != 'nvml_device_used' or not finite_number(total, strictly=True)
@@ -66,7 +110,7 @@ def highres_bucket_ok(buckets):
 def quality_control(case):
     if case in HIGHRES_CASES:
         rank, swap, arm = HIGHRES_CASES[case]
-        return f'hires-r{rank}-control{swap}' if arm == 'combined' else None
+        return highres_arm(case, 'control') if arm == 'combined' else None
     return 'r9q-control21' if case == 'r9q-combined21' else None
 R9_NAMES = {case for case, _, _ in R9_CASES}
 PAIR_NAMES = {case for case, _, _ in PAIR_CASES + ASYNC_CASES + R9_CASES + R9B_CASES}
@@ -365,6 +409,13 @@ def verify_full_quality(case, run, reference=None):
                  or settings.get('FAMILY_EMA') != '0.98 (recommended)' or manifest.get('ema_decay') != 0.98
                  or not highres_bucket_ok(manifest.get('buckets', []))):
         return 'High-resolution rank, swap, EMA, upscaling or actual training buckets mismatch.'
+    recipe = quality_recipe(case)
+    if recipe:
+        opt, lr, args, cls = recipe
+        if (settings.get('OPTIMIZER_TYPE'), settings.get('LEARNING_RATE'), settings.get('OPTIMIZER_ARGS')) != (opt, lr, args):
+            return 'Unexpected ME optimizer recipe.'
+        if cfg.get('optimizer_class') != cls or cfg.get('optimizer_type') != opt:
+            return 'Missing or incorrect live ME optimizer identity.'
     steps = manifest.get('steps_per_epoch',0)
     holdouts = manifest.get('holdout_keys', [])
     prompts = [p.strip() for p in settings.get('SAMPLE_PROMPT','').splitlines() if p.strip()]
@@ -409,7 +460,7 @@ def verify_full_quality(case, run, reference=None):
                     or rec['driver_total_bytes'] <= 0 or rec['driver_free_bytes'] > rec['driver_total_bytes']
                     or (phase == 'after-clear' and rec['gradient_bytes'] != 0)):
                 return 'Invalid epoch-boundary restoration or memory evidence: '+phase
-    if any(set(e.get('state_by_dtype',{})) != {'torch.float32'} or not e.get('optimizer_state') for e in epochs):
+    if any(not quality_state_ok(case, e) for e in epochs):
         return 'Full quality run must preserve FP32 optimizer state.'
     vals=run.get('validation',[])
     if len(vals) != count+1 or [v.get('step') for v in vals] != [0]+[steps*i for i in range(1,count+1)]:

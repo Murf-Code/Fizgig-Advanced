@@ -101,7 +101,8 @@ def storage_inventory(tensors):
 
 def optimizer_inventory(optimizer):
     ps=[p for g in optimizer.param_groups for p in g['params']]
-    state=[v for st in optimizer.state.values() for v in st.values() if torch.is_tensor(v)]
+    from fizgig.training.epoch_safety import optimizer_tensor_state
+    state=[v for _, _, v in optimizer_tensor_state(optimizer)]
     by_dtype={str(d):storage_inventory(v for v in state if v.dtype==d) for d in {t.dtype for t in state}}
     return dict(parameters=storage_inventory(ps),gradients=storage_inventory(p.grad for p in ps if p.grad is not None),
                 optimizer_state=storage_inventory(state),state_by_dtype=by_dtype)

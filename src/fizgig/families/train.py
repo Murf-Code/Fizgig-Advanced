@@ -1638,8 +1638,14 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     full_quality_case = str((family_options or {}).get("geometry_full_quality", "") or "")
     full_quality = bool(full_quality_case)
     quality_memory = pair_case in QUALITY_CASES
-    from fizgig.web.memory_benchmark import HIGHRES_CASES, highres_bucket_ok
+    from fizgig.web.memory_benchmark import HIGHRES_CASES, highres_bucket_ok, quality_recipe, quality_state_ok
     highres = HIGHRES_CASES.get(full_quality_case)
+    me_recipe = quality_recipe(full_quality_case)
+    expected_quality_optimizer = me_recipe[0] if me_recipe else 'muon_me'
+    expected_quality_class = me_recipe[3] if me_recipe else 'MuonME'
+    if me_recipe and (float(learning_rate) != float(me_recipe[1])
+                      or sorted((optimizer_args or '').split()) != sorted(me_recipe[2].split())):
+        raise ValueError("ME research requires the exact queued optimizer recipe")
     park_option = str((family_options or {}).get("geometry_park_vae", ""))
     if highres and park_option not in ("0", "1"):
         raise ValueError("Requeue 1 MP epoch safety v3 with an explicit VAE residency setting")
@@ -1649,7 +1655,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     early_gradient_clear = pair_case in EARLY_CLEAR_CASES or (full_quality and quality_arm == "combined")
     if full_quality and (full_quality_case not in FULL_QUALITY_CASES or pair_case or fixed_case or memory_research
                          or geometry_fit_steps or geometry_timing or desc.key != "krea2" or precision != "int8"
-                         or int8_rotated_backward or str(optimizer_type).lower() != "muon_me"
+                         or int8_rotated_backward or str(optimizer_type).lower() != expected_quality_optimizer
                          or int(network_dim) != quality_rank or int(network_alpha) != quality_rank or int(blocks_to_swap) != quality_swap
                          or int(max_train_epochs) != quality_epochs or resume_state_dir or finetune
                          or (highres and (str(ema_decay) != "0.98" or int(gradient_accumulation_steps) != 1))):
@@ -2709,8 +2715,11 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             _oargs = (_oargs + f" weight_decay={desc.optimizer_weight_decay:g}").strip()
         optimizer, opt_label = create_optimizer(optimizer_type, opt_params, learning_rate, _oargs,
                                                 eps_floor_8bit=desc.optimizer_eps_floor_8bit)
-    if full_quality and optimizer.__class__.__name__ != "MuonME":
-        raise RuntimeError("full quality requires native FP32 momentum Muon-ME")
+    if full_quality and optimizer.__class__.__name__ != expected_quality_class:
+        raise RuntimeError("full quality requires the exact FP32 research optimizer, not a fallback")
+    if me_recipe:
+        logger.info("[geometry-quality-optimizer] %s", json.dumps(
+            dict(optimizer_class=optimizer.__class__.__name__, optimizer_type=str(optimizer_type).lower())))
     if optimizer.__class__.__name__ == "CompressedMuonME":
         from fizgig.families.lora import TRAINABLE
         names = {id(p): f"{name}.{suffix}" for name, w in net.wrapped.items() if TRAINABLE in w.adapters
@@ -4799,8 +4808,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         _off = ftr.epochs_done if ftr is not None else 0
         if full_quality:
             inv = optimizer_inventory(optimizer)
-            if set(inv['state_by_dtype']) != {'torch.float32'} or not inv['optimizer_state']:
-                raise RuntimeError('full quality optimizer state is not FP32')
+            if not quality_state_ok(full_quality_case, inv):
+                raise RuntimeError('full quality optimizer floating state is not FP32')
             inv.update(epoch=epoch+1, updates=geometry_updates, cuda_peaks_bytes=list(_memory_training_peaks()),
                        training_seconds=time.time()-t0)
             logger.info('[geometry-quality-epoch] %s', json.dumps(inv, allow_nan=False, separators=(',', ':')))

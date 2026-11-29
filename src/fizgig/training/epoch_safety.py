@@ -62,10 +62,28 @@ class TransactionalEMA(EMAWeights):
         self._backup = None
 
 
+def optimizer_tensor_state(optimizer):
+    """Walk nested SOAP state and PoLoRA's actual stacked pair state, without copying."""
+    def walk(owner, path, value):
+        if torch.is_tensor(value):
+            yield owner, path, value
+        elif isinstance(value, dict):
+            for k, v in value.items():
+                yield from walk(owner, path + (k,), v)
+        elif isinstance(value, (list, tuple)):
+            for j, v in enumerate(value):
+                yield from walk(owner, path + (j,), v)
+    for p, state in optimizer.state.items():
+        yield from walk(p, (), state)
+    if optimizer.__class__.__name__ == 'Polora':
+        for j, state in optimizer.pair_state.items():
+            yield from walk(optimizer.pairs[j][0], ('pair_state', j), state)
+
+
 def optimizer_stamp(optimizer):
-    """Object identity/version/device/dtype of ordinary tensor state; no tensor copies."""
+    """Object identity/version/device/dtype of actual tensor state; no tensor copies."""
     return tuple((id(p), key, id(v), v._version, str(v.device), str(v.dtype), tuple(v.shape))
-                 for p, state in optimizer.state.items() for key, v in state.items() if torch.is_tensor(v))
+                 for p, key, v in optimizer_tensor_state(optimizer))
 
 
 def verify_boundary(dit, net, optimizer, ema, vae, device, training, *, park_vae=True, ring_backing=None):
@@ -80,9 +98,11 @@ def verify_boundary(dit, net, optimizer, ema, vae, device, training, *, park_vae
         device = torch.device('cuda', torch.cuda.current_device())
     if any(p.device != device or p.dtype != torch.float32 for p in params):
         raise RuntimeError("boundary parameter device/precision mismatch")
-    if any(v.device != p.device or v.dtype != torch.float32 for p, st in optimizer.state.items()
-           for v in st.values() if torch.is_tensor(v)):
-        raise RuntimeError("boundary optimizer state device/precision mismatch")
+    for p, key, v in optimizer_tensor_state(optimizer):
+        diagnostic = (optimizer.__class__.__name__ == 'CompactSOAP'
+                      and key == ('refresh_repaired_count',) and v.ndim == 0 and v.dtype == torch.int64)
+        if v.device != p.device or (v.dtype != torch.float32 and not diagnostic):
+            raise RuntimeError("boundary optimizer state device/precision mismatch: " + str(key))
     if any(s.device != p.device or s.dtype != torch.float32 for p, s in zip(params, ema.shadow)):
         raise RuntimeError("boundary EMA device/precision mismatch")
     if dit.training != training:

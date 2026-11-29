@@ -182,12 +182,23 @@ def highres_settings(group, output_root, swap=24, park_vae=True):
              "BLOCKS_SWAP": str(swap), "DATASET_MEGAPIXELS": "1.00",
              "ENABLE_BUCKET": True, "BUCKET_NO_UPSCALE": False,
              "FAMILY_EMA": "0.98 (recommended)", "MAX_TRAIN_EPOCHS": "2" if arm=="preflight" else "5"}
-            for case,(rank,n,arm) in memory_benchmark.HIGHRES_CASES.items() if n==swap]
+            for case,(rank,n,arm) in memory_benchmark.HIGHRES_CASES.items() if n==swap and case not in memory_benchmark.ME_HIGHRES_CASES]
 
 
 def full_validation_settings(group, output_root):
     from fizgig.web.full_validation import CASES as diagnostics
     arms = highres_settings(group, output_root, 26, True)
+    # Keep original Muon-ME arms unchanged; extend only the full-validation button.
+    base = arms[0]
+    for case in memory_benchmark.ME_HIGHRES_CASES:
+        rank, _, phase = memory_benchmark.HIGHRES_CASES[case]
+        opt, lr, args, _ = memory_benchmark.quality_recipe(case)
+        arms.append({**base, "__geometry_compare": case,
+                     "LORA_NAME": f"{group}-{case}",
+                     "LORA_OUTPUT_DIR": os.path.join(output_root, group, case),
+                     "NETWORK_DIM": str(rank), "NETWORK_ALPHA": str(rank),
+                     "MAX_TRAIN_EPOCHS": "2" if phase == "preflight" else "5",
+                     "OPTIMIZER_TYPE": opt, "OPTIMIZER_ARGS": args, "LEARNING_RATE": lr})
     for arm in arms:
         arm["__geometry_full_validation"] = True
     return [{**arms[0], "__geometry_compare": case, "LORA_NAME": f"{group}-{case}",
