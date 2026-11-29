@@ -86,7 +86,7 @@ def create(root, dataset, configs):
         runs = [{"case": v["__geometry_compare"], "name": v["LORA_NAME"], "lr": v["LEARNING_RATE"],
                  "output": v["__geometry_compare"], "status": "queued", "logs": [],
                  "settings": {k: x for k, x in v.items() if not k.startswith("__")}} for v in configs]
-        _save(root, {"version": 1, "dataset": str(dataset), "created_at": time.time(), "scope": ("Round 9B quality-first FP32 early-gradient-clear and backward operations; matched 21 swaps; instrumented timing" if any(r["case"] in memory_benchmark.R9B_NAMES for r in runs) else "Round 9A paired real optimizer updates; three backward operations and BF16 momentum; instrumented timing" if any(r["case"] in memory_benchmark.R9_NAMES for r in runs) else "Round 8B combined fixed-state 16/15 swap feasibility; zero updates" if any(r["case"] == "suite-swap15" for r in runs) else "Round 8 isolated backward optimization screening; conditional combined and lower-swap arms; zero updates" if any(r["case"] in memory_benchmark.SUITE_NAMES for r in runs) else "backward active requested-byte peak attribution; zero optimizer updates; traced final trial" if any(r["case"] in memory_benchmark.PROFILE_NAMES for r in runs) else "fixed-state backward diagnostic; zero optimizer updates; synchronized allocator boundaries" if any(r["case"] in memory_benchmark.FIXED_NAMES for r in runs) else "paired numerical diagnostic; sampled gradients and displacements; timings include instrumentation" if any(r["case"] in memory_benchmark.PAIR_NAMES for r in runs) else "one-seed feasibility pilot; provisional optimizer rates"), "runs": runs})
+        _save(root, {"version": 1, "dataset": str(dataset), "created_at": time.time(), "scope": ("Rounds 9B/9C/10/11: short FP32 paired and CPU common-gradient probes; two fresh five-epoch normal training comparisons" if any(r["case"] in memory_benchmark.FULL_QUALITY_NAMES for r in runs) else "Round 9B quality-first FP32 early-gradient-clear and backward operations; matched 21 swaps; instrumented timing" if any(r["case"] in memory_benchmark.R9B_NAMES for r in runs) else "Round 9A paired real optimizer updates; three backward operations and BF16 momentum; instrumented timing" if any(r["case"] in memory_benchmark.R9_NAMES for r in runs) else "Round 8B combined fixed-state 16/15 swap feasibility; zero updates" if any(r["case"] == "suite-swap15" for r in runs) else "Round 8 isolated backward optimization screening; conditional combined and lower-swap arms; zero updates" if any(r["case"] in memory_benchmark.SUITE_NAMES for r in runs) else "backward active requested-byte peak attribution; zero optimizer updates; traced final trial" if any(r["case"] in memory_benchmark.PROFILE_NAMES for r in runs) else "fixed-state backward diagnostic; zero optimizer updates; synchronized allocator boundaries" if any(r["case"] in memory_benchmark.FIXED_NAMES for r in runs) else "paired numerical diagnostic; sampled gradients and displacements; timings include instrumentation" if any(r["case"] in memory_benchmark.PAIR_NAMES for r in runs) else "one-seed feasibility pilot; provisional optimizer rates"), "runs": runs})
 
 
 def parse_log(text):
@@ -168,6 +168,8 @@ def update(output, case, status, *, log_path=None, reason="", wall_seconds=None)
                     run.update(status="failed", reason=problem)
             if status == "failed" and run.get("failure_kind") == "cuda_oom":
                 run["reason"] = "CUDA out of memory (fixed settings; no automatic reduction)."
+            if status == "failed" and "ROUND9Q GATE:" in locals().get("raw",""):
+                run["reason"] = next((line.strip() for line in raw.splitlines() if "RuntimeError: ROUND9Q GATE:" in line), "Full quality prerequisite blocked; see log.")
             if status == "failed" and run.get("failure_kind") == "scratch_budget":
                 run["reason"] = "Optimizer scratch-budget preflight refused the configuration; not an allocation failure."
             perf = output / (".perf_" + run["name"] + ".json")
@@ -178,6 +180,10 @@ def update(output, case, status, *, log_path=None, reason="", wall_seconds=None)
                     pass
             run["samples"] = sorted(f.relative_to(root).as_posix() for f in (output / "sample").rglob("*")
                                     if f.is_file() and f.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"))
+            if case in memory_benchmark.FULL_QUALITY_NAMES and run["status"] == "finished":
+                problem = memory_benchmark.verify_full_quality(case, run)
+                if problem:
+                    run.update(status="failed", reason=problem)
             val = run.get("validation", [])
             if len(val) > 1 and run.get("wall_seconds", 0) > 0:
                 run["validation_loss_reduction_per_wall_minute"] = (val[0]["loss"] - val[-1]["loss"]) * 60 / run["wall_seconds"]

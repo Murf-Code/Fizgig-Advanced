@@ -60,6 +60,38 @@ def compare(before, after, grads, reference):
                 update_relative=derr/dnorm if dnorm else None)
 
 
+def common_gradient_cpu(before, grads, alternate_grads, scale):
+    """First-update CPU fork, isolated from training. Raw sampled gradients, no
+    global clipping; actual FP32 momentum and native BF16 NS compute.
+    Single-module batches are not a GPU/backend determinism test."""
+    from fizgig.training.muon_me import MuonME
+
+    def fork(gs):
+        ps = [torch.nn.Parameter(p.detach().cpu().clone()) for p in before]
+        opt = MuonME(ps, lr=.0002, weight_decay=0., momentum=.95,
+                     nesterov=True, ns_steps=5, adjust_lr_fn='match_rms_adamw',
+                     chunk_memory_mib=192)
+        for p,g in zip(ps,gs):
+            p.grad = g.detach().cpu().clone()
+        opt.step()
+        after = [p.detach().clone() for p in ps]
+        state = [opt.state[p]['momentum_buffer'].clone() for p in ps]
+        if not all(torch.isfinite(t).all() for t in after + state):
+            raise RuntimeError('nonfinite isolated Muon-ME CPU fork')
+        return after, state
+
+    a,ma = fork(grads)
+    b,mb = fork(grads)
+    c,mc = fork(alternate_grads)
+    same = compare(before,b,grads,(before,a,grads))
+    changed = compare(before,c,alternate_grads,(before,a,grads))
+    for metrics in (same, changed):
+        for key in ('update_error','update_reference','update_norm'):
+            metrics[key] *= abs(float(scale))
+    return dict(same_gradient_bitwise=all(torch.equal(x,y) for x,y in zip(a+ma,b+mb)),
+                same_gradient=same, measured_gradient_perturbation=changed)
+
+
 class PairTrace:
     def __init__(self, targets, out, case, steps):
         self.targets = dict(sorted(targets.items()))
@@ -117,6 +149,7 @@ class PairTrace:
         if self.pending is None: raise RuntimeError('missing paired update')
         step=self.pending['step']
         metrics={}
+        replay = {} if self.case == 'r9b-repeat21' and step == 1 else None
         for i,k in enumerate(self.sample):
             if k not in self.pre: continue
             before,grads=self.pre[k]
@@ -129,11 +162,19 @@ class PairTrace:
                 reference=(before,after,grads)
             else:
                 reference=torch.load(path,map_location='cpu',weights_only=True)
+            if replay is not None:
+                rbefore, _, rgrads = reference
+                if not all(torch.equal(x,y) for x,y in zip(before,rbefore)):
+                    raise RuntimeError('common-gradient initial factors differ')
+                replay[k] = common_gradient_cpu(rbefore,rgrads,grads,scale)
             metric=compare(before,after,grads,reference)
             for field in ('update_error','update_reference','update_norm'):
                 metric[field]*=abs(float(scale))
             metrics[k]=metric
         self.pending['metrics']=metrics
+        if replay is not None:
+            self.pending['common_gradient_cpu'] = dict(device='cpu', raw_sampled_gradients=True,
+                native_ns_compute='bf16', momentum='fp32', modules=replay)
         self.data['steps'].append(self.pending)
         self.pending=None
         self.pre={}

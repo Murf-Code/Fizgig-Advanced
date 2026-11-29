@@ -1589,9 +1589,18 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                or int(max_train_epochs) != 1
                                or int(gradient_accumulation_steps) != 1 or resume_state_dir):
         raise ValueError("Geometry feasibility requires fresh rank 16/32/64 Krea 2 PoLoRA or LoRA-TSD, alpha=rank, one epoch, accumulation 1.")
-    from fizgig.training.backward_suite import UPDATE_CASES, QUALITY_CASES, EARLY_CLEAR_CASES, choose_updates, forward_gradient_inventory
+    from fizgig.training.backward_suite import (UPDATE_CASES, QUALITY_CASES, EARLY_CLEAR_CASES,
+        FULL_QUALITY_CASES, choose_updates, choose_full_quality, forward_gradient_inventory)
+    full_quality_case = str((family_options or {}).get("geometry_full_quality", "") or "")
+    full_quality = bool(full_quality_case)
     quality_memory = pair_case in QUALITY_CASES
-    early_gradient_clear = pair_case in EARLY_CLEAR_CASES
+    early_gradient_clear = pair_case in EARLY_CLEAR_CASES or full_quality_case == "r9q-combined21"
+    if full_quality and (full_quality_case not in FULL_QUALITY_CASES or pair_case or fixed_case or memory_research
+                         or geometry_fit_steps or geometry_timing or desc.key != "krea2" or precision != "int8"
+                         or int8_rotated_backward or str(optimizer_type).lower() != "muon_me"
+                         or int(network_dim) != 64 or int(network_alpha) != 64 or int(blocks_to_swap) != 21
+                         or int(max_train_epochs) != 5 or resume_state_dir or finetune):
+        raise ValueError("invalid full-quality FP32 research configuration")
     if pair_case and (not memory_fit or pair_case not in ("pair-fp32-control", "pair-fp32-repeat", "pair-bf16", "pair-int8-64", "pair-splitmax-64", "pair-activation-sync", "pair-activation-async", *UPDATE_CASES)):
         raise ValueError("paired correctness requires the fixed memory research queue")
     from fizgig.training.backward_suite import SUITE_NAMES
@@ -1601,6 +1610,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     if (activation_mode == "async") != (pair_case == "pair-activation-async" or fixed_case in ("fixed-async", "profile-async")):
         raise ValueError("async activation is restricted to research arms")
     suite_features = ()
+    if full_quality:
+        suite_features = choose_full_quality(full_quality_case, output_dir)
     if pair_case in UPDATE_CASES:
         if int8_rotated_backward or precision != "int8" or int(network_dim) != 64 or activation_mib:
             raise ValueError("Round 9 requires ordinary INT8, rank64 and no activation offload")
@@ -1613,7 +1624,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         suite_features = choose(fixed_case, output_dir)
         logger.info("[geometry-suite] %s selected=%s", fixed_case, list(suite_features))
     driver = desc.load_driver()
-    driver.set_options({k:v for k,v in (family_options or {}).items() if k not in ("geometry_feasibility_steps", "geometry_optimizer_timing", "geometry_memory_phase", "geometry_activation_mib", "geometry_host_floor_mib", "geometry_memory_require_h2d", "geometry_memory_pair", "geometry_activation_mode", "geometry_fixed_probe")})      # before the data: an option may shape the dataset
+    driver.set_options({k:v for k,v in (family_options or {}).items() if k not in ("geometry_feasibility_steps", "geometry_optimizer_timing", "geometry_memory_phase", "geometry_activation_mib", "geometry_host_floor_mib", "geometry_memory_require_h2d", "geometry_memory_pair", "geometry_activation_mode", "geometry_fixed_probe", "geometry_full_quality")})      # before the data: an option may shape the dataset
     _method = str((family_options or {}).get("training_method", "") or "").strip()
     if desc.key == "krea2" and _method and not getattr(driver, "global_replay", False):
         # a method from the test build that was not kept (Blockwise flow, Residual-path hybrid): train Standard
@@ -1622,7 +1633,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         driver.options.pop("training_method", None)
     global_replay = bool(desc.key == "krea2" and getattr(driver, "global_replay", False))
     selective_global_replay = bool(global_replay and getattr(driver, "selective_global_replay", False))
-    if memory_research and (desc.key != "krea2" or global_replay or finetune or slider_pairs or slider_prompts or dop or share_worker is not None or str(network_type).lower() != "lora" or train_blocks or int(gradient_accumulation_steps) != 1):
+    if (memory_research or full_quality) and (desc.key != "krea2" or global_replay or finetune or slider_pairs or slider_prompts or dop or share_worker is not None or str(network_type).lower() != "lora" or train_blocks or int(gradient_accumulation_steps) != 1):
         raise ValueError("memory research requires standard unrestricted Krea 2 LoRA, accumulation 1, no DOP or helper")
     if global_replay:
         unsupported = []
@@ -1694,7 +1705,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         torch.cuda.synchronize(device)
         torch.cuda.empty_cache()
         logger.info("[geometry-activation-preflight] %s", json.dumps(activation_preflight))
-    if pair_case or fixed_case:
+    if pair_case or fixed_case or full_quality:
         # Dataset blueprint draws its shuffle seed from Python random, not torch.
         import numpy as np
         random.seed(int(seed))
@@ -1956,7 +1967,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     if slider:
         driver.slider_setup(group)           # e.g. H3: still previews unless the pairs are clips
     bsz = max((int(getattr(ds, "batch_size", 1) or 1) for ds in group.datasets), default=1)   # a prompt slider has none
-    if memory_research and bsz != 1:
+    if (memory_research or full_quality) and bsz != 1:
         raise ValueError("memory research requires batch 1")
     if global_replay and bsz != 1:
         raise RuntimeError("Krea 2 Global replay needs Batch Size = 1. Use gradient accumulation "
@@ -2217,7 +2228,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     if do_compile:          # the partial figures are compiled with the checkpoint outside the graph
                         do_compile = "outside"
     gradient_checkpointing = bool(gradient_checkpointing)
-    if memory_research and (do_compile or not gradient_checkpointing or gc_off_blocks):
+    if (memory_research or full_quality) and (do_compile or not gradient_checkpointing or gc_off_blocks):
         raise ValueError("memory research requires eager full gradient checkpointing")
 
     # ---- optional Krea 2 calibration: before the full DiT/VAE occupy VRAM -----------------------------
@@ -2391,10 +2402,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         send_only = send_only_plan(send_only_swap, blocks_to_swap, precision, gradient_checkpointing, gc_off_blocks,
                                    finetune, wont_help="" if send_only_force else send_only_wont_help(blocks_to_swap, _mp))
     dit, swapped = quant.load_base(driver, dit_path, device, precision, blocks_to_swap, send_only=send_only)
-    if memory_research:
+    if memory_research or full_quality:
         actual_offloader = type(getattr(dit, "offloader", None)).__name__
-        logger.info("[geometry-memory-config] %s", json.dumps(dict(mode=memory_mode, activation_mib=activation_mib, activation_mode=activation_mode if activation_mib else "off", activation_preflight=activation_preflight, fixed_case=fixed_case, pair_case=pair_case, early_gradient_clear=early_gradient_clear, suite_features=list(suite_features), host_floor_mib=host_floor_mib, offloader=actual_offloader, swap=blocks_to_swap, checkpointing=gradient_checkpointing)))
-        if memory_h2d and actual_offloader != "LoRAStreamOffloader":
+        logger.info("[geometry-memory-config] %s", json.dumps(dict(mode=memory_mode, activation_mib=activation_mib, activation_mode=activation_mode if activation_mib else "off", activation_preflight=activation_preflight, fixed_case=fixed_case, pair_case=pair_case, full_quality_case=full_quality_case, early_gradient_clear=early_gradient_clear, suite_features=list(suite_features), host_floor_mib=host_floor_mib, offloader=actual_offloader, swap=blocks_to_swap, checkpointing=gradient_checkpointing)))
+        if (memory_h2d or full_quality) and actual_offloader != "LoRAStreamOffloader":
             raise RuntimeError("memory research requires actual H2D-only offloader; fallback would invalidate comparison")
     if int8_rotated_backward:            # experimental, opt-in (modules/int8_train.py): an INT8 backward too
         from fizgig.modules import int8_train as _i8
@@ -2618,6 +2629,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             _oargs = (_oargs + f" weight_decay={desc.optimizer_weight_decay:g}").strip()
         optimizer, opt_label = create_optimizer(optimizer_type, opt_params, learning_rate, _oargs,
                                                 eps_floor_8bit=desc.optimizer_eps_floor_8bit)
+    if full_quality and optimizer.__class__.__name__ != "MuonME":
+        raise RuntimeError("full quality requires native FP32 momentum Muon-ME")
     if optimizer.__class__.__name__ == "CompressedMuonME":
         from fizgig.families.lora import TRAINABLE
         names = {id(p): f"{name}.{suffix}" for name, w in net.wrapped.items() if TRAINABLE in w.adapters
@@ -3028,7 +3041,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     memory_probe = PhaseTelemetry(CudaCounters(device), memory_mode) if memory_mode != 'off' else None
     from fizgig.training.backward_suite import research_ops
     def _update_research_ops():
-        return research_ops(suite_features) if pair_case in UPDATE_CASES and suite_features else nullcontext()
+        return research_ops(suite_features) if (pair_case in UPDATE_CASES or full_quality) and suite_features else nullcontext()
     def _memory_phase(name, step):
         return memory_probe.phase(name, step) if memory_probe is not None else nullcontext()
     def _memory_training_peaks():
@@ -3644,7 +3657,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             torch.cuda.synchronize(device)
             _geo_t0 = time.perf_counter()
         optimizer.step()
-        if geometry_fit_steps or geometry_timing:
+        if geometry_fit_steps or geometry_timing or full_quality:
             geometry_updates += 1
         if geometry_timing:
             torch.cuda.synchronize(device)
@@ -4336,6 +4349,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 if pending != 0 or optimizer is None or slider or getattr(driver, "manual_loss_backward", False):
                     raise RuntimeError("Round 9B requires ordinary single-microbatch optimizer updates")
                 forward_gradients = forward_gradient_inventory(optimizer, params, pending, early_gradient_clear)
+            elif full_quality and early_gradient_clear:
+                if pending != 0 or optimizer is None or slider or getattr(driver, 'manual_loss_backward', False):
+                    raise RuntimeError('full quality early clear requires ordinary single-microbatch updates')
+                optimizer.zero_grad(set_to_none=True)
             if i == 0:
                 step_clock["dirty"] = True     # an epoch's first step carries its start-up work
             latents = batch["latents"].to(device)
@@ -4628,6 +4645,12 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         _flush()                           # the epoch's last numbers, before the epoch-end work reads the records
         between[0] = time.time()          # the epoch-end work starts: left out of the bar's s/it (above)
         _off = ftr.epochs_done if ftr is not None else 0
+        if full_quality:
+            inv = optimizer_inventory(optimizer)
+            if set(inv['state_by_dtype']) != {'torch.float32'} or not inv['optimizer_state']:
+                raise RuntimeError('full quality optimizer state is not FP32')
+            inv.update(epoch=epoch+1, updates=geometry_updates, cuda_peaks_bytes=list(_memory_training_peaks()))
+            logger.info('[geometry-quality-epoch] %s', json.dumps(inv, allow_nan=False, separators=(',', ':')))
         logger.info(f"epoch {epoch + 1 + _off}/{max_train_epochs + _off}  avr_loss={recorder.moving_average:.4f}  "
                     f"step={global_step}  {(time.time() - t0) / max(1, steps_per_epoch):.2f}s/step  "
                     f"lr={_step_rate():.3e}  "

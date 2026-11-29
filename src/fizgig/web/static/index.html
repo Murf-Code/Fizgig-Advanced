@@ -2504,12 +2504,13 @@
         maxHeight:"85vh"});
       dialog.innerHTML = `
         <style>dialog.research-test::backdrop {background:color-mix(in srgb,var(--shadow,#000) 75%,transparent)}</style>
-        <div class="modal-header"><span id="backwardSuiteTitle">${qualityMemory ? "Round 9B — quality-first FP32 memory" : updates ? "Round 9A — combined training" : swap15 ? "15-block swap feasibility" : "Backward optimization suite"}</span>
+        <div class="modal-header"><span id="backwardSuiteTitle">${qualityMemory ? "Rounds 9B–11 — FP32 memory, speed and quality" : updates ? "Round 9A — combined training" : swap15 ? "15-block swap feasibility" : "Backward optimization suite"}</span>
           <button type="button" class="btn" data-close-dialog aria-label="Close">✕</button>
         </div>
         <div class="modal-body">
-          <p>${qualityMemory ? "Four matched 21-swap arms with FP32 momentum: control, repeat, early gradient clear alone, and early clear plus dequantization, RMSNorm and SwiGLU. No precision reduction or gradient offloading." : updates ? "Two FP32 controls at 18 swaps, three performance optimizations with FP32 and BF16 momentum at 18, then conditional BF16 at 16. No gradient stash. The 16-swap arm requires 1.1 GiB sampled headroom at 18." : swap15 ? "Two 18-swap controls, combined 16-swap repeat, then conditional 15-swap probe. Four previously screened optimizations; 15 requires at least 0.65 GiB sampled headroom at 16 swaps." : "Two controls, five isolated candidates, then conditional combined and 16-swap probes."}</p>
-          <p class="field-hint">Rank 64 · 0.25 MP · ${(updates || qualityMemory) ? "20 actual optimizer updates per arm · No saved adapter or samples" : "Four backward trials per arm · No optimizer updates"}</p>
+          <p>${qualityMemory ? "Four matched 21-swap, 20-update probes: control, repeat, early clear, and early clear plus dequantization, RMSNorm and SwiGLU. The repeat includes a common-gradient CPU Muon-ME fork. Optional two fresh five-epoch runs measure normal speed and sample quality. FP32 momentum throughout; no gradient stash." : updates ? "Two FP32 controls at 18 swaps, three performance optimizations with FP32 and BF16 momentum at 18, then conditional BF16 at 16. No gradient stash. The 16-swap arm requires 1.1 GiB sampled headroom at 18." : swap15 ? "Two 18-swap controls, combined 16-swap repeat, then conditional 15-swap probe. Four previously screened optimizations; 15 requires at least 0.65 GiB sampled headroom at 16 swaps." : "Two controls, five isolated candidates, then conditional combined and 16-swap probes."}</p>
+          <p class="field-hint">Rank 64 · 0.25 MP · ${qualityMemory ? "Four short 20-update arms; optional two full five-epoch arms with validation and samples" : updates ? "20 actual optimizer updates per arm · No saved adapter or samples" : "Four backward trials per arm · No optimizer updates"}</p>
+          ${qualityMemory ? '<label><input type="checkbox" data-full-quality checked> Include two five-epoch speed and quality runs (after the short checks)</label>' : ""}
           <p class="field-hint" role="status" aria-live="polite" style="white-space:pre-wrap;overflow-wrap:anywhere"></p>
           <div role="alert" style="color:var(--danger-text);white-space:pre-wrap;overflow-wrap:anywhere"></div>
         </div>
@@ -2548,12 +2549,12 @@
         try {
           const response = await fetch(qualityMemory ? "/api/queue/geometry-quality-memory" : updates ? "/api/queue/geometry-backward-updates" : swap15 ? "/api/queue/geometry-backward-swap15" : "/api/queue/geometry-backward-suite", {
             method:"POST", headers:{"Content-Type":"application/json","X-Fizgig-Token":document.querySelector('meta[name="fizgig-token"]').content},
-            body:JSON.stringify({image_folder:folder})
+            body:JSON.stringify({image_folder:folder, include_quality:qualityMemory && !!dialog.querySelector("[data-full-quality]")?.checked})
           });
           const result = await response.json();
           if (!response.ok || !result.ok) throw Error(result.error || (result.problems || []).join("\n") || "Could not queue test");
           queued = true;
-          status.textContent = (result.ids?.length || (qualityMemory ? 4 : updates ? 5 : swap15 ? 4 : 9)) + " arms queued. The queue starts automatically if idle and not held. Report folder:\n" + result.output;
+          status.textContent = (result.ids?.length || (qualityMemory ? (dialog.querySelector("[data-full-quality]")?.checked ? 6 : 4) : updates ? 5 : swap15 ? 4 : 9)) + " arms queued. The queue starts automatically if idle and not held. Report folder:\n" + result.output;
         } catch (e) { error.textContent = e.message || String(e); }
         finally { busy = false; update(); if (queued) cancel.focus(); }
       };

@@ -18,6 +18,24 @@ QUALITY_CASES = {'r9b-control21': (21, ()), 'r9b-repeat21': (21, ()),
                  'r9b-clear21': (21, ()), 'r9b-clear-perf21': (21, PERFORMANCE_FEATURES)}
 EARLY_CLEAR_CASES = {'r9b-clear21', 'r9b-clear-perf21'}
 UPDATE_CASES.update(QUALITY_CASES)
+FULL_QUALITY_CASES = ('r9q-control21', 'r9q-combined21')
+
+
+def choose_full_quality(case, output_dir):
+    if case not in FULL_QUALITY_CASES:
+        raise ValueError('invalid full-quality arm')
+    runs = {r['case']: r for r in json.loads((Path(output_dir).parent/'matrix-geometry-report.json').read_text(encoding='utf-8'))['runs']}
+    for name in QUALITY_CASES:
+        run = runs[name]
+        if run.get('status') != 'finished' or (run.get('feasibility') or {}).get('updates') != 20:
+            raise RuntimeError('ROUND9Q GATE: incomplete short arm '+name)
+    replay = runs['r9b-repeat21'].get('pair_steps', [{}])[0].get('common_gradient_cpu', {})
+    if not replay or not replay.get('modules'):
+        raise RuntimeError('ROUND9Q GATE: missing common-gradient CPU investigation')
+    if case == 'r9q-combined21' and runs['r9q-control21'].get('status') != 'finished':
+        raise RuntimeError('ROUND9Q GATE: full control did not finish')
+    return PERFORMANCE_FEATURES if case == 'r9q-combined21' else ()
+
 
 
 def forward_gradient_inventory(optimizer, params, pending, enabled):

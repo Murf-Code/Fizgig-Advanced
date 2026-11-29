@@ -158,6 +158,18 @@ def memory_settings(group, output_root, paired=False, async_test=False, fixed_te
     return memory_benchmark.settings(group, output_root, common, paired=paired, async_test=async_test, fixed_test=fixed_test, profile_test=profile_test, suite_test=suite_test, swap15_test=swap15_test, round9_test=round9_test, round9b_test=round9b_test)
 
 
+def quality_suite_settings(group, output_root):
+    short = memory_settings(group, output_root, round9b_test=True)
+    base = short[0]
+    full = [{**base, "__geometry_compare": case,
+             "LORA_NAME": f"{group}-{case}", "LORA_OUTPUT_DIR": os.path.join(output_root, group, case),
+             "MAX_TRAIN_EPOCHS": "5", "SAVE_EVERY_N_EPOCHS": "1",
+             "SAMPLE_ENABLED": True, "SAMPLE_AT_FIRST": True,
+             "SAVE_STATE": False, "SAVE_STATE_ON_TRAIN_END": False}
+            for case in memory_benchmark.FULL_QUALITY_NAMES]
+    return short + full
+
+
 def resolution_settings(group, output_root):
     v, = feasibility_settings(group, output_root)
     return [{**v, "__geometry_compare": case,
@@ -173,7 +185,7 @@ def adjust_plan(desc, values, plan):
     case = values.get("__geometry_compare")
     if not case:
         return plan
-    if desc.key != "krea2" or (case not in {x[0] for x in CASES + QUALITY_CASES + R10_CASES + MUON_ME_CASES} and not is_feasibility(case)):
+    if desc.key != "krea2" or (case not in {x[0] for x in CASES + QUALITY_CASES + R10_CASES + MUON_ME_CASES} and case not in memory_benchmark.FULL_QUALITY_NAMES and not is_feasibility(case)):
         raise ValueError("Invalid Krea 2 matrix geometry comparison case.")
     if plan.problems:
         return plan
@@ -186,6 +198,11 @@ def adjust_plan(desc, values, plan):
         plan.problems.append("Matrix geometry comparison requires a validation holdout.")
     if case in memory_benchmark.CASE_MAP:
         memory_benchmark.apply_flags(cmd, case)
+    elif case in memory_benchmark.FULL_QUALITY_NAMES:
+        memory_benchmark.pin_training_flags(cmd)
+        cmd.extend(['--family_option',f'geometry_full_quality={case}'])
+        if '--sample_prompts' not in cmd:
+            plan.problems.append('Full quality comparison requires usable sample prompts.')
     elif is_feasibility(case):
         cmd.extend(["--family_option", f"geometry_feasibility_steps={FEASIBILITY_STEPS}"])
     elif "--sample_prompts" not in cmd:

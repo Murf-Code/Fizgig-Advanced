@@ -26,6 +26,7 @@ R9_CASES = (('r9-control18','fp32',0), ('r9-repeat18','fp32',0),
             ('r9-perf-fp32-18','fp32',0), ('r9-perf-bf16-18','bf16',0), ('r9-perf-bf16-16','bf16',0))
 R9B_CASES = tuple((case,'fp32',0) for case in ('r9b-control21','r9b-repeat21','r9b-clear21','r9b-clear-perf21'))
 R9B_NAMES = {case for case, _, _ in R9B_CASES}
+FULL_QUALITY_NAMES = ('r9q-control21','r9q-combined21')
 R9_NAMES = {case for case, _, _ in R9_CASES}
 PAIR_NAMES = {case for case, _, _ in PAIR_CASES + ASYNC_CASES + R9_CASES + R9B_CASES}
 FIXED_CASES = (
@@ -63,17 +64,21 @@ def settings(group, output_root, common, paired=False, async_test=False, fixed_t
     return result
 
 
-def apply_flags(cmd,case):
+def pin_training_flags(cmd):
     """Pin the same eager/checkpoint/streaming configuration in every arm."""
-    _,activation=CASE_MAP[case]
     if '--batch_size_auto' in cmd:cmd.remove('--batch_size_auto')
     for flag in ('--compile_blocks','--gradient_checkpointing'):
         while flag in cmd:
             i=cmd.index(flag);del cmd[i:i+2]
     for flag in ('--send_only_swap','--no-send_only_swap','--send_only_force','--auto_reclaim_vram','--no-auto_reclaim_vram'):
         while flag in cmd:cmd.remove(flag)
-    cmd.extend(['--compile_blocks','off','--gradient_checkpointing','on','--send_only_swap','--send_only_force',
-                '--no-auto_reclaim_vram','--family_option',f'geometry_feasibility_steps={STEPS}',
+    cmd.extend(['--compile_blocks','off','--gradient_checkpointing','on','--send_only_swap','--send_only_force', '--no-auto_reclaim_vram'])
+
+
+def apply_flags(cmd,case):
+    _,activation=CASE_MAP[case]
+    pin_training_flags(cmd)
+    cmd.extend(['--family_option',f'geometry_feasibility_steps={STEPS}',
                 '--family_option','geometry_memory_phase=peaks','--family_option','geometry_memory_require_h2d=1',
                 '--family_option',f'geometry_activation_mib={activation}','--family_option','geometry_host_floor_mib=6144'])
     if case in PAIR_NAMES:
@@ -87,9 +92,9 @@ def apply_flags(cmd,case):
 
 
 def parse_memory_log(text):
-    result={'memory_phases':[],'memory_states':[],'memory_config':[],'memory_losses':[],'pair_steps':[],'pair_complete':[],'fixed_trials':[],'fixed_complete':[]}
+    result={'memory_phases':[],'memory_states':[],'memory_config':[],'memory_losses':[],'pair_steps':[],'pair_complete':[],'fixed_trials':[],'fixed_complete':[], 'quality_epochs':[]}
     for line in text.splitlines():
-        for marker,key in (('[geometry-memory] ','memory_phases'),('[geometry-memory-state] ','memory_states'),('[geometry-memory-config] ','memory_config'),('[geometry-memory-loss] ','memory_losses'),('[geometry-pair-step] ','pair_steps'),('[geometry-pair-complete] ','pair_complete'),('[geometry-fixed-trial] ','fixed_trials'),('[geometry-fixed-complete] ','fixed_complete')):
+        for marker,key in (('[geometry-memory] ','memory_phases'),('[geometry-memory-state] ','memory_states'),('[geometry-memory-config] ','memory_config'),('[geometry-memory-loss] ','memory_losses'),('[geometry-pair-step] ','pair_steps'),('[geometry-pair-complete] ','pair_complete'),('[geometry-fixed-trial] ','fixed_trials'),('[geometry-fixed-complete] ','fixed_complete'),('[geometry-quality-epoch] ','quality_epochs')):
             if marker not in line:continue
             try:
                 value,_=json.JSONDecoder().raw_decode(line.split(marker,1)[1])
@@ -150,6 +155,10 @@ def verify_memory_run(case,run):
         rows=[r for r in phases if r.get('phase')==phase and r.get('ok') and r.get('peak_bytes') is not None]
         if len(rows)!=updates or sorted(r.get('step') for r in rows)!=list(range(1,updates+1)):
             return f'Incomplete {phase} phase telemetry.'
+    if case == 'r9b-repeat21':
+        replay = (run.get('pair_steps') or [{}])[0].get('common_gradient_cpu', {})
+        if replay.get('device') != 'cpu' or set(replay.get('modules',{})) != set((run.get('pair_complete') or [{}])[0].get('sample',[])) or not replay.get('modules'):
+            return 'Missing common-gradient CPU replay.'
     if case in PAIR_NAMES:
         complete=run.get('pair_complete',[])
         traces=run.get('pair_steps',[])
@@ -252,4 +261,32 @@ def verify_fixed_run(case,run):
             or not profile.get('peak_requested_bytes') or profile.get('peak_requested_bytes')!=profile.get('requested_counter_peak_bytes')
             or not profile.get('events') or sum(g['bytes'] for g in profile.get('groups',[]))+profile.get('other_bytes',0)!=profile['peak_requested_bytes']):
             return 'Backward requested-memory profile failed reconciliation.'
+    return None
+
+
+def verify_full_quality(case, run):
+    cfg = (run.get('memory_config') or [{}])[-1]
+    combined = case == 'r9q-combined21'
+    if (cfg.get('full_quality_case') != case or cfg.get('mode') != 'off' or cfg.get('swap') != 21
+        or cfg.get('offloader') != 'LoRAStreamOffloader' or cfg.get('checkpointing') is not True
+        or cfg.get('early_gradient_clear') is not combined
+        or cfg.get('suite_features') != (['dequant','rmsnorm','swiglu'] if combined else [])):
+        return 'Full quality configuration mismatch.'
+    if any(run.get(k) for k in ('memory_phases','pair_steps','optimizer_timing','feasibility')):
+        return 'Full quality run unexpectedly used heavy diagnostic instrumentation.'
+    epochs = run.get('quality_epochs', [])
+    if [e.get('epoch') for e in epochs] != list(range(1,6)):
+        return 'Full quality run requires five completed epochs.'
+    steps = epochs[0].get('updates',0)
+    if not isinstance(steps,int) or steps <= 0 or any(e.get('updates') != steps*(i+1) for i,e in enumerate(epochs)):
+        return 'Full quality optimizer update count mismatch.'
+    if any(set(e.get('state_by_dtype',{})) != {'torch.float32'} or not e.get('optimizer_state') for e in epochs):
+        return 'Full quality run must preserve FP32 optimizer state.'
+    vals=run.get('validation',[])
+    if len(vals) != 6 or [v.get('step') for v in vals] != [0]+[steps*i for i in range(1,6)]:
+        return 'Full quality run requires matched baseline and five epoch validations.'
+    if not run.get('samples'):
+        return 'Full quality run did not produce sample images.'
+    if not (run.get('performance') or {}).get('step_ms'):
+        return 'Missing normal training performance telemetry.'
     return None

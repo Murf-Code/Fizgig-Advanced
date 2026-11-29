@@ -123,3 +123,17 @@ def test_round9b_fp32_queue():
         cmd=[];m.apply_flags(cmd,v['__geometry_compare'])
         assert 'geometry_memory_pair='+v['__geometry_compare'] in cmd
         assert not any('geometry_fixed_probe=' in arg for arg in cmd)
+
+
+def test_full_quality_queue():
+    from fizgig.web import geometry_benchmark as g
+    c=g.quality_suite_settings('g','out')
+    assert len(c)==6
+    assert [v['__geometry_compare'] for v in c[-2:]]==list(m.FULL_QUALITY_NAMES)
+    assert all(v['MAX_TRAIN_EPOCHS']=='1' and not v['SAMPLE_ENABLED'] for v in c[:4])
+    for v in c[-2:]:
+        assert v['MAX_TRAIN_EPOCHS']=='5' and v['SAMPLE_ENABLED'] and v['SAMPLE_AT_FIRST']
+        assert v['BLOCKS_SWAP']=='21' and 'momentum_storage=fp32' in v['OPTIMIZER_ARGS']
+        assert not g.is_feasibility(v['__geometry_compare'])
+    cmd=[]; m.pin_training_flags(cmd)
+    assert '--gradient_checkpointing' in cmd and '--family_option' not in cmd

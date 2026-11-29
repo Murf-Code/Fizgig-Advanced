@@ -113,3 +113,16 @@ def test_early_clear_matches_late_clear_and_preserves_pending():
     inv=forward_gradient_inventory(ob,list(b.parameters()),1,True)
     assert inv['before']==inv['after']>0
     assert all(torch.equal(p.grad,g) for p,g in zip(b.parameters(),old))
+
+
+def test_common_gradient_cpu_fork():
+    from fizgig.training.memory_pair import common_gradient_cpu
+    torch.manual_seed(7)
+    before=[torch.randn(4,8),torch.zeros(12,4)]
+    grads=[torch.zeros_like(before[0]),torch.randn_like(before[1])]
+    alternate=[g.clone() for g in grads]; alternate[1][0,0]+=.01
+    r=common_gradient_cpu(before,grads,alternate,1.)
+    assert r['same_gradient_bitwise']
+    assert r['same_gradient']['update_relative'] < 1e-10
+    assert r['measured_gradient_perturbation']['grad_error'] > 0
+    assert torch.count_nonzero(before[1]).item()==0
