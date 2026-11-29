@@ -5023,7 +5023,10 @@ class Handler(BaseHTTPRequestHandler):
                 qh_mp = b.get("qh_mp")
                 if qh_mp is not None and (not isinstance(qh_mp, str) or qh_mp not in lb.QH_MPS or capture_bank):
                     return self.json({"error": "Invalid QH resolution or conflicting calibration mode."}, 400)
-                configs = lb.settings(root, capture_bank=capture_bank, qh_mp=qh_mp)
+                precision_retest = b.get("precision_retest", False)
+                if type(precision_retest) is not bool or (precision_retest and (capture_bank or qh_mp is not None)):
+                    return self.json({"error": "Invalid or conflicting precision retest mode."}, 400)
+                configs = lb.settings(root, capture_bank=capture_bank, qh_mp=qh_mp, precision_retest=precision_retest)
                 entries = []
                 for vals in configs:
                     _, inputs, plan = _plan("krea2", vals, folder)
