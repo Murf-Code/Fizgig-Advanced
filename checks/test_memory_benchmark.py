@@ -257,3 +257,16 @@ def test_highres_three_auto_holdouts():
     assert 'actual bucket check failed' in m.highres_gate('hires-r16-control24', {case:bad, 'hires-r16-control24':dict(settings=settings)})
     bad=deepcopy(run); bad['performance']['vram_peak_gb']=11.8
     assert '600 MiB' in m.highres_gate('hires-r16-control24', {case:bad, 'hires-r16-control24':dict(settings=settings)})
+
+
+def test_highres_vae_toggle_report(tmp_path):
+    from fizgig.web import geometry_benchmark as g, geometry_report as r
+    import json
+    for parked in (True, False):
+        group = 'parked' if parked else 'resident'
+        configs = g.highres_settings(group, str(tmp_path), 24, park_vae=parked)
+        assert all(v['__geometry_park_vae'] is parked for v in configs)
+        root = tmp_path / group
+        r.create(root, 'dataset', configs)
+        report = json.loads((root / 'matrix-geometry-report.json').read_text(encoding='utf-8'))
+        assert all(run['settings']['__geometry_park_vae'] is parked for run in report['runs'])
