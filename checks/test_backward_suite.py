@@ -49,3 +49,23 @@ def test_gate():
     candidate['fixed_trials'][0]['metrics']['m']['error']=.03
     assert not passes(candidate,[base,base])[0]
     assert not passes(base,[base,base])[0]
+
+
+def test_swap15_gate(tmp_path):
+    import copy, json
+    from fizgig.training.backward_suite import choose, FOLLOWUP_FEATURES
+    row=dict(state='z',output_matches_reference=True,input_sha256='i',factor_sha256='f',output_sha256='o',metrics={'m':{'reference':1.,'error':.01}})
+    control=dict(status='finished',fixed_trials=[row]*4)
+    prior=dict(copy.deepcopy(control),memory_config=[dict(swap=16,suite_features=list(FOLLOWUP_FEATURES))],
+               performance=dict(vram_source='nvml_device_used',vram_total_gb=11.99,vram_peak_gb=11.05),
+               memory_phases=[dict(pressure_after=dict(num_alloc_retries=0,num_ooms=0))])
+    runs=[dict(control,case='suite-control'),dict(control,case='suite-repeat'),dict(prior,case='suite-followup16')]
+    def save(): (tmp_path/'matrix-geometry-report.json').write_text(json.dumps(dict(runs=runs)))
+    save()
+    assert choose('suite-followup16',tmp_path/'suite-followup16')==FOLLOWUP_FEATURES
+    assert choose('suite-swap15',tmp_path/'suite-swap15')==FOLLOWUP_FEATURES
+    prior['performance']['vram_peak_gb']=11.5; save()
+    with pytest.raises(RuntimeError,match='headroom'): choose('suite-swap15',tmp_path/'suite-swap15')
+    prior['performance']['vram_peak_gb']=11.05
+    prior['memory_phases'][0]['pressure_after']['num_alloc_retries']=1; save()
+    with pytest.raises(RuntimeError,match='pressure'): choose('suite-swap15',tmp_path/'suite-swap15')

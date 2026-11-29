@@ -86,3 +86,16 @@ def test_fixed_queue_reinvests_headroom_without_changing_controls():
     assert m.verify_fixed_run('fixed-control',run)=='Fixed-state block-swap configuration mismatch.'
     cfg['swap']=18
     assert m.verify_fixed_run('fixed-control',run)=='Incomplete fixed-state backward trials.'
+
+
+def test_swap15_queue_preserves_round8():
+    common={'OPTIMIZER_ARGS':'chunk_memory_mib=128'}
+    assert len(m.settings('g','out',common,suite_test=True))==9
+    c=m.settings('g','out',common,swap15_test=True)
+    assert [(v['__geometry_compare'],v['BLOCKS_SWAP']) for v in c]==[
+        ('suite-control','18'),('suite-repeat','18'),('suite-followup16','16'),('suite-swap15','15')]
+    for v in c:
+        cmd=[]; m.apply_flags(cmd,v['__geometry_compare'])
+        assert 'geometry_fixed_probe='+v['__geometry_compare'] in cmd
+        assert v['NETWORK_DIM']==v['NETWORK_ALPHA']=='64'
+        assert v['DATASET_MEGAPIXELS']=='0.25'

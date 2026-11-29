@@ -1017,6 +1017,7 @@
                 <button class="btn" id="btnGeometryQueue" title="Rank 16 six-way optimizer quality pilot, five epochs each">Queue optimizer comparison</button>
                 <button class="btn" id="btnGeometryMuonME" title="Rank 64 matched Muon-ME training and 16-block-swap stress tests">Test Muon-ME</button>
                  <button class="btn" id="btnGeometryMemory" title="Five independent optimizations, gated combined and 16-swap probes">Test backward optimizations</button>
+                 <button class="btn" id="btnGeometrySwap15" title="Four passing optimizations, matched 16 and conditional 15 swaps">Test 15-block swap</button>
                 <button class="btn" id="btnGeometryRound10" title="Muon repeat and five experimental TSD variants">Test adaptive TSD</button>
                 <button class="btn" id="btnGeometryTSD" title="Short repaired LoRA-TSD balanced and unbalanced stability tests">Test LoRA-TSD stability</button>
                 <button class="btn" id="btnGeometryFit" title="PoLoRA ranks 16 and 32 at 0.25–1 MP, plus matched rank 64 controls">Test PoLoRA resolution</button>
@@ -2486,8 +2487,9 @@
     const round10 = document.getElementById("btnGeometryRound10");
     const muonME = document.getElementById("btnGeometryMuonME");
     const memoryArchitecture = document.getElementById("btnGeometryMemory");
+    const swap15Button = document.getElementById("btnGeometrySwap15");
     let backwardSuiteDialog = null;
-    const queueBackwardSuite = (folder, button) => {
+    const queueBackwardSuite = (folder, button, swap15 = false) => {
       if (backwardSuiteDialog) return;
       const dialog = document.createElement("dialog");
       backwardSuiteDialog = dialog;
@@ -2498,12 +2500,12 @@
         maxHeight:"85vh"});
       dialog.innerHTML = `
         <style>dialog.research-test::backdrop {background:color-mix(in srgb,var(--shadow,#000) 75%,transparent)}</style>
-        <div class="modal-header"><span id="backwardSuiteTitle">Backward optimization suite</span>
+        <div class="modal-header"><span id="backwardSuiteTitle">${swap15 ? "15-block swap feasibility" : "Backward optimization suite"}</span>
           <button type="button" class="btn" data-close-dialog aria-label="Close">✕</button>
         </div>
         <div class="modal-body">
-          <p>Two controls, five isolated candidates, then conditional combined and 16-swap probes.</p>
-          <p class="field-hint">Rank 64 · 0.25 MP · 18 swaps initially · Four backward trials per arm · No optimizer updates</p>
+          <p>${swap15 ? "Two 18-swap controls, combined 16-swap repeat, then conditional 15-swap probe. Four previously screened optimizations; 15 requires at least 0.65 GiB sampled headroom at 16 swaps." : "Two controls, five isolated candidates, then conditional combined and 16-swap probes."}</p>
+          <p class="field-hint">Rank 64 · 0.25 MP · Four backward trials per arm · No optimizer updates</p>
           <p class="field-hint" role="status" aria-live="polite" style="white-space:pre-wrap;overflow-wrap:anywhere"></p>
           <div role="alert" style="color:var(--danger-text);white-space:pre-wrap;overflow-wrap:anywhere"></div>
         </div>
@@ -2540,14 +2542,14 @@
         if (start.disabled || busy || queued) return;
         busy = true; error.textContent = ""; update();
         try {
-          const response = await fetch("/api/queue/geometry-backward-suite", {
+          const response = await fetch(swap15 ? "/api/queue/geometry-backward-swap15" : "/api/queue/geometry-backward-suite", {
             method:"POST", headers:{"Content-Type":"application/json","X-Fizgig-Token":document.querySelector('meta[name="fizgig-token"]').content},
             body:JSON.stringify({image_folder:folder})
           });
           const result = await response.json();
           if (!response.ok || !result.ok) throw Error(result.error || (result.problems || []).join("\n") || "Could not queue test");
           queued = true;
-          status.textContent = (result.ids?.length || 9) + " arms queued. The queue starts automatically if idle and not held. Report folder:\n" + result.output;
+          status.textContent = (result.ids?.length || (swap15 ? 4 : 9)) + " arms queued. The queue starts automatically if idle and not held. Report folder:\n" + result.output;
         } catch (e) { error.textContent = e.message || String(e); }
         finally { busy = false; update(); if (queued) cancel.focus(); }
       };
@@ -2596,6 +2598,7 @@
     round10.addEventListener("click", () => queueTest("round10"));
     muonME.addEventListener("click", () => queueTest("muon-me"));
     memoryArchitecture.addEventListener("click", () => queueTest("memory-architecture"));
+    swap15Button.addEventListener("click", () => queueBackwardSuite(document.getElementById("imageFolder").value.trim(), swap15Button, true));
   })();
   </script>
 </body>

@@ -1599,8 +1599,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         raise ValueError("async activation is restricted to research arms")
     suite_features = ()
     if fixed_case in SUITE_NAMES:
-        if int8_rotated_backward or int(blocks_to_swap) != (16 if fixed_case == "suite-swap16" else 18):
-            raise ValueError("Round 8 requires matched swap and ordinary INT8 backward")
+        if int8_rotated_backward or int(blocks_to_swap) != (15 if fixed_case == "suite-swap15" else 16 if fixed_case in ("suite-swap16", "suite-followup16") else 18):
+            raise ValueError("Backward suite requires matched swap and ordinary INT8 backward")
         from fizgig.training.backward_suite import choose
         suite_features = choose(fixed_case, output_dir)
         logger.info("[geometry-suite] %s selected=%s", fixed_case, list(suite_features))

@@ -7,7 +7,8 @@ import torch
 import torch.nn.functional as F
 
 FEATURES = ('dequant', 'grad-offload', 'rmsnorm', 'lora-temp', 'swiglu')
-SUITE_NAMES = tuple('suite-'+x for x in ('control', 'repeat', *FEATURES, 'combined', 'swap16'))
+SUITE_NAMES = tuple('suite-'+x for x in ('control', 'repeat', *FEATURES, 'combined', 'swap16', 'followup16', 'swap15'))
+FOLLOWUP_FEATURES = ('dequant', 'grad-offload', 'rmsnorm', 'swiglu')
 
 
 def dequant(w, scale, dtype):
@@ -158,6 +159,26 @@ def passes(run, controls, *, require_saving=True):
 def choose(case, output_dir):
     if case in ('suite-control','suite-repeat'): return ()
     if case in tuple('suite-'+x for x in FEATURES): return (case[6:],)
+    if case in ('suite-followup16','suite-swap15'):
+        report=json.loads((Path(output_dir).parent/'matrix-geometry-report.json').read_text(encoding='utf-8'))
+        runs={r['case']:r for r in report['runs']}
+        controls=[runs[k] for k in ('suite-control','suite-repeat')]
+        ok,reason=passes(controls[1],controls,require_saving=False)
+        if not ok:
+            raise RuntimeError('ROUND8B GATE: controls failed: '+reason)
+        if case=='suite-swap15':
+            prior=runs['suite-followup16']
+            ok,reason=passes(prior,controls,require_saving=False)
+            if not ok:
+                raise RuntimeError('ROUND8B GATE: 16-swap repeat failed: '+reason)
+            if tuple(prior['memory_config'][-1].get('suite_features',[]))!=FOLLOWUP_FEATURES or prior['memory_config'][-1].get('swap')!=16:
+                raise RuntimeError('ROUND8B GATE: 16-swap configuration mismatch')
+            perf=prior.get('performance',{})
+            if perf.get('vram_source')!='nvml_device_used' or not perf.get('vram_total_gb') or not perf.get('vram_peak_gb') or perf['vram_total_gb']-perf['vram_peak_gb']<.65:
+                raise RuntimeError('ROUND8B GATE: insufficient sampled headroom for 15 swaps (need 0.65 GiB)')
+            if any(row.get('pressure_after',{}).get(k,0) for row in prior.get('memory_phases',[]) for k in ('num_alloc_retries','num_ooms')):
+                raise RuntimeError('ROUND8B GATE: 16-swap repeat had allocator pressure')
+        return FOLLOWUP_FEATURES
     if case not in ('suite-combined','suite-swap16'): raise ValueError('invalid suite case')
     report=json.loads((Path(output_dir).parent/'matrix-geometry-report.json').read_text(encoding='utf-8'))
     runs={r['case']:r for r in report['runs']}

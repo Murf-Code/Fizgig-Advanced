@@ -31,21 +31,23 @@ PROFILE_CASES = (('profile-control','fp32',0), ('profile-async','fp32',512))
 PROFILE_NAMES = {case for case, _, _ in PROFILE_CASES}
 SUITE_FEATURES = ('dequant','grad-offload','rmsnorm','lora-temp','swiglu')
 SUITE_CASES = tuple(('suite-'+x,'fp32',0) for x in ('control','repeat',*SUITE_FEATURES,'combined','swap16'))
-SUITE_NAMES = {case for case, _, _ in SUITE_CASES}
-FIXED_NAMES = {case for case, _, _ in FIXED_CASES + PROFILE_CASES + SUITE_CASES}
-CASE_MAP = {name:(storage, activation) for name,storage,activation in CASES + PAIR_CASES + ASYNC_CASES + FIXED_CASES + PROFILE_CASES + SUITE_CASES}
+SWAP15_CASES = tuple(('suite-'+x,'fp32',0) for x in ('control','repeat','followup16','swap15'))
+SWAP15_FEATURES = ('dequant','grad-offload','rmsnorm','swiglu')
+SUITE_NAMES = {case for case, _, _ in SUITE_CASES + SWAP15_CASES}
+FIXED_NAMES = {case for case, _, _ in FIXED_CASES + PROFILE_CASES + SUITE_CASES + SWAP15_CASES}
+CASE_MAP = {name:(storage, activation) for name,storage,activation in CASES + PAIR_CASES + ASYNC_CASES + FIXED_CASES + PROFILE_CASES + SUITE_CASES + SWAP15_CASES}
 
 
-def settings(group, output_root, common, paired=False, async_test=False, fixed_test=False, profile_test=False, suite_test=False):
+def settings(group, output_root, common, paired=False, async_test=False, fixed_test=False, profile_test=False, suite_test=False, swap15_test=False):
     result=[]
-    for case, storage, activation in (SUITE_CASES if suite_test else PROFILE_CASES if profile_test else FIXED_CASES if fixed_test else ASYNC_CASES if async_test else PAIR_CASES if paired else CASES):
+    for case, storage, activation in (SWAP15_CASES if swap15_test else SUITE_CASES if suite_test else PROFILE_CASES if profile_test else FIXED_CASES if fixed_test else ASYNC_CASES if async_test else PAIR_CASES if paired else CASES):
         args=' '.join(arg for arg in common['OPTIMIZER_ARGS'].split() if not arg.startswith('chunk_memory_mib='))
         args += f' chunk_memory_mib={CHUNK_MEMORY_MIB}'
         if storage!='fp32': args += f' momentum_storage={storage} momentum_block=64'
         result.append({**common,'__geometry_compare':case,'OPTIMIZER_TYPE':'muon_me',
                        'OPTIMIZER_ARGS':args,'LORA_NAME':f'{group}-{case}',
                        'LORA_OUTPUT_DIR':os.path.join(output_root,group,case),
-                       'NETWORK_DIM':'64','NETWORK_ALPHA':'64','BLOCKS_SWAP':str(16 if case=='suite-swap16' else FIXED_BLOCKS_SWAP if fixed_test or profile_test or suite_test else 22),
+                       'NETWORK_DIM':'64','NETWORK_ALPHA':'64','BLOCKS_SWAP':str(15 if case=='suite-swap15' else 16 if case in ('suite-swap16','suite-followup16') else FIXED_BLOCKS_SWAP if fixed_test or profile_test or suite_test or swap15_test else 22),
                        'DATASET_MEGAPIXELS':'0.25','MAX_TRAIN_EPOCHS':'1',
                        'COMPILE_BLOCKS':'Off','SAMPLE_ENABLED':False,'SAMPLE_AT_FIRST':False,
                        'SAVE_STATE':False,'SAVE_STATE_ON_TRAIN_END':False,
@@ -182,7 +184,9 @@ def verify_fixed_run(case,run):
         if not isinstance(features,list) or any(x not in SUITE_FEATURES for x in features):
             return 'Missing or invalid suite features.'
         expected_features=[] if case in ('suite-control','suite-repeat') else [case[6:]]
-        if case in ('suite-combined','suite-swap16'):
+        if case in ('suite-followup16','suite-swap15'):
+            if tuple(features)!=SWAP15_FEATURES: return 'Unexpected 15-swap probe features.'
+        elif case in ('suite-combined','suite-swap16'):
             if not features: return 'Combined suite has no selected features.'
         elif features!=expected_features:
             return 'Unexpected individual suite features.'
