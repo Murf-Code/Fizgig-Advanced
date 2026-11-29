@@ -181,6 +181,9 @@ def adjust_plan(desc, values, plan, repo, resume=False):
                       "--case",case,"--out",str(out),"--dataset",arg(cmd,"--dataset_config"),
                       "--archives",str(Path(repo)/"output_loras")]
         plan.stages.insert(0, Stage("Matched precision archive preparation" if retest else "Verify prepared archive" if qh else "LittleBit projection screen",prep_cmd))
+        if case=="stock" and retest:
+            plan.stages.insert(0,Stage("Binary codec and precision CUDA preflight",[cmd[0],str(prepare.with_name("precision_preflight.py")),
+                "--repo",str(repo),"--out",str(out/"cuda-equivalence.json")]))
         if case=="stock" and not capture_bank and not qh and not retest:
             plan.stages.insert(0,Stage("CUDA packed swap equivalence", [cmd[0],str(prepare.with_name("cuda_equivalence.py")),
                 "--repo",str(repo),"--out",str(out/"cuda-equivalence.json")]))
