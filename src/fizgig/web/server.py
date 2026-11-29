@@ -2188,7 +2188,13 @@ def _queue_starter(item):
     if captions.status()["state"] in ("loading", "running", "translating"):
         return False, "wait: captions are being made - the next run starts when they finish"
     try:
-        cid = (item.get("values") or {}).get("__continue")
+        values=item.get("values") or {}
+        if values.get("__littlebit_case"):
+            from fizgig.web import littlebit_benchmark
+            problem=littlebit_benchmark.precision_queue_problem(values)
+            if problem:
+                return False, problem
+        cid = values.get("__continue")
         r = (_continue_run(cid, item["values"].get("__more") or "", queue_ok=False, values=item["values"]) if cid else
              _start(item["family"], item["values"], item.get("image_folder") or ""))
     except Exception as e:
@@ -2258,12 +2264,21 @@ def _progress_dict(upd):
 
 
 def _littlebit_run_ended(result, lora, starter):
-    if (_run.get("values") or {}).get("__littlebit_case"):
+    values=_run.get("values") or {}
+    if values.get("__littlebit_case"):
+        from fizgig.web import littlebit_benchmark
+        precision=values.get("__littlebit_impl")==littlebit_benchmark.PRECISION_IMPLEMENTATION
         try:
-            from fizgig.web import littlebit_benchmark
-            littlebit_benchmark.update(_run["values"], result, _run_log.get("path"))
+            littlebit_benchmark.update(values, result, _run_log.get("path"))
         except Exception:
             logger.exception("LittleBit comparison report could not be updated")
+            if precision:
+                webqueue.hold("Precision retest report could not be written. Inspect the log before continuing.")
+                return
+        if precision and result=="failed":
+            webqueue.hold("Precision retest stopped on "+str(values.get("__littlebit_case"))+
+                          ". Inspect its log; dependent cases have not been started.")
+            return
     webqueue.on_run_ended(result, lora, starter)
 
 
