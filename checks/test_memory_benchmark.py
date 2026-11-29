@@ -204,7 +204,7 @@ def test_highres_queue_and_bucket_guard(tmp_path):
     for swap in (24,26):
         cases = g.highres_settings('g', str(tmp_path), swap)
         assert len(cases) == 6
-        assert [(v['NETWORK_DIM'], v['MAX_TRAIN_EPOCHS']) for v in cases] == [('16','1'),('16','5'),('16','5'),('32','1'),('32','5'),('32','5')]
+        assert [(v['NETWORK_DIM'], v['MAX_TRAIN_EPOCHS']) for v in cases] == [('16','2'),('16','5'),('16','5'),('32','2'),('32','5'),('32','5')]
         assert all(v['BLOCKS_SWAP']==str(swap) and v['DATASET_MEGAPIXELS']=='1.00'
                    and v['ENABLE_BUCKET'] is True and v['BUCKET_NO_UPSCALE'] is False
                    and v['FAMILY_EMA']=='0.98 (recommended)' and 'momentum_storage=fp32' in v['OPTIMIZER_ARGS'] for v in cases)
@@ -225,16 +225,30 @@ def test_highres_three_auto_holdouts():
         memory_config=[dict(full_quality_case=case, mode='off', swap=24,
             offloader='LoRAStreamOffloader', checkpointing=True, early_gradient_clear=False, suite_features=[])],
         quality_inputs=[dict(steps_per_epoch=29, holdout_keys=['a','b','c'], holdout_selected_count=3,
-                             prompts=prompts, sample_seed=1234, buckets=['1024x1024'], bucket_no_upscale=False, ema_decay=.98)],
-        quality_epochs=[dict(epoch=1, updates=29, state_by_dtype={'torch.float32':100},
-                             optimizer_state=100, training_seconds=90., cuda_peaks_bytes=[100,200])],
-        validation=[dict(step=i*29, loss=.1) for i in range(2)],
-        samples=[f'{case}/sample/{case}_e{i:06d}_{j:02d}_20261129000000_{1234+j}.png' for i in range(2) for j in range(4)],
-        sample_prompts_by_epoch={str(i):prompts for i in range(2)},
+                             prompts=prompts, sample_seed=1234, buckets=['1024x1024'], bucket_no_upscale=False, ema_decay=.98, epoch_safety=2)],
+        quality_epochs=[dict(epoch=i, updates=29*i, state_by_dtype={'torch.float32':100},
+                             optimizer_state=100, training_seconds=90., cuda_peaks_bytes=[100,200]) for i in (1,2)],
+        validation=[dict(step=i*29, loss=.1) for i in range(3)],
+        samples=[f'{case}/sample/{case}_e{i:06d}_{j:02d}_20261129000000_{1234+j}.png' for i in range(3) for j in range(4)],
+        sample_prompts_by_epoch={str(i):prompts for i in range(3)},
         performance=dict(step_ms=100., vram_source='nvml_device_used', vram_total_gb=12., vram_peak_gb=11.))
+    checked = {'after-preview','after-validation','epoch-start','first-update','after-clear','after-save'}
+    records = []
+    for epoch in range(3):
+        phases = ['before-preview','before-decode','after-decode','after-preview','before-validation','after-validation']
+        if epoch:
+            phases += ['epoch-start','first-update','epoch-end','after-clear','before-save','after-save']
+        for phase in phases:
+            updates = 0 if not epoch else (epoch-1)*29 if phase=='epoch-start' else (epoch-1)*29+1 if phase=='first-update' else epoch*29
+            records.append(dict(phase=phase, epoch=epoch, updates=updates, verified=phase in checked,
+                allocated_bytes=100, reserved_bytes=200, driver_free_bytes=100, driver_total_bytes=300,
+                gradient_bytes=0, alloc_retries=0, oom=0))
+    run['quality_boundaries'] = records
     assert settings['VALIDATION_IMAGES']=='4'
     assert m.verify_full_quality(case, run) is None
     assert m.highres_gate('hires-r16-control24', {case:run}) is None
+    bad=deepcopy(run); bad['quality_boundaries'].pop()
+    assert m.verify_full_quality(case, bad)
     bad=deepcopy(run); bad['quality_inputs'][0]['bucket_no_upscale']=True
     assert m.verify_full_quality(case, bad)
     bad=deepcopy(run); bad['quality_inputs'][0]['holdout_selected_count']=4

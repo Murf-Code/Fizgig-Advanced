@@ -1012,7 +1012,7 @@ def _dop_ft_loss(driver, dit, rows, cond, device):
 
 def _render_previews(driver, dit, net, vae, encoded, out_dir, epoch, *, output_name, steps, cfg, neg, width,
                      height, seed, ema=None, speed=None, lowmem=False, swapped=False, refs=None, slider=False,
-                     strengths=(), look=False):
+                     strengths=(), look=False, boundary=None):
     """Previews on the RESIDENT training model: training adapter OFF (the deployment setup), the family's speed
     LoRA ON if one is loaded (it lives on CPU between previews). On small cards the DiT parks on CPU for the
     decode. File names match the other trainers so the GUI gallery reads them:
@@ -1086,6 +1086,10 @@ def _render_previews(driver, dit, net, vae, encoded, out_dir, epoch, *, output_n
             quant.move(dit, "cpu")
             torch.cuda.empty_cache()
             _preview_vram("DiT parked for the decode")
+        if boundary is not None:
+            boundary("before-decode", epoch)
+            done.add("vae")
+            vae.to(device)
         per = len(mults)
         for i in range(len(lats) // per):
             p = os.path.join(out_dir, f"{output_name}_e{epoch:06d}_{i:02d}_{ts}_{seed + i}.png")
@@ -1098,33 +1102,67 @@ def _render_previews(driver, dit, net, vae, encoded, out_dir, epoch, *, output_n
             for m, lat in zip(mults, lats[i * per:(i + 1) * per]):      # decoded one at a time: a song is big
                 q = p if m is None else f"{p[:-4]}_s{int(round(m * 100)):03d}.png"
                 paths += driver.save_preview(driver.decode(vae, lat, width, height), q)
+        if boundary is not None:
+            boundary("after-decode", epoch)
     finally:
-        if "eager" in done:
-            _eager.__exit__(None, None, None)
-        if "i8a" in done:
-            _i8.__exit__(None, None, None)
-        if slider or strengths:
-            net.set_trainable_multiplier(1.0)  # a preview that failed mid-dial must not leave the LoRA scaled
-        if "decode_park" in done:
-            driver.unpark(dit, device, tok)
-        if "lowmem_park" in done:
-            quant.move(dit, device)
-            _preview_vram("after decode, DiT restored")
-        if "swap" in done:
-            driver.block_swap_mode(dit, inference=False)
-        if "ema" in done:
-            ema.swap_out()
-        if "speed" in done:
-            net.set_enabled(SPEED, False)
-            net.move_adapter(SPEED, "cpu")
-        if "look" in done:
-            net.set_enabled(LOOK, False)
-            net.move_adapter(LOOK, "cpu")
-        if "adapter" in done:
-            net.set_enabled(ADAPTER, True)
-        dit.train(was_training)
-        torch.cuda.empty_cache()
-        _preview_vram("after preview cleanup")
+        if boundary is not None:
+            from fizgig.training.epoch_safety import restore_all
+            actions = []
+            if "eager" in done:
+                actions.append(("eager", lambda: _eager.__exit__(None, None, None)))
+            if "i8a" in done:
+                actions.append(("attention", lambda: _i8.__exit__(None, None, None)))
+            if slider or strengths:
+                actions.append(("multiplier", lambda: net.set_trainable_multiplier(1.0)))
+            if "vae" in done:
+                actions.extend([("VAE feature cache", vae.clear_cache), ("VAE CPU park", lambda: vae.to("cpu"))])
+            if "decode_park" in done:
+                actions.append(("decode park", lambda: driver.unpark(dit, device, tok)))
+            if "lowmem_park" in done:
+                actions.append(("DiT device", lambda: quant.move(dit, device)))
+            if "swap" in done:
+                actions.append(("H2D training mode", lambda: driver.block_swap_mode(dit, inference=False)))
+            if "ema" in done:
+                actions.append(("raw EMA", ema.swap_out))
+            if "speed" in done:
+                actions.extend([("speed disable", lambda: net.set_enabled(SPEED, False)),
+                                ("speed CPU park", lambda: net.move_adapter(SPEED, "cpu"))])
+            if "look" in done:
+                actions.extend([("look disable", lambda: net.set_enabled(LOOK, False)),
+                                ("look CPU park", lambda: net.move_adapter(LOOK, "cpu"))])
+            if "adapter" in done:
+                actions.append(("training adapter", lambda: net.set_enabled(ADAPTER, True)))
+            actions.extend([("training mode", lambda: dit.train(was_training)),
+                            ("allocator cache", torch.cuda.empty_cache)])
+            restore_all(actions)
+            _preview_vram("after preview cleanup")
+        else:
+            if "eager" in done:
+                _eager.__exit__(None, None, None)
+            if "i8a" in done:
+                _i8.__exit__(None, None, None)
+            if slider or strengths:
+                net.set_trainable_multiplier(1.0)  # a preview that failed mid-dial must not leave the LoRA scaled
+            if "decode_park" in done:
+                driver.unpark(dit, device, tok)
+            if "lowmem_park" in done:
+                quant.move(dit, device)
+                _preview_vram("after decode, DiT restored")
+            if "swap" in done:
+                driver.block_swap_mode(dit, inference=False)
+            if "ema" in done:
+                ema.swap_out()
+            if "speed" in done:
+                net.set_enabled(SPEED, False)
+                net.move_adapter(SPEED, "cpu")
+            if "look" in done:
+                net.set_enabled(LOOK, False)
+                net.move_adapter(LOOK, "cpu")
+            if "adapter" in done:
+                net.set_enabled(ADAPTER, True)
+            dit.train(was_training)
+            torch.cuda.empty_cache()
+            _preview_vram("after preview cleanup")
     logger.info(f"[sample] epoch {epoch}: {len(paths)} preview(s) -> {out_dir}")
     return paths
 
@@ -1597,14 +1635,14 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     from fizgig.web.memory_benchmark import HIGHRES_CASES, highres_bucket_ok
     highres = HIGHRES_CASES.get(full_quality_case)
     quality_rank, quality_swap, quality_arm = highres or (64, 21, "combined" if full_quality_case == "r9q-combined21" else "control")
-    quality_epochs = 1 if quality_arm == "preflight" else 5
+    quality_epochs = 2 if quality_arm == "preflight" else 5
     early_gradient_clear = pair_case in EARLY_CLEAR_CASES or (full_quality and quality_arm == "combined")
     if full_quality and (full_quality_case not in FULL_QUALITY_CASES or pair_case or fixed_case or memory_research
                          or geometry_fit_steps or geometry_timing or desc.key != "krea2" or precision != "int8"
                          or int8_rotated_backward or str(optimizer_type).lower() != "muon_me"
                          or int(network_dim) != quality_rank or int(network_alpha) != quality_rank or int(blocks_to_swap) != quality_swap
                          or int(max_train_epochs) != quality_epochs or resume_state_dir or finetune
-                         or (highres and str(ema_decay) != "0.98")):
+                         or (highres and (str(ema_decay) != "0.98" or int(gradient_accumulation_steps) != 1))):
         raise ValueError("invalid full-quality FP32 research configuration")
     if pair_case and (not memory_fit or pair_case not in ("pair-fp32-control", "pair-fp32-repeat", "pair-bf16", "pair-int8-64", "pair-splitmax-64", "pair-activation-sync", "pair-activation-async", *UPDATE_CASES)):
         raise ValueError("paired correctness requires the fixed memory research queue")
@@ -2054,7 +2092,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             if not selected or len(val_held) != selected:
                 raise RuntimeError(f"ROUND9Q GATE: selected {selected} holdouts but loaded {len(val_held)}; complete validation caches required")
             quality_extra = dict(buckets=actual_buckets, bucket_no_upscale=False, ema_decay=float(ema_decay),
-                                 holdout_selected_count=selected)
+                                 holdout_selected_count=selected, epoch_safety=2)
         logger.info('[geometry-quality-input] %s', json.dumps(dict(steps_per_epoch=steps_per_epoch,
             holdout_keys=sorted(val_held), prompts=list(sample_prompts or []), sample_seed=int(sample_seed), **quality_extra),
             allow_nan=False, separators=(',', ':')))
@@ -2259,6 +2297,12 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     calibration_active = False
     calibration_file = None
 
+    # Start sampled headroom monitoring before model/preview setup for this research queue.
+    if highres:
+        from fizgig.training import perf_watch as _perf_watch
+        from fizgig.training.epoch_safety import TransactionalEMA, restore_all, optimizer_stamp, verify_boundary
+        _perf_watch.start(output_dir, output_name, loader.stats, getattr(device, "index", None) or 0,
+                          background_loading=loader.enabled, gpu=True)
     # ---- previews: encode prompts once, keep the VAE ---------------------------------------------
     encoded = neg = vae = ref_imgs = ref_latents = None
     slider_enc = slider_neg = None
@@ -2402,7 +2446,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         driver.unload_text_encoder(te)
         del te
         torch.cuda.empty_cache()
-        vae = driver.load_vae(vae_path, device)
+        if highres and ref_imgs:
+            raise RuntimeError("1 MP boundary safety queue requires ordinary image previews")
+        vae = driver.load_vae(vae_path, torch.device("cpu") if highres else device)
         if ref_imgs:
             # one at a time: extra pictures have their own shapes, and a driver may stack its batch (Klein)
             ref_latents = [driver.encode_images(vae, [im])[0][None].cpu() for im in ref_imgs]
@@ -2721,7 +2767,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     f"fast ramp - checkpoints and previews use the average")
     elif ema_decay and float(ema_decay) > 0:
         from fizgig.training.ema import EMAWeights
-        ema = EMAWeights(net, float(ema_decay))
+        ema = (TransactionalEMA if highres else EMAWeights)(net, float(ema_decay))
         logger.info(f"[ema] ON at decay {float(ema_decay):g} - checkpoints and previews use the running average")
 
     start_epoch = global_step = 0
@@ -3029,7 +3075,27 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             logger.debug("[save] training facts left out of the metadata", exc_info=True)
         return md
 
+    def boundary(phase, epoch, *, check=False, training=None, stamp=None):
+        if not highres:
+            return
+        if check:
+            verify_boundary(dit, net, optimizer, ema, vae, device, dit.training if training is None else training)
+            if stamp is not None and optimizer_stamp(optimizer) != stamp:
+                raise RuntimeError("boundary optimizer state changed during evaluation/export")
+        stats = torch.cuda.memory_stats(device)
+        free, total = torch.cuda.mem_get_info(device)
+        record = dict(phase=phase, epoch=epoch, updates=geometry_updates, verified=check,
+                      allocated_bytes=torch.cuda.memory_allocated(device),
+                      reserved_bytes=torch.cuda.memory_reserved(device),
+                      driver_free_bytes=free, driver_total_bytes=total,
+                      alloc_retries=stats.get("num_alloc_retries", 0), oom=stats.get("num_ooms", 0),
+                      gradient_bytes=sum(p.grad.numel()*p.grad.element_size() for p in net.parameters() if p.grad is not None))
+        logger.info("[geometry-quality-boundary] %s", json.dumps(record, allow_nan=False, separators=(",", ":")))
+
     def save_lora(path, epoch):
+        if highres:
+            stamp, was_training = optimizer_stamp(optimizer), dit.training
+            boundary("before-save", epoch)
         if ftr is not None:
             ftr.save(path, epoch)
             return
@@ -3052,6 +3118,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         finally:
             if ema is not None:
                 ema.swap_out()
+        if highres:
+            boundary("after-save", epoch, check=True, training=was_training, stamp=stamp)
         logger.info(f"[save] {path}")
 
     previews_off = [False]
@@ -3091,6 +3159,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         """The epoch's previews. A preview that fails (out of memory, say) switches previews off for the rest of the
         run and training carries on, as the original Krea 2 trainer did: a picture is never worth the run."""
         if encoded is None or previews_off[0]:
+            if highres:
+                raise RuntimeError("1 MP boundary safety requires all scheduled previews")
             return
         if torch.cuda.is_available():         # training's peak so far, before the preview resets the counter
             _train_peak[0] = max(_train_peak[0], _memory_training_peaks()[1] / 1024 ** 3)
@@ -3098,6 +3168,19 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             _run_memory_preview(epoch)
 
     def _run_memory_preview(epoch):
+        if highres:
+            stamp, was_training = optimizer_stamp(optimizer), dit.training
+            cpu_rng, cuda_rng = torch.get_rng_state(), torch.cuda.get_rng_state(device)
+            py_rng = random.getstate()
+            boundary("before-preview", epoch)
+            try:
+                _previews(epoch)
+            finally:
+                restore_all([("CPU RNG", lambda: torch.set_rng_state(cpu_rng)),
+                             ("CUDA RNG", lambda: torch.cuda.set_rng_state(cuda_rng, device)),
+                             ("Python RNG", lambda: random.setstate(py_rng))])
+            boundary("after-preview", epoch, check=True, training=was_training, stamp=stamp)
+            return
         parked = []
         try:
             if desc.preview_park_optimizer and optimizer is not None:
@@ -3347,6 +3430,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                          seed=sd, ema=ema,
                          speed=speed_now, lowmem=lowmem,
                          swapped=bool(swapped), refs=ref_latents, slider=slider,
+                         boundary=boundary if highres else None,
                          strengths=sample_strengths if epoch > 0 else (),   # before training the LoRA is all zero
                          look=(look_now := (_look_ready() if not ov or ov.get("look") is None   # as launched
                                             else ov["look"] != "" and _look_ready(ov["look"], ov.get("look_strength")))))
@@ -3976,10 +4060,19 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     slow_watch = _slow_step.SlowStepWatch(max(0, blocks_to_swap) if swapped else 0,
                                           driver.max_blocks_to_swap() if swapped else 0)
 
+    def _strict_validation(epoch):
+        stamp, was_training = optimizer_stamp(optimizer), dit.training
+        boundary("before-validation", epoch)
+        out = validator.run(driver, dit, device, net, swapped=bool(swapped))
+        boundary("after-validation", epoch, check=True, training=was_training, stamp=stamp)
+        if out is None or not math.isfinite(out[0]):
+            raise RuntimeError("1 MP boundary safety requires finite held-out validation")
+        return out, False
+
     def _val_run():
         """A validation check; its time per forward pass sets what a training step should take (slow_step)."""
         from fizgig.training.val_loss import run_or_skip
-        out = run_or_skip(validator, driver, dit, device, net, swapped=bool(swapped))
+        out = _strict_validation(0) if highres else run_or_skip(validator, driver, dit, device, net, swapped=bool(swapped))
         if out[0] is not None:
             slow_watch.set_pass(out[0][2], len(validator.batches) * len(validator.ts))
         return out
@@ -4020,7 +4113,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         _tv = time.time()
         from fizgig.training.val_loss import run_or_skip
         try:      # a failed check is never fatal: one console line, the details in the log, no more checks this run
-            r, failed = run_or_skip(validator, driver, dit, device, net, swapped=bool(swapped))
+            r, failed = (_strict_validation(epoch_no) if highres else
+                         run_or_skip(validator, driver, dit, device, net, swapped=bool(swapped)))
             if r is not None:       # its time per forward pass: what a training step should take (slow_step)
                 slow_watch.set_pass(r[2], len(validator.batches) * len(validator.ts))
         finally:
@@ -4176,8 +4270,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     prior = _MaskPrior(driver, dit, net, mask_prior, swapped) if mask_prior else None
     # the CPU / GPU / disk readout (training/perf_watch.py): sampled on its own thread from here; train_family ends it
     from fizgig.training import perf_watch as _perf_watch
-    _perf_watch.start(output_dir, output_name, loader.stats, getattr(device, "index", None) or 0,
-                      background_loading=loader.enabled, gpu=getattr(device, "type", "") == "cuda")
+    if not highres:
+        _perf_watch.start(output_dir, output_name, loader.stats, getattr(device, "index", None) or 0,
+                          background_loading=loader.enabled, gpu=getattr(device, "type", "") == "cuda")
     # Training maps (training/train_maps.py): where a few fixed pictures are still wrong and where the LoRA acts
     maps = None
     if training_maps:
@@ -4309,6 +4404,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if between[0] is not None:          # the last epoch's end work (saves, checks, previews, the next epoch's
             progress.start_t += time.time() - between[0]   # set-up) out of the bar's s/it: training speed only
             between[0] = None
+        if highres:
+            boundary("epoch-start", epoch+1, check=True, training=True)
         if memory_probe is not None:
             memory_probe.epoch_reset()
         else:
@@ -4520,6 +4617,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     pair_trace.pre_update(loss)
                 with _memory_phase("optimizer", global_step + 1):
                     _update()
+                if highres and geometry_updates == epoch * steps_per_epoch + 1:
+                    boundary("first-update", epoch+1, check=True, training=True)
                 if pair_trace is not None:
                     logger.info("[geometry-pair-step] %s", json.dumps(pair_trace.end(), allow_nan=False, separators=(",", ":")))
                 if memory_research:
@@ -4683,6 +4782,14 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                              if torch.cuda.is_available() else 0.0)
         _vram_record()
         steplog.flush()
+        if highres:
+            boundary("epoch-end", epoch+1)
+            if pending:
+                raise RuntimeError("boundary gradient clear with pending accumulation")
+            optimizer.zero_grad(set_to_none=True)
+            if any(p.grad is not None for p in net.parameters()):
+                raise RuntimeError("boundary settled gradient clear incomplete")
+            boundary("after-clear", epoch+1, check=True, training=True)
         if validator is not None and not share_worker and not validation_every_steps:
             _validate(epoch + 1)
         if share_worker and epoch + 1 < int((share_now[0].get("epochs") or [share_now[0]["epoch"]])[-1]):

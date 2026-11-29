@@ -42,10 +42,10 @@ def highres_gate(case, runs):
     name = f'hires-r{rank}-preflight{swap}'
     pre = runs.get(name, {})
     if pre.get('status') != 'finished':
-        return f"Matched one-epoch preflight {name}: {pre.get('status','missing')} — {pre.get('reason') or 'see original preflight log'}"
+        return f"Matched two-epoch preflight {name}: {pre.get('status','missing')} — {pre.get('reason') or 'see original preflight log'}"
     problem = verify_full_quality(name, pre)
     if problem:
-        return f"Matched one-epoch preflight {name}: {problem}"
+        return f"Matched two-epoch preflight {name}: {problem}"
     perf = pre.get('performance', {})
     total, peak = perf.get('vram_total_gb'), perf.get('vram_peak_gb')
     if (perf.get('vram_source') != 'nvml_device_used' or not finite_number(total, strictly=True)
@@ -131,9 +131,9 @@ def apply_flags(cmd,case):
 
 
 def parse_memory_log(text):
-    result={'memory_phases':[],'memory_states':[],'memory_config':[],'memory_losses':[],'pair_steps':[],'pair_complete':[],'fixed_trials':[],'fixed_complete':[], 'quality_epochs':[], 'quality_inputs':[]}
+    result={'memory_phases':[],'memory_states':[],'memory_config':[],'memory_losses':[],'pair_steps':[],'pair_complete':[],'fixed_trials':[],'fixed_complete':[], 'quality_epochs':[], 'quality_inputs':[], 'quality_boundaries':[]}
     for line in text.splitlines():
-        for marker,key in (('[geometry-memory] ','memory_phases'),('[geometry-memory-state] ','memory_states'),('[geometry-memory-config] ','memory_config'),('[geometry-memory-loss] ','memory_losses'),('[geometry-pair-step] ','pair_steps'),('[geometry-pair-complete] ','pair_complete'),('[geometry-fixed-trial] ','fixed_trials'),('[geometry-fixed-complete] ','fixed_complete'),('[geometry-quality-epoch] ','quality_epochs'),('[geometry-quality-input] ','quality_inputs')):
+        for marker,key in (('[geometry-memory] ','memory_phases'),('[geometry-memory-state] ','memory_states'),('[geometry-memory-config] ','memory_config'),('[geometry-memory-loss] ','memory_losses'),('[geometry-pair-step] ','pair_steps'),('[geometry-pair-complete] ','pair_complete'),('[geometry-fixed-trial] ','fixed_trials'),('[geometry-fixed-complete] ','fixed_complete'),('[geometry-quality-epoch] ','quality_epochs'),('[geometry-quality-input] ','quality_inputs'),('[geometry-quality-boundary] ','quality_boundaries')):
             if marker not in line:continue
             try:
                 value,_=json.JSONDecoder().raw_decode(line.split(marker,1)[1])
@@ -338,7 +338,7 @@ def verify_full_quality(case, run, reference=None):
     high = HIGHRES_CASES.get(case)
     rank, swap, arm = high or (64,21,'combined' if case == 'r9q-combined21' else 'control')
     combined = arm == 'combined'
-    count = 1 if arm == 'preflight' else 5
+    count = 2 if arm == 'preflight' else 5
     if (cfg.get('full_quality_case') != case or cfg.get('mode') != 'off' or cfg.get('swap') != swap
         or cfg.get('offloader') != 'LoRAStreamOffloader' or cfg.get('checkpointing') is not True
         or cfg.get('early_gradient_clear') is not combined
@@ -357,7 +357,7 @@ def verify_full_quality(case, run, reference=None):
     if high and (str(settings.get('NETWORK_DIM')) != str(rank) or str(settings.get('NETWORK_ALPHA')) != str(rank)
                  or str(settings.get('BLOCKS_SWAP')) != str(swap) or settings.get('DATASET_MEGAPIXELS') != '1.00'
                  or settings.get('ENABLE_BUCKET') is not True or settings.get('BUCKET_NO_UPSCALE') is not False
-                 or manifest.get('bucket_no_upscale') is not False
+                 or manifest.get('bucket_no_upscale') is not False or manifest.get('epoch_safety') != 2
                  or settings.get('FAMILY_EMA') != '0.98 (recommended)' or manifest.get('ema_decay') != 0.98
                  or not highres_bucket_ok(manifest.get('buckets', []))):
         return 'High-resolution rank, swap, EMA, upscaling or actual training buckets mismatch.'
@@ -382,11 +382,34 @@ def verify_full_quality(case, run, reference=None):
         return 'Full quality holdout or prompt/seed mismatch.'
     if type(steps) is not int or steps <= 0 or any(e.get('updates') != steps*(i+1) for i,e in enumerate(epochs)):
         return 'Full quality optimizer update count mismatch.'
+    if high:
+        records = run.get('quality_boundaries', [])
+        expected = {(phase, epoch) for epoch in range(count+1)
+                    for phase in ('before-preview','before-decode','after-decode','after-preview','before-validation','after-validation')}
+        expected |= {(phase, epoch) for epoch in range(1,count+1)
+                     for phase in ('epoch-start','first-update','epoch-end','after-clear','before-save','after-save')}
+        seen = {}
+        for rec in records:
+            key = (rec.get('phase'), rec.get('epoch'))
+            if key in seen:
+                return 'Duplicate epoch-boundary evidence.'
+            seen[key] = rec
+        if set(seen) != expected:
+            return 'Missing or unexpected epoch-boundary evidence.'
+        checked = {'after-preview','after-validation','epoch-start','first-update','after-clear','after-save'}
+        for (phase, epoch), rec in seen.items():
+            updates = 0 if epoch == 0 else (epoch-1)*steps if phase == 'epoch-start' else (epoch-1)*steps+1 if phase == 'first-update' else epoch*steps
+            if (rec.get('updates') != updates or rec.get('verified') is not (phase in checked)
+                    or any(not finite_number(rec.get(k)) for k in ('allocated_bytes','reserved_bytes','driver_free_bytes','driver_total_bytes','gradient_bytes','alloc_retries','oom'))
+                    or rec['oom'] or rec['allocated_bytes'] > rec['reserved_bytes']
+                    or rec['driver_total_bytes'] <= 0 or rec['driver_free_bytes'] > rec['driver_total_bytes']
+                    or (phase == 'after-clear' and rec['gradient_bytes'] != 0)):
+                return 'Invalid epoch-boundary restoration or memory evidence: '+phase
     if any(set(e.get('state_by_dtype',{})) != {'torch.float32'} or not e.get('optimizer_state') for e in epochs):
         return 'Full quality run must preserve FP32 optimizer state.'
     vals=run.get('validation',[])
     if len(vals) != count+1 or [v.get('step') for v in vals] != [0]+[steps*i for i in range(1,count+1)]:
-        return 'Full quality run requires matched baseline and five epoch validations.'
+        return 'Full quality run requires matched baseline and every scheduled epoch validation.'
     if any(not finite_number(v.get('loss')) for v in vals):
         return 'Nonfinite or missing validation loss.'
     if any(not finite_number(e.get('training_seconds'), strictly=True)

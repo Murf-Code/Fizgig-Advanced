@@ -179,7 +179,7 @@ def highres_settings(group, output_root, swap=24):
              "NETWORK_DIM": str(rank), "NETWORK_ALPHA": str(rank),
              "BLOCKS_SWAP": str(swap), "DATASET_MEGAPIXELS": "1.00",
              "ENABLE_BUCKET": True, "BUCKET_NO_UPSCALE": False,
-             "FAMILY_EMA": "0.98 (recommended)", "MAX_TRAIN_EPOCHS": "1" if arm=="preflight" else "5"}
+             "FAMILY_EMA": "0.98 (recommended)", "MAX_TRAIN_EPOCHS": "2" if arm=="preflight" else "5"}
             for case,(rank,n,arm) in memory_benchmark.HIGHRES_CASES.items() if n==swap]
 
 
