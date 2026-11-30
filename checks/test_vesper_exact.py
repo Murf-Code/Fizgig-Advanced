@@ -1,0 +1,197 @@
+"""Local opt-in tests of the hash-pinned optimizer, not a substitute for Krea2 training."""
+import copy
+import io
+import os
+from types import SimpleNamespace
+import pytest
+import torch
+
+from fizgig.training.closeout_probe import check_r13_sources,load_r13
+from fizgig.training.optimizers import create_optimizer,parse_optimizer_args
+from fizgig.training.vesper import COMPACT_ARGS
+from fizgig.training.vesper_checkpoint import selector_state,restore_selector,rng_state,restore_rng
+
+DEVICES = ["cpu","cuda"]
+
+
+@pytest.fixture(params=DEVICES)
+def exact_device(request):
+    dev = request.param
+    try:
+        check_r13_sources()
+    except ValueError as exc:
+        if os.environ.get("FIZGIG_REQUIRE_R13") == "1":
+            pytest.fail(str(exc))
+        pytest.skip(str(exc))
+    if dev == "cuda" and not torch.cuda.is_available():
+        if os.environ.get("FIZGIG_REQUIRE_CUDA") == "1":
+            pytest.fail("CUDA required by this run")
+        pytest.skip("CUDA unavailable")
+    return dev
+
+
+def equal(a,b):
+    if torch.is_tensor(a):
+        torch.testing.assert_close(a,b,rtol=0,atol=0,equal_nan=True)
+    elif isinstance(a,dict):
+        assert a.keys() == b.keys()
+        for k in a: equal(a[k],b[k])
+    elif isinstance(a,(tuple,list)):
+        assert len(a)==len(b)
+        for x,y in zip(a,b): equal(x,y)
+    else:
+        assert a == b
+
+
+def pairs(dev):
+    gen = torch.Generator().manual_seed(734)
+    return [(torch.nn.Parameter(torch.randn(4,12,generator=gen).to(dev)*.1),
+             torch.nn.Parameter(torch.randn(16,4,generator=gen).to(dev)*.1)) for _ in range(3)]
+
+
+def make(ps,mode="compact",guard=True):
+    args = COMPACT_ARGS.replace("research_r13=compact",f"research_r13={mode}")
+    if guard:
+        opt,_ = create_optimizer("lora_tsd",ps,.005,args)
+        assert type(opt) is load_r13(mode)
+    else:
+        kw = parse_optimizer_args(args)
+        del kw["research_r13"]
+        opt = load_r13(mode)(ps,lr=.005,**kw)
+    opt.set_adapter_scales([1.,.5,1.5][:len(ps)])
+    return opt
+
+
+def grads(ps, i):
+    gen = torch.Generator().manual_seed(812+i)
+    for j,(a,b) in enumerate(ps):
+        if i == 2 and j == 1:
+            a.grad=b.grad=None
+        else:
+            g = torch.randn(b.shape[0],a.shape[1],generator=gen).to(a.device)
+            s = [1.,.5,1.5][j]
+            a.grad = s*(b.detach().T@g)
+            b.grad = s*(g@a.detach().T)
+
+
+def snapshot(opt):
+    return copy.deepcopy(([(p.detach().clone(),None if p.grad is None else p.grad.clone())
+                           for g in opt.param_groups for p in g["params"]],
+                          opt.state_dict(),getattr(opt,"_step_count",None),
+                          getattr(opt,"last_tangent_clip_ratio",None),
+                          getattr(opt,"last_tangent_norm",None)))
+
+
+@pytest.mark.parametrize("mode",["compact","reference"])
+def test_exact_guard_preserves_valid_updates_and_rejects_bad_late_pairs(exact_device,mode):
+    p,q = pairs(exact_device),pairs(exact_device)
+    guarded,plain = make(p,mode),make(q,mode,False)
+    for i in range(5):
+        grads(p,i); grads(q,i)
+        guarded.step(); plain.step()
+        equal(snapshot(guarded),snapshot(plain))
+    for failure in ("incomplete","nan","inf","scale","clip"):
+        grads(p,6)
+        a,b=p[-1]
+        if failure=="incomplete": b.grad=None
+        elif failure=="nan": b.grad[0,0]=float("nan")
+        elif failure=="inf": b.grad[0,0]=float("inf")
+        elif failure=="scale": guarded._adapter_scales[-1]=float("nan")
+        elif failure=="clip": guarded.param_groups[-1]["tangent_clip"]=float("nan")
+        before=snapshot(guarded)
+        with pytest.raises((ValueError,FloatingPointError)):
+            guarded.step()
+        equal(snapshot(guarded),before)
+        guarded.set_adapter_scales([1.,.5,1.5])
+        if failure=="clip":
+            del guarded.param_groups[-1]["tangent_clip"]
+
+
+def fixture(dev,fast=False):
+    from fizgig.krea2.driver import Krea2Driver
+    from fizgig.families.lora import TRAINABLE
+    d=Krea2Driver()
+    d.set_options({"training_method":"selective_global_replay"})
+    ps=pairs(dev)
+    wrapped={}
+    for i,(a,b) in enumerate(ps):
+        down=torch.nn.Linear(12,4,bias=False,device=dev)
+        up=torch.nn.Linear(4,16,bias=False,device=dev)
+        down.weight=a; up.weight=b
+        wrapped[f"blocks.{i}.attn.wq"]=SimpleNamespace(
+            adapters={TRAINABLE:torch.nn.Sequential(down,up)},
+            scales={TRAINABLE:[1.,.5,1.5][i]})
+    d.configure_selective_global_replay(SimpleNamespace(blocks=[None]*len(ps)),
+        SimpleNamespace(wrapped=wrapped),effective_score=True)
+    d._vesper_fast=fast
+    d._vesper_shadow=False
+    return d,ps,make(ps)
+
+
+def apply(d,ps,opt,i):
+    active=d.selective_active_blocks()
+    old=[(a.detach().clone(),b.detach().clone(),
+          copy.deepcopy(opt.state.get(a,{})),copy.deepcopy(opt.state.get(b,{}))) for a,b in ps]
+    grads(ps,i+50)
+    for j,(a,b) in enumerate(ps):
+        if j not in active:
+            a.grad=b.grad=None
+        elif d.selective_probe_due:
+            anchor=d._selective_anchor[j].to(a.device)
+            a0=anchor[:a.numel()].view_as(a)
+            b0=anchor[a.numel():].view_as(b)
+            # Deliberate sign reversal on one block to exercise true suspension.
+            G=b.detach()@a.detach()-b0@a0
+            G=G if j==0 else -G
+            scale=[1.,.5,1.5][j]
+            a.grad=scale*(b.detach().T@G)
+            b.grad=scale*(G@a.detach().T)
+    snap=d.selective_snapshot_before_step()
+    opt.step()
+    for j,(a,b) in enumerate(ps):
+        if j not in active:
+            equal((a,b,opt.state.get(a,{}),opt.state.get(b,{})),old[j])
+    d.finish_selective_optimizer_step(snap)
+    return active
+
+
+def test_exact_driver_selection_checkpoint_and_reactivation(exact_device):
+    ref,p,opt=fixture(exact_device)
+    fast,q,other=fixture(exact_device,True)
+    masks=[]
+    for i in range(25):
+        ra=apply(ref,p,opt,i)
+        fa=apply(fast,q,other,i)
+        assert ra==fa
+        masks.append(ra)
+        equal(snapshot(opt),snapshot(other))
+        if i==10:
+            # Actual torch.save/load, not an in-memory copy of the moments.
+            buf=io.BytesIO()
+            torch.save({"weights":[(a.detach(),b.detach()) for a,b in q],
+                        "optimizer":other.state_dict(),"selector":selector_state(fast),
+                        "counter":getattr(other,"_step_count",None)},buf)
+            buf.seek(0)
+            saved=torch.load(buf,map_location="cpu",weights_only=True)
+            fast,q,other=fixture(exact_device,True)
+            with torch.no_grad():
+                for (a,b),(x,y) in zip(q,saved["weights"]):
+                    a.copy_(x); b.copy_(y)
+            other.load_state_dict(saved["optimizer"])
+            if saved["counter"] is not None: other._step_count=saved["counter"]
+            restore_selector(fast,saved["selector"])
+    assert any(len(m)<len(p) for m in masks)
+    assert any(len(b)>len(a) for a,b in zip(masks,masks[1:]))
+
+
+def test_private_rng_roundtrip():
+    import random
+    import numpy as np
+    a,b=torch.Generator().manual_seed(14),torch.Generator().manual_seed(15)
+    saved=rng_state(a,b)
+    def draw():
+        return (torch.rand(4,generator=a),torch.rand(4,generator=b),
+                torch.rand(4),random.random(),float(np.random.rand()))
+    expected=draw()
+    restore_rng(saved,a,b)
+    equal(draw(),expected)

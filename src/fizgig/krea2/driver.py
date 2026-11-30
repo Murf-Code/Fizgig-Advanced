@@ -349,6 +349,11 @@ class Krea2Driver(FamilyDriver):
                   (getattr(self, "_vesper_shadow", False) and (limit is None or self._selective_optimizer_steps + 1 <= limit)))
         fast = getattr(self, "_vesper_fast", False)
         fast_metrics = {}
+        capture_path = None
+        if shadow and getattr(self, "_vesper_shadow", False):
+            from fizgig.training.vesper_timing import capture_requested
+            capture_path = capture_requested(self._selective_optimizer_steps+1,shadow)
+        captured_pairs = {} if capture_path else None
         if fast:
             from fizgig.training.selective_effective_fast import pair_terms as fast_pair_terms
         if shadow:
@@ -377,6 +382,8 @@ class Krea2Driver(FamilyDriver):
             for j, scale in self._selective_pair_specs[index]:
                 args = (part(now,j),part(now,j+1),part(anchor,j),part(anchor,j+1),
                         part(grad,j),part(grad,j+1),scale)
+                if captured_pairs is not None:
+                    captured_pairs.setdefault(index,[]).append(args)
                 if shadow:
                     original, candidate = audit.pair(args)
                     terms.append(original)
@@ -404,6 +411,10 @@ class Krea2Driver(FamilyDriver):
                 self._selective_scores, getattr(self, "_effective_shadow_ema", None),
                 self._selective_score_decay, snapshot["effective_probe_seconds"])
             snapshot["speed_shadow"] = result
+            if capture_path:
+                from fizgig.training.vesper_timing import write_capture
+                write_capture(capture_path,self._selective_optimizer_steps+1,captured_pairs,
+                              self._selective_scores,self._selective_score_decay,result)
         return snapshot
 
     def finish_selective_optimizer_step(self, snapshot):
