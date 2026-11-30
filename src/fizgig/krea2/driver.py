@@ -611,7 +611,7 @@ class Krea2Driver(FamilyDriver):
         noises, ts = [], []
         for i in range(latents.shape[0]):
             noises.append(torch.randn(latents[i:i + 1].shape, generator=generator))
-            ts.append(self._sample_t(n_tokens, generator, min_t, max_t))
+            ts.append(self._sample_t(n_tokens, generator, min_t, max_t, self.timestep_spread))
         t = torch.cat(ts)
         per = self.loss_at(dit, latents, torch.cat(noises), t, cond, loss_mask=loss_mask, per=True)
         return per.mean(), {"t": float(t.mean()), "per": per, "ts": [float(v) for v in t]}

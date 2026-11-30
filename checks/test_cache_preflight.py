@@ -129,3 +129,21 @@ def test_removed_picture_caches_are_flagged_for_cleanup(cached_still):
 def test_missing_model_file_never_skips_expensive_stage(cached_still):
     cached_still.vae.unlink()
     assert cached_still.inspect() is None
+
+
+def test_strict_encoder_fingerprint_rejects_same_size_replacement(tmp_path):
+    from fizgig.families.cache import _cached_matches
+    from safetensors.torch import save_file
+    import torch
+    model = tmp_path / "encoder.safetensors"
+    model.write_bytes(b"aaaa")
+    old = encoder_stamp(str(model), strict=True)
+    path = str(tmp_path / "caption.safetensors")
+    save_file({"cond__test": torch.ones(1)}, path, metadata={"caption1": "caption", "text_encoder": old})
+    assert _cached_matches(path, "caption", "", old)
+    model.write_bytes(b"bbbb")
+    new = encoder_stamp(str(model), strict=True)
+    assert old != new
+    assert not _cached_matches(path, "caption", "", new)
+    save_file({"cond__test": torch.ones(1)}, path, metadata={"caption1": "caption"})
+    assert not _cached_matches(path, "caption", "", new)

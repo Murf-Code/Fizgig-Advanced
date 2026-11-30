@@ -73,7 +73,7 @@ jobs:
       - name: Rolling best checkpoint scores and CLI
         run: python -m pytest checks/test_best_checkpoint.py -q
       - name: Cache preflight and resume cache integrity
-        run: python -m pytest checks/test_cache_preflight.py checks/test_resume_cache_skip.py -q
+        run: python -m pytest checks/test_cache_preflight.py checks/test_resume_cache_skip.py checks/test_epoch_safety.py -q
       - name: Compile Caption Studio changed Python modules
         run: |
           python -m py_compile src/fizgig/families/loss_watch.py src/fizgig/families/train.py src/fizgig/dataset/image_dataset.py

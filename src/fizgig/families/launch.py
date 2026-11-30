@@ -2739,6 +2739,11 @@ def plan(desc, inputs):
         # image again on every resume. The strict fast path above covers plain photos.
         # Hold-outs are taken from this Start, not the returned list on disk.
         n = uncached_pictures(p.dataset_toml, held_paths=holdout_paths)
+        if desc.key == "krea2":
+            # Complex layouts (notably shuffled captions) have no fast provenance scan.
+            # An incremental cache pass validates fingerprint and variants, even on resume.
+            inputs["recache"] = True
+            p.console.append("[cache] Checking Krea 2 cache provenance before resume.\n")
         if n:
             inputs["recache"] = True
             p.console.append(f"[cache] {n} picture(s) have no cache - caching them before the run resumes.\n")
