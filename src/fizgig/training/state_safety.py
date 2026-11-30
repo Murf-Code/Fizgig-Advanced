@@ -115,11 +115,38 @@ def validate_optimizer_layout(optimizer, sd):
         raise RuntimeError("[resume] optimizer state has unknown parameter owners")
     # Only algorithms whose named moments have parameter shape. Factored/quantized optimizers have distinct layouts.
     name = optimizer.__class__.__name__
-    if name in ("Adam", "AdamW", "SGD", "MuonME", "BatchedMuon"):
+    if name in ("Adam", "AdamW", "SGD", "MuonME", "BatchedMuon", "SOAP", "LoRATSD"):
         for i, entry in sd.get("state", {}).items():
             for k in ("momentum_buffer", "exp_avg", "exp_avg_sq", "max_exp_avg_sq"):
                 if k in entry and (not torch.is_tensor(entry[k]) or entry[k].shape != owners[i].shape):
                     raise RuntimeError(f"[resume] optimizer momentum shape mismatch: {i}/{k}")
+    if name == "Adafactor" and type(optimizer).__module__.startswith("transformers."):
+        # Transformers 4.57.6: the last two axes are factored, including rank > 2.
+        for group in saved:
+            for i in group["params"]:
+                entry = sd.get("state", {}).get(i, {})
+                if not entry:
+                    continue
+                shape = tuple(owners[i].shape)
+                expected = ({"exp_avg_sq_row": shape[:-1],
+                             "exp_avg_sq_col": shape[:-2] + shape[-1:]}
+                            if len(shape) >= 2 else {"exp_avg_sq": shape})
+                if group.get("beta1") is not None:
+                    expected["exp_avg"] = shape
+                for key, dims in expected.items():
+                    t = entry.get(key)
+                    if not torch.is_tensor(t) or tuple(t.shape) != dims or not t.is_floating_point():
+                        raise RuntimeError(f"[resume] Adafactor state shape/dtype mismatch: {i}/{key}")
+                if set(entry) != set(expected) | {"step", "RMS"}:
+                    raise RuntimeError(f"[resume] Adafactor state keys mismatch: {i}")
+    if type(optimizer).__module__.startswith("bitsandbytes.") and name in (
+            "AdamW8bit", "PagedAdamW8bit", "AdEMAMix8bit", "PagedAdEMAMix8bit", "Lion8bit"):
+        from importlib.metadata import version, PackageNotFoundError
+        try:
+            block_size = 256 if version("bitsandbytes") == "0.50.2" else None
+        except PackageNotFoundError:
+            block_size = None
+        _validate_bnb_layout(name, owners, sd.get("state", {}), block_size)
     if name == "Polora":
         actual = getattr(optimizer, "pair_state", {})
         pairs = (sd.get("polora") or {}).get("pairs", {})
@@ -132,3 +159,36 @@ def validate_optimizer_layout(optimizer, sd):
                 v = pairs[i][k]
                 if not torch.is_tensor(v) or v.shape != t.shape or v.dtype != t.dtype:
                     raise RuntimeError(f"[resume] PoLoRA pair {i} state shape/dtype mismatch: {k}")
+
+
+def _validate_bnb_layout(name, owners, states, block_size):
+    """Pinned bnb 0.50.2 moment layout; unknown versions get conservative structural checks."""
+    import torch
+    double = name in ("AdEMAMix8bit", "PagedAdEMAMix8bit")
+    count = 1 if name == "Lion8bit" else 2
+    for i, entry in states.items():
+        if not entry:
+            continue
+        p = owners[i]
+        first = entry.get("state1")
+        if not torch.is_tensor(first) or first.dtype not in (torch.uint8, torch.float32):
+            raise RuntimeError(f"[resume] bitsandbytes state dtype mismatch: {i}/state1")
+        for j in range(1, count + 1):
+            dims = (2, *p.shape) if double and j == 1 else tuple(p.shape)
+            key = f"state{j}"
+            t = entry.get(key)
+            if not torch.is_tensor(t) or tuple(t.shape) != dims or t.dtype != first.dtype:
+                raise RuntimeError(f"[resume] bitsandbytes state shape/dtype mismatch: {i}/{key}")
+            if first.dtype != torch.uint8:
+                continue  # small parameters legitimately use FP32 state
+            qmap = entry.get(f"qmap{j}")
+            if not torch.is_tensor(qmap) or qmap.shape != (256,) or qmap.dtype != torch.float32:
+                raise RuntimeError(f"[resume] bitsandbytes quantization map mismatch: {i}/{key}")
+            scales = entry.get(f"absmax{j}")
+            prefix = (2,) if double and j == 1 else ()
+            if (not torch.is_tensor(scales) or scales.dtype != torch.float32
+                    or tuple(scales.shape[:-1]) != prefix or scales.ndim != len(prefix) + 1
+                    or scales.shape[-1] < 1):
+                raise RuntimeError(f"[resume] bitsandbytes block scales mismatch: {i}/{key}")
+            if block_size is not None and scales.shape[-1] != (p.numel() + block_size - 1) // block_size:
+                raise RuntimeError(f"[resume] bitsandbytes block count mismatch: {i}/{key}")

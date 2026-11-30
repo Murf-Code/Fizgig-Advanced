@@ -112,3 +112,46 @@ def test_ring_uncertain_transfer_fails_closed():
         off._load(0, 0)
     with pytest.raises(StateRestorationError, match="ownership uncertain"):
         off.fence_epoch_ring()
+
+
+@pytest.mark.parametrize("shape", [(7,), (5, 9), (2, 3, 7)])
+@pytest.mark.parametrize("beta1", [None, .9])
+def test_adafactor_state_layout(shape, beta1):
+    from transformers.optimization import Adafactor
+    from fizgig.training.state_safety import validate_optimizer_layout
+    p = torch.nn.Parameter(torch.ones(shape))
+    opt = Adafactor([p], lr=.01, relative_step=False, scale_parameter=False, beta1=beta1)
+    p.grad = torch.ones_like(p)
+    opt.step()
+    sd = opt.state_dict()
+    validate_optimizer_layout(opt, sd)
+    opt.load_state_dict(sd)
+    key = "exp_avg_sq_row" if len(shape) >= 2 else "exp_avg_sq"
+    sd["state"][0][key] = torch.zeros(1)
+    with pytest.raises(RuntimeError, match="Adafactor state shape"):
+        validate_optimizer_layout(opt, sd)
+
+
+@pytest.mark.parametrize("name", ["AdamW8bit", "PagedAdamW8bit", "AdEMAMix8bit",
+                                  "PagedAdEMAMix8bit", "Lion8bit"])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.uint8])
+def test_bnb_schema_cpu(name, dtype):
+    # Layout fixtures from the pinned backend, not CUDA optimizer execution.
+    from fizgig.training.state_safety import _validate_bnb_layout
+    p = torch.nn.Parameter(torch.zeros(32, 129))
+    entry = {}
+    for j in range(1, 2 if name == "Lion8bit" else 3):
+        prefix = (2,) if "AdEMAMix" in name and j == 1 else ()
+        entry[f"state{j}"] = torch.zeros((*prefix, *p.shape), dtype=dtype)
+        if dtype == torch.uint8:
+            entry[f"qmap{j}"] = torch.zeros(256)
+            entry[f"absmax{j}"] = torch.ones((*prefix, (p.numel()+255)//256))
+    _validate_bnb_layout(name, {0: p}, {0: entry}, 256)
+    if dtype == torch.uint8:
+        entry["absmax1"] = entry["absmax1"][..., :-1]
+        with pytest.raises(RuntimeError, match="block count"):
+            _validate_bnb_layout(name, {0: p}, {0: entry}, 256)
+    else:
+        entry["state1"] = torch.zeros(2)
+        with pytest.raises(RuntimeError, match="shape/dtype"):
+            _validate_bnb_layout(name, {0: p}, {0: entry}, 256)
