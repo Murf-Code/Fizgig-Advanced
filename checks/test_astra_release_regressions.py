@@ -37,6 +37,8 @@ def test_missing_adapter_rejected(tmp_path):
     path = dst / "lora.safetensors"
     sd = {k: v for k, v in load_file(path).items() if not k.startswith("right.")}
     save_file(sd, path)
+    from fizgig.training.state_safety import seal_state
+    seal_state(dst)
     with pytest.raises(RuntimeError, match="payload keys"):
         train._load_state(dst, net, opt, "cpu", "test")
 
@@ -59,6 +61,8 @@ def test_invalid_optimizer_rejected(tmp_path, problem):
     else:
         sd["state"][0] = {"momentum_buffer": torch.zeros(1, 1)}
     torch.save(sd, path)
+    from fizgig.training.state_safety import seal_state
+    seal_state(dst)
     with pytest.raises(RuntimeError, match="scalar|momentum shape"):
         train._load_state(dst, net, opt, "cpu", "test")
 
@@ -181,7 +185,7 @@ def stop_before_install(src, target):
     return replace(src, target)
 os.replace = stop_before_install
 with staged_state(dst) as stage:
-    for name in ('training_state.json', 'lora.safetensors', 'optimizer.pt'):
+    for name in ('training_state.json', 'lora.safetensors', 'optimizer.pt', 'rng.pt'):
         shutil.copyfile(os.path.join(dst, name), os.path.join(stage, name))
 """
     src = str(Path(__file__).resolve().parents[1] / "src")
@@ -190,3 +194,42 @@ with staged_state(dst) as stage:
     prev = Path(str(dst) + ".previous")
     assert (prev / "optimizer.pt").exists()
     assert Path(launch.latest_state(str(tmp_path), "test")) == prev
+
+
+def test_sol_corrupt_newest_does_not_prune_last_good(tmp_path):
+    net = adapter()
+    opt = torch.optim.AdamW(net.parameters())
+    previous = state(tmp_path, net, opt)
+    newest = state(tmp_path, net, opt, epoch=2)
+    path = newest / "optimizer.pt"
+    path.write_bytes(path.read_bytes()[:24])
+    assert Path(launch.latest_state(str(tmp_path), "test")) == previous
+    prune_state_dirs(str(tmp_path), "test", 1)
+    assert previous.exists() and newest.exists()
+    train._load_state(previous, net, opt, "cpu", "test")
+
+
+def test_sol_corrupt_canonical_preserves_backup_on_disk_full(tmp_path):
+    import shutil
+    net = adapter()
+    opt = torch.optim.AdamW(net.parameters())
+    current = state(tmp_path, net, opt)
+    backup = Path(str(current) + ".previous")
+    shutil.copytree(current, backup)
+    (current / "lora.safetensors").write_bytes(b"truncated")
+    assert Path(launch.latest_state(str(tmp_path), "test")) == backup
+    with pytest.raises(OSError):
+        with staged_state(str(current)):
+            raise OSError(errno.ENOSPC, "injected disk full")
+    train._load_state(current, net, opt, "cpu", "test")
+
+
+def test_sol_history_continue_backup(tmp_path):
+    from fizgig.web.server import _continue_point
+    net = adapter()
+    path = state(tmp_path, net, torch.optim.AdamW(net.parameters()))
+    backup = Path(str(path) + ".previous")
+    path.rename(backup)
+    rec = {"source": "web", "result": "stopped", "family": "krea2", "lora": "test",
+           "output_dir": str(tmp_path), "values": {"MAX_TRAIN_EPOCHS": "3"}}
+    assert Path(_continue_point(rec)["path"]) == backup

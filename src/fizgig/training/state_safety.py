@@ -5,6 +5,8 @@ import math
 import shutil
 import tempfile
 import logging
+import hashlib
+import uuid
 from contextlib import contextmanager
 
 log = logging.getLogger(__name__)
@@ -19,7 +21,7 @@ def parameter_identity(net, optimizer):
             "groups": [[[by_id[id(p)], list(p.shape)] for p in g["params"]]
                        for g in optimizer.param_groups]}
 
-def complete_state(path, *, own_only=False):
+def _structural_state(path, *, own_only=False):
     """Structural admission, not a numerical or power-loss durability guarantee."""
     def present(name):
         return os.path.isfile(os.path.join(path, name)) and os.path.getsize(os.path.join(path, name)) > 0
@@ -35,11 +37,120 @@ def complete_state(path, *, own_only=False):
         return False
 
 
+_MANIFEST = "state_integrity.json"
+_REQUIRED = {"training_state.json", "lora.safetensors", "optimizer.pt", "rng.pt"}
+_OPTIONAL = {"ema.pt", "calibration.safetensors"}
+_hash_cache = {}
+
+
+def _fingerprint(path, *, fresh=False):
+    st = os.stat(path)
+    ident = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    key = os.fspath(path)
+    cached = _hash_cache.get(key)
+    if not fresh and cached is not None and cached[0] == ident:
+        return cached[1]
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(block)
+    after = os.stat(path)
+    if ident != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+        raise OSError("checkpoint changed during verification")
+    result = {"size": st.st_size, "sha256": digest.hexdigest()}
+    if len(_hash_cache) >= 512:
+        _hash_cache.clear()
+    _hash_cache[key] = (ident, result)
+    return result
+
+
+def _manifest_names(meta):
+    names = set(_REQUIRED)
+    if meta.get("ema_active"):
+        names.add("ema.pt")
+    if meta.get("calibration_active"):
+        names.add("calibration.safetensors")
+    return names
+
+
+def _read_meta(path):
+    with open(os.path.join(path, "training_state.json"), encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _readable_payload(path, names):
+    # Read actual serialization without executing arbitrary pickle code. mmap avoids
+    # materializing a second full optimizer on modern torch ZIP checkpoints.
+    import torch
+    from safetensors import safe_open
+    for name in names:
+        full = os.path.join(path, name)
+        if name.endswith(".safetensors"):
+            with safe_open(full, framework="pt", device="cpu") as f:
+                if not f.keys():
+                    raise ValueError("empty adapter payload")
+        elif name.endswith(".pt"):
+            data = torch.load(full, map_location="cpu", weights_only=True, mmap=True)
+            if not isinstance(data, dict):
+                raise ValueError("invalid checkpoint payload")
+            if name == "optimizer.pt" and not (isinstance(data.get("state"), dict)
+                    and isinstance(data.get("param_groups"), list)):
+                raise ValueError("invalid optimizer payload")
+            if name == "rng.pt" and not torch.is_tensor(data.get("torch")):
+                raise ValueError("invalid RNG payload")
+            if name == "ema.pt" and not isinstance(data.get("shadow"), list):
+                raise ValueError("invalid EMA payload")
+            del data
+
+
+def seal_state(path):
+    meta = _read_meta(path)
+    names = _manifest_names(meta) | {n for n in _OPTIONAL if os.path.isfile(os.path.join(path, n))}
+    _readable_payload(path, names)
+    files = {n: _fingerprint(os.path.join(path, n), fresh=True) for n in sorted(names)}
+    with open(os.path.join(path, _MANIFEST), "w", encoding="utf-8") as f:
+        json.dump({"version": 1, "files": files}, f)
+
+
+def verified_state(path, *, fresh=False):
+    """Verify a sealed generation before any destructive retention decision."""
+    try:
+        if not _structural_state(path, own_only=True):
+            return False
+        meta = _read_meta(path)
+        with open(os.path.join(path, _MANIFEST), encoding="utf-8") as f:
+            manifest = json.load(f)
+        files = manifest["files"]
+        if manifest["version"] != 1 or not _manifest_names(meta) <= set(files) <= _REQUIRED | _OPTIONAL:
+            return False
+        return all(_fingerprint(os.path.join(path, n), fresh=fresh) == v for n, v in files.items())
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return False
+
+
+def complete_state(path, *, own_only=False):
+    """Sealed checkpoints must verify; legacy states remain selectable, never authorize deletion."""
+    if os.path.lexists(os.path.join(path, _MANIFEST)):
+        return verified_state(path)
+    return _structural_state(path, own_only=own_only)
+
+
+def resolve_state(path):
+    path = os.fspath(path)
+    if path.endswith(".previous") and complete_state(path, own_only=True):
+        return path
+    return available_state(path.removesuffix(".previous"))
+
+
 def available_state(destination):
     """Prefer a complete canonical state, otherwise its surviving backup."""
+    backup = os.fspath(destination) + ".previous"
+    if verified_state(destination):
+        return destination
+    if verified_state(backup):
+        return backup
     if complete_state(destination):
         return destination
-    backup = os.fspath(destination) + ".previous"
     return backup if complete_state(backup, own_only=True) else None
 
 
@@ -58,17 +169,20 @@ def validate_optimizer_scalars(value, name="optimizer"):
 @contextmanager
 def staged_state(destination):
     """Publish a complete directory; recover the prior directory on rename failure."""
+    destination = os.fspath(destination)
     parent = os.path.dirname(os.path.abspath(destination))
     os.makedirs(parent, exist_ok=True)
     backup = destination + ".previous"
-    # Recover an interrupted publication before attempting another replacement.
+    destination = os.fspath(destination)
+    # Do not discard an unverified legacy generation to make room for a replacement.
     if os.path.exists(backup):
-        if complete_state(destination, own_only=True):
-            shutil.rmtree(backup)
+        if verified_state(destination, fresh=True):
+            if verified_state(backup, fresh=True):
+                shutil.rmtree(backup)
+            else:
+                os.replace(backup, destination + ".unverified-" + uuid.uuid4().hex)
         elif complete_state(backup, own_only=True):
-            # Never discard the only complete state. Preserve an incomplete canonical directory for diagnosis.
             if os.path.exists(destination):
-                import uuid
                 os.replace(destination, destination + ".incomplete-" + uuid.uuid4().hex)
             os.replace(backup, destination)
         else:
@@ -76,7 +190,8 @@ def staged_state(destination):
     stage = tempfile.mkdtemp(prefix=".fizgig-state-", dir=parent)
     try:
         yield stage
-        if not complete_state(stage, own_only=True):
+        seal_state(stage)
+        if not verified_state(stage):
             raise RuntimeError("Incomplete staged restore point")
         if os.path.exists(destination):
             os.replace(destination, backup)
@@ -86,9 +201,15 @@ def staged_state(destination):
             if os.path.exists(backup) and not os.path.exists(destination):
                 os.replace(backup, destination)
             raise
+        # Re-read after publication before discarding the prior generation.
+        if not verified_state(destination, fresh=True):
+            raise RuntimeError("Published restore point failed integrity verification; prior state retained")
         if os.path.exists(backup):
             try:
-                shutil.rmtree(backup)
+                if verified_state(backup, fresh=True):
+                    shutil.rmtree(backup)
+                else:
+                    os.replace(backup, destination + ".unverified-" + uuid.uuid4().hex)
             except OSError:
                 log.warning("Previous restore point retained at %s", backup, exc_info=True)
     finally:

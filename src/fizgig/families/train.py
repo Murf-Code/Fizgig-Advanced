@@ -264,7 +264,8 @@ def _save_state(output_dir, output_name, net, optimizer, *, epoch, global_step, 
         with open(os.path.join(stage, "training_state.json"), "w", encoding="utf-8") as f:
             json.dump({"epoch": epoch, "global_step": global_step, "architecture": arch_id,
                        "optimizer": optimizer.__class__.__name__,
-                       "calibration_active": bool(calibration_path), **(extra or {}),
+                       **(extra or {}), "calibration_active": bool(calibration_path),
+                       "ema_active": ema is not None,
                        "parameter_identity": identity}, f)
     logger.info(f"[state] saved -> {state_dir}")
     return state_dir
@@ -321,7 +322,11 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
     folder name, adaptive_lr_state.json beside it) goes on the same way; its global step is None (the caller counts
     it from the epoch)."""
     from fizgig.training.state_safety import (parameter_identity, validate_optimizer_scalars,
-                                              validate_optimizer_layout, restore_global_rng)
+                                              validate_optimizer_layout, restore_global_rng, resolve_state)
+    resolved = resolve_state(state_dir)
+    if resolved is None:
+        raise RuntimeError(f"[resume] checkpoint integrity or required files invalid: {state_dir}")
+    state_dir = resolved
     legacy = os.path.join(state_dir, "model.safetensors")
     if not os.path.isfile(os.path.join(state_dir, "training_state.json")) and os.path.isfile(legacy):
         m = re.search(r"-(\d{6})-state$", os.path.basename(os.path.normpath(state_dir)))
