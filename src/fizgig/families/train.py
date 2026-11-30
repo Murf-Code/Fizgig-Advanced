@@ -244,7 +244,7 @@ def _save_state(output_dir, output_name, net, optimizer, *, epoch, global_step, 
     require_finite_tensors(tensor_leaves(opt_state), "resume optimizer")
     ema_state = ema.state_dict() if ema is not None else None
     require_finite_tensors(tensor_leaves(ema_state), "resume EMA")
-    from fizgig.training.state_safety import staged_state, parameter_identity
+    from fizgig.training.state_safety import staged_state, parameter_identity, capture_global_rng
     identity = parameter_identity(net, optimizer)
     with staged_state(state_dir) as stage:
         net.save(os.path.join(stage, "lora.safetensors"), dtype=torch.float32)
@@ -255,9 +255,7 @@ def _save_state(output_dir, output_name, net, optimizer, *, epoch, global_step, 
         torch.save(opt_state, os.path.join(stage, "optimizer.pt"))
         if ema is not None:
             torch.save(ema_state, os.path.join(stage, "ema.pt"))
-        rng = {"torch": torch.get_rng_state()}
-        if torch.cuda.is_available():
-            rng["cuda"] = torch.cuda.get_rng_state_all()
+        rng = capture_global_rng()
         if training_generator is not None:
             rng["training_generator"] = training_generator.get_state()
         torch.save(rng, os.path.join(stage, "rng.pt"))
@@ -320,7 +318,8 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
     A pause saved by an accelerate trainer (the old Klein trainer: model.safetensors holding the LoRA, the epoch in the
     folder name, adaptive_lr_state.json beside it) goes on the same way; its global step is None (the caller counts
     it from the epoch)."""
-    from fizgig.training.state_safety import parameter_identity, validate_optimizer_scalars, validate_optimizer_layout
+    from fizgig.training.state_safety import (parameter_identity, validate_optimizer_scalars,
+                                              validate_optimizer_layout, restore_global_rng)
     legacy = os.path.join(state_dir, "model.safetensors")
     if not os.path.isfile(os.path.join(state_dir, "training_state.json")) and os.path.isfile(legacy):
         m = re.search(r"-(\d{6})-state$", os.path.basename(os.path.normpath(state_dir)))
@@ -398,9 +397,9 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
         rng = torch.load(rng_path, map_location="cpu")
         if meta["own_state"] and "training_generator" in rng:
             meta["_training_generator_state"] = rng["training_generator"]
-        torch.set_rng_state(rng["torch"])
-        if "cuda" in rng and torch.cuda.is_available():
-            torch.cuda.set_rng_state_all(rng["cuda"])
+        restore_global_rng(rng)
+        if meta["own_state"]:
+            meta["_global_rng_state"] = rng
     saved_step = meta.get("global_step")
     return int(meta.get("epoch", 0)), int(saved_step) if saved_step is not None else None, meta
 
@@ -2843,7 +2842,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     elif int(gradient_accumulation_steps or 1) > 1:
         logger.info("[grad_accum] off for sliders: each step already backpropagates both ends")
     scheduler = None
+    scheduler_recipe = None
     if ftr is None and not adaptive and not owns_its_rate(optimizer):
+        scheduler_recipe = [lr_scheduler, lr_warmup_steps, updates_per_epoch * max_train_epochs,
+                            lr_scheduler_num_cycles, lr_scheduler_power]
         scheduler = _step_scheduler(optimizer, lr_scheduler, lr_warmup_steps, updates_per_epoch * max_train_epochs,
                                     lr_scheduler_num_cycles, lr_scheduler_power)
         import warnings
@@ -2851,9 +2853,16 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             # a resume moves the schedule to where the run paused before the first optimizer step, on purpose;
             # PyTorch's "lr_scheduler.step() before optimizer.step()" warning is for training loops, not this
             warnings.filterwarnings("ignore", message=r"Detected call of `lr_scheduler\.step\(\)` before")
-            _n = (start_epoch * updates_per_epoch if accum > 1 else global_step)
-            if resume_mid and resume_mid.get("scheduler_steps") is not None:
-                _n = int(resume_mid["scheduler_steps"])      # mid-epoch: exactly where the schedule stood
+            from fizgig.training.state_safety import resume_scheduler_steps
+            _n = 0
+            if resume_state_dir:
+                if meta.get("scheduler_recipe") not in (None, scheduler_recipe):
+                    logger.warning("[resume] scheduler configuration changed; continuing with the new schedule")
+                if meta.get("gradient_accumulation_steps") not in (None, accum):
+                    logger.warning("[resume] gradient accumulation changed; schedule position reconstructed for new accumulation")
+                _n = resume_scheduler_steps(meta, start_epoch=start_epoch, global_step=global_step,
+                                            updates_per_epoch=updates_per_epoch, accum=accum,
+                                            mid=resume_mid, same_batch=saved_batch_size == bsz)
             for _ in range(_n):
                 scheduler.step()
 
@@ -3484,6 +3493,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                             arch_id=state_arch, ema=ema, folder_epoch=None if mid is None else epoch + 1,
                             calibration_path=calibration_file, training_generator=gen,
                             extra={"learning_rate": box_learning_rate,
+                                   "gradient_accumulation_steps": accum,
+                                   "scheduler_steps": None if scheduler is None else int(scheduler.last_epoch),
+                                   "scheduler_recipe": scheduler_recipe,
                                    **({"adaptive_lr_state": adaptive.state_dict()} if adaptive else {}),
                                    **({"mid_epoch": mid} if mid is not None else {}),
                                    **({"epoch_order": _order_contract} if _order_contract is not None else {}),
@@ -4270,6 +4282,15 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             else:
                 logger.info("[maps] training maps: no picture could be read from the cache - off for this run")
                 maps = None
+    # Setup can consume global randomness after _load_state. Restore it at the training boundary.
+    _resume_rng = (meta.get("_global_rng_state") if resume_state_dir and meta.get("own_state")
+                   and saved_batch_size == bsz and not meta.get("fresh_optimizer") else None)
+    if _resume_rng is not None:
+        from fizgig.training.state_safety import restore_global_rng
+        restore_global_rng(_resume_rng)
+    # An ordinary deterministic dataset may reset Python RNG while acknowledging the saved prefix.
+    # Defer one more restoration until the first unacknowledged batch, but never erase reference sampling.
+    _prefix_rng = _resume_rng if _strict_prefix and not _prefetch.reads_draw_global_random(group) else None
     for epoch in (_worker_epochs() if share_worker else range(start_epoch, max_train_epochs)):
         while face_phase.get("said"):        # the boost's switches during the last epoch, each on a line of its own
             logger.info(face_phase["said"].pop(0))
@@ -4391,6 +4412,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                         recorder.add(epoch=epoch, step=i, loss=float(_l))
                     epoch_done.append([list(_bk), _l])
                     continue
+                if _prefix_rng is not None and epoch == start_epoch:
+                    restore_global_rng(_prefix_rng)
+                    _prefix_rng = None
                 _cur = [list(_bk), None]
                 epoch_done.append(_cur)
             _warmup_tick(epoch - start_epoch)

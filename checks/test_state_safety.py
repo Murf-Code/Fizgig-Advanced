@@ -155,3 +155,67 @@ def test_bnb_schema_cpu(name, dtype):
         entry["state1"] = torch.zeros(2)
         with pytest.raises(RuntimeError, match="shape/dtype"):
             _validate_bnb_layout(name, {0: p}, {0: entry}, 256)
+
+
+def test_global_rng_weights_only_roundtrip(tmp_path):
+    import random
+    import numpy as np
+    from fizgig.training.state_safety import capture_global_rng, restore_global_rng
+    original = capture_global_rng()
+    try:
+        random.seed(42)
+        np.random.seed(43)
+        torch.manual_seed(44)
+        saved = capture_global_rng()
+        expected = (random.random(), np.random.rand(4), torch.rand(4))
+        path = tmp_path / "rng.pt"
+        torch.save(saved, path)
+        restore_global_rng(torch.load(path, weights_only=True))
+        actual = (random.random(), np.random.rand(4), torch.rand(4))
+        assert actual[0] == expected[0]
+        assert np.array_equal(actual[1], expected[1])
+        assert torch.equal(actual[2], expected[2])
+    finally:
+        restore_global_rng(original)
+
+
+@pytest.mark.parametrize("kind", ["constant", "constant_with_warmup", "linear", "cosine",
+                                  "cosine_with_restarts", "polynomial"])
+@pytest.mark.parametrize("count", [2, 4, 7])
+def test_scheduler_next_update_resume(kind, count):
+    from fizgig.families.train import _step_scheduler
+    from fizgig.training.state_safety import resume_scheduler_steps
+    p = torch.nn.Parameter(torch.ones(3))
+    opt = torch.optim.SGD([p], lr=.01, momentum=.9)
+    sched = _step_scheduler(opt, kind, 3, 12, cycles=2, power=2)
+    for _ in range(count):
+        p.grad = torch.ones_like(p)
+        opt.step()
+        sched.step()
+    q = torch.nn.Parameter(p.detach().clone())
+    other = torch.optim.SGD([q], lr=.01, momentum=.9)
+    import copy
+    other.load_state_dict(copy.deepcopy(opt.state_dict()))
+    restored = _step_scheduler(other, kind, 3, 12, cycles=2, power=2)
+    n = resume_scheduler_steps({"scheduler_steps": sched.last_epoch, "gradient_accumulation_steps": 3},
+        start_epoch=1, global_step=11, updates_per_epoch=4, accum=3, mid=None, same_batch=True)
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        for _ in range(n):
+            restored.step()
+    assert restored.last_epoch == sched.last_epoch
+    assert other.param_groups[0]["lr"] == opt.param_groups[0]["lr"]
+    for param, optimizer, schedule in ((p, opt, sched), (q, other, restored)):
+        param.grad = torch.ones_like(param)
+        optimizer.step()
+        schedule.step()
+    assert torch.equal(p, q)
+    assert other.param_groups[0]["lr"] == opt.param_groups[0]["lr"]
+
+
+def test_scheduler_changed_accum_ignores_saved_old_position():
+    from fizgig.training.state_safety import resume_scheduler_steps
+    assert resume_scheduler_steps({"gradient_accumulation_steps": 2, "scheduler_steps": 19},
+        start_epoch=2, global_step=25, updates_per_epoch=4, accum=3,
+        mid={"steps": 5, "scheduler_steps": 19}, same_batch=True) == 10

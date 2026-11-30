@@ -192,3 +192,47 @@ def _validate_bnb_layout(name, owners, states, block_size):
                 raise RuntimeError(f"[resume] bitsandbytes block scales mismatch: {i}/{key}")
             if block_size is not None and scales.shape[-1] != (p.numel() + block_size - 1) // block_size:
                 raise RuntimeError(f"[resume] bitsandbytes block count mismatch: {i}/{key}")
+
+
+def capture_global_rng():
+    """Checkpoint global RNGs using only primitives and tensors (weights_only safe)."""
+    import random
+    import numpy as np
+    import torch
+    n = np.random.get_state()
+    rng = {"torch": torch.get_rng_state(), "python": random.getstate(),
+           "numpy": (n[0], n[1].tolist(), n[2], n[3], n[4])}
+    if torch.cuda.is_available():
+        rng["cuda"] = torch.cuda.get_rng_state_all()
+    return rng
+
+
+def restore_global_rng(rng):
+    """Legacy torch-only checkpoints remain supported."""
+    import random
+    import numpy as np
+    import torch
+    torch.set_rng_state(rng["torch"])
+    if "cuda" in rng and torch.cuda.is_available():
+        torch.cuda.set_rng_state_all(rng["cuda"])
+    if "python" in rng:
+        random.setstate(rng["python"])
+    if "numpy" in rng:
+        name, keys, pos, has_gauss, cached = rng["numpy"]
+        np.random.set_state((name, np.asarray(keys, dtype=np.uint32), pos, has_gauss, cached))
+
+
+def resume_scheduler_steps(meta, *, start_epoch, global_step, updates_per_epoch, accum, mid, same_batch):
+    """Reconstruct LambdaLR position from acknowledged optimizer updates, not microbatch count."""
+    old_accum = meta.get("gradient_accumulation_steps")
+    if same_batch and (old_accum is None or old_accum == accum):
+        count = meta.get("scheduler_steps")
+        if count is None and mid:
+            count = mid.get("scheduler_steps")
+        if type(count) is int and count >= 0:
+            return count
+        if old_accum is None and accum == 1:
+            return global_step
+    # Changed batching/accumulation is an explicit new schedule, not exact continuation.
+    done = int(mid.get("steps", 0)) if mid else 0
+    return start_epoch * updates_per_epoch + math.ceil(done / accum)
