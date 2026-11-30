@@ -53,6 +53,8 @@ def expand(sd: dict, metadata: dict | None) -> dict:
         if k not in sd or mk not in sd:
             continue
         v, m = sd[k], sd[mk].bool()
+        if m.ndim != 1 or int(n) != m.numel() or v.ndim < 1 or v.shape[0] != int(m.sum()):
+            raise ValueError(f"Invalid compact text metadata for {k}")
         full = v.new_zeros((int(n), *v.shape[1:]))
         full[m] = v
         out[k] = full
@@ -75,10 +77,10 @@ def load(path: str, keys=None) -> dict:
 
 
 def save(sd: dict, path: str, metadata: dict | None = None, compact_it: bool = True) -> None:
-    from safetensors.torch import save_file
+    from fizgig.training.numerical_safety import save_finite_safetensors
     if compact_it and enabled():
         sd, metadata = compact(sd, metadata)
-    save_file(sd, path, metadata=metadata)
+    save_finite_safetensors(sd, path, metadata=metadata)
 
 
 def is_compact(path: str) -> bool:

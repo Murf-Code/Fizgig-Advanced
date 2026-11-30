@@ -130,13 +130,13 @@ class FixedValidation:
         if len(self.groups) < want_groups and self.wanted:
             logger.info(f"[validation] only {len(self.wanted)} image(s) to check, so {len(self.groups)} validation "
                         f"group(s) instead of {want_groups}")
-        self.last_per_image = {}     # paired research evaluation; rows in timestep order
         self.last_groups = []        # the latest check's mean for each group (empty with one group)
         self.ts = fixed_timesteps(timesteps)
         self.seed = int(seed)
         self.every_steps = max(0, int(every_steps or 0))
         self.batches = {}
         self.seg = 0                 # the validation line's section: +1 when a resume changes what's checked
+        self.last_per_image = {}
         self.snapshot_path = None    # where the kept batches are saved once all are kept (the trainer sets it)
         self._saved = False
 
@@ -250,17 +250,18 @@ class FixedValidation:
                         per_img.setdefault(k, []).append(float(loss))
                     del latents, cond, refs
         finally:
-            for m, was in modes:
-                m.train(was)
-            if streaming:                     # back to the training layout (every block where training expects it)
-                driver.block_swap_mode(dit, inference=False)
-            torch.set_rng_state(cpu_rng)
+            from fizgig.training.epoch_safety import restore_all
+            actions = [("validation model mode", lambda m=m, was=was: m.train(was)) for m, was in modes]
+            if streaming:
+                actions.append(("validation block swap mode", lambda: driver.block_swap_mode(dit, inference=False)))
+            actions.append(("validation CPU RNG", lambda: torch.set_rng_state(cpu_rng)))
             if cuda_rng is not None:
-                torch.cuda.set_rng_state_all(cuda_rng)
-        self.last_per_image = per_img
+                actions.append(("validation CUDA RNG", lambda: torch.cuda.set_rng_state_all(cuda_rng)))
+            restore_all(actions)
         means = [sum(v) / len(v) for v in per_t if v]
         if not means:
             return None
+        self.last_per_image = per_img
         self.last_groups = []
         if len(self.groups) > 1:         # each group's own mean (its pictures count alike, as in the overall mean)
             for g in self.groups:
@@ -277,8 +278,11 @@ def run_or_skip(validator, driver, dit, device, net=None, swapped=False):
     """validator.run, never fatal to the run: -> (result, failed). On an error, one short line on the console, the
     details in the log at debug level, and failed=True (the trainer then turns the check off for the run); run's
     own clean-up has put the model back in its training layout by then."""
+    from fizgig.training.numerical_safety import NumericalError
     try:
         return validator.run(driver, dit, device, net, swapped=swapped), False
+    except NumericalError:
+        raise
     except Exception:
         from fizgig.training.console_notes import say
         say(logger, FAILED_NOTE, logging.WARNING)

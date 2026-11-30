@@ -69,6 +69,9 @@ def init_compile(cache_size_limit: int = 8192) -> None:
     if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
         torch._dynamo.config.accumulated_cache_size_limit = max(
             cache_size_limit, torch._dynamo.config.accumulated_cache_size_limit)
+    # Upstream #414: changing adapter strengths must not become CPU scalar graph inputs.
+    if hasattr(torch._dynamo.config, "specialize_float"):
+        torch._dynamo.config.specialize_float = True
 
     if not _patched:
         _patch_sympy_mod()

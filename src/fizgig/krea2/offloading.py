@@ -1014,6 +1014,7 @@ class LoRAStreamOffloader:
         self.ring_flat = None  # [slot] -> flat uint8 GPU tensor backing the ring params
         self._layout = None  # ([byte offset per swap weight], total bytes) shared by all streaming blocks
         self.in_slot = [None] * self.B  # slot -> block_idx currently bound to this slot (or None)
+        self.epoch_ring_poisoned = False
         self.free_event = [None] * self.B  # slot -> cuda.Event recording when compute finished using the slot
         self._module_cache = {}  # block_idx -> [modules with swap weights]
         self.host_memory_plan = None  # effective policy after first prepare
@@ -1077,6 +1078,7 @@ class LoRAStreamOffloader:
 
     def _load(self, rank: int, slot: int, ctx: str = "fwd"):
         """Stream the streaming block at ``rank`` into ring ``slot`` (H2D only), repointing weights."""
+        self._assert_epoch_ring()
         blk = self.stream_idx[rank]
 
         # already resident (e.g. ring survived a re-prepare): the slot content is still identical to the
@@ -1095,12 +1097,16 @@ class LoRAStreamOffloader:
         # counter: safe under gradient checkpointing (weights are re-read at recompute time, and a slot is
         # only overwritten after its free_event); without checkpointing autograd raises a version error
         # instead of silently using stale-saved weights -- which the old per-tensor `.data.copy_` hid.
-        self.copier.submit(blk, self.ring_flat[slot], self.cpu_flat[blk], self.free_event[slot])
-        self.transfers["h2d_copies"] += 1
-        self.transfers["h2d_bytes"] += self.cpu_flat[blk].numel()
-
-        self._bind(blk, self.ring_param[slot])  # reference swap (no .data trick, no cudaMalloc)
-        self.in_slot[slot] = blk
+        self.in_slot[slot] = None
+        try:
+            self.copier.submit(blk, self.ring_flat[slot], self.cpu_flat[blk], self.free_event[slot])
+            self.transfers["h2d_copies"] += 1
+            self.transfers["h2d_bytes"] += self.cpu_flat[blk].numel()
+            self._bind(blk, self.ring_param[slot])
+            self.in_slot[slot] = blk
+        except BaseException:
+            self.epoch_ring_poisoned = True
+            raise
 
         if self.debug:
             c = self._cur[ctx]
@@ -1111,8 +1117,23 @@ class LoRAStreamOffloader:
 
     # ------------------------------------------------------------------ public interface (mirrors ModelOffloader)
 
+    def _assert_epoch_ring(self):
+        if getattr(self, "epoch_ring_poisoned", False):
+            from fizgig.training.epoch_safety import StateRestorationError
+            raise StateRestorationError("H2D ring ownership uncertain after transfer failure; restart required")
+
+    def fence_epoch_ring(self):
+        self._assert_epoch_ring()
+        try:
+            self.copier.sync()
+            _synchronize_device(self.device)
+        except Exception as exc:
+            self.epoch_ring_poisoned = True
+            from fizgig.training.epoch_safety import StateRestorationError
+            raise StateRestorationError("H2D ring fence failed; restart required") from exc
+
     def set_forward_only(self, forward_only: bool):
-        self.copier.sync()
+        self.fence_epoch_ring()
         self.forward_only = forward_only
 
     def _record(self):
@@ -1247,8 +1268,7 @@ class LoRAStreamOffloader:
             # Re-prepare is a phase boundary, not a normal step. All compute
             # must have finished before clearing slot reuse events (including
             # the tail slot which may have no subsequent H2D to gate on).
-            self.copier.sync()
-            _synchronize_device(self.device)
+            self.fence_epoch_ring()
         pinned_flats = self._preallocate_host_buffers() if first_time and self.cuda_available else {}
         cpu_device = torch.device("cpu")
         if first_time:
@@ -1311,9 +1331,8 @@ class LoRAStreamOffloader:
         # reset transfer state and preload the first B streaming blocks. in_slot deliberately survives:
         # after a completed backward pass the ring already holds ranks 0..B-1, so these loads become
         # no-op rebinds (see _load) instead of redundant cold-start transfers.
-        # Finish queued copies before clearing their completion events, including
-        # copies from a previous preview/forward-only pass.
-        self.copier.sync()
+        # Finish queued copies before clearing their completion events.
+        self.fence_epoch_ring()
         self.free_event = [None] * self.B
         self.copier.reset()
         for k in range(self.B):
@@ -1332,6 +1351,7 @@ class LoRAStreamOffloader:
     def wait_for_block(self, block_idx: int):
         if self.S == 0 or not self.is_stream[block_idx]:
             return
+        self._assert_epoch_ring()
         ctx = self._wait_ctx
         if self.debug and ctx == "fwd" and block_idx == self.stream_idx[0]:
             self._dbg_boundary()  # a forward pass is starting -> finalize the previous step's stats
@@ -1342,7 +1362,12 @@ class LoRAStreamOffloader:
             if self.debug:
                 self._cur[ctx]["self_heal"] += 1
             self._load(j, slot, ctx)
-        ev = self.copier.wait(block_idx)
+        try:
+            ev = self.copier.wait(block_idx)
+        except Exception as exc:
+            self.epoch_ring_poisoned = True
+            from fizgig.training.epoch_safety import StateRestorationError
+            raise StateRestorationError("H2D ring wait failed; restart required") from exc
         if ev is None:
             # A retained/preloaded slot may have no event after reset.
             # Non-CUDA copies are synchronous and have no copy stream.

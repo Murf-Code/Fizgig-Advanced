@@ -219,11 +219,17 @@ def latest_state(out_dir, name, since=0.0):
         return max(times) if times else None
 
     try:
-        found = [d for d in os.listdir(out_dir) if re.fullmatch(re.escape(name) + r"-\d{6}-state", d)]
+        found = {d.removesuffix(".previous") for d in os.listdir(out_dir)
+                 if re.fullmatch(re.escape(name) + r"-\d{6}-state(?:\.previous)?", d)}
     except OSError:
         return ""
-    found = [d for d in found if (saved(d) or -1.0) >= (float(since or 0) - 2 if since else 0)]
-    return os.path.join(out_dir, max(found)) if found else ""
+    from fizgig.training.state_safety import available_state
+    valid = []
+    for d in found:
+        path = available_state(os.path.join(out_dir, d))
+        if path and (saved(os.path.basename(path)) or -1.0) >= (float(since or 0) - 2 if since else 0):
+            valid.append((d, path))
+    return max(valid)[1] if valid else ""
 
 
 def latest_ft_checkpoint(out_dir, name):
@@ -1660,6 +1666,8 @@ def train_command(desc, inputs, plan):
                     cmd += [flag, _model(st, desc, role)]
         else:
             cmd.append("--slider_pairs")
+    if desc.key == "krea2" and "--text_encoder" not in cmd:
+        cmd += ["--text_encoder", _model(st, desc, "text_encoder")]  # verify cache provenance even without previews
     if "--dop" in cmd and "--text_encoder" not in cmd:
         cmd += ["--text_encoder", _model(st, desc, "text_encoder")]   # the swapped captions are encoded at the start
     if desc.options:
@@ -1887,10 +1895,12 @@ def _cd_share(value):
     """A Caption dropout value (upstream's share) as a share of steps, 0..0.5; an old Fizgig Advanced percent ("5")
     reads as 0.05."""
     try:
-        v = float(str(value or "0").split(" ")[0])
+        token = str(value or "0").strip().split(" ")[0]
+        percent = token.endswith("%")
+        v = float(token.rstrip("%"))
     except ValueError:
         return 0.0
-    return max(0.0, min(0.5, v / 100.0 if v >= 1 else v))
+    return max(0.0, min(0.5, v / 100.0 if percent or v >= 1 else v))
 
 
 def _batch_size(desc, inputs):
@@ -2203,7 +2213,7 @@ def prodigy(inputs):
 
 
 def muon(inputs):
-    return _s(inputs.get("OPTIMIZER_TYPE")).lower() == "muon"
+    return _s(inputs.get("OPTIMIZER_TYPE")).lower() in ("muon", "muon_me")
 
 
 def _dop_folders(st):
@@ -2604,6 +2614,12 @@ def plan(desc, inputs):
     """The whole launch: problems first (a plan with problems must not start), then the stages in order."""
     from fizgig.families.checks import tidy_name
     inputs = dict(inputs)
+    requested = _s(inputs.get("RESUME_TRAINING"))
+    if requested and not os.path.isfile(requested):
+        from fizgig.training.state_safety import resolve_state
+        resolved = resolve_state(requested)
+        if resolved is not None:
+            inputs["RESUME_TRAINING"] = resolved
     if desc.key == "krea2":
         _family_values = inputs.get("FAMILY_OPTIONS") or {}
         _calibration_on = (_family_values.get("KREA2_DIRECTION_EDIT")
@@ -2639,6 +2655,9 @@ def plan(desc, inputs):
     else:
         inputs["OPTIMIZER_ARGS"] = raw_oargs
     p = LaunchPlan(problems=start_problems(desc, inputs))
+    if desc.key == "krea2" and _s(inputs.get("OPTIMIZER_TYPE")).lower() in ("muon_me", "polaris_me"):
+        if "training_method=global_replay" in option_tokens(desc, inputs)[0]:
+            p.problems.append("Muon-ME and Polaris-ME require Standard training; Global Replay support is validated separately.")
     _cp = detail_crops_problem(desc, inputs) if not p.problems else ""
     if _cp:
         p.problems.append(_cp)
@@ -2737,6 +2756,11 @@ def plan(desc, inputs):
         # image again on every resume. The strict fast path above covers plain photos.
         # Hold-outs are taken from this Start, not the returned list on disk.
         n = uncached_pictures(p.dataset_toml, held_paths=holdout_paths)
+        if desc.key == "krea2":
+            # Complex layouts (notably shuffled captions) have no fast provenance scan.
+            # An incremental cache pass validates fingerprint and variants, even on resume.
+            inputs["recache"] = True
+            p.console.append("[cache] Checking Krea 2 cache provenance before resume.\n")
         if n:
             inputs["recache"] = True
             p.console.append(f"[cache] {n} picture(s) have no cache - caching them before the run resumes.\n")
