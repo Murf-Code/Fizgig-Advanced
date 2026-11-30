@@ -2120,7 +2120,6 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         _order_contract = _epoch_order.contract(group, seed)
 
     loader = DataLoader(group, batch_size=1, shuffle=True, num_workers=0, generator=_order_gen,
-                        generator=torch.Generator().manual_seed(int(seed)+137) if optimizer_match else None,
                         collate_fn=(lambda b: b[0]) if slider_prompts else _Collator(shared_epoch, group))
     # Background loading (training/prefetch.py): the next batches are read from the cache while the GPU trains -
     # the same batches in the same order. Its timing feeds the CPU / GPU / disk readout either way.
