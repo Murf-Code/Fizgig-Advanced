@@ -387,3 +387,24 @@ def test_sol_new_ema_shadow_uses_loaded_raw_factors(tmp_path):
     assert all(torch.all(p == 3) for p in net.parameters())
     ema.swap_out()
     assert all(torch.all(p == 3) for p in net.parameters())
+
+
+def test_sol_manifest_missing_required_file_is_not_legacy(tmp_path):
+    from fizgig.training.state_safety import complete_state
+    net = adapter()
+    path = state(tmp_path, net, torch.optim.AdamW(net.parameters()))
+    (path / "state_integrity.json").unlink()
+    assert not complete_state(path)
+
+
+def test_sol_manual_resume_resolves_recovered_backup(tmp_path):
+    from fizgig.training.state_safety import resolve_state
+    from fizgig.families import checks
+    net = adapter()
+    path = state(tmp_path, net, torch.optim.AdamW(net.parameters()))
+    backup = Path(str(path) + ".previous")
+    path.rename(backup)
+    assert Path(resolve_state(path)) == backup
+    problems = checks.run({"RESUME_TRAINING": str(path), "LORA_OUTPUT_DIR": str(tmp_path)},
+                          blocks_swap=0, swap_max=10, arch_label="test", name_error=None)
+    assert not any("Resume" in p for p in problems)

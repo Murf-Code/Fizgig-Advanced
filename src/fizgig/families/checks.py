@@ -186,10 +186,13 @@ def _run_rest(v, *, blocks_swap, swap_max, arch_label, name_error):
     if not v.get("LORA_OUTPUT_DIR"):
         out.append("LoRA output directory is empty")
     resume = str(v.get("RESUME_TRAINING") or "").strip()
-    if resume and not os.path.exists(resume):
-        out.append(f"Resume training path does not exist: {resume}")
-    elif resume and os.path.isdir(resume):     # a file is a fine-tune's checkpoint (its own continuation)
-        out += state_folder_problems(resume)
+    if resume and not os.path.isfile(resume):
+        from fizgig.training.state_safety import resolve_state
+        resolved = resolve_state(resume)
+        if resolved is None and not os.path.exists(resume):
+            out.append(f"Resume training path does not exist: {resume}")
+        elif resolved is None:
+            out += state_folder_problems(resume)
     lora_out = str(v.get("LORA_OUTPUT_DIR") or "").strip()
     if lora_out and _is_state(lora_out):
         # #352: a state folder picked as the output folder - the run's files would land inside that saved state
