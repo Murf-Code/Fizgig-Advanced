@@ -202,3 +202,26 @@ def test_private_rng_roundtrip():
     expected=draw()
     restore_rng(saved,a,b)
     equal(draw(),expected)
+
+
+def test_epoch_payload_weights_only_rng_and_history_roundtrip():
+    from fizgig.training.vesper_checkpoint import pack,restore
+    noise,loader=torch.Generator().manual_seed(41),torch.Generator().manual_seed(42)
+    driver=SimpleNamespace(selective_global_replay=False)
+    optimizer=SimpleNamespace(_adapter_scales=[.5,1.],_step_count=2)
+    datasets=[SimpleNamespace(seed=123),SimpleNamespace(seed=456)]
+    contract={"steps_per_epoch":2,"epochs":3}
+    rows=[{"update":i,"active_blocks":[0,1],"input_hash":str(i)} for i in (1,2)]
+    state=pack(driver,optimizer,noise,loader,datasets,case="test",profile="short",
+               epoch=1,step=2,contract=contract,rows=rows,validation=[],initial="initial",previous={0,1})
+    buf=io.BytesIO()
+    torch.save(state,buf); buf.seek(0)
+    state=torch.load(buf,map_location="cpu",weights_only=True)
+    expected=(torch.rand(8,generator=noise),torch.rand(8,generator=loader))
+    optimizer._step_count=0
+    datasets[0].seed=0
+    restore(state,driver,optimizer,noise,loader,datasets,epoch=1,step=2,contract=contract)
+    equal(expected,(torch.rand(8,generator=noise),torch.rand(8,generator=loader)))
+    assert optimizer._step_count==2 and datasets[0].seed==123
+    with pytest.raises(ValueError,match="dataset"):
+        restore(state,driver,optimizer,noise,loader,datasets,epoch=1,step=2,contract={"steps_per_epoch":2,"epochs":4})

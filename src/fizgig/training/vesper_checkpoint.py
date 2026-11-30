@@ -131,6 +131,8 @@ def restore(state, driver, optimizer, noise, loader, datasets, *, epoch, step, c
             or len(state["rows"]) != step
             or [r.get("update") for r in state["rows"]] != list(range(1,step+1))
             or not state["initial"]
+            or sorted(state["previous"]) != sorted(state["rows"][-1].get("active_blocks",[]))
+            or any(not r.get("input_hash") for r in state["rows"])
             or list(optimizer._adapter_scales) != state["scales"]):
         raise ValueError("Vesper continuation dataset, audit or scales changed")
     if state["selector"] is not None and state["selector"]["meta"]["optimizer_steps"] != step:

@@ -172,3 +172,23 @@ def test_resume_sidecar_refuses_incomplete_or_wrong_arm(tmp_path):
     (state/"training_state.json").write_text(json.dumps({"epoch":1,"global_step":13,"mid_epoch":{}}))
     with pytest.raises(ValueError,match="epoch boundary"):
         read(state,arm,vesper.REFERENCE,"short")
+
+
+def test_clean_timing_capture_replay(tmp_path):
+    import torch
+    from fizgig.training.vesper_timing import write_capture,benchmark,score
+    from fizgig.training.selective_effective_score import pair_terms
+    g=torch.Generator().manual_seed(2)
+    a,b=torch.randn(2,5,generator=g),torch.randn(6,2,generator=g)
+    a0,b0=a+.04,b-.03
+    G=torch.randn(6,5,generator=g)
+    args=(a,b,a0,b0,b.T@G,G@a.T,1.)
+    pairs={i:[args]*8 for i in range(28)}
+    data={"pairs":pairs,"ema":[None]*28,"decay":.5}
+    active=score(data,pair_terms)[1]
+    p=tmp_path/"probe.pt"
+    write_capture(p,8,pairs,data["ema"],.5,{"reference_active":active,"candidate_active":active})
+    result=benchmark(p,repeats=3,warmup=1)
+    assert result["active"]==active and len(result["fast_seconds"])==3 and result["speedup"]>0
+    with pytest.raises(FileExistsError):
+        write_capture(p,8,pairs,data["ema"],.5,{"reference_active":active,"candidate_active":active})

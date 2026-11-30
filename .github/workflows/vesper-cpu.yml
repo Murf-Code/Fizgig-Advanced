@@ -23,6 +23,7 @@ on:
       - 'src/fizgig/training/vesper_timing.py'
       - 'checks/test_soap_memory.py'
       - 'checks/test_lora_tsd_magnitude.py'
+      - 'scripts/research/matrix_geometry/soap_decision.py'
 jobs:
   dialog:
     runs-on: ubuntu-latest
@@ -51,4 +52,5 @@ jobs:
           pip install -r checks/requirements.txt
       - run: |
           python -m py_compile src/fizgig/training/vesper.py src/fizgig/training/optimizers.py src/fizgig/families/train.py src/fizgig/krea2/driver.py src/fizgig/web/optimizer_match.py src/fizgig/web/server.py
+          python -m py_compile src/fizgig/training/vesper_checkpoint.py src/fizgig/training/vesper_timing.py scripts/research/matrix_geometry/soap_decision.py
           python -m pytest -q checks/test_vesper_integration.py checks/test_selective_effective_fast.py checks/test_selective_effective_score.py checks/test_selective_effective_shadow.py checks/test_r13_preflight.py checks/test_vesper_exact.py checks/test_soap_memory.py checks/test_lora_tsd_magnitude.py
