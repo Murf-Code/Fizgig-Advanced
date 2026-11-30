@@ -21,9 +21,8 @@ def compare_runs(runs):
     """Report first differing stage without declaring differing trajectories unsafe."""
     if not runs:
         return []
-    ref = runs[0]
     out = []
-    for other in runs[1:]:
+    for ref,other in ((a,b) for i,a in enumerate(runs) for b in runs[i+1:]):
         result = {"reference":ref["case"],"case":other["case"],
                   "complete":ref.get("status")==other.get("status")=="diagnostic_complete",
                   "updates":[]}
@@ -47,5 +46,11 @@ def compare_runs(runs):
                  "backward_blocks":differing(replay[0]["backward"],replay[1]["backward"]),
                  "before":before,"after":after}
             result["updates"].append(row)
+        for row in result["updates"]:
+            if (not row["inputs_match"] or not row["conditioning_match"] or row["forward_blocks"]
+                    or not row["readout_match"] or row["backward_blocks"]
+                    or any(row["before"].values()) or any(row["after"].values())):
+                result["first_difference"] = row
+                break
         out.append(result)
     return out

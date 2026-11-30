@@ -257,3 +257,23 @@ def test_input_control_requires_completed_current_schema(tmp_path):
     assert vesper.require_input_control(root/vesper.REFERENCE,vesper.REFERENCE)["case"]==vesper.FULL
     with pytest.raises(RuntimeError,match="changed"):
         match.register_vesper_dataset(root/vesper.FAST,vesper.FAST,{"paths":["a"]},{"a":None},29,1,short=True,layout=[])
+
+
+def test_trajectory_factor_hashes_localize_mutation():
+    import torch
+    from types import SimpleNamespace
+    from fizgig.families.lora import TRAINABLE
+    from fizgig.training.vesper_trajectory import factor_hashes
+    a,b=torch.nn.Linear(3,2,bias=False),torch.nn.Linear(2,4,bias=False)
+    net=SimpleNamespace(wrapped={"blocks.0.attn.wq":SimpleNamespace(adapters={TRAINABLE:(a,b)},scales={TRAINABLE:1.})})
+    opt=torch.optim.SGD([a.weight,b.weight],lr=.01,momentum=.9)
+    a.weight.grad=torch.ones_like(a.weight); b.weight.grad=torch.ones_like(b.weight)
+    before=factor_hashes(net,opt,gradients=True)["blocks.0.attn.wq"]
+    b.weight.grad.add_(1)
+    changed=factor_hashes(net,opt,gradients=True)["blocks.0.attn.wq"]
+    assert before["gradients"]!=changed["gradients"]
+    assert before["weights"]==changed["weights"] and before["state"]==changed["state"]
+    opt.step()
+    after=factor_hashes(net,opt,gradients=False)["blocks.0.attn.wq"]
+    assert after["weights"]!=before["weights"] and after["state"]!=before["state"]
+    assert "gradients" not in after
