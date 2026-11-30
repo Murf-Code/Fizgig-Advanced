@@ -1,0 +1,31 @@
+name: Compression replay CPU gate
+on:
+  push:
+    branches: [research/krea2-littlebit]
+    paths:
+      - 'src/fizgig/training/**'
+      - 'src/fizgig/families/train.py'
+      - 'src/fizgig/krea2/**'
+      - 'checks/test_compression_replay_me.py'
+      - 'checks/test_muon_me_integration.py'
+      - 'scripts/research/krea2_littlebit/**'
+      - '.github/workflows/compression-replay-cpu.yml'
+  workflow_dispatch:
+jobs:
+  cpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONPATH: src
+      OMP_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r checks/requirements.txt
+      - run: python -m py_compile src/fizgig/families/train.py src/fizgig/training/optimizers.py
+      - run: python -m pytest checks/test_muon_me_integration.py checks/test_compression_replay_me.py -q

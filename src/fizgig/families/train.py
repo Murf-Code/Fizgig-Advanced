@@ -1571,6 +1571,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         driver.options.pop("training_method", None)
     global_replay = bool(desc.key == "krea2" and getattr(driver, "global_replay", False))
     selective_global_replay = bool(global_replay and getattr(driver, "selective_global_replay", False))
+    if global_replay and str(optimizer_type).strip().lower() == "muon_me":
+        raise RuntimeError("Muon-ME Global Replay requires the research compatibility gate; use Standard training for now.")
     if global_replay:
         unsupported = []
         if str(network_type or "lora").lower() != "lora":
