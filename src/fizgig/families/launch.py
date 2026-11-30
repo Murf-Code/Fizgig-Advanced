@@ -1209,6 +1209,10 @@ def option_tokens(desc, inputs, missing=None):
     value; an unset key takes the option's default). "pref:KEY" becomes that Preferences file's path; `missing`
     (a list) collects (pref key, option) for every such file that is not set or not on disk."""
     vals = inputs.get("FAMILY_OPTIONS") or {}
+    if desc.key == "krea2":
+        method = next(o for o in desc.options if o.key == "KREA2_TRAINING_METHOD")
+        if method.pick(vals.get(method.key, method.default)) != "Global replay":
+            vals = {**vals, "KREA2_SELECTIVE_BLOCK_CHECK": ""}
     if multi_person_on(desc, inputs):   # checks that can't run beside Fizgig LoRA Isolation (H3 reference distillation)
         vals = {**vals, **{o.key: "" for o in desc.options if getattr(o, "isolation_off", False)}}
     if batch_size(desc, inputs) > 1:    # checks that read one picture a step (H3 reference distillation)

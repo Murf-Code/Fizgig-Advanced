@@ -676,3 +676,24 @@ def test_sol_invalid_selector_state_rejected(change):
     with pytest.raises(RuntimeError):
         d.load_selective_state_dict(state)
     assert d.selective_active_blocks()==[0,1] and d._selective_scores==[None,None]
+
+
+def test_reference_astra_option_is_explicit_and_resume_compatible():
+    from fizgig.families.registry import get as get_family
+    from fizgig.families.launch import option_tokens
+    desc=get_family("krea2")
+    vals={"KREA2_TRAINING_METHOD":"Global replay","KREA2_SELECTIVE_BLOCK_CHECK":"1",
+          "KREA2_SELECTIVE_SCORE_MODE":"Astra reference"}
+    tokens=option_tokens(desc,{"FAMILY_OPTIONS":vals})[0]
+    assert tokens==["--family_option","training_method=global_replay","--family_option","selective_block_check=1",
+                    "--family_option","selective_score_mode=astra_reference"]
+    assert option_tokens(desc,{"FAMILY_OPTIONS":{**vals,"KREA2_TRAINING_METHOD":"Standard"}})[0]==[]
+    d=Krea2Driver()
+    d.set_options({"training_method":"global_replay","selective_block_check":"1","selective_score_mode":"astra_reference"})
+    assert d.selective_score_mode=="astra_reference"
+    d.set_options({"training_method":"global_replay","selective_score_mode":"astra_reference"})
+    with pytest.raises(RuntimeError,match="requires"):
+        _=d.selective_score_mode
+    d.set_options({"training_method":"global_replay","selective_block_check":"1","selective_score_mode":"astra_fast"})
+    with pytest.raises(RuntimeError,match="shadow-only"):
+        _=d.selective_score_mode

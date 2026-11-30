@@ -112,3 +112,63 @@ def test_real_writer_checkpoint_continuation(tmp_path,name,effective,save_after,
     restored.sched._step_count=meta["scheduler_steps"]+1
     restored.sched._last_lr=[x["lr"] for x in restored.opt.param_groups]
     assert [step(restored,name,n,compensated) for n in range(save_after+1,25)]==rows[save_after:]
+
+
+def make_tiny_replay(effective):
+    from fizgig.krea2.model import SingleMMDiTConfig, SingleStreamDiT
+    torch.manual_seed(371)
+    cfg=SingleMMDiTConfig(features=16,tdim=16,txtdim=16,heads=1,multiplier=2,layers=2,
+                          patch=1,channels=2,bias=True,txtlayers=1,txtheads=1,txtkvheads=1)
+    model=SingleStreamDiT(cfg,attn_mode="torch",split_attn=False).eval().requires_grad_(False)
+    fmt=SimpleNamespace(file_prefix="",kohya=False,down="down",up="up",
+                        alpha_key="{prefix}.alpha",save_fused=False)
+    layout=SimpleNamespace(description=SimpleNamespace(lora=fmt),
+                           lora_target_names=lambda _:tuple(f"blocks.{i}.mlp.gate" for i in range(2)))
+    net=FamilyLoRA(model,layout)
+    net.add_trainable(2,2)
+    d=Krea2Driver()
+    d.set_options({"training_method":"global_replay","selective_block_check":"1",
+                   "selective_score_mode":"astra_reference" if effective else "existing"})
+    d.configure_selective_global_replay(model,net,effective_score=d.selective_score_mode=="astra_reference")
+    d._optimizer_match_audit=True
+    opt=torch.optim.AdamW(net.parameters(),lr=.00025,weight_decay=.01,foreach=False)
+    return SimpleNamespace(model=model,net=net,driver=d,opt=opt,ema=TransactionalEMA(net,.98),
+                           gen=torch.Generator().manual_seed(470))
+
+
+def replay_step(run):
+    d,opt=run.driver,run.opt
+    opt.zero_grad(set_to_none=True)
+    latents=torch.randn((1,2,4,4),generator=run.gen)
+    cond={"hidden_states":torch.randn((1,3,1,16),generator=run.gen),
+          "attention_mask":torch.tensor([[True,True,True]])}
+    active=d.selective_active_blocks()
+    loss,info=d.training_loss(run.model,latents,cond,run.gen)
+    d.backward_training_loss()
+    d.validate_selective_gradients()
+    grads=input_hash([p.grad for p in run.net.parameters()])
+    snapshot=d.selective_snapshot_before_step()
+    opt.step()
+    run.ema.update()
+    d.finish_selective_optimizer_step(snapshot)
+    return (float(loss),info["input_hash"],active,grads,None if snapshot is None else snapshot["cosines"],
+            input_hash(run.net.parameters()),input_hash(opt.state_dict()),input_hash(run.ema.state_dict()),
+            input_hash(d.selective_state_dict()))
+
+
+@pytest.mark.parametrize("effective",[False,True])
+def test_tiny_real_krea_replay_resume_before_probe(tmp_path,effective):
+    full=make_tiny_replay(effective)
+    prefix=[replay_step(full) for _ in range(15)]
+    assert full.driver.selective_probe_due and full.driver.selective_active_blocks()==[0,1]
+    path=Path(train._save_state(str(tmp_path),"tiny",full.net,full.opt,epoch=1,global_step=15,
+                               arch_id="cpu-test",ema=full.ema,training_generator=full.gen,
+                               extra={"selective_global_replay":full.driver.selective_state_dict()}))
+    expected=[replay_step(full) for _ in range(3)]
+    assert expected[0][4] is not None
+    resumed=make_tiny_replay(effective)
+    _,_,meta=train._load_state(path,resumed.net,resumed.opt,"cpu","cpu-test")
+    resumed.driver.load_selective_state_dict(meta["selective_global_replay"])
+    resumed.gen.set_state(meta["_training_generator_state"])
+    resumed.ema.load_state_dict(torch.load(path/"ema.pt",map_location="cpu",weights_only=True))
+    assert [replay_step(resumed) for _ in range(3)]==expected

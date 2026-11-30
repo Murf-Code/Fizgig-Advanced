@@ -228,6 +228,15 @@ class Krea2Driver(FamilyDriver):
             "1", "true", "on", "yes")
 
     @property
+    def selective_score_mode(self):
+        mode = str((getattr(self, "options", {}) or {}).get("selective_score_mode", "existing") or "existing").lower()
+        if mode not in ("existing", "astra_reference"):
+            raise RuntimeError("Unsupported Selective score mode; accelerated Astra is shadow-only")
+        if mode != "existing" and not self.selective_global_replay:
+            raise RuntimeError("Astra reference requires Global Replay with Selective block check")
+        return mode
+
+    @property
     def manual_loss_backward(self):
         """The generic trainer must call backward_training_loss after applying its per-image scale."""
         return self.global_replay

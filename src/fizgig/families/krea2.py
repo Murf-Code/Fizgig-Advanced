@@ -62,6 +62,16 @@ KREA2 = FamilyDescription(
         hint="Every 8 steps, pauses blocks that are making the loss worse.",
         summary="Selective block check",
     ), FamilyOption(
+        key="KREA2_SELECTIVE_SCORE_MODE",
+        label="Selective score (research)",
+        choices=(("Existing", ""), ("Astra reference", "selective_score_mode=astra_reference")),
+        default="Existing",
+        section="other",
+        mode="lora",
+        requires="KREA2_SELECTIVE_BLOCK_CHECK",
+        hint="Astra reference scores effective LoRA weights. Accelerated Astra is shadow-only. Use the same mode when resuming.",
+        summary="Selective score: {}",
+    ), FamilyOption(
         key="KREA2_SELECTIVE_COMPENSATION",
         label="Selective LR compensation",
         kind="check",

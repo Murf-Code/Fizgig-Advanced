@@ -1664,6 +1664,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         driver.options.pop("training_method", None)
     global_replay = bool(desc.key == "krea2" and getattr(driver, "global_replay", False))
     selective_global_replay = bool(global_replay and getattr(driver, "selective_global_replay", False))
+    selective_score_mode = driver.selective_score_mode if desc.key == "krea2" else "existing"
     selective_compensation = str((family_options or {}).get("selective_compensation", "")).strip().lower() in (
         "1", "true", "on", "yes")
     if global_replay and str(optimizer_type).strip().lower() in ("muon_me", "polaris_me"):
@@ -1688,6 +1689,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         from fizgig.web.optimizer_match import require_recipe
         require_recipe({
             "case": optimizer_match in START,
+            "selector_setting": selective_score_mode == "existing",
             "optimizer": optimizer_name(optimizer_match) == compensation_optimizer,
             "global_replay": global_replay,
             "selective_mode": selective_global_replay == selective_arm(optimizer_match) and not selective_compensation,
@@ -1709,6 +1711,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     if optimizer_smoke:
         from fizgig.web.selective_optimizer_smoke import CASES, SMOKE_EPOCHS
         if (optimizer_smoke not in CASES or optimizer_smoke != compensation_optimizer
+                or selective_score_mode != "existing"
                 or not selective_compensation or not selective_global_replay or resume_state_dir
                 or finetune or adaptive_lr or per_image_lr or max_train_epochs != SMOKE_EPOCHS
                 or int(seed) != 42 or int(network_dim) != 32 or float(network_alpha) != 32
@@ -2721,7 +2724,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         net.add_trainable(network_dim, network_alpha, blocks=blocks, kind=network_type, factor=lokr_factor)
         if selective_global_replay:
             driver.configure_selective_global_replay(dit, net, warmup_updates=8, reactivate_every=8, score_decay=0.5,
-                effective_score=bool(optimizer_match and optimizer_match.endswith("-effective")))
+                effective_score=(selective_score_mode == "astra_reference" or
+                                 bool(optimizer_match and optimizer_match.endswith("-effective"))))
             driver._effective_speed_shadow = optimizer_match == "polora-speed-shadow-effective"
             driver._vesper_shadow = optimizer_match == vesper.REFERENCE
             driver._vesper_fast = False  # Reference remains authoritative on this branch.
@@ -2989,6 +2993,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             logger.info("[selective-replay] the resume state has no block-check scores (the check was off): "
                         "starting the checks fresh.")
         elif selective_global_replay:
+            if (meta.get("fresh_optimizer") or saved_batch_size != bsz or
+                    (meta.get("gradient_accumulation_steps") is not None and
+                     int(meta["gradient_accumulation_steps"]) != int(gradient_accumulation_steps or 1))):
+                logger.warning("[selective-replay] optimizer or batching changed; restored policy history is best effort, not exact trajectory continuation")
             driver.load_selective_state_dict(meta.get("selective_global_replay"))
             logger.info("[selective-replay] restored block activity and descent scores from the resume state: "
                         f"{len(driver.selective_active_blocks())}/{len(dit.blocks)} blocks active.")
