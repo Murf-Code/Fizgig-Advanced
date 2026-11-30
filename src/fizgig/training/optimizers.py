@@ -551,6 +551,9 @@ def create_optimizer(name: str, params, lr: float, args_str: str = "",
             opt = LoRATSD(pairs, lr=lr, **kwargs)
             if mode is not None:
                 opt._research_r13 = mode
+                if mode in ("reference", "compact"):
+                    from fizgig.training.r13_preflight import install_r13_preflight
+                    install_r13_preflight(opt)
         elif key == "soap":
             from fizgig.training.soap import SOAP
             mode = kwargs.pop("memory_mode", "default")

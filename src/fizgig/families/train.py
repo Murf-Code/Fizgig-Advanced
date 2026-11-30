@@ -1628,7 +1628,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 or float(max_grad_norm) != (0. if vesper_case in vesper.COMPACT_CASES else 1.)):
             raise RuntimeError("Vesper requires the exact fresh research recipe")
         if vesper_case == vesper.FAST:
-            vesper.require_fast_gate(output_dir)
+            vesper_reference = vesper.require_fast_gate(output_dir)
         vesper_rows, vesper_val = [], []
         vesper_initial, vesper_previous = None, set(range(28))
     geometry_fit_steps = int((family_options or {}).get("geometry_feasibility_steps", 0) or 0)
@@ -3845,6 +3845,12 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             if vesper_initial is None:
                 vesper_initial = vm.fingerprint(before)
             active = driver.selective_active_blocks() if selective_global_replay else list(range(28))
+            if vesper_case == vesper.FAST:
+                expected = vesper_reference["steps"][len(vesper_rows)]
+                if (vesper_initial != vesper_reference["initial_fingerprint"]
+                        or vesper_input_hash != expected["input_hash"]
+                        or sorted(active) != sorted(expected["active_blocks"])):
+                    raise RuntimeError("Vesper accelerated run diverged from reference initialization, input or mask before update")
             if selective_global_replay:
                 if any((p.grad is not None) != (b in active) for b, ps in driver._selective_params_by_block.items() for p in ps):
                     raise RuntimeError("Vesper gradient mask mismatch")

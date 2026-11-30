@@ -128,3 +128,46 @@ def test_lowrank_axis_identical_and_zero_bases():
     for basis in (_reflectors(torch.randn(256,16)), _reflectors(torch.zeros(256,16))):
         torch.testing.assert_close(_transport_axis_lowrank(v,basis,basis), v,
                                    atol=3e-6, rtol=3e-5)
+
+def test_compact_weights_only_checkpoint_through_refresh():
+    import io
+    torch.manual_seed(812)
+    p = torch.nn.Parameter(torch.randn(48,8))
+    opt = CompactSOAP([p], compact_rank=8, precondition_frequency=2)
+    for _ in range(6):
+        p.grad = torch.randn_like(p)
+        opt.step()
+    stream = io.BytesIO()
+    torch.save(opt.state_dict(),stream)
+    stream.seek(0)
+    saved = torch.load(stream,weights_only=True)
+    q = torch.nn.Parameter(p.detach().clone())
+    other = CompactSOAP([q],compact_rank=8,precondition_frequency=2)
+    other.load_state_dict(saved)
+    assert other.state[q]["refresh_repaired_count"].dtype == torch.int64
+    def compare(x,y):
+        if torch.is_tensor(x):
+            assert x.dtype == y.dtype and torch.equal(x,y)
+        elif isinstance(x,dict):
+            assert x.keys() == y.keys()
+            for k in x: compare(x[k],y[k])
+        elif isinstance(x,(tuple,list)):
+            assert len(x)==len(y)
+            for a,b in zip(x,y): compare(a,b)
+        else: assert x==y
+    compare(opt.state[p],other.state[q])
+    for _ in range(5):
+        g = torch.randn_like(p)
+        p.grad,q.grad = g.clone(),g.clone()
+        opt.step()
+        other.step()
+        assert torch.equal(p,q)
+        compare(opt.state[p],other.state[q])
+    wrong = CompactSOAP([q],compact_rank=4)
+    with pytest.raises(ValueError,match="rank mismatch"):
+        wrong.load_state_dict(saved)
+    assert not wrong.state
+    saved["state"][saved["param_groups"][0]["params"][0]]["exp_avg"] = torch.zeros(1)
+    with pytest.raises(ValueError,match="shape"):
+        other.load_state_dict(saved)
+    assert torch.equal(p,q)

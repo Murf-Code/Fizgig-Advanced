@@ -6,6 +6,7 @@ closeout, not a reimplementation. Existing LoRA-TSD and Astra defaults remain.
 import hashlib
 import importlib
 import json
+import math
 from pathlib import Path
 
 SOURCE_SHA256 = "7cfe16e9ec3915813c9b16fed2a75e1d0629b066b42a62f4d4bdd0c670e2fe3c"
@@ -46,15 +47,62 @@ def shadow_gate(rows):
                       and p["valid_reference_blocks"] > 0
                       and not p["invalid_pairs"] and not p["pair_mismatches"]
                       and p["mask_match"]
+                      and p.get("reference_active") == p.get("candidate_active")
+                      and bool(p.get("reference_active"))
                       and all(b["matched"] and not b["missing"] for b in p["blocks"].values())
                       for p in probes))
     ref = sum(p["reference_pair_seconds"] for p in probes)
     fast = sum(p["candidate_pair_seconds"] for p in probes)
-    return {"passed": bool(parity), "probes": len(probes),
+    total_pairs = sum(p["pairs"] for p in probes)
+    fallbacks = sum(p["fallbacks"] for p in probes)
+    return {"passed": bool(parity), "has_fast_path": 0 <= fallbacks < total_pairs, "probes": len(probes),
             "pairs": sum(p["pairs"] for p in probes),
             "fallbacks": sum(p["fallbacks"] for p in probes),
             "reference_pair_seconds": ref, "candidate_pair_seconds": fast,
             "pair_speedup": ref / fast if fast > 0 else None}
+
+def _complete(a, case, count, contract):
+    rows = a.get("steps", [])
+    return (a.get("case") == case and a.get("status") == "measured"
+            and a.get("dataset_contract") == contract and bool(a.get("initial_fingerprint"))
+            and len(rows) == count and [r.get("update") for r in rows] == list(range(1, count+1))
+            and all(r.get("inactive_state_unchanged") is True and r.get("input_hash")
+                    and isinstance(r.get("norm"), (float,int)) and math.isfinite(r["norm"])
+                    and r["norm"] >= 0 for r in rows))
+
+
+def paired(a, b):
+    return (bool(a.get("initial_fingerprint")) and a.get("initial_fingerprint") == b.get("initial_fingerprint")
+            and a.get("dataset_contract") == b.get("dataset_contract")
+            and len(a.get("steps", [])) == len(b.get("steps", []))
+            and all(x.get("input_hash") and x["input_hash"] == y.get("input_hash")
+                    for x,y in zip(a.get("steps", []), b.get("steps", []))))
+
+
+def suspension_coverage(rows):
+    previous = set(range(28))
+    suspended = False
+    reactivated = False
+    for i,row in enumerate(rows):
+        active = set(row.get("active_blocks", []))
+        if not active or not active <= set(range(28)) or len(active) != len(row.get("active_blocks", [])):
+            return False
+        added = active - previous
+        if sorted(added) != sorted(row.get("reactivated_blocks", [])):
+            return False
+        if added and any(row.get("blocks", {}).get(str(b),0) > 0 for b in added):
+            reactivated = True
+        suspended |= len(active) < 28
+        probe = row.get("selective_probe", {}).get("speed_shadow")
+        if probe:
+            if active != set(range(28)) or probe.get("reference_active") != probe.get("candidate_active"):
+                return False
+            # The probe controls the following update, not its own full mask.
+            if i+1 < len(rows) and set(rows[i+1].get("active_blocks", [])) != set(probe["reference_active"]):
+                return False
+        previous = active
+    return suspended and reactivated
+
 
 def require_fast_gate(output_dir):
     p = Path(output_dir).parent / REFERENCE / "optimizer-match-audit.json"
@@ -67,10 +115,16 @@ def require_fast_gate(output_dir):
             or count != EPOCHS * contract.get("steps_per_epoch", 0)):
         raise RuntimeError("Vesper accelerated arm requires a verified dataset contract.")
     a = json.loads(p.read_text(encoding="utf-8"))
-    rows = a.get("steps", [])
-    if (a.get("case") != REFERENCE or a.get("status") != "measured"
-            or len(rows) != count or [r.get("update") for r in rows] != list(range(1, count+1))
-            or a.get("dataset_contract") != contract
-            or not all(r.get("inactive_state_unchanged") is True for r in rows)
-            or not shadow_gate(rows)["passed"]):
-        raise RuntimeError("Vesper accelerated arm blocked: reference shadow or inactive-state gate failed.")
+    full_path = p.parent.parent / FULL / "optimizer-match-audit.json"
+    if not full_path.is_file():
+        raise RuntimeError("Vesper accelerated arm requires the matched unrestricted compact control.")
+    full = json.loads(full_path.read_text(encoding="utf-8"))
+    if not (_complete(a, REFERENCE, count, contract) and _complete(full, FULL, count, contract)
+            and paired(full, a) and all(set(r.get("active_blocks", [])) == set(range(28)) for r in full["steps"])):
+        raise RuntimeError("Vesper accelerated arm blocked: incomplete or unpaired compact controls.")
+    shadow = shadow_gate(a["steps"])
+    if not shadow["passed"] or not suspension_coverage(a["steps"]):
+        raise RuntimeError("Vesper accelerated arm blocked: shadow mask or suspension/reactivation coverage failed.")
+    if not shadow["has_fast_path"]:
+        raise RuntimeError("Vesper accelerated arm blocked: all pairs used reference fallback; no acceleration exercised.")
+    return a

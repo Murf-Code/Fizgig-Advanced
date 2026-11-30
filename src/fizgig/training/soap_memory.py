@@ -121,7 +121,8 @@ def _covariance_factor(old, x, beta, rank):
 def _reflectors(factor):
     # Columns are ordered covariance eigenvectors times singular values.
     # QR encodes an orthogonal completion without storing a dense square.
-    return torch.geqrf(factor.contiguous())
+    reflectors, tau = torch.geqrf(factor.contiguous())
+    return reflectors, tau  # plain tuple is safe for weights_only loading
 
 
 def _rotate(x, bases, inverse=False):
@@ -225,6 +226,68 @@ class CompactSOAP(SOAP):
         self.compact_rank = int(compact_rank)
         if self.compact_rank < 1:
             raise ValueError("compact_rank must be positive")
+
+    def state_dict(self):
+        packed = super().state_dict()
+        packed["compact_soap_schema"] = {"version": 1, "rank": self.compact_rank}
+        # Normalize even historical in-memory states without modifying live state.
+        packed["state"] = {k: {**v, "bases": [tuple(b) for b in v["bases"]]}
+                           if "bases" in v else v for k,v in packed["state"].items()}
+        return packed
+
+    def load_state_dict(self, state_dict):
+        schema = state_dict.get("compact_soap_schema")
+        if schema != {"version": 1, "rank": self.compact_rank}:
+            raise ValueError("CompactSOAP checkpoint schema or rank mismatch")
+        saved_groups = state_dict["param_groups"]
+        if len(saved_groups) != len(self.param_groups):
+            raise ValueError("CompactSOAP checkpoint group count mismatch")
+        restored = []
+        for old, new in zip(saved_groups, self.param_groups):
+            if len(old["params"]) != len(new["params"]):
+                raise ValueError("CompactSOAP checkpoint parameter count mismatch")
+            for key,p in zip(old["params"],new["params"]):
+                v = state_dict["state"].get(key, {})
+                if not v:
+                    continue
+                def check_tensor(t, shape, dtype=torch.float32):
+                    if not torch.is_tensor(t) or tuple(t.shape) != tuple(shape) or t.dtype != dtype:
+                        raise ValueError("Invalid CompactSOAP checkpoint tensor shape or dtype")
+                if p.ndim != 2:
+                    raise ValueError("CompactSOAP checkpoint requires 2D parameters")
+                for name in ("exp_avg", "exp_avg_sq"):
+                    check_tensor(v.get(name), p.shape)
+                if type(v.get("step")) is not int or type(v.get("variance_age")) is not int or v["step"] < 0 or v["variance_age"] != v["step"]:
+                    raise ValueError("Invalid CompactSOAP checkpoint moment age")
+                if len(v.get("factors", [])) != 2 or len(v.get("bases", [])) != 2:
+                    raise ValueError("Invalid CompactSOAP checkpoint axes")
+                for d,factor,basis in zip(p.shape,v["factors"],v["bases"]):
+                    if not torch.is_tensor(factor) or factor.ndim != 2 or not 1 <= factor.shape[1] <= min(d,self.compact_rank):
+                        raise ValueError("Invalid CompactSOAP checkpoint covariance rank")
+                    check_tensor(factor,(d,factor.shape[1]))
+                    if type(basis) is not tuple or len(basis) != 2:
+                        raise ValueError("Invalid CompactSOAP checkpoint basis schema")
+                    check_tensor(basis[0],factor.shape)
+                    check_tensor(basis[1],(factor.shape[1],))
+                if "refresh_repaired_count" in v:
+                    check_tensor(v["refresh_repaired_count"],(),torch.int64)
+                for name in ("refresh_added_variance","refresh_transported_variance"):
+                    if name in v:
+                        check_tensor(v[name],())
+                restored.append((p,v))
+        # Validate the entire checkpoint before generic loading; then restore
+        # explicitly typed tensors (generic Optimizer casts state to p.dtype).
+        super().load_state_dict(state_dict)
+        def on_device(x,device):
+            if torch.is_tensor(x):
+                return x.to(device=device,copy=True)
+            if isinstance(x,list):
+                return [on_device(t,device) for t in x]
+            if isinstance(x,tuple):
+                return tuple(on_device(t,device) for t in x)
+            return x
+        for p,v in restored:
+            self.state[p].update({k:on_device(x,p.device) for k,x in v.items()})
 
     @torch.no_grad()
     def step(self, closure=None):

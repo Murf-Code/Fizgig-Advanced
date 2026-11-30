@@ -60,7 +60,9 @@ def test_the_cap_grows_with_the_magnitude(zero_up):
     assert d1 == pytest.approx(cap, rel=0.05) and d3.norm().item() == pytest.approx(3 * cap, rel=0.05)
     st = opt.last_stats                                            # logged at the first step
     assert st["magnitude"] == 3.0 and st["capped"] == 1 and st["pairs"] == 1
-    assert st["avg_change"] == pytest.approx(3 * cap, rel=1e-6)
+    # A finite stored-dtype step can legitimately land below the cap.
+    assert st["avg_change"] <= 3 * cap * (1 + 1e-6)
+    assert st["avg_change"] == pytest.approx(d3.norm().item(), rel=2e-3, abs=1e-7)
 
 
 def test_optimizer_args_keep_magnitude_for_lora_tsd_only():

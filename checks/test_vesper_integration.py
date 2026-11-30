@@ -14,38 +14,70 @@ def test_four_matched_recipes(tmp_path):
     assert all(r["OPTIMIZER_TYPE"] == "lora_tsd" and float(r["LEARNING_RATE"]) == .005 for r in rows)
 
 def shadow_rows(count=78):
-    rows = [{"update": i+1, "inactive_state_unchanged": True} for i in range(count)]
+    rows = []
+    previous = set(range(28))
+    for i in range(1,count+1):
+        active = set(range(28)) if i <= 8 or i % 8 == 0 else set(range(27))
+        rows.append(dict(update=i, input_hash=f"input-{i}", norm=.01,
+                         active_blocks=sorted(active), reactivated_blocks=sorted(active-previous),
+                         blocks={str(j):.01 for j in active}, inactive_state_unchanged=True))
+        previous = active
     for step in (8,16,24):
         rows[step-1]["selective_probe"] = {"speed_shadow": dict(step=step,pairs=224,
             blocks={i:dict(matched=True,missing=False) for i in range(28)},
             valid_reference_blocks=28, invalid_pairs=0, pair_mismatches=0,
-            mask_match=True, fallbacks=1,reference_pair_seconds=2.,candidate_pair_seconds=1.)}
+            mask_match=True, reference_active=list(range(27)), candidate_active=list(range(27)),
+            fallbacks=1,reference_pair_seconds=2.,candidate_pair_seconds=1.)}
     return rows
 
-def test_gate_requires_complete_match_and_unchanged_state(tmp_path):
+def test_gate_requires_complete_paired_controls_and_actual_selection(tmp_path):
     folder = tmp_path/vesper.REFERENCE
     folder.mkdir()
     p = folder/match.AUDIT
     output = tmp_path/vesper.FAST
     with pytest.raises(RuntimeError):
         vesper.require_fast_gate(output)
-    contract = {"steps_per_epoch": 29, "holdout_paths": ["a","b","c"], "holdout_keys": ["a","b","c"], "epochs": 6}
+    contract = {"steps_per_epoch":29,"holdout_paths":["a","b","c"],"holdout_keys":["a","b","c"],"epochs":6}
     (tmp_path/match.MANIFEST).write_text(json.dumps(dict(dataset_contract=contract, expected_updates=174)))
     rows = shadow_rows(174)
+    full_rows = [dict(r,active_blocks=list(range(28)),reactivated_blocks=[]) for r in rows]
+    full = tmp_path/vesper.FULL
+    full.mkdir()
+    def save():
+        common = dict(status="measured",dataset_contract=contract,initial_fingerprint="initial")
+        p.write_text(json.dumps(dict(case=vesper.REFERENCE,steps=rows,**common)))
+        (full/match.AUDIT).write_text(json.dumps(dict(case=vesper.FULL,steps=full_rows,**common)))
     assert vesper.shadow_gate(rows)["passed"]
     assert vesper.shadow_gate(rows)["pair_speedup"] == 2
-    def save():
-        p.write_text(json.dumps(dict(case=vesper.REFERENCE,status="measured",steps=rows,dataset_contract=contract)))
     save()
-    vesper.require_fast_gate(output)
+    assert vesper.require_fast_gate(output)["case"] == vesper.REFERENCE
     rows[7]["selective_probe"]["speed_shadow"]["mask_match"] = False
     save()
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError,match="coverage"):
         vesper.require_fast_gate(output)
     rows[7]["selective_probe"]["speed_shadow"]["mask_match"] = True
     rows[8]["inactive_state_unchanged"] = False
     save()
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError,match="unpaired"):
+        vesper.require_fast_gate(output)
+    rows[8]["inactive_state_unchanged"] = True
+    full_rows[8]["input_hash"] = "mismatch"
+    save()
+    with pytest.raises(RuntimeError,match="unpaired"):
+        vesper.require_fast_gate(output)
+    full_rows[8]["input_hash"] = rows[8]["input_hash"]
+    for i in (7,15,23):
+        rows[i]["selective_probe"]["speed_shadow"]["fallbacks"] = 224
+    save()
+    with pytest.raises(RuntimeError,match="fallback"):
+        vesper.require_fast_gate(output)
+    for i in (7,15,23):
+        rows[i]["selective_probe"]["speed_shadow"]["fallbacks"] = 1
+    for r in rows:
+        r["active_blocks"] = list(range(28))
+        r["reactivated_blocks"] = []
+    save()
+    with pytest.raises(RuntimeError,match="coverage"):
         vesper.require_fast_gate(output)
 
 def test_missing_compact_fails_closed(monkeypatch,tmp_path):
