@@ -86,6 +86,31 @@ def guarded_decision(old, reference_blocks, candidate_blocks, decay, *, toleranc
     return guarded_candidate_decision(old,candidate_blocks,reference_blocks.get,decay,tolerance=tolerance)
 
 
+def history_uncertainty(old, old_error, values, fallback, decay, *, tolerance=1e-9):
+    """Empirical EMA error envelope, not a certified kernel error bound.
+
+    A reference recomputation fixes only the current score. A prior approximate
+    EMA can still cross zero or reverse an all-uphill tie. Flag those cases as
+    unresolved even after current-block fallback; never hide them by substituting
+    the reference history in an independent candidate trajectory.
+    """
+    exact=set(fallback)
+    error=[]
+    for i,v in enumerate(values):
+        if v is None:
+            error.append(0.)
+        else:
+            fresh=0. if i in exact else tolerance
+            error.append(fresh if old[i] is None else decay*old_error[i]+(1.-decay)*fresh)
+    unresolved={i for i,v in enumerate(values) if v is not None and error[i]>0. and abs(v)<=error[i]}
+    if values and all(v is not None and v<=0. for v in values):
+        _, winner=max((v,i) for i,v in enumerate(values))
+        for i,v in enumerate(values):
+            if i!=winner and error[i]+error[winner]>0. and values[winner]-v<=error[i]+error[winner]:
+                unresolved.update((i,winner))
+    return error, sorted(unresolved)
+
+
 class ProbeAudit:
     def __init__(self, step):
         self.step=step
@@ -148,7 +173,7 @@ class ProbeAudit:
                             "candidate_pair_seconds":self._block_seconds[1]}
         self._block_seconds=[0.,0.]
 
-    def finish(self,original_ema,shadow_ema,decay,elapsed,*,guarded_history=None):
+    def finish(self,original_ema,shadow_ema,decay,elapsed,*,guarded_history=None,guarded_error_history=None):
         refs={i:b["reference"]["score"] for i,b in self.blocks.items()
               if b["reference"] is not None and b["reference"]["score"] is not None}
         fast={i:b["candidate"]["score"] for i,b in self.blocks.items()
@@ -158,8 +183,11 @@ class ProbeAudit:
         rb={i:b["reference"] for i,b in self.blocks.items() if b["reference"] is not None}
         cb={i:b["candidate"] for i,b in self.blocks.items() if b["candidate"] is not None}
         guarded_ema, guarded_active, block_fallbacks = guarded_decision(original_ema,rb,cb,decay)
-        history_ema, history_active, history_fallbacks = guarded_decision(
-            [None]*len(original_ema) if guarded_history is None else guarded_history,rb,cb,decay)
+        history_old=[None]*len(original_ema) if guarded_history is None else guarded_history
+        history_ema, history_active, history_fallbacks = guarded_decision(history_old,rb,cb,decay)
+        history_error, unresolved=history_uncertainty(
+            history_old,[0.]*len(history_old) if guarded_error_history is None else guarded_error_history,
+            history_ema,history_fallbacks,decay)
         fallback_seconds=sum(self.blocks[i]["reference_pair_seconds"] for i in history_fallbacks)
         shared=max(0.,elapsed-sum(self.seconds))
         return {"step":self.step,"pairs":self.pairs,"fallbacks":self.metrics.get("fallbacks",0),
@@ -174,6 +202,8 @@ class ProbeAudit:
                 "guarded_history_ema":history_ema,"guarded_history_active":history_active,
                 "guarded_history_mask_match":ra==history_active,
                 "guarded_history_reference_fallbacks":history_fallbacks,
+                "guarded_history_error_envelope":history_error,
+                "guarded_history_unresolved":unresolved,
                 "estimated_block_reference_seconds":fallback_seconds,
                 "valid_reference_blocks":len(refs),"valid_candidate_blocks":len(fast),
                 "blocks":self.blocks},fe
@@ -195,7 +225,9 @@ def summarize(rows,status):
         for p in probes)
     evaluated_blocks=sum(len(p["blocks"]) for p in probes)
     guarded_fallbacks=sum(len(p.get("guarded_history_reference_fallbacks",[])) for p in probes)
-    guard_metrics_present=bool(probes) and all("guarded_history_reference_fallbacks" in p for p in probes)
+    guard_metrics_present=bool(probes) and all("guarded_history_reference_fallbacks" in p and
+                                                "guarded_history_unresolved" in p for p in probes)
+    unresolved_count=sum(len(p.get("guarded_history_unresolved",[])) for p in probes)
     extra=sum(p.get("estimated_block_reference_seconds",0.) for p in probes)
     nonfallback_pairs=sum(p["pairs"]-p["fallbacks"] for p in probes)
     inactive=bool(rows) and all(r.get("inactive_state_unchanged") is True for r in rows)
@@ -204,9 +236,11 @@ def summarize(rows,status):
     # Raw parity remains a separate conservative result. A corrected mask is
     # not evidence of useful acceleration if everything falls back.
     return {"status":("passed" if parity and guarded_parity and inactive and exercised
+                                  and guard_metrics_present and not unresolved_count
                                   and nonfallback_pairs>0 and guarded_fallbacks<evaluated_blocks
                          else "review_required") if complete else "incomplete",
             "raw_parity":parity,"guarded_parity":guarded_parity,
+            "guarded_unresolved_history_count":unresolved_count if guard_metrics_present else None,
             "suspension_reactivation_exercised":bool(exercised),
             "pair_nonfallback_count":nonfallback_pairs,
             "guarded_block_fallbacks":guarded_fallbacks if guard_metrics_present else None,

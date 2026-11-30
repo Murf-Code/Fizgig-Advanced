@@ -84,7 +84,7 @@ def test_guarded_summary_rejects_all_fallback_or_missing_exercise():
             "step":i,"pairs":224,"blocks":{j:{"matched":True,"missing":False} for j in range(28)},
             "valid_reference_blocks":28,"invalid_pairs":0,"pair_mismatches":0,
             "mask_match":True,"guarded_mask_match":True,"guarded_history_mask_match":True,
-            "fallbacks":224,"guarded_history_reference_fallbacks":[],
+            "fallbacks":224,"guarded_history_reference_fallbacks":[],"guarded_history_unresolved":[],
             "reference_pair_seconds":2.,"candidate_pair_seconds":1.,"shared_and_audit_seconds":0.,
             "estimated_block_reference_seconds":0.}}
     assert summarize(rows,"measured")["status"]=="review_required"
@@ -94,3 +94,19 @@ def test_guarded_summary_rejects_all_fallback_or_missing_exercise():
     assert summarize(rows,"measured")["status"]=="passed"
     for r in rows: r["reactivated_blocks"]=[]
     assert summarize(rows,"measured")["status"]=="review_required"
+
+
+def test_reference_current_score_does_not_erase_old_ema_error():
+    from fizgig.training.selective_effective_shadow import guarded_candidate_decision, history_uncertainty
+    def b(v): return {"score":v,"reason":None,"observability":1.}
+    old_ref=[.2,.4]
+    old_fast=[.2+1e-13,.4]
+    blocks={0:b(-.2),1:b(.4)}
+    new_ref,mask_ref=advance(old_ref,{0:-.2,1:.4},.5)
+    vals,mask,fallback=guarded_candidate_decision(old_fast,blocks,blocks.get,.5)
+    assert 0 in fallback and mask!=mask_ref
+    error,unresolved=history_uncertainty(old_fast,[1e-9,0.],vals,fallback,.5)
+    assert unresolved==[0] and error[0]>0.
+    # Exact old history, exact current fallback resolves the tie.
+    vals,_,fallback=guarded_candidate_decision(old_ref,blocks,blocks.get,.5)
+    assert history_uncertainty(old_ref,[0.,0.],vals,fallback,.5)[1]==[]
