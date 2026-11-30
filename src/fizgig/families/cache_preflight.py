@@ -91,7 +91,8 @@ def _text_ok(path, caption, arch, encoder_stamp):
     return (md is not None and md.get("architecture") == arch
             and any(k.startswith("cond__") for k in keys)
             and md.get("caption1") == caption and not md.get("reference_sizes")
-            and (not md.get("text_encoder") or md["text_encoder"] == encoder_stamp))
+            and (md.get("text_encoder") == encoder_stamp
+                 or (arch != "krea2drv" and not md.get("text_encoder"))))
 
 
 def scan(desc, toml_text, *, held_paths=None, vae_model="", text_model=""):
@@ -122,7 +123,7 @@ def scan(desc, toml_text, *, held_paths=None, vae_model="", text_model=""):
         no_upscale = bool(general.get("bucket_no_upscale", False))
         selector = BucketSelector(resolution, enabled, no_upscale, desc.bucket_step)
         from fizgig.families.cache import encoder_stamp, vae_stamp
-        txt_stamp = encoder_stamp(text_model)
+        txt_stamp = encoder_stamp(text_model, strict=desc.arch_id == "krea2drv")
         latent_stamp = vae_stamp(vae_model)
         count = stale_lat = stale_text = 0
         accepted = {e.lower() for e in IMAGE_EXTENSIONS}

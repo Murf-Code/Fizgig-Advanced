@@ -1776,6 +1776,32 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         from fizgig.dataset.tag_variants import summary as _tag_summary
         for _line in _tag_summary(group.datasets):
             logger.info(_line)
+    def _validate_krea2_cache(group):
+        if desc.key != "krea2":
+            return
+        from fizgig.families.cache import encoder_stamp
+        from safetensors import safe_open
+        expected = encoder_stamp(te_path, strict=True) if te_path else None
+        seen = set()
+        for ds in group.datasets:
+            bm = ds.batch_manager
+            for bucket in bm.buckets.values():
+                for item in bucket:
+                    path = item.text_encoder_output_cache_path
+                    if path in seen:
+                        continue
+                    seen.add(path)
+                    with safe_open(path, framework="pt", device="cpu") as f:
+                        stamp = (f.metadata() or {}).get("text_encoder", "")
+                    if not stamp.startswith("sha256:") or (expected is not None and stamp != expected):
+                        raise RuntimeError(f"Krea 2 text cache is outdated: {path}. Enable Prepare the cache and retry.")
+                    if expected is None:
+                        expected = stamp
+        if seen:
+            logger.info("[cache] Krea 2 encoder provenance verified for %d text caches", len(seen))
+
+    if not slider_prompts:
+        _validate_krea2_cache(group)
     if group.num_train_items == 0:
         raise RuntimeError("No training items - run the cache stages (families/cache.py) first.")
     # Validation hold-out (training/holdout.py): the pictures the run's list sets aside were left out of the dataset
@@ -1796,6 +1822,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                                               holdout_only=True)
         _hgroup = generate_dataset_group_by_blueprint(_hbp.dataset_group, training=True, num_timestep_buckets=None,
                                                       shared_epoch=shared_epoch)
+        _validate_krea2_cache(_hgroup)
         for ds in _hgroup.datasets:
             for reso, items in ds.batch_manager.buckets.items():
                 for it in items:
@@ -1982,6 +2009,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                                               argparse.Namespace(), architecture=arch)
         low_group = generate_dataset_group_by_blueprint(_lbp.dataset_group, training=True, num_timestep_buckets=None,
                                                         shared_epoch=shared_epoch)
+        _validate_krea2_cache(low_group)
         if low_group.num_train_items == 0:
             logger.warning("[stages] the smaller size has no cache - this run trains at the full size throughout")
         else:

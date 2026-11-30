@@ -41,7 +41,7 @@ def cached_still(tmp_path):
                             "vae_encoder": vae_stamp(str(vae))})
         save_file({"cond__hidden_states": torch.ones(1, 1)}, str(txtcache),
                   metadata={"architecture": "krea2drv", "caption1": caption.read_text(),
-                            "text_encoder": encoder_stamp(str(text))})
+                            "text_encoder": encoder_stamp(str(text), strict=True)})
 
     save()
 

@@ -15,6 +15,7 @@ WITH its before-images at that same size (the text encoder sees the references, 
 with their latents). The text cache records that size, so a changed Target Megapixels re-encodes it.
 """
 import argparse
+import hashlib
 import logging
 import os
 import sys
@@ -46,8 +47,12 @@ logging.basicConfig(level=logging.INFO)
 FORMAT_VERSION = "1.0.0"
 
 
-def _clean(t, what, key):
+def _clean(t, what, key, *, strict=False):
     t = t.detach().cpu().contiguous()
+    if strict and t.is_floating_point():
+        if not torch.isfinite(t).all():
+            raise ValueError(f"Nonfinite {what} for {key}; cache not written. Check model and encoder.")
+        return t
     if t.is_floating_point() and torch.isnan(t).any():
         logger.warning(f"NaN in {what} for {key} - replaced with 0")
         t[torch.isnan(t)] = 0
@@ -71,11 +76,11 @@ def _source_mtime_ns(path):
 def save_latents(desc, item, latent, controls=(), extra=None, vae_encoder=""):
     """extra: further tensors the driver stores beside the latent (e.g. a clip's audio rows), keyed as given."""
     os.makedirs(os.path.dirname(item.latent_cache_path), exist_ok=True)
-    sd = {_latent_key(latent): _clean(latent, "latent", item.item_key)}
+    sd = {_latent_key(latent): _clean(latent, "latent", item.item_key, strict=desc.arch_id == "krea2drv")}
     for k, v in (extra or {}).items():
-        sd[k] = _clean(v, k, item.item_key)
+        sd[k] = _clean(v, k, item.item_key, strict=desc.arch_id == "krea2drv")
     for i, c in enumerate(controls):
-        sd[f"latent_control_{i}_{c.shape[-2]}x{c.shape[-1]}"] = _clean(c, "control latent", item.item_key)
+        sd[f"latent_control_{i}_{c.shape[-2]}x{c.shape[-1]}"] = _clean(c, "control latent", item.item_key, strict=desc.arch_id == "krea2drv")
     ns = _source_mtime_ns(item.item_key)
     save_file(sd, item.latent_cache_path, metadata={
         "architecture": desc.arch_id, "width": str(item.original_size[0]), "height": str(item.original_size[1]),
@@ -95,10 +100,12 @@ def save_cond(desc, item, cond, refs="", encoder=""):
     md = {"architecture": desc.arch_id, "caption1": item.caption, "format_version": FORMAT_VERSION}
     if refs:
         md["reference_sizes"] = refs
+    if desc.arch_id == "krea2drv" and not str(encoder).startswith("sha256:"):
+        raise ValueError("Krea 2 text cache requires a content fingerprint.")
     if encoder:
         md["text_encoder"] = encoder        # the encoder file it came from (--skip_existing re-encodes on a new one)
     from fizgig.dataset import compact_text      # Krea 2: only the real tokens on disk (the padding is never read)
-    compact_text.save({f"cond__{k}": _clean(v, k, item.item_key) for k, v in cond.items()},
+    compact_text.save({f"cond__{k}": _clean(v, k, item.item_key, strict=desc.arch_id == "krea2drv") for k, v in cond.items()},
                       item.text_encoder_output_cache_path, md, getattr(desc, "text_cache_trim", False))
 
 
@@ -108,7 +115,7 @@ def save_cond_file(desc, path, caption, cond, key=""):
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     md = {"architecture": desc.arch_id, "caption1": caption, "format_version": FORMAT_VERSION}
     from fizgig.dataset import compact_text
-    compact_text.save({f"cond__{k}": _clean(v, k, key) for k, v in cond.items()}, path, md,
+    compact_text.save({f"cond__{k}": _clean(v, k, key, strict=desc.arch_id == "krea2drv") for k, v in cond.items()}, path, md,
                       getattr(desc, "text_cache_trim", False))
 
 
@@ -126,15 +133,32 @@ def _cached_matches(path, caption, refs, encoder=None):
             md = f.metadata() or {}
     except Exception:
         return False
-    # Caches made before encoder_stamp was introduced have no text_encoder field. Keep those when the caption and
-    # reference geometry still match; an explicit, different stamp is still a reason to re-encode.
+    strict = str(encoder or "").startswith("sha256:")
     return (md.get("caption1") == caption and md.get("reference_sizes", "") == refs
-            and (encoder is None or not md.get("text_encoder") or md.get("text_encoder") == encoder))
+            and (encoder is None or md.get("text_encoder") == encoder
+                 or (not strict and not md.get("text_encoder"))))
 
 
-def encoder_stamp(model):
+_ENCODER_HASHES = {}
+
+def encoder_stamp(model, *, strict=False):
     """The text encoder file as a text cache records it (name and size): a cache another encoder wrote (a new
     quantisation, a different file in Preferences) is not kept by --skip_existing."""
+    if strict:
+        path = os.path.realpath(model)
+        def identity():
+            st = os.stat(path)
+            return path, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+        key = identity()
+        if key not in _ENCODER_HASHES:
+            h = hashlib.sha256()
+            with open(path, "rb") as f:
+                for chunk in iter(lambda: f.read(8 * 1024 * 1024), b""):
+                    h.update(chunk)
+            if identity() != key:
+                raise ValueError("Text encoder changed while hashing; retry cache preparation.")
+            _ENCODER_HASHES[key] = "sha256:" + h.hexdigest()
+        return _ENCODER_HASHES[key]
     try:
         return f"{os.path.basename(str(model))}:{os.path.getsize(model)}"
     except (OSError, TypeError):
@@ -178,7 +202,7 @@ def _encode_text_with_references(args, datasets, driver, te, desc):
     """The text stage for edit pairs: walks the latent batches (they carry the bucket-sized before-images)."""
     from fizgig.scripts.cache_text import post_process, prepare_cache_files_and_paths
     files, paths = prepare_cache_files_and_paths(datasets)
-    enc = encoder_stamp(args.model)
+    enc = encoder_stamp(args.model, strict=desc.arch_id == "krea2drv")
     workers = args.num_workers if args.num_workers is not None else max(1, os.cpu_count() - 1)
     for i, ds in enumerate(datasets):
         logger.info(f"Encoding dataset [{i}] with its before-images")
@@ -202,7 +226,7 @@ def _encode_tag_variants(args, datasets, driver, te, desc):
         return
     workers = args.num_workers if args.num_workers is not None else max(1, os.cpu_count() - 1)
     build_for_datasets(datasets, lambda caps: driver.encode_text(te(), caps), arch=desc.arch_id, num_workers=workers,
-                       batch=min(int(args.batch_size or 8), 64), clean=lambda v, k: _clean(v, k, "caption variant"),
+                       batch=min(int(args.batch_size or 8), 64), clean=lambda v, k: _clean(v, k, "caption variant", strict=desc.arch_id == "krea2drv"),
                        compact=getattr(desc, "text_cache_trim", False))
 
 
@@ -303,7 +327,7 @@ def _stage(args, desc, driver, datasets, device, aux, pairs, variants=True):
         encode_datasets(datasets, encode, args)
     else:
         from fizgig.scripts.cache_text import post_process, prepare_cache_files_and_paths, process_batches
-        enc = encoder_stamp(args.model)
+        enc = encoder_stamp(args.model, strict=desc.arch_id == "krea2drv")
         if pairs and not args.slider:
             te = _Lazy(lambda: driver.load_reference_text_encoder(args.model, device))
             _encode_text_with_references(args, datasets, driver, te, desc)

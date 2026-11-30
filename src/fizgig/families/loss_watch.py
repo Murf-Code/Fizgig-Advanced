@@ -410,7 +410,8 @@ class Watch:
                 text_tmp.text_encoder_output_cache_path += ".live-update"
                 try:
                     _save_live_text(self.driver.description, text_tmp, condition,
-                                    refs=refs_text, encoder=cache.encoder_stamp(self.te_path))
+                                    refs=refs_text, encoder=cache.encoder_stamp(
+                                        self.te_path, strict=self.driver.description.arch_id == "krea2drv"))
                     if _refs and (not all(os.path.isfile(p) for p in self._reference_paths(key, source))):
                         raise ValueError("Reference removed during new-image encoding")
                     os.replace(item.latent_cache_path + ".live-update", item.latent_cache_path)
@@ -1254,7 +1255,7 @@ class Watch:
                 scratch.text_encoder_output_cache_path = item.text_encoder_output_cache_path + ".live-update"
                 try:
                     _save_live_text(desc, scratch, cond, refs=refs,
-                                    encoder=cache.encoder_stamp(self.te_path))
+                                    encoder=cache.encoder_stamp(self.te_path, strict=desc.arch_id == "krea2drv"))
                     os.replace(scratch.text_encoder_output_cache_path,
                                item.text_encoder_output_cache_path)
                 finally:
