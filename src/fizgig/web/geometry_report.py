@@ -6,7 +6,7 @@ import shutil
 import threading
 import time
 import zipfile
-from fizgig.web.geometry_benchmark import is_feasibility
+from fizgig.web.geometry_benchmark import is_feasibility, SOAP_NAMES
 from fizgig.web import memory_benchmark
 from pathlib import Path
 
@@ -135,6 +135,17 @@ def parse_log(text):
         if m:
             feasibility = {"trials": int(m[1]), "updates": 0, "cuda_peak_allocated_bytes": int(m[2]),
                            "cuda_peak_reserved_bytes": int(m[3]), "diagnostic_wall_seconds": float(m[4])}
+    soap = {}
+    for key in ("input", "identity", "epoch"):
+        marker = "[soap-final-" + key + "] "
+        records = []
+        for line in text.splitlines():
+            if marker in line:
+                try:
+                    records.append(json.loads(line.split(marker,1)[1]))
+                except ValueError:
+                    pass
+        soap["soap_" + key] = records
     parsed = memory_benchmark.parse_memory_log(text)
     identities = [line.split("[geometry-quality-optimizer] ", 1)[1] for line in text.splitlines()
                   if "[geometry-quality-optimizer] " in line]
@@ -143,7 +154,7 @@ def parse_log(text):
             parsed["memory_config"][-1].update(json.loads(identities[0]))
         except (ValueError, TypeError):
             pass
-    return {**parsed, "epochs": epochs, "validation": validation, "feasibility": feasibility,
+    return {**parsed, **soap, "epochs": epochs, "validation": validation, "feasibility": feasibility,
             "reported_buckets": buckets, "failure_kind": failure,
             "optimizer_timing": optimizer_timing, "tsd_stats": tsd_stats, "tangent_stats": tangent_stats,
             "optimizer_ms_mean_after_warmup": (sum(x["ms"] for x in optimizer_timing if x["update"] > 3) /
@@ -251,6 +262,25 @@ def update(output, case, status, *, log_path=None, reason="", wall_seconds=None)
                          and all(run["settings"].get(k) == baseline["settings"].get(k) for k in fixed))
                 run["closeout_learning_baseline"] = ("matched inputs; different optimizer mathematics and clipping, learning recipe comparison only"
                                                     if match else "baseline missing or mismatch; do not infer learning advantage")
+            if case in SOAP_NAMES and run["status"] == "finished":
+                inputs, identity, epochs = run.get("soap_input",[]),run.get("soap_identity",[]),run.get("soap_epoch",[])
+                updates = inputs[0].get("steps_per_epoch",0)*5 if len(inputs)==1 else 0
+                if (len(identity)!=1 or identity[0].get("case")!=case or not updates
+                        or [e.get("epoch") for e in epochs]!=list(range(1,6))
+                        or [e.get("updates") for e in epochs]!=[updates*i//5 for i in range(1,6)]
+                        or epochs[-1].get("minimum_moment_age",0)<20
+                        or len(run.get("validation",[]))<6 or len(run.get("samples",[]))<24
+                        or len(run.get("optimizer_timing",[]))!=updates):
+                    run.update(status="failed", reason="Missing SOAP comparison identity, refresh, epoch, validation, sample or timing evidence")
+                else:
+                    run["training_seconds_per_update"] = sum(e["training_seconds"] for e in epochs)/updates
+                    run["whole_job_seconds_per_update"] = run["wall_seconds"]/updates
+                    peer = next((r for r in report["runs"] if r["case"] in SOAP_NAMES and r["case"]!=case),None)
+                    if peer and peer.get("status")=="finished":
+                        match = (peer.get("soap_input")==inputs and
+                                 peer.get("soap_identity",[{}])[0].get("initial_fingerprint")==identity[0].get("initial_fingerprint"))
+                        run["soap_pair"] = "matched dataset manifest and initialization" if match else "MISMATCH: do not compare"
+                        peer["soap_pair"] = run["soap_pair"]
             val = run.get("validation", [])
             if len(val) > 1 and run.get("wall_seconds", 0) > 0:
                 run["validation_loss_reduction_per_wall_minute"] = (val[0]["loss"] - val[-1]["loss"]) * 60 / run["wall_seconds"]

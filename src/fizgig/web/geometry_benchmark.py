@@ -52,6 +52,27 @@ def settings(group, output_root):
             for case, opt, lr, args in CASES]
 
 
+SOAP_CASES = (
+    ("soap512-final", "soap", "0.00025", "max_precond_dim=512 precondition_frequency=10 weight_decay=0.01"),
+    ("supersoap32-final", "soap", "0.00025", "memory_mode=compact compact_rank=32 variance_transport=momentum max_precond_dim=512 precondition_frequency=10 weight_decay=0.01"),
+)
+SOAP_NAMES = {r[0] for r in SOAP_CASES}
+
+
+def soap_settings(group, output_root):
+    base = settings(group, output_root)[0]
+    return [{**base, "__geometry_compare": case, "OPTIMIZER_TYPE": opt,
+             "OPTIMIZER_ARGS": args, "LEARNING_RATE": lr,
+             "FAMILY_EMA": "0.98 (recommended)", "MAX_TRAIN_EPOCHS": "5",
+             "SAVE_STATE": False, "SAVE_STATE_ON_TRAIN_END": False,
+             "KREA2_SELECTIVE_COMPENSATION": False, "ENABLE_BUCKET": True,
+             "BUCKET_NO_UPSCALE": False, "TRAIN_SUBFOLDERS": False,
+             "FOLDER_BALANCE": False, "TRAINING_MAPS": False,
+             "LORA_NAME": f"{group}-{case}",
+             "LORA_OUTPUT_DIR": os.path.join(output_root, group, case)}
+            for case, opt, lr, args in SOAP_CASES]
+
+
 FEASIBILITY_CASE = "polora-r64-feasibility"
 FEASIBILITY_STEPS = 50
 
@@ -266,8 +287,14 @@ def adjust_plan(desc, values, plan):
         plan.stages[:] = [Stage("CUDA correctness" if case == diagnostics[0] else "VAE residency", diagnostic)]
         plan.console.append("[matrix geometry] " + case + ": independent CUDA diagnostic; no training.")
         return plan
-    if desc.key != "krea2" or (case not in {x[0] for x in CASES + QUALITY_CASES + R10_CASES + MUON_ME_CASES} and case not in memory_benchmark.ALL_FULL_QUALITY_NAMES and not is_feasibility(case)):
+    if desc.key != "krea2" or (case not in {x[0] for x in CASES + QUALITY_CASES + R10_CASES + MUON_ME_CASES + SOAP_CASES} and case not in memory_benchmark.ALL_FULL_QUALITY_NAMES and not is_feasibility(case)):
         raise ValueError("Invalid Krea 2 matrix geometry comparison case.")
+    if case in SOAP_NAMES:
+        from pathlib import Path
+        root = Path(values["LORA_OUTPUT_DIR"]).parent
+        expected = next(v for v in soap_settings(root.name, str(root.parent)) if v["__geometry_compare"] == case)
+        if any(values.get(k) != v for k,v in expected.items()):
+            raise ValueError("SOAP final comparison recipe changed")
     if plan.problems:
         return plan
     stages = [stage for stage in plan.stages if stage.name == "Training"]
@@ -296,6 +323,9 @@ def adjust_plan(desc, values, plan):
         plan.problems.append("Matrix geometry comparison requires usable sample prompts.")
     if case in {x[0] for x in QUALITY_CASES + TSD_FIT_CASES + R10_CASES + MUON_ME_CASES}:
         cmd.extend(["--family_option", "geometry_optimizer_timing=1"])
+    if case in SOAP_NAMES:
+        cmd.extend(["--family_option", "geometry_soap_final=" + case,
+                    "--family_option", "geometry_optimizer_timing=1"])
     if "--train_blocks" in cmd:
         plan.problems.append("Matrix geometry comparison requires unrestricted eligible blocks.")
     plan.console.append(f"[matrix geometry pilot] {case}: fixed rank, data, seed, validation; provisional LR.")

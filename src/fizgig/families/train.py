@@ -1675,6 +1675,18 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         vesper_initial, vesper_previous = None, set(range(28))
     geometry_fit_steps = int((family_options or {}).get("geometry_feasibility_steps", 0) or 0)
     geometry_timing = str((family_options or {}).get("geometry_optimizer_timing", "")) == "1"
+    soap_final = str((family_options or {}).get("geometry_soap_final", "") or "")
+    if soap_final:
+        from fizgig.web.geometry_benchmark import SOAP_CASES
+        recipe = next((r for r in SOAP_CASES if r[0] == soap_final), None)
+        if (recipe is None or desc.key != "krea2" or finetune or share_worker or resume_state_dir
+                or str(optimizer_type).lower() != "soap" or float(learning_rate) != float(recipe[2])
+                or sorted((optimizer_args or "").split()) != sorted(recipe[3].split())
+                or int(network_dim) != 32 or int(network_alpha) != 32 or int(max_train_epochs) != 5
+                or int(blocks_to_swap) != 22 or int(gradient_accumulation_steps) != 1
+                or precision != "int8" or float(ema_decay) != .98 or not geometry_timing
+                or adaptive_lr or per_image_lr or auto_recaption or validation_early_stop):
+            raise ValueError("Invalid fixed SOAP final comparison recipe")
     geometry_updates = 0
     memory_mode = str((family_options or {}).get("geometry_memory_phase", "off")).lower()
     activation_mib = int((family_options or {}).get("geometry_activation_mib", 0) or 0)
@@ -1746,7 +1758,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         suite_features = choose(fixed_case, output_dir)
         logger.info("[geometry-suite] %s selected=%s", fixed_case, list(suite_features))
     driver = desc.load_driver()
-    driver.set_options({k:v for k,v in (family_options or {}).items() if k not in ("geometry_feasibility_steps", "geometry_optimizer_timing", "geometry_memory_phase", "geometry_activation_mib", "geometry_host_floor_mib", "geometry_memory_require_h2d", "geometry_memory_pair", "geometry_activation_mode", "geometry_fixed_probe", "geometry_full_quality", "geometry_park_vae", "vesper_case", "vesper_profile")})      # before the data: an option may shape the dataset
+    driver.set_options({k:v for k,v in (family_options or {}).items() if k not in ("geometry_feasibility_steps", "geometry_optimizer_timing", "geometry_memory_phase", "geometry_activation_mib", "geometry_host_floor_mib", "geometry_memory_require_h2d", "geometry_memory_pair", "geometry_activation_mode", "geometry_fixed_probe", "geometry_full_quality", "geometry_park_vae", "vesper_case", "vesper_profile", "geometry_soap_final")})      # before the data: an option may shape the dataset
     _method = str((family_options or {}).get("training_method", "") or "").strip()
     if desc.key == "krea2" and _method and not getattr(driver, "global_replay", False):
         # a method from the test build that was not kept (Blockwise flow, Residual-path hybrid): train Standard
@@ -2173,6 +2185,12 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         vesper_input_control = vesper.require_input_control(output_dir, vesper_case)
         max_train_epochs = 1 if vesper_trace or vesper_block27 else vesper_expected // steps_per_epoch
         logger.info(f"[vesper] {vesper_profile}: verified {len(val_held)} held-out images, {steps_per_epoch} actual training batches/epoch, {max_train_epochs} epochs, {vesper_expected} updates")
+    if soap_final:
+        if bsz != 1 or not val_held or not sample_prompts or steps_per_epoch * 5 < 22:
+            raise RuntimeError("SOAP comparison requires batch 1, validation, samples and at least two refreshes")
+        logger.info("[soap-final-input] %s", json.dumps(dict(steps_per_epoch=steps_per_epoch,
+                    holdout_keys=sorted(val_held), buckets=bucket_resolutions(group.datasets),
+                    prompts=list(sample_prompts), sample_seed=int(sample_seed)), allow_nan=False))
     if full_quality:
         quality_extra = {}
         if highres:
@@ -2798,6 +2816,19 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             _oargs = (_oargs + f" weight_decay={desc.optimizer_weight_decay:g}").strip()
         optimizer, opt_label = create_optimizer(optimizer_type, opt_params, learning_rate, _oargs,
                                                 eps_floor_8bit=desc.optimizer_eps_floor_8bit)
+    if soap_final:
+        from fizgig.training.soap import SOAP
+        from fizgig.training.soap_memory import CompactSOAP
+        from fizgig.web.optimizer_match import snapshot, fingerprint
+        compact = soap_final == "supersoap32-final"
+        if (type(optimizer) is not (CompactSOAP if compact else SOAP)
+                or (compact and (optimizer.compact_rank != 32 or optimizer.variance_transport != "momentum"))
+                or any(g["max_precond_dim"] != 512 or g["precondition_frequency"] != 10
+                       for g in optimizer.param_groups)):
+            raise RuntimeError("Wrong SOAP optimizer or silent fallback")
+        logger.info("[soap-final-identity] %s", json.dumps(dict(case=soap_final,
+                    optimizer_class=type(optimizer).__name__, variance_transport=getattr(optimizer,"variance_transport",None),
+                    initial_fingerprint=fingerprint(snapshot(net)))))
     if full_quality and optimizer.__class__.__name__ != expected_quality_class:
         raise RuntimeError("full quality requires the exact FP32 research optimizer, not a fallback")
     if me_recipe:
@@ -5059,6 +5090,23 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         _flush()                           # the epoch's last numbers, before the epoch-end work reads the records
         between[0] = time.time()          # the epoch-end work starts: left out of the bar's s/it (above)
         _off = ftr.epochs_done if ftr is not None else 0
+        if soap_final:
+            # Outside the measured training loop: inspect real optimizer state once per epoch.
+            soap_elapsed = time.time()-t0
+            require_finite_tensors(tensor_leaves(optimizer.state_dict()["state"]), "SOAP final optimizer state")
+            require_finite_tensors(enumerate(net.parameters()), "SOAP final adapter")
+            soap_inv = optimizer_inventory(optimizer)
+            soap_dtypes = set(soap_inv["state_by_dtype"])
+            if "torch.float32" not in soap_dtypes or soap_dtypes - {"torch.float32","torch.int64"}:
+                raise RuntimeError("SOAP floating optimizer state must remain FP32")
+            ages = [int(v["step"]) for v in optimizer.state.values() if "step" in v]
+            repair = [v for v in optimizer.state.values() if "refresh_added_variance" in v]
+            soap_inv.update(epoch=epoch+1, updates=geometry_updates,
+                            training_seconds=soap_elapsed, cuda_peaks_bytes=list(_memory_training_peaks()),
+                            minimum_moment_age=min(ages,default=0), maximum_moment_age=max(ages,default=0),
+                            refresh_repaired_variance=sum(float(v["refresh_added_variance"]) for v in repair),
+                            refresh_mass_error=sum(abs(float(v.get("refresh_mass_error",0))) for v in repair))
+            logger.info("[soap-final-epoch] %s", json.dumps(soap_inv,allow_nan=False))
         if full_quality:
             inv = optimizer_inventory(optimizer)
             if not quality_state_ok(full_quality_case, inv):

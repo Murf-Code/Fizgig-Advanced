@@ -7,6 +7,11 @@ on:
       - '.github/workflows/soap-cpu.yml'
       - 'src/fizgig/training/soap*.py'
       - 'src/fizgig/families/train.py'
+      - 'src/fizgig/web/geometry_benchmark.py'
+      - 'src/fizgig/web/geometry_report.py'
+      - 'src/fizgig/web/server.py'
+      - 'src/fizgig/web/static/index.html'
+      - 'checks/test_soap_final_queue.py'
       - 'checks/test_soap_memory.py'
       - 'checks/test_new_optimizers_soap_tsd_cmuon.py'
       - 'scripts/research/matrix_geometry/soap_decision.py'
@@ -27,7 +32,7 @@ jobs:
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -r checks/requirements.txt
       - run: |
-          python -m pytest -q checks/test_soap_memory.py checks/test_new_optimizers_soap_tsd_cmuon.py
+          python -m pytest -q checks/test_soap_memory.py checks/test_new_optimizers_soap_tsd_cmuon.py checks/test_soap_final_queue.py
           mkdir -p soap-cpu-results
           python scripts/research/matrix_geometry/soap_decision.py --device cpu --rank 32 --width 6144 --refresh 10 --updates 22 --cases diagonal momentum --output soap-cpu-results/transport-r32-w6144.json
       - uses: actions/upload-artifact@v4
