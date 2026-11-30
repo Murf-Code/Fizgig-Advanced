@@ -1,0 +1,36 @@
+name: Vesper CPU research checks
+on:
+  workflow_dispatch:
+  push:
+    branches: [research/selective-global-replay]
+    paths:
+      - '.github/workflows/vesper-cpu.yml'
+      - 'src/fizgig/training/vesper.py'
+      - 'src/fizgig/training/selective_effective*.py'
+      - 'src/fizgig/training/optimizers.py'
+      - 'src/fizgig/krea2/driver.py'
+      - 'src/fizgig/families/train.py'
+      - 'src/fizgig/web/optimizer_match.py'
+      - 'checks/test_vesper_integration.py'
+jobs:
+  cpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      OMP_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r checks/requirements.txt
+      - run: |
+          python -m py_compile src/fizgig/training/vesper.py src/fizgig/training/optimizers.py src/fizgig/families/train.py src/fizgig/krea2/driver.py src/fizgig/web/optimizer_match.py src/fizgig/web/server.py
+          node --check src/fizgig/web/static/selective_optimizer_smoke.js
+          python -m pytest -q checks/test_vesper_integration.py checks/test_selective_effective_fast.py checks/test_selective_effective_score.py checks/test_selective_effective_shadow.py checks/test_selective_optimizer_support.py

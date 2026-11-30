@@ -6,6 +6,7 @@ import statistics
 from pathlib import Path
 
 from fizgig.web.selective_optimizer_smoke import COMMON, EXPECTED_UPDATES, _write
+from fizgig.training import vesper
 
 START = {
     "adamw": .00025, "adamw8bit": .00025, "pagedadamw8bit": .00025,
@@ -41,10 +42,13 @@ PAIR_COMP_CASES = {f"{name}-comp-{mode}-{selector}": name
 SELECTIVE_BASE.update(PAIR_COMP_CASES)
 SPEED_CASE = 'polora-speed-shadow-effective'
 SELECTIVE_BASE[SPEED_CASE] = 'polora'
+SELECTIVE_BASE.update({case: "lora_tsd" for case in vesper.CASES})
 START.update({case: SELECTIVE_RATES[name] for case, name in SELECTIVE_BASE.items()})
 
 
 def expected_updates(case):
+    if case in vesper.CASES:
+        return vesper.UPDATES
     if case == SPEED_CASE:
         return 26
     if case in EFFECTIVE_SIX or case in PAIR_COMP_CASES:
@@ -173,10 +177,22 @@ def speed_settings(group):
              "LORA_OUTPUT_DIR": str(group / case)}]
 
 
+def vesper_settings(group, prompt):
+    group = Path(group)
+    template = selective_settings(group, prompt, ["lora_tsd"])[1]
+    return [{**template, "MAX_TRAIN_EPOCHS": str(vesper.EPOCHS),
+             "OPTIMIZER_ARGS": vesper.COMPACT_ARGS if case in vesper.COMPACT_CASES else "magnitude_scale=3",
+             "MAX_GRAD_NORM": "0" if case in vesper.COMPACT_CASES else "1.0",
+             "KREA2_SELECTIVE_BLOCK_CHECK": case != vesper.FULL,
+             "__optimizer_match": case, "LORA_NAME": f"{group.name}-{case}",
+             "LORA_OUTPUT_DIR": str(group / case)} for case in vesper.CASES]
+
+
 def attach(plan, values, family, resume=""):
     name = values["__optimizer_match"]
     group = Path(values["LORA_OUTPUT_DIR"]).parent
-    choices = (speed_settings(group) if name == SPEED_CASE
+    choices = (vesper_settings(group, values.get("SAMPLE_PROMPT", "")) if name in vesper.CASES
+               else speed_settings(group) if name == SPEED_CASE
                else pair_comp_settings(group, values.get("SAMPLE_PROMPT", "")) if name in PAIR_COMP_CASES
                else effective_settings(group, values.get("SAMPLE_PROMPT", ""), epochs=6) if name in EFFECTIVE_SIX
                else effective_settings(group, values.get("SAMPLE_PROMPT", ""), epochs=5) if name in EFFECTIVE_CASES
@@ -258,7 +274,12 @@ def optimizer_manifest(optimizer, case):
         elif name == "polora":
             from fizgig.training.polora import Polora as expected
         elif name == "lora_tsd":
-            from fizgig.training.lora_tsd import LoRATSD as expected
+            if case in vesper.COMPACT_CASES:
+                expected = vesper.load_compact()
+                if getattr(optimizer, "_research_r13", None) != "compact" or not optimizer.clips_internally:
+                    raise RuntimeError("Vesper must exercise compact R13 with internal tangent clipping")
+            else:
+                from fizgig.training.lora_tsd import LoRATSD as expected
         elif name == "prodigy":
             from fizgig.training.prodigy import Prodigy as expected
         elif name == "automagic3":
@@ -425,6 +446,38 @@ def refresh(group):
         run["speed_summary"] = summarize(run.get("steps", []), run.get("status"))
         report = {**manifest, "runs": runs, "experiment": "selective_effective_speed_shadow",
                   "external_compensation": False, "pilot_only": True}
+        _write(group / REPORT, report)
+        return report
+    if runs[0]["case"] in vesper.CASES:
+        ref = runs[0]
+        for r in runs:
+            if r["status"] != "measured":
+                continue
+            rows = r["steps"]
+            r["paired_inputs"] = (bool(ref.get("initial_fingerprint")) and ref["status"] == "measured"
+                and r.get("initial_fingerprint") == ref["initial_fingerprint"]
+                and len(rows) == len(ref["steps"])
+                and all(x.get("input_hash") and x["input_hash"] == y.get("input_hash") for x,y in zip(rows,ref["steps"])))
+            r["optimizer_seconds"] = sum(x["optimizer_seconds_including_sync"] for x in rows)
+            r["probe_seconds"] = sum(x.get("selective_probe", {}).get("effective_probe_seconds",0.) for x in rows)
+            r["peak_allocated_bytes"] = max(x.get("cuda_peak_allocated_bytes",0) for x in rows)
+            r["peak_reserved_bytes"] = max(x.get("cuda_peak_reserved_bytes",0) for x in rows)
+            r["active_block_mean"] = sum(len(x["active_blocks"]) for x in rows)/len(rows)
+            r["suspended_updates"] = sum(len(x["active_blocks"]) < 28 for x in rows)
+            r["reactivated_blocks"] = sorted({b for x in rows for b in x["reactivated_blocks"]})
+            r["reactivated_moved_blocks"] = sorted({b for x in rows for b in x["reactivated_blocks"] if x["blocks"].get(str(b),0)>0})
+            r["inactive_state_unchanged"] = all(x["inactive_state_unchanged"] for x in rows)
+            r["compatibility"] = ("input_mismatch" if not r["paired_inputs"] else
+                "failed" if not r["inactive_state_unchanged"] else
+                "not_exercised" if selective_arm(r["case"]) and (not r["suspended_updates"] or not r["reactivated_blocks"]) else
+                "reactivation_movement_missing" if r["reactivated_blocks"] != r["reactivated_moved_blocks"] else "passed")
+            if r["case"] == vesper.REFERENCE:
+                r["shadow_gate"] = vesper.shadow_gate(rows)
+            if r["case"] == vesper.FAST:
+                r["fast_fallbacks"] = sum(x.get("selective_probe", {}).get("effective_fast_fallbacks",0) for x in rows)
+        report = {**manifest, "runs": runs, "experiment": "vesper_me_integration", "pilot_only": True,
+                  "external_compensation": False,
+                  "note": "Reference control includes three dual probes; compare raw single-probe timings and clean log throughput separately."}
         _write(group / REPORT, report)
         return report
     if runs[0]["case"] in SELECTIVE_BASE:

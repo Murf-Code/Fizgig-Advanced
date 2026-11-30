@@ -5042,8 +5042,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json({"error": f"{name} is already there."}, 400)
                 os.makedirs(new)
                 return self.json({"ok": True, "path": new})
-            if path in ("/api/queue/selective_optimizer_smoke", "/api/queue/optimizer_match", "/api/queue/soap_sweep", "/api/queue/selective_compat", "/api/queue/selective_effective", "/api/queue/selective_pair_comp", "/api/queue/selective_speed"):
-                if path.endswith(("/optimizer_match", "/soap_sweep", "/selective_compat", "/selective_effective", "/selective_pair_comp", "/selective_speed")):
+            if path in ("/api/queue/selective_optimizer_smoke", "/api/queue/optimizer_match", "/api/queue/soap_sweep", "/api/queue/selective_compat", "/api/queue/selective_effective", "/api/queue/selective_pair_comp", "/api/queue/selective_speed", "/api/queue/vesper"):
+                if path.endswith(("/optimizer_match", "/soap_sweep", "/selective_compat", "/selective_effective", "/selective_pair_comp", "/selective_speed", "/vesper")):
                     from fizgig.web import optimizer_match as smoke
                 else:
                     from fizgig.web import selective_optimizer_smoke as smoke
@@ -5070,7 +5070,11 @@ class Handler(BaseHTTPRequestHandler):
                         previous = json.loads((prior / smoke.REPORT).read_text(encoding="utf-8"))
                         if os.path.normcase(os.path.abspath(previous["dataset"])) != os.path.normcase(os.path.abspath(folder)):
                             raise ValueError("Calibration must use the same dataset folder.")
-                    if path.endswith("/selective_speed"):
+                    if path.endswith("/vesper"):
+                        from fizgig.training.vesper import verify_sources
+                        verify_sources()
+                        cases = smoke.vesper_settings(group, b.get("sample_prompt") or "")
+                    elif path.endswith("/selective_speed"):
                         cases = smoke.speed_settings(group)
                     elif path.endswith("/selective_pair_comp"):
                         cases = smoke.pair_comp_settings(group, b.get("sample_prompt") or "")

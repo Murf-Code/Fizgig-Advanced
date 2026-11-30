@@ -1589,6 +1589,19 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     optimizer_match = (family_options or {}).get("optimizer_match")
     match_rows, match_initial = [], None
     match_previous_active = set(range(28))
+    from fizgig.training import vesper
+    from fizgig.training.optimizers import parse_optimizer_args as _vesper_parse_args
+    _vesper_mode = _vesper_parse_args(optimizer_args or "").get("research_r13")
+    if _vesper_mode is not None and optimizer_match not in vesper.COMPACT_CASES:
+        raise RuntimeError("Compact R13 is restricted to the Vesper research queue")
+    if optimizer_match in vesper.CASES:
+        vesper.verify_sources()
+        expected_args = vesper.COMPACT_ARGS if optimizer_match in vesper.COMPACT_CASES else "magnitude_scale=3"
+        if (_vesper_parse_args(optimizer_args or "") != _vesper_parse_args(expected_args)
+                or float(max_grad_norm) != (0. if optimizer_match in vesper.COMPACT_CASES else 1.)):
+            raise RuntimeError("Vesper optimizer or clipping recipe changed")
+        if optimizer_match == vesper.FAST:
+            vesper.require_fast_gate(output_dir)
     if optimizer_match:
         from fizgig.web.optimizer_match import START, optimizer_name, expected_updates, SOAP_SWEEP, SELECTIVE_BASE, PAIR_COMP_CASES, SPEED_CASE, selective_arm
         from fizgig.web.optimizer_match import require_recipe
@@ -2548,6 +2561,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             driver.configure_selective_global_replay(dit, net, warmup_updates=8, reactivate_every=8, score_decay=0.5,
                 effective_score=bool(optimizer_match and optimizer_match.endswith("-effective")))
             driver._effective_speed_shadow = optimizer_match == "polora-speed-shadow-effective"
+            driver._vesper_shadow = optimizer_match == vesper.REFERENCE
+            driver._vesper_fast = optimizer_match == vesper.FAST
             logger.info("[selective-replay] all blocks train for the first 8 optimizer updates; then each block's "
                         "displacement since its last probe is scored against the fresh global-loss gradient. Uphill "
                         "blocks skip LoRA-factor gradients; all blocks are reactivated for one probe update every 8 "
@@ -2643,6 +2658,14 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             _oargs = (_oargs + f" weight_decay={desc.optimizer_weight_decay:g}").strip()
         optimizer, opt_label = create_optimizer(optimizer_type, opt_params, learning_rate, _oargs,
                                                 eps_floor_8bit=desc.optimizer_eps_floor_8bit)
+    if optimizer_match in vesper.COMPACT_CASES:
+        from fizgig.families.lora import TRAINABLE
+        scales = {id(w.adapters[TRAINABLE][0].weight): w.scales[TRAINABLE]
+                  for w in net.wrapped.values() if TRAINABLE in w.adapters
+                  and isinstance(w.adapters[TRAINABLE], torch.nn.Sequential)}
+        optimizer.set_adapter_scales([scales[id(g["params"][0])] for g in optimizer.param_groups])
+        if not optimizer.clips_internally or max_grad_norm:
+            raise RuntimeError("Vesper requires internal tangent clipping only")
     if optimizer_match:
         if "fallback" in opt_label.lower():
             raise RuntimeError("Optimizer match refuses optimizer fallback")
@@ -3769,6 +3792,13 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 row.update(pair_comp_audit)
             if selective_snapshot is not None:
                 row["selective_probe"] = selective_snapshot
+            if optimizer_match in vesper.COMPACT_CASES:
+                ratio = float(optimizer.last_tangent_clip_ratio)
+                norm = float(optimizer.last_tangent_norm)
+                if not math.isfinite(ratio) or not 0 <= ratio <= 1 or not math.isfinite(norm):
+                    raise RuntimeError("Invalid Vesper internal tangent clipping telemetry")
+                row["tangent_clip_ratio"] = ratio
+                row["tangent_norm"] = norm
             row["group_lrs"] = [float(g["lr"]) for g in optimizer.param_groups]
             if torch.cuda.is_available():
                 row["cuda_peak_allocated_bytes"] = torch.cuda.max_memory_allocated()

@@ -344,7 +344,12 @@ class Krea2Driver(FamilyDriver):
 
         start = time.perf_counter()
         cosines, diagnostics = {}, {}
-        shadow = getattr(self, '_effective_speed_shadow', False)
+        shadow = (getattr(self, "_effective_speed_shadow", False) or
+                  (getattr(self, "_vesper_shadow", False) and self._selective_optimizer_steps + 1 <= 24))
+        fast = getattr(self, "_vesper_fast", False)
+        fast_metrics = {}
+        if fast:
+            from fizgig.training.selective_effective_fast import pair_terms as fast_pair_terms
         if shadow:
             from fizgig.training.selective_effective_shadow import ProbeAudit
             audit = ProbeAudit(self._selective_optimizer_steps + 1)
@@ -377,7 +382,7 @@ class Krea2Driver(FamilyDriver):
                     fast_terms.append(candidate)
                 else:
                     try:
-                        terms.append(pair_terms(*args))
+                        terms.append(fast_pair_terms(*args, metrics=fast_metrics) if fast else pair_terms(*args))
                     except torch.linalg.LinAlgError:
                         terms.append(None)
             result = block_score(terms)
@@ -391,6 +396,8 @@ class Krea2Driver(FamilyDriver):
                 audit.block(index, result, fast_terms)
         snapshot = {"cosines": cosines, "effective_diagnostics": diagnostics,
                     "effective_probe_seconds": time.perf_counter()-start}
+        if fast:
+            snapshot["effective_fast_fallbacks"] = fast_metrics.get("fallbacks", 0)
         if shadow:
             result, self._effective_shadow_ema = audit.finish(
                 self._selective_scores, getattr(self, "_effective_shadow_ema", None),
