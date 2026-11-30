@@ -247,7 +247,7 @@ def register_vesper_dataset(output, case, holdout_list, val_held, steps_per_epoc
         _write(path, manifest)
     elif prior != contract or manifest.get("expected_updates") != count:
         raise RuntimeError("Vesper dataset or held-out images changed between arms")
-    checkpoint(output, case, dataset_contract=contract, expected_updates=count)
+    checkpoint(output, case, status="preflight", dataset_contract=contract, expected_updates=count)
     refresh(output.parent)
     return count
 
