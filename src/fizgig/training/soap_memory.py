@@ -267,8 +267,11 @@ class CompactSOAP(SOAP):
                     check_tensor(factor,(d,factor.shape[1]))
                     if type(basis) is not tuple or len(basis) != 2:
                         raise ValueError("Invalid CompactSOAP checkpoint basis schema")
-                    check_tensor(basis[0],factor.shape)
-                    check_tensor(basis[1],(factor.shape[1],))
+                    # Covariance factors may grow between basis refreshes.
+                    if not torch.is_tensor(basis[0]) or basis[0].ndim != 2 or not 1 <= basis[0].shape[1] <= min(d,self.compact_rank):
+                        raise ValueError("Invalid CompactSOAP checkpoint reflector rank")
+                    check_tensor(basis[0],(d,basis[0].shape[1]))
+                    check_tensor(basis[1],(basis[0].shape[1],))
                 if "refresh_repaired_count" in v:
                     check_tensor(v["refresh_repaired_count"],(),torch.int64)
                 for name in ("refresh_added_variance","refresh_transported_variance"):
