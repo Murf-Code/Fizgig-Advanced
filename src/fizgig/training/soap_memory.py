@@ -23,7 +23,10 @@ class ChunkedSOAP(SOAP):
 
     def update_preconditioner(self, grad, state, max_precond_dim=10000,
                               merge_dims=False, precondition_1d=False):
-        if grad.ndim != 2 or merge_dims:
+        # Native initial basis avoids null-space orientation changes caused by
+        # differing GEMM rounding on the first rank-deficient covariance.
+        # Initialization retains the native scratch peak.
+        if grad.ndim != 2 or merge_dims or state["Q"] is None or grad.dtype != torch.float32:
             return super().update_preconditioner(grad, state, max_precond_dim,
                                                   merge_dims, precondition_1d)
         if state["Q"] is not None:
@@ -219,17 +222,38 @@ def _variance_floor(avg, b1, b2, age):
     return avg.square() / max(bound, 1e-30)
 
 
+def _momentum_variance_transport(var, avg, new_avg, old_bases, new_bases, b1, b2, age, tile=32):
+    """PSD moment-informed covariance approximation, without dense wide rotation."""
+    if type(age) is not int or age <= 0 or not (0 < b2 < 1 and 0 <= b1 < 1 and b1*b1 < b2):
+        raise ValueError("invalid moment transport age or coefficients")
+    ratio = b1*b1/b2
+    series = 1.0 if ratio == 0 else -math.expm1(age*math.log(ratio))/(1-ratio)
+    c = (1-b1)**2/(1-b2)*series
+    residual = var-avg.square()/c
+    repair = (-residual).clamp_min(0.)
+    transported = _transport_variance(residual.clamp_min(0.), old_bases, new_bases, tile)
+    return transported + new_avg.square()/c, repair
+
+
 class CompactSOAP(SOAP):
     """Rank-limited covariance, implicit full orthogonal basis, FP32 moments."""
-    def __init__(self, params, *, compact_rank=64, **kwargs):
+    def __init__(self, params, *, compact_rank=64, variance_transport="diagonal", **kwargs):
         super().__init__(params, **kwargs)
+        if variance_transport not in ("diagonal", "momentum"):
+            raise ValueError("Unknown CompactSOAP variance transport")
+        self.variance_transport = variance_transport
         self.compact_rank = int(compact_rank)
         if self.compact_rank < 1:
             raise ValueError("compact_rank must be positive")
 
+    def _schema(self):
+        if self.variance_transport == "diagonal":
+            return {"version": 1, "rank": self.compact_rank}
+        return {"version": 2, "rank": self.compact_rank, "variance_transport": "momentum"}
+
     def state_dict(self):
         packed = super().state_dict()
-        packed["compact_soap_schema"] = {"version": 1, "rank": self.compact_rank}
+        packed["compact_soap_schema"] = self._schema()
         # Normalize even historical in-memory states without modifying live state.
         packed["state"] = {k: {**v, "bases": [tuple(b) for b in v["bases"]]}
                            if "bases" in v else v for k,v in packed["state"].items()}
@@ -237,7 +261,7 @@ class CompactSOAP(SOAP):
 
     def load_state_dict(self, state_dict):
         schema = state_dict.get("compact_soap_schema")
-        if schema != {"version": 1, "rank": self.compact_rank}:
+        if schema != self._schema():
             raise ValueError("CompactSOAP checkpoint schema or rank mismatch")
         saved_groups = state_dict["param_groups"]
         if len(saved_groups) != len(self.param_groups):
@@ -274,7 +298,8 @@ class CompactSOAP(SOAP):
                     check_tensor(basis[1],(basis[0].shape[1],))
                 if "refresh_repaired_count" in v:
                     check_tensor(v["refresh_repaired_count"],(),torch.int64)
-                for name in ("refresh_added_variance","refresh_transported_variance"):
+                for name in ("refresh_added_variance","refresh_transported_variance",
+                             "refresh_input_variance","refresh_mass_error"):
                     if name in v:
                         check_tensor(v[name],())
                 restored.append((p,v))
@@ -340,14 +365,21 @@ class CompactSOAP(SOAP):
                     new_bases = [_reflectors(f) for f in s["factors"]]
                     original = _rotate(avg, old_bases, True)
                     new_avg = _rotate(original, new_bases)
-                    new_var = _transport_variance(var, old_bases, new_bases)
-                    floor = _variance_floor(new_avg, b1, b2, s["variance_age"])
-                    repair = (floor-new_var).clamp_min_(0.)
+                    if self.variance_transport == "momentum":
+                        new_var, repair = _momentum_variance_transport(
+                            var, avg, new_avg, old_bases, new_bases, b1, b2, s["variance_age"])
+                        s["refresh_input_variance"] = var.sum()
+                        s["refresh_transported_variance"] = new_var.sum()
+                        s["refresh_mass_error"] = new_var.sum()-var.sum()-repair.sum()
+                    else:
+                        new_var = _transport_variance(var, old_bases, new_bases)
+                        floor = _variance_floor(new_avg, b1, b2, s["variance_age"])
+                        repair = (floor-new_var).clamp_min_(0.)
+                        s["refresh_transported_variance"] = new_var.sum()
+                        new_var = torch.maximum(new_var, floor)
                     # Device scalars only; avoid a synchronization per factor.
                     s["refresh_repaired_count"] = torch.count_nonzero(repair)
                     s["refresh_added_variance"] = repair.sum()
-                    s["refresh_transported_variance"] = new_var.sum()
-                    new_var = torch.maximum(new_var, floor)
                     s["bases"] = new_bases
                     s["exp_avg"] = new_avg
                     s["exp_avg_sq"] = new_var

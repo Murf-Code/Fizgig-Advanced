@@ -47,7 +47,7 @@ POLORA_ONLY_KEYS = ("magnitude_scale", "curvature_beta", "beta1", "delta", "high
 # SOAP's (fizgig/training/soap.py, MIT) and LoRA-TSD's (fizgig/training/lora_tsd.py, MIT) own Optimizer Args.
 # LoRA-TSD shares momentum and ns_steps with Muon: they're kept for it.
 SOAP_ONLY_KEYS = ("shampoo_beta", "precondition_frequency", "max_precond_dim", "merge_dims", "precondition_1d",
-                  "normalize_grads", "data_format", "correct_bias", "memory_mode", "chunk_rows", "compact_rank")
+                  "normalize_grads", "data_format", "correct_bias", "memory_mode", "chunk_rows", "compact_rank", "variance_transport")
 LORA_TSD_ONLY_KEYS = ("ball_iters", "max_delta_norm", "ridge_eps", "balance", "zero_eps", "log_every",
                       "tangent_lr_scale", "polar", "polar_rank_tau", "tangent_decay", "tangent_horizon",
                       "tangent_floor", "budget", "budget_min", "budget_beta", "research_r13", "tangent_clip")
