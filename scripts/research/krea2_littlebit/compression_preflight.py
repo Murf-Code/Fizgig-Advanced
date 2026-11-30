@@ -14,7 +14,7 @@ from cuda_equivalence import compare_runs,decide
 
 def trial(base,opt_name,swaps,device,layers=28):
     from fizgig.krea2.model import SingleMMDiTConfig,SingleStreamDiT
-    from fizgig.krea2.driver import Krea2Driver
+    from fizgig.families.registry import get
     from fizgig.families.lora import FamilyLoRA,TRAINABLE
     from fizgig.training.optimizers import create_optimizer
     from fizgig.modules import int8_train
@@ -22,7 +22,7 @@ def trial(base,opt_name,swaps,device,layers=28):
     config=SingleMMDiTConfig(features=256,tdim=64,txtdim=128,heads=4,kvheads=2,
         multiplier=2,layers=layers,patch=2,channels=16,txtlayers=2,txtheads=2,txtkvheads=2)
     model=SingleStreamDiT(config,attn_mode="torch",split_attn=False).bfloat16().requires_grad_(False)
-    driver=Krea2Driver()
+    driver=get("krea2").load_driver()
     driver.set_options({"training_method":"global_replay"})
     eligible={k for k in codec.ELIGIBLE if int(k.split(".")[1])<layers}
     weights={k+".weight":m for k,m in model.named_modules() if k+".weight" in eligible}
@@ -90,6 +90,7 @@ def main():
     ap.add_argument("--out",type=Path,required=True)
     ap.add_argument("--cpu",action="store_true")
     a=ap.parse_args()
+    a.out.parent.mkdir(parents=True,exist_ok=True)
     sys.path.insert(0,str(a.repo.resolve()/"src"))
     device=torch.device("cpu" if a.cpu else "cuda")
     torch.set_num_threads(1 if a.cpu else 4)
