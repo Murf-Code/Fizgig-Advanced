@@ -7,7 +7,8 @@ class MockRound13(torch.optim.Optimizer):
     def __init__(self):
         self.pairs = [(torch.nn.Parameter(torch.ones(2,3)),
                        torch.nn.Parameter(torch.ones(4,2))) for _ in range(2)]
-        super().__init__([{"params":list(p)} for p in self.pairs], {"tangent_clip":1.})
+        super().__init__([{"params":list(p)} for p in self.pairs], {"tangent_clip":1., "lr":.005, "max_delta_norm":.1})
+        self.magnitude_scale = 3.
         self._adapter_scales = [1.,1.]
         self.clips_internally = True
         self.counter = 0
@@ -22,7 +23,7 @@ class MockRound13(torch.optim.Optimizer):
                     p.grad.mul_(.5)
                     p.add_(p.grad)
 
-@pytest.mark.parametrize("failure", ["incomplete","nan","inf","clip","scale","factor"])
+@pytest.mark.parametrize("failure", ["incomplete","nan","inf","clip","scale","factor","lr","cap"])
 def test_rejects_entire_update_before_any_mutation(failure):
     opt = MockRound13()
     for p in sum([list(p) for p in opt.pairs],[]):
@@ -33,6 +34,8 @@ def test_rejects_entire_update_before_any_mutation(failure):
     if failure == "inf": b.grad[0,0] = float("inf")
     if failure == "clip": opt.param_groups[-1]["tangent_clip"] = float("nan")
     if failure == "scale": opt._adapter_scales[-1] = float("inf")
+    if failure == "lr": opt.param_groups[-1]["lr"] = float("nan")
+    if failure == "cap": opt.param_groups[-1]["max_delta_norm"] = 0.
     if failure == "factor":
         with torch.no_grad(): b[0,0] = float("nan")
     params = [p for g in opt.param_groups for p in g["params"]]
