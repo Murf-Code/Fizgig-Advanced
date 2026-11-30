@@ -30,3 +30,25 @@ def check_prefix(batch_key, cursor, saved):
     if list(batch_key) != list(saved[cursor][0]):
         raise RuntimeError("[resume] saved epoch batch prefix differs; restore original dataset or use epoch-boundary checkpoint")
     return True
+
+
+def staged_contract(main_contract, low_group, seed, *, until, blend, epochs):
+    """Stage configuration and independent low-resolution stream identity."""
+    return {**main_contract, "stage": {"version": 1, "until": float(until),
+            "blend": float(blend), "epochs": int(epochs),
+            "low": contract(low_group, seed) if low_group is not None else None}}
+
+
+def start_low_epoch(generator, seed, epoch):
+    """An independent stream; each epoch is replayable, including low-loader wraps."""
+    generator_for_epoch(generator, int(seed) ^ 0x5354414745, epoch)
+
+
+def mark_low_batch(batch):
+    return {**batch, "_fizgig_resume_stage": "low"}
+
+
+def has_live_schedule(group):
+    """An admitted pool is a fixed-capacity schedule not reconstructed by a fresh blueprint."""
+    return any(bool(getattr(getattr(ds, "batch_manager", None), "live_pools", {}))
+               for ds in getattr(group, "datasets", ()))

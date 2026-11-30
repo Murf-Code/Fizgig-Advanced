@@ -52,3 +52,47 @@ def test_checkpoint_next_noise_and_item_match(tmp_path):
         assert check_prefix(train._batch_key(next(it), i), i, prefix)
     assert train._batch_key(next(it), 5) == expected_item
     it.close()
+
+
+@pytest.mark.parametrize("epoch", [0, 3])
+def test_staged_stream_replays_wrapped_low_batches(epoch):
+    import random
+    from fizgig.families.train import _batch_key
+    from fizgig.training.epoch_order import start_low_epoch, mark_low_batch
+    high = [{"item_keys": [str(i)]} for i in range(19)]
+    low = [{"item_keys": [str(i)]} for i in range(3)]
+    def sequence():
+        hg, lg = torch.Generator(), torch.Generator()
+        generator_for_epoch(hg, 42, epoch)
+        start_low_epoch(lg, 42, epoch)
+        full = DataLoader(high, batch_size=1, shuffle=True, generator=hg, collate_fn=lambda xs: xs[0])
+        small = DataLoader(low, batch_size=1, shuffle=True, generator=lg, collate_fn=lambda xs: xs[0])
+        it = iter(small)
+        for i, batch in enumerate(full):
+            if random.Random((epoch + 1) * 100003 + i).random() < .8:
+                try:
+                    batch = next(it)
+                except StopIteration:
+                    it = iter(small)
+                    batch = next(it)
+                batch = mark_low_batch(batch)
+            yield _batch_key(batch, i)
+    expected = list(sequence())
+    torch.rand(99)
+    actual = list(sequence())
+    assert actual == expected
+    assert sum(k[0] == "#low-resolution" for k in actual) > len(low)
+    saved = [[list(k), .1] for k in expected[:7]]
+    assert all(check_prefix(k, i, saved) for i,k in enumerate(actual[:7]))
+    assert _batch_key(high[0], 0) != _batch_key(mark_low_batch(high[0]), 0)
+
+
+def test_live_pool_requires_epoch_boundary():
+    from types import SimpleNamespace
+    from fizgig.training.epoch_order import has_live_schedule
+    manager = SimpleNamespace(live_pools={})
+    group = SimpleNamespace(datasets=[SimpleNamespace(batch_manager=manager)])
+    assert not has_live_schedule(group)
+    manager.live_pools[(512,512)] = [object()]
+    assert has_live_schedule(group)
+    assert not has_live_schedule(None)

@@ -230,7 +230,9 @@ def _batch_key(batch, i):
     """A batch's identity for a Save & stop restore point: its images' keys (an epoch's batches are the same ones on a
     resume, in another order); a batch without keys (a prompt slider's) goes by its place in the epoch."""
     keys = batch.get("item_keys") if isinstance(batch, dict) else None
-    return tuple(str(k) for k in keys) if keys else ("#", str(i))
+    key = tuple(str(k) for k in keys) if keys else ("#", str(i))
+    # Low and full-size copies can have identical image keys, but are not the same training input.
+    return ("#low-resolution", *key) if isinstance(batch, dict) and batch.get("_fizgig_resume_stage") == "low" else key
 
 
 def _save_state(output_dir, output_name, net, optimizer, *, epoch, global_step, arch_id, extra=None, ema=None,
@@ -2039,17 +2041,22 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     from fizgig.training import epoch_order as _epoch_order
     _saved_order = _reg_meta.get("epoch_order") or {}
     _saved_mid = _reg_meta.get("mid_epoch") or {}
-    # Keep the ordinary non-staged image sampler independent of preview/model RNG.
-    _ordered = not (slider_prompts or _reg_staged or share_worker is not None or finetune)
+    # Legacy staged mid-epoch states predate the independent low-resolution stream. Preserve their
+    # old best-effort policy; new staged runs and epoch-boundary resumes use versioned ordering.
+    _staged_order = _reg_staged and (not _saved_mid or "stage" in _saved_order)
+    _ordered = not (slider_prompts or share_worker is not None or finetune or (_reg_staged and not _staged_order))
+    if _saved_mid and "stage" in _saved_order and not _ordered:
+        raise RuntimeError("[resume] staged sampler cannot be restored with these training settings; "
+                           "restore the original settings or use an epoch-boundary checkpoint")
+    if _reg_staged and not _staged_order:
+        logger.warning("[resume] legacy staged checkpoint: batch-key continuation only, not exact stage ordering")
     _order_gen = torch.Generator() if _ordered else None
     _order_contract = None
     if _ordered:
         if _saved_order:
             _reg_resume.restore_seeds(group, _saved_order.get("dataset_seeds"))
         _order_contract = _epoch_order.contract(group, seed)
-        if _saved_mid and _saved_order and int(_reg_meta.get("batch_size", 1)) == bsz:
-            if _saved_order != _order_contract:
-                raise RuntimeError("[resume] epoch sampler contract changed; restore original dataset/settings or choose an epoch-boundary state")
+
     loader = DataLoader(group, batch_size=1, shuffle=True, num_workers=0, generator=_order_gen,
                         collate_fn=(lambda b: b[0]) if slider_prompts else _Collator(shared_epoch, group))
     # Background loading (training/prefetch.py): the next batches are read from the cache while the GPU trains -
@@ -2067,6 +2074,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     # Start at a smaller size: the first stage_until of the epochs draw from this dataset (its own cache folder),
     # blending into the full size over stage_blend of the run
     low_loader = low_group = None
+    _low_order_gen = torch.Generator() if _staged_order else None
     if stage_dataset_config and not slider and not finetune and share_worker is None:
         _lbp = BlueprintGenerator(ConfigSanitizer()).generate(load_user_config(stage_dataset_config),
                                                               argparse.Namespace(), architecture=arch)
@@ -2078,11 +2086,25 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         else:
             _reg_resume.restore_seeds(low_group, (_reg_meta.get("regularisation_schedule") or {}).get("low_dataset_seeds"))
             _reg_limit(low_group, reg_per_epoch, quota_mode=_reg_mode)
+            if _staged_order:
+                _saved_low = (_saved_order.get("stage") or {}).get("low") or {}
+                if _saved_low:
+                    _reg_resume.restore_seeds(low_group, _saved_low.get("dataset_seeds"))
             low_loader = DataLoader(low_group, batch_size=1, shuffle=True, num_workers=0,
-                                    collate_fn=_Collator(shared_epoch, low_group))
+                                    generator=_low_order_gen, collate_fn=_Collator(shared_epoch, low_group))
             logger.info(f"[stages] the first {float(stage_until) * 100:.0f}% of the epochs at the smaller size "
                         f"({low_group.num_train_items} items), blending into the full size over "
                         f"{float(stage_blend) * 100:.0f}% of the run")
+    if _staged_order and _ordered:
+        _order_contract = _epoch_order.staged_contract(_order_contract, low_group if low_loader is not None else None,
+            seed, until=stage_until, blend=stage_blend, epochs=max_train_epochs)
+    if _ordered and _saved_mid and _saved_order and int(_reg_meta.get("batch_size", 1)) == bsz:
+        if _saved_order != _order_contract:
+            raise RuntimeError("[resume] epoch sampler contract changed; restore original dataset/settings or choose an epoch-boundary state")
+    if _reg_meta.get("live_schedule_changed"):
+        if _saved_mid:
+            raise RuntimeError("[resume] live-admitted dataset pool cannot be reconstructed mid-epoch; use an epoch-boundary checkpoint")
+        logger.warning("[resume] rebuilding current dataset after live image admission; continuation is not trajectory-exact")
     low_iter = [None]
 
     def _low_share(epoch):
@@ -3487,6 +3509,14 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         A pause needs it (required=True), so there the second failure stops the run.
         mid: a Save & stop restore point inside epoch `epoch` + 1 (the batches it already trained, see
         _save_and_stop), saved as that epoch's folder."""
+        _live_schedule = _epoch_order.has_live_schedule(group) or _epoch_order.has_live_schedule(low_group)
+        if mid is not None and (_live_schedule or (_reg_staged and not _staged_order)):
+            # Do not publish a new checkpoint whose stage/pool sequence cannot be reconstructed.
+            msg = ("live-admitted image pool" if _live_schedule else "legacy staged sampler") + " requires an epoch-boundary restore point"
+            if required:
+                raise RuntimeError(msg)
+            logger.warning("[state] %s; retaining the prior valid restore point", msg)
+            return False
         for attempt in (1, 2):
             try:
                 _save_state(output_dir, output_name, net, optimizer, epoch=epoch, global_step=global_step,
@@ -3498,7 +3528,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                    "scheduler_recipe": scheduler_recipe,
                                    **({"adaptive_lr_state": adaptive.state_dict()} if adaptive else {}),
                                    **({"mid_epoch": mid} if mid is not None else {}),
-                                   **({"epoch_order": _order_contract} if _order_contract is not None else {}),
+                                   **({"epoch_order": _order_contract} if _order_contract is not None and not _live_schedule else {}),
+                                   **({"live_schedule_changed": True} if _live_schedule else {}),
                                    **({"regularisation_schedule": _reg_resume.snapshot(group, _reg_mode, reg_per_epoch,
                                                                                        low_group if low_loader is not None else None)}
                                       if _reg_capped else {}),
@@ -3829,6 +3860,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                       else "") + ", so the run pauses when that round ends instead")
         elif optimizer is None:
             why = "this run has no optimizer state to save mid-epoch"
+        elif _epoch_order.has_live_schedule(group) or _epoch_order.has_live_schedule(low_group):
+            why = "the live-admitted image pool needs an epoch-boundary restore point"
+        elif _reg_staged and not _staged_order:
+            why = "the legacy staged sampler needs an epoch-boundary restore point"
         else:
             _flush()                        # the last step's loss, so the restore point records it
             mid = _mid_point(epoch)
@@ -4164,10 +4199,15 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             logger.info(f"[stages] epoch {epoch + 1}: the full size from here")
         if _order_gen is not None:
             _epoch_order.generator_for_epoch(_order_gen, seed, epoch)
+        if _low_order_gen is not None:
+            _epoch_order.start_low_epoch(_low_order_gen, seed, epoch)
+            low_iter[0] = None  # each versioned stage epoch begins its own reproducible low stream
         for i, batch in enumerate(loader):
             # the step's size from the epoch and the step, so a resumed run draws the same
             if low and random.Random((epoch + 1) * 100003 + i).random() < low:
                 batch = _low_batch()
+                if _low_order_gen is not None:
+                    batch = _epoch_order.mark_low_batch(batch)
             yield i, batch, None
         sn = share_now[0]
         if share_worker is not None or sn is None or epoch + 1 != sn["last"]:
@@ -4290,7 +4330,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         restore_global_rng(_resume_rng)
     # An ordinary deterministic dataset may reset Python RNG while acknowledging the saved prefix.
     # Defer one more restoration until the first unacknowledged batch, but never erase reference sampling.
-    _prefix_rng = _resume_rng if _strict_prefix and not _prefetch.reads_draw_global_random(group) else None
+    _prefix_rng = (_resume_rng if _strict_prefix and not _prefetch.reads_draw_global_random(group)
+                   and (low_group is None or not _prefetch.reads_draw_global_random(low_group)) else None)
     for epoch in (_worker_epochs() if share_worker else range(start_epoch, max_train_epochs)):
         while face_phase.get("said"):        # the boost's switches during the last epoch, each on a line of its own
             logger.info(face_phase["said"].pop(0))
