@@ -7,7 +7,7 @@ docs/THIRD_PARTY_NOTICES.md.
 Each LoRA's down (A, r x n) and up (B, m x r) train together: the factors' gradients rebuild the weight gradient's
 projection onto the tangent space of rank-r matrices at W = B A, a few rounds of matrix-sign (Newton-Schulz on a
 small QR core) and re-projection turn it into a steepest-descent step under the spectral norm, and that step is
-split back into dA and dB. The weight's change is capped at max_delta_norm (Frobenius) a step.
+split back into dA and dB. The linearized weight-change proxy is capped at max_delta_norm (Frobenius) a step; finite BA movement is not bounded by this proxy.
 
 Changes from the reference: trimmed to the update itself (its diagnostics, logging and lr_A / lr_B schedulers
 removed); one learning rate per pair in the group's "lr" (the reference's lr_A), so Fizgig's scheduler and
@@ -111,6 +111,11 @@ class LoRATSD(Optimizer):
         if closure is not None:
             with torch.enable_grad():
                 loss = closure()
+        # Preflight every pair before mutating any moment, factor, or counter.
+        for group in self.param_groups:
+            A, B = group["params"]
+            if (A.grad is None) != (B.grad is None):
+                raise RuntimeError("LoRA-TSD requires both factor gradients or neither")
         self._step_count += 1
         mag = self.magnitude_scale
         changes, capped = [], 0
@@ -174,10 +179,10 @@ class LoRATSD(Optimizer):
         if changes and self.log_every and (self._step_count == 1 or self._step_count % self.log_every == 0):
             lrs = [g["lr"] for g in self.param_groups]
             self.last_stats = {"step": self._step_count, "magnitude": mag, "avg_change": sum(changes) / len(changes),
-                               "capped": capped, "pairs": len(changes)}
+                               "capped": capped, "pairs": len(changes), "cap_kind": "linearized_unscaled_BA"}
             logging.getLogger("fizgig.lora_tsd").info(
-                "[lora_tsd] step %d: magnitude %.3g x LR %.3g, avg weight change a pair %.4f (cap %.3g), "
-                "%d of %d pairs at the cap", self._step_count, mag, sum(lrs) / len(lrs),
+                "[lora_tsd] step %d: magnitude %.3g x LR %.3g, avg linearized BA proxy %.4f (nominal cap %.3g), "
+                "%d of %d pairs hit the linearized cap", self._step_count, mag, sum(lrs) / len(lrs),
                 self.last_stats["avg_change"], self.param_groups[0]["max_delta_norm"] * mag, capped, len(changes))
         return loss
 

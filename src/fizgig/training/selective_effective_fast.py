@@ -17,6 +17,9 @@ def pair_terms(a,b,a0,b0,ga,gb,scale,*,overlap_tol=.02, metrics=None):
         if metrics is not None:
             metrics["fallbacks"] = metrics.get("fallbacks", 0) + 1
         return reference(a,b,a0,b0,ga,gb,scale,overlap_tol=overlap_tol)
+    # Python's scale**2 can overflow (or underflow) before the normal fallback.
+    if abs(scale) > 1e150 or abs(scale) < 1e-150:
+        return fallback()
     u,sb,rb=_basis(b); v,sa,la=_basis(a.T)
     gbl=gb@la; rga=rb.T@ga
     h=gbl/sa/scale; k=rga/sb[:,None]/scale

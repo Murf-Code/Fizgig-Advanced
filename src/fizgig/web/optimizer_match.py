@@ -400,15 +400,21 @@ def movement(before, net):
     from fizgig.families.lora import TRAINABLE
     import torch
     blocks = {}
+    finite_pairs = {}
     for name, (a0, b0, scale) in before.items():
         a, b = net.wrapped[name].adapters[TRAINABLE]
         a1 = a.weight.detach().to(device="cpu", dtype=torch.float32)
         b1 = b.weight.detach().to(device="cpu", dtype=torch.float32)
-        sq = delta_sq(a0, b0, a1, b1, scale)
+        unscaled = delta_sq(a0, b0, a1, b1, 1.)
+        sq = unscaled * scale**2
+        finite_pairs[name] = math.sqrt(unscaled)
         block = name.split(".")[1]
         blocks[block] = blocks.get(block, 0.) + sq
     return {"norm": math.sqrt(sum(blocks.values())),
-            "blocks": {k: math.sqrt(v) for k, v in blocks.items()}}
+            "blocks": {k: math.sqrt(v) for k, v in blocks.items()},
+            "finite_unscaled_BA_pair_mean": sum(finite_pairs.values())/len(finite_pairs),
+            "finite_unscaled_BA_pair_max": max(finite_pairs.values()),
+            "finite_unscaled_BA_pairs": finite_pairs}
 
 
 def finish(output, name, implementation, lr, rows, validation, initial):
@@ -509,6 +515,7 @@ def refresh(group):
                     r["lr_restored"] = all(x.get("pair_compensation_lr_restored") is True for x in rows)
                     caps = [x["tsd_cap_stats"] for x in rows if "tsd_cap_stats" in x]
                     if caps:
+                        r["tsd_cap_kind"] = "linearized_unscaled_BA_not_finite_bound"
                         r["tsd_capped_pairs"] = sum(x["capped"] for x in caps)
                         r["tsd_updated_pairs"] = sum(x["pairs"] for x in caps)
                         r["tsd_cap_fraction"] = (r["tsd_capped_pairs"] / r["tsd_updated_pairs"]

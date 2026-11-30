@@ -1687,7 +1687,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 or float(max_grad_norm) != (0. if optimizer_match in vesper.COMPACT_CASES else 1.)):
             raise RuntimeError("Vesper optimizer or clipping recipe changed")
         if optimizer_match == vesper.FAST:
-            vesper.require_fast_gate(output_dir)
+            raise RuntimeError("Accelerated Astra is shadow-only pending Sol parity validation; Vesper belongs on the matrix branch.")
     if optimizer_match:
         from fizgig.web.optimizer_match import START, optimizer_name, expected_updates, SOAP_SWEEP, SELECTIVE_BASE, PAIR_COMP_CASES, SPEED_CASE, selective_arm
         from fizgig.web.optimizer_match import require_recipe
@@ -2725,7 +2725,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 effective_score=bool(optimizer_match and optimizer_match.endswith("-effective")))
             driver._effective_speed_shadow = optimizer_match == "polora-speed-shadow-effective"
             driver._vesper_shadow = optimizer_match == vesper.REFERENCE
-            driver._vesper_fast = optimizer_match == vesper.FAST
+            driver._vesper_fast = False  # Reference remains authoritative on this branch.
             logger.info("[selective-replay] all blocks train for the first 8 optimizer updates; then each block's "
                         "displacement since its last probe is scored against the fresh global-loss gradient. Uphill "
                         "blocks skip LoRA-factor gradients; all blocks are reactivated for one probe update every 8 "

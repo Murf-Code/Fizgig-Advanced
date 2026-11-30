@@ -40,3 +40,15 @@ def test_fast_terms_and_scores():
             assert (x["score"]>0)==(y["score"]>0)
         if x["observability"] is not None:
             assert abs(x["observability"]-y["observability"])<1e-8
+
+
+def test_extreme_scale_falls_back_before_square():
+    a=torch.tensor([[1e-80,0.]],dtype=torch.float64)
+    b=torch.tensor([[1e-80],[0.]],dtype=torch.float64)
+    a0=a*.5; b0=b*.5; g=torch.eye(2,dtype=torch.float64)
+    s=1e160
+    ga=s*(b.T@g); gb=s*(g@a.T)
+    metrics={}
+    p=ref(a,b,a0,b0,ga,gb,s)
+    q=fast(a,b,a0,b0,ga,gb,s,metrics=metrics)
+    assert q==p and metrics["fallbacks"]==1

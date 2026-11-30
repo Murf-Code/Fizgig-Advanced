@@ -18,3 +18,16 @@ def test_same_probe():
     assert report["mask_match"] and report["blocks"][0]["matched"]
     assert not report["pair_mismatches"]
     assert summarize([],None)["status"]=="incomplete"
+
+
+def test_guarded_ema_tie_and_all_uphill():
+    from fizgig.training.selective_effective_shadow import guarded_decision
+    def block(s): return {"score":s,"reason":None,"observability":1.}
+    ref={0:block(-.2),1:block(.1)}
+    cand={0:block(-.2+1e-13),1:block(.1)}
+    old=[.2,.1]
+    vals,mask,fallback=guarded_decision(old,ref,cand,.5)
+    assert mask==[1] and 0 in fallback and vals[0]==0.
+    ref={0:block(-.2),1:block(-.2)}
+    cand={0:block(-.2+1e-13),1:block(-.2)}
+    assert guarded_decision([None,None],ref,cand,.5)[1]==[1]
