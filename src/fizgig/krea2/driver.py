@@ -534,6 +534,10 @@ class Krea2Driver(FamilyDriver):
         img, pos, mask = prepare(noised, txt.shape[1], patch, txtmask)
 
         block_inputs = []
+        trace = {} if getattr(self,"_vesper_trace_enabled",False) else None
+        if trace is not None:
+            from fizgig.web.optimizer_match import input_hash
+            self._vesper_trace = trace
         with torch.no_grad(), torch.autocast(device_type=device.type, dtype=DTYPE):
             img = dit.first(img)
             # Match _forward / SingleStreamDiT.forward exactly: Krea 2 casts t to BF16 before temb.
@@ -558,11 +562,16 @@ class Krea2Driver(FamilyDriver):
             attn_params = AttentionParams.create_attention_params_from_mask(
                 dit.attn_mode, dit.split_attn, imglen, txtmask)
             freqs = dit.posemb(pos)
+            if trace is not None:
+                trace["conditioning"] = input_hash(tvec,t_emb,freqs)
+                trace["forward"] = {}
 
             for index, block in enumerate(dit.blocks):
                 if dit.blocks_to_swap:
                     dit.offloader.wait_for_block(index)
                 block_inputs.append(combined.detach().to("cpu").contiguous())
+                if trace is not None:
+                    trace["forward"][str(index)] = input_hash(block_inputs[-1])
                 # Keep grad mode enabled for the block's forward so attention chooses the same kernels as the
                 # ordinary LoRA training forward. Immediately detach the output: the next block gets the exact
                 # activation but no cross-block graph is retained in VRAM.
@@ -575,6 +584,8 @@ class Krea2Driver(FamilyDriver):
             pred = dit.last(combined, t_emb)[:, :imglen, :]
             loss = self._block_local_objective(pred, target, mask_weight, base, prior).detach()
             final_hidden = combined.detach().to("cpu").contiguous()
+            if trace is not None:
+                trace["readout"] = input_hash(final_hidden,pred,loss)
 
         self._pending_block_local = {
             "dit": dit,
@@ -617,6 +628,10 @@ class Krea2Driver(FamilyDriver):
             if grad is None:
                 raise RuntimeError("Krea 2 final readout did not produce a gradient for its input.")
 
+            trace = getattr(self,"_vesper_trace",None) if getattr(self,"_vesper_trace_enabled",False) else None
+            if trace is not None:
+                from fizgig.web.optimizer_match import input_hash
+                trace["backward"] = {"readout":input_hash(grad)}
             # Recompute one block at a time in reverse order. Each replay receives the downstream gradient, so the
             # LoRA gradients are the same chain-rule gradients as an ordinary full-model backward pass.
             for index in range(n - 1, -1, -1):
@@ -629,6 +644,8 @@ class Krea2Driver(FamilyDriver):
                 grad = x.grad
                 if grad is None:
                     raise RuntimeError(f"Krea 2 block {index} did not propagate a gradient to its input.")
+                if trace is not None:
+                    trace["backward"][str(index)] = input_hash(grad)
         finally:
             self._pending_block_local = None
 

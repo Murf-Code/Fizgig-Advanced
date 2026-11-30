@@ -183,7 +183,14 @@ def require_input_control(output_dir, case):
         raise RuntimeError("Vesper input control is missing")
     audit = json.loads(path.read_text(encoding="utf-8"))
     contract = manifest["dataset_contract"]
-    if not _complete(audit,reference,manifest["expected_updates"],contract):
+    trace = contract.get("trajectory_trace") is True
+    if trace:
+        if audit.get("status") != "diagnostic_complete" or any(not r.get("trajectory") for r in audit.get("steps",[])):
+            raise RuntimeError("Vesper trajectory control is incomplete")
+        validated = {**audit,"status":"measured"}
+    else:
+        validated = audit
+    if not _complete(validated,reference,manifest["expected_updates"],contract):
         raise RuntimeError("Vesper input control is incomplete")
     if contract.get("input_schema") != 2 or any(not r.get("input_components") for r in audit["steps"]):
         raise RuntimeError("Vesper requires the new component-hash input control; requeue the short test")

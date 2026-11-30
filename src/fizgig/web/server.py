@@ -2193,7 +2193,7 @@ def _queue_starter(item):
     if captions.status()["state"] in ("loading", "running", "translating"):
         return False, "wait: captions are being made - the next run starts when they finish"
     vals = item.get("values") or {}
-    if vals.get("__optimizer_match") == "vesper-fast-effective":
+    if vals.get("__optimizer_match") == "vesper-fast-effective" and vals.get("__vesper_trace") is not True:
         from fizgig.training.vesper import require_fast_gate
         from fizgig.web.optimizer_match import record_terminal
         try:
@@ -5136,7 +5136,10 @@ class Handler(BaseHTTPRequestHandler):
                     short = b.get("short", False)
                     if type(short) is not bool:
                         raise ValueError("Vesper short profile must be boolean")
-                    configs = vm.vesper_settings(group, str(b.get("sample_prompt") or geometry_benchmark.DEFAULT_PREVIEW_PROMPTS), short=short)
+                    trace = b.get("trace", False)
+                    if type(trace) is not bool or (trace and not short):
+                        raise ValueError("Trajectory diagnostic requires the short profile")
+                    configs = vm.vesper_settings(group, str(b.get("sample_prompt") or geometry_benchmark.DEFAULT_PREVIEW_PROMPTS), short=short, trace=trace)
                     entries = []
                     for vals in configs:
                         _, inputs, plan = _plan("krea2", vals, folder)

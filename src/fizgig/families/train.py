@@ -1640,7 +1640,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                            "itself, so the two don't combine. Drop --context_lora_path.")
     vesper_case = (family_options or {}).get("vesper_case")
     vesper_profile = (family_options or {}).get("vesper_profile", "full")
-    vesper_short = vesper_profile == "short"
+    vesper_trace = vesper_profile == "trace"
+    vesper_short = vesper_profile in ("short","trace")
     vesper_initial, vesper_previous = None, set(range(28))
     vesper_resume = None
     if vesper_case:
@@ -1649,9 +1650,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         from fizgig.training.optimizers import parse_optimizer_args
         vesper.verify_sources()
         expected = vesper.COMPACT_ARGS if vesper_case in vesper.COMPACT_CASES else "magnitude_scale=3 research_r13=legacy"
-        if (vesper_case not in vesper.CASES or vesper_profile not in ("short", "full")
+        if (vesper_case not in vesper.CASES or vesper_profile not in ("short", "full", "trace")
                 or (vesper_short and vesper_case not in vesper.COMPACT_CASES) or desc.key != "krea2" or finetune
-                or (resume_state_dir and vesper_case not in vesper.COMPACT_CASES)
+                or (resume_state_dir and (vesper_case not in vesper.COMPACT_CASES or vesper_trace))
                 or int(network_dim) != 32 or int(network_alpha) != 32 or int(seed) != 42
                 or int(max_train_epochs) != 6 or float(learning_rate) != .005 or float(ema_decay) != .98
                 or int(gradient_accumulation_steps) != 1 or adaptive_lr or per_image_lr or validation_early_stop
@@ -1661,7 +1662,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             raise RuntimeError("Vesper requires the exact research recipe")
         if resume_state_dir:
             vesper_resume = vc.read(resume_state_dir,output_dir,vesper_case,vesper_profile)
-        if vesper_case == vesper.FAST:
+        if vesper_case == vesper.FAST and not vesper_trace:
             vesper_reference = vesper.require_fast_gate(output_dir)
         vesper_rows, vesper_val = [], []
         vesper_initial, vesper_previous = None, set(range(28))
@@ -1751,6 +1752,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if not global_replay or selective_global_replay != vm.selective_arm(vesper_case):
             raise RuntimeError("Vesper requires the scheduled Global Replay mode")
         driver._vesper_input_audit = True
+        driver._vesper_trace_enabled = vesper_trace
     if (memory_research or full_quality) and (desc.key != "krea2" or global_replay or finetune or slider_pairs or slider_prompts or dop or share_worker is not None or str(network_type).lower() != "lora" or train_blocks or int(gradient_accumulation_steps) != 1):
         raise ValueError("memory research requires standard unrestricted Krea 2 LoRA, accumulation 1, no DOP or helper")
     if global_replay:
@@ -2159,9 +2161,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     steps_per_epoch = len(loader)
     if vesper_case:
         vesper_expected = vm.register_vesper_dataset(output_dir, vesper_case, holdout_list, val_held, steps_per_epoch, bsz,
-                                                       short=vesper_short, layout=vesper_layout)
+                                                       short=vesper_short, layout=vesper_layout, trace=vesper_trace)
         vesper_input_control = vesper.require_input_control(output_dir, vesper_case)
-        max_train_epochs = vesper_expected // steps_per_epoch
+        max_train_epochs = 1 if vesper_trace else vesper_expected // steps_per_epoch
         logger.info(f"[vesper] {vesper_profile}: verified {len(val_held)} held-out images, {steps_per_epoch} actual training batches/epoch, {max_train_epochs} epochs, {vesper_expected} updates")
     if full_quality:
         quality_extra = {}
@@ -3765,7 +3767,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     # a test setting, ignored unless set: FIZGIG_TEST_VRAM_CAP_GB caps this process's VRAM (a real CUDA out-of-memory
     # where Windows would otherwise spill into shared memory), from step FIZGIG_TEST_VRAM_CAP_AT_STEP (default 0)
     test_cap = _test_vram_cap(device)
-    progress = tqdm(total=step_off + steps_per_epoch * max_train_epochs, initial=step_off + global_step,
+    progress = tqdm(total=step_off + (8 if vesper_trace else steps_per_epoch * max_train_epochs), initial=step_off + global_step,
                     desc="steps", smoothing=0)
     between = [None]          # when the last epoch's steps ended: the time until the next epoch's is left out of s/it
     dit.train()
@@ -3928,6 +3930,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 if any((p.grad is not None) != (b in active) for b, ps in driver._selective_params_by_block.items() for p in ps):
                     raise RuntimeError("Vesper gradient mask mismatch")
                 inactive = vm.selective_audit(optimizer, driver, vesper_case, active)
+        if vesper_trace:
+            from fizgig.training.vesper_trajectory import factor_hashes
+            trajectory = {"replay": driver._vesper_trace,
+                          "before": factor_hashes(net,optimizer,gradients=True)}
         selective_snapshot = driver.selective_snapshot_before_step() if selective_global_replay else None
         if geometry_timing:
             torch.cuda.synchronize(device)
@@ -3950,6 +3956,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                        reactivated_blocks=sorted(set(active)-vesper_previous), inactive_state_unchanged=unchanged,
                        optimizer_seconds_including_sync=elapsed, cuda_peak_allocated_bytes=torch.cuda.max_memory_allocated(device),
                        cuda_peak_reserved_bytes=torch.cuda.max_memory_reserved(device))
+            if vesper_trace:
+                trajectory["after"] = factor_hashes(net,optimizer,gradients=False)
+                row["trajectory"] = trajectory
             if selective_snapshot is not None:
                 row["selective_probe"] = selective_snapshot
             if vesper_case in vesper.COMPACT_CASES:
@@ -4968,6 +4977,15 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                  lr=f"{_step_rate(raw=True):.2e}",
                                  **({"gn": f"{last_gn[0]:.3f}"} if last_gn[0] is not None else {}), refresh=False)
             progress.update(1)
+            if vesper_trace and pending == 0 and len(vesper_rows) == 8:
+                _flush()
+                steplog.flush()
+                vm.checkpoint(output_dir,vesper_case,status="diagnostic_complete",
+                              steps=vesper_rows,initial_fingerprint=vesper_initial)
+                vm.refresh(os.path.dirname(output_dir))
+                logger.info("[vesper] eight-update trajectory diagnostic complete; no training checkpoint exported")
+                progress.close()
+                return None
             if geometry_fit_steps and pending == 0 and global_step >= min(geometry_fit_steps, steps_per_epoch):
                 _flush()
                 steplog.flush()

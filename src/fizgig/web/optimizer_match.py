@@ -177,11 +177,14 @@ def speed_settings(group):
              "LORA_OUTPUT_DIR": str(group / case)}]
 
 
-def vesper_settings(group, prompt, short=False):
+def vesper_settings(group, prompt, short=False, trace=False):
     group = Path(group)
     template = selective_settings(group, prompt, ["lora_tsd"])[1]
+    if trace and not short:
+        raise ValueError("Vesper trajectory diagnostic requires short profile")
     return [{**template, **({"__vesper_short": True} if short else {}),
-             **({"SAVE_STATE": case == vesper.REFERENCE, "SAMPLE_ENABLED": False,
+             **({"__vesper_trace": True} if trace else {}),
+             **({"SAVE_STATE": case == vesper.REFERENCE and not trace, "SAMPLE_ENABLED": False,
                  "SAMPLE_AT_FIRST": False} if short else {}),
              "MAX_TRAIN_EPOCHS": str(vesper.EPOCHS),
              "OPTIMIZER_ARGS": vesper.COMPACT_ARGS if case in vesper.COMPACT_CASES else "magnitude_scale=3 research_r13=legacy",
@@ -194,7 +197,8 @@ def vesper_settings(group, prompt, short=False):
 def attach(plan, values, family, resume=""):
     name = values["__optimizer_match"]
     group = Path(values["LORA_OUTPUT_DIR"]).parent
-    choices = (vesper_settings(group, values.get("SAMPLE_PROMPT", ""), short=values.get("__vesper_short") is True) if name in vesper.CASES
+    choices = (vesper_settings(group, values.get("SAMPLE_PROMPT", ""), short=values.get("__vesper_short") is True,
+                               trace=values.get("__vesper_trace") is True) if name in vesper.CASES
                else speed_settings(group) if name == SPEED_CASE
                else pair_comp_settings(group, values.get("SAMPLE_PROMPT", "")) if name in PAIR_COMP_CASES
                else effective_settings(group, values.get("SAMPLE_PROMPT", ""), epochs=6) if name in EFFECTIVE_SIX
@@ -206,6 +210,8 @@ def attach(plan, values, family, resume=""):
     if not expected or family != "krea2":
         raise ValueError("Optimizer match needs a Krea 2 run")
     if resume_path:
+        if values.get("__vesper_trace"):
+            raise ValueError("Trajectory diagnostic cannot resume")
         # No torch import in the web process. Trainer validates the complete
         # tensor sidecar, strict recipe, matching input contract and hashes.
         checkpoint_dir = Path(resume_path)
@@ -224,7 +230,7 @@ def attach(plan, values, family, resume=""):
             raise ValueError("Optimizer match needs one Training stage")
         stages[0].cmd.extend(["--family_option", "optimizer_match=" + name])
         if name in vesper.CASES and values.get("__vesper_short") is True:
-            stages[0].cmd.extend(["--family_option", "vesper_profile=short"])
+            stages[0].cmd.extend(["--family_option", "vesper_profile=" + ("trace" if values.get("__vesper_trace") is True else "short")])
     return plan
 
 
@@ -236,7 +242,7 @@ def initialize(group, dataset, values):
     return refresh(group)
 
 
-def register_vesper_dataset(output, case, holdout_list, val_held, steps_per_epoch, bsz, short=False, layout=None):
+def register_vesper_dataset(output, case, holdout_list, val_held, steps_per_epoch, bsz, short=False, layout=None, trace=False):
     """Resolve the comparison size once from real caches; later arms must match exactly."""
     output = Path(output)
     paths = [str(p) for p in (holdout_list or {}).get("paths") or []]
@@ -251,14 +257,19 @@ def register_vesper_dataset(output, case, holdout_list, val_held, steps_per_epoc
     settings = manifest.get("settings", [])
     cases = vesper.COMPACT_CASES if short else vesper.CASES
     if ([r.get("__optimizer_match") for r in settings] != list(cases)
-            or any((r.get("__vesper_short") is True) != short for r in settings)):
+            or any((r.get("__vesper_short") is True) != short or
+                   (r.get("__vesper_trace") is True) != trace for r in settings)):
         raise RuntimeError("Invalid Vesper comparison manifest")
     contract = {"steps_per_epoch": steps_per_epoch, "holdout_paths": sorted(paths),
                 "holdout_keys": sorted(map(str, val_held)),
                 "epochs": vesper.resolved_epochs(steps_per_epoch, short), "short": short}
     if layout is not None:
         contract.update(input_schema=2, layout=layout)
-    count = steps_per_epoch * contract["epochs"]
+    if trace:
+        if not short or steps_per_epoch < 8 or layout is None:
+            raise RuntimeError("Trajectory diagnostic needs at least eight batches in a fixed dataset")
+        contract.update(epochs=1, trajectory_trace=True)
+    count = 8 if trace else steps_per_epoch * contract["epochs"]
     prior = manifest.get("dataset_contract")
     if prior is None:
         if case != cases[0]:
@@ -502,6 +513,12 @@ def refresh(group):
         _write(group / REPORT, report)
         return report
     if runs[0]["case"] in vesper.CASES:
+        if manifest.get("dataset_contract",{}).get("trajectory_trace"):
+            from fizgig.training.vesper_trajectory import compare_runs
+            report = {**manifest, "runs":runs, "experiment":"vesper_first_eight_diagnostic",
+                      "pilot_only":True, "trajectory_comparisons":compare_runs(runs)}
+            _write(group / REPORT, report)
+            return report
         ref = runs[0]
         for r in runs:
             if r["status"] != "measured":
