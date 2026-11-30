@@ -50,20 +50,34 @@ def main():
         with ThreadPoolExecutor(max_workers=workers) as pool:
             return list(pool.map(lambda a:fn(*a),pairs))
     baseline=evaluate(reference,1)
-    arms=[("reference_serial",reference,1),("exact_serial",exact,1)]
+    arms=[("reference_serial",reference,1),("exact_serial",exact,1),("gram_serial",fast,1)]
     if args.threads==1:
         arms.extend([("reference_pool2",reference,2),("exact_pool2",exact,2),
-                     ("reference_pool4",reference,4),("exact_pool4",exact,4)])
+                     ("reference_pool4",reference,4),("exact_pool4",exact,4),
+                     ("gram_pool2",fast,2),("gram_pool4",fast,4)])
+    elif args.threads==2:
+        arms.extend([("reference_pool2",reference,2),("gram_pool2",fast,2)])
+    def verify(label,out):
+        if label.startswith("gram"):
+            import math
+            for a,b in zip(out,baseline):
+                assert (a is None)==(b is None)
+                if a is not None:
+                    assert a["compatible"]==b["compatible"]
+                    assert all(math.isclose(a[k],b[k],rel_tol=1e-7,abs_tol=1e-12)
+                               for k in ("dot","d2","z2","p2","consistency_error")),label
+        else:
+            assert [bits(v) for v in out]==[bits(v) for v in baseline],label
     times={label:[] for label,_,_ in arms}
     for label,fn,w in arms:
         out=evaluate(fn,w)
-        assert [bits(v) for v in out]==[bits(v) for v in baseline],label
+        verify(label,out)
     for i in range(min(args.repeats,3)):
         for label,fn,w in arms[i%len(arms):]+arms[:i%len(arms)]:
             start=time.perf_counter()
             out=evaluate(fn,w)
             times[label].append(time.perf_counter()-start)
-            assert [bits(v) for v in out]==[bits(v) for v in baseline],label
+            verify(label,out)
     med={k:statistics.median(v) for k,v in times.items()}
     print("ASTRA_BLOCK_BENCH "+json.dumps(dict(threads=args.threads,pairs=len(pairs),
           medians_ms={k:v*1000 for k,v in med.items()},
