@@ -1681,6 +1681,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     if _vesper_mode is not None and optimizer_match not in vesper.COMPACT_CASES:
         raise RuntimeError("Compact R13 is restricted to the Vesper research queue")
     if optimizer_match in vesper.CASES:
+        raise RuntimeError("Vesper-ME validation moved to research/polora-kernel-efficiency; historical recipes remain pinned.")
         vesper.verify_sources()
         expected_args = vesper.COMPACT_ARGS if optimizer_match in vesper.COMPACT_CASES else "magnitude_scale=3"
         if (_vesper_parse_args(optimizer_args or "") != _vesper_parse_args(expected_args)

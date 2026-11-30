@@ -27,7 +27,7 @@
   const speed = make("button", button.className, "Test Mode · Astra speed");
   speed.type = "button"; pairComp.insertAdjacentElement("afterend", speed);
   const vesper = make("button", button.className, "Test Mode · Vesper-ME");
-  vesper.type = "button"; speed.insertAdjacentElement("afterend", vesper);
+  vesper.type = "button"; // Historical queue archived; active Vesper validation is on matrix branch.
   const optimizerChoices = [
     ["ademamix8bit", "AdEMAMix 8-bit", "0.00025"],
     ["pagedademamix8bit", "Paged AdEMAMix 8-bit", "0.00025"],

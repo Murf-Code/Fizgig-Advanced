@@ -437,3 +437,17 @@ def test_sol_missing_declared_ema_rejected(tmp_path):
                                   epoch=1, global_step=1, arch_id="test", ema=TransactionalEMA(net,.98)))
     (path / "ema.pt").unlink()
     assert not complete_state(path)
+
+
+def test_selective_anchor_payload_in_sealed_checkpoint(tmp_path):
+    from fizgig.training.state_safety import verified_state
+    net=adapter()
+    opt=torch.optim.AdamW(net.parameters())
+    anchors={"0":torch.arange(8,dtype=torch.float32)}
+    dst=Path(train._save_state(str(tmp_path),"test",net,opt,epoch=1,global_step=2,arch_id="test",
+                              extra={"selective_global_replay":{"version":2,"anchors":anchors}}))
+    assert verified_state(dst)
+    meta=json.loads((dst/"training_state.json").read_text())
+    assert "anchors" not in meta["selective_global_replay"]
+    _,_,restored=train._load_state(dst,net,opt,"cpu","test")
+    assert torch.equal(restored["selective_global_replay"]["anchors"]["0"],anchors["0"])

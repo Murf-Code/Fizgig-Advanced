@@ -628,3 +628,51 @@ def test_masked_global_replay_matches_standard_loss_gradients_and_optimizer_step
         opt.step()
     for a, b in zip(replay_params, direct_params):
         assert torch.allclose(a, b, rtol=2e-3, atol=2e-3)
+
+
+@pytest.mark.parametrize("effective", [False, True])
+def test_sol_resume_before_probe_preserves_decision(effective):
+    def make():
+        dit, net = _selective_tiny_dit(layers=2)
+        d = Krea2Driver()
+        d.set_options({"training_method":"global_replay","selective_block_check":"1"})
+        d.configure_selective_global_replay(dit,net,warmup_updates=1,reactivate_every=2,effective_score=effective)
+        return d
+    original, resumed = make(), make()
+    original._selective_optimizer_steps = 2
+    original._selective_scores = [.9,-.05 if effective else .05]
+    with torch.no_grad():
+        for i,(a,b) in original._selective_params_by_block.items():
+            a.fill_(1.)
+            b.fill_(-1. if i==0 else 1.)
+            original._selective_anchor[i]=torch.cat((a.detach().flatten(),torch.zeros_like(b).flatten()))
+            ar,br=resumed._selective_params_by_block[i]
+            ar.copy_(a); br.copy_(b)
+            g=torch.ones((b.shape[0],a.shape[1]))
+            a.grad=b.T@g if effective else torch.ones_like(a)
+            b.grad=g@a.T if effective else torch.ones_like(b)
+            ar.grad=a.grad.clone(); br.grad=b.grad.clone()
+    resumed.load_selective_state_dict(original.selective_state_dict())
+    original.validate_selective_gradients()
+    resumed.validate_selective_gradients()
+    a,b=original.selective_snapshot_before_step(),resumed.selective_snapshot_before_step()
+    assert a["cosines"] and a["cosines"]==b["cosines"]
+    original.finish_selective_optimizer_step(a); resumed.finish_selective_optimizer_step(b)
+    assert original.selective_active_blocks()==resumed.selective_active_blocks()
+
+@pytest.mark.parametrize("change", ["nan","duplicate","partial","anchor","identity"])
+def test_sol_invalid_selector_state_rejected(change):
+    dit,net=_selective_tiny_dit(layers=2)
+    d=Krea2Driver()
+    d.set_options({"training_method":"selective_global_replay"})
+    d.configure_selective_global_replay(dit,net,warmup_updates=1,reactivate_every=2)
+    d._selective_optimizer_steps=2
+    state=d.selective_state_dict()
+    if change=="nan": state["scores"]=[float("nan"),.1]
+    if change=="duplicate": state["active_blocks"]=[0,0,1]
+    if change=="partial": state["active_blocks"]=[0]
+    if change=="anchor": state["anchors"]["0"]=torch.zeros(1)
+    if change=="identity": state["identity"]=[]
+    with pytest.raises(RuntimeError):
+        d.load_selective_state_dict(state)
+    assert d.selective_active_blocks()==[0,1] and d._selective_scores==[None,None]

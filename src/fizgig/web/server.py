@@ -5074,9 +5074,7 @@ class Handler(BaseHTTPRequestHandler):
                         if os.path.normcase(os.path.abspath(previous["dataset"])) != os.path.normcase(os.path.abspath(folder)):
                             raise ValueError("Calibration must use the same dataset folder.")
                     if path.endswith("/vesper"):
-                        from fizgig.training.vesper import verify_sources
-                        verify_sources()
-                        cases = smoke.vesper_settings(group, b.get("sample_prompt") or "")
+                        raise ValueError("Vesper-ME validation moved to research/polora-kernel-efficiency; use that branch.")
                     elif path.endswith("/selective_speed"):
                         cases = smoke.speed_settings(group)
                     elif path.endswith("/selective_pair_comp"):
