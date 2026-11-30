@@ -330,7 +330,10 @@ def test_block27_real_tiny_int8_gqa_diagnostic(monkeypatch):
 def test_fast_own_probe_gate_and_applied_mask():
     import copy
     rows=shadow_rows(25)
+    import math
     for row in rows:
+        row["blocks"]={str(i): .01 if i in row["active_blocks"] else 0. for i in range(28)}
+        row["norm"]=math.hypot(*row["blocks"].values())
         probe=row.get("selective_probe")
         if probe:
             probe["same_state_fast_gate"]=True
@@ -350,7 +353,7 @@ def test_fast_own_probe_gate_and_applied_mask():
     assert vesper.expected_fast_active(rows,15)==list(range(28))
     # Serialization turns dict keys into strings.
     assert vesper.fast_gate_result(json.loads(json.dumps(rows)))["passed"]
-    for failure in ("missing","mask","score","applied","pairs","forged_ema","wrong_prior","nan_score","wrong_row","inactive","bad_timing","missing_block","duplicate_key","bad_count","extra_probe"):
+    for failure in ("missing","mask","score","applied","pairs","forged_ema","wrong_prior","nan_score","wrong_row","inactive","bad_timing","missing_block","duplicate_key","bad_count","extra_probe","inactive_movement","bad_movement","wrong_norm","bad_reactivation"):
         bad=copy.deepcopy(rows)
         p=bad[7]["selective_probe"]
         if failure=="missing": del p["same_state_fast_gate"]
@@ -369,6 +372,10 @@ def test_fast_own_probe_gate_and_applied_mask():
         if failure=="duplicate_key": p["speed_shadow"]["blocks"]["0"]=p["speed_shadow"]["blocks"][0]
         if failure=="bad_count": p["speed_shadow"]["valid_candidate_blocks"]=27
         if failure=="extra_probe": bad[6]["selective_probe"]={}
+        if failure=="inactive_movement": bad[8]["blocks"]["27"]=.01
+        if failure=="bad_movement": bad[8]["blocks"]["1"]=float("inf")
+        if failure=="wrong_norm": bad[8]["norm"]=2.
+        if failure=="bad_reactivation": bad[15]["reactivated_blocks"]=[]
         assert not vesper.fast_gate_result(bad)["passed"]
 
 
@@ -448,3 +455,123 @@ def test_fast_driver_probe_uses_actual_shared_ema_and_candidate(monkeypatch):
     snap=d.selective_snapshot_before_step()
     with pytest.raises(RuntimeError,match="same-state Astra mismatch"):
         vesper.validate_fast_probe(snap,24,prior=d._selective_scores)
+
+
+def _adversarial_probe(step, prior, ref, candidate):
+    """Construct a real ProbeAudit block/mask report with controlled boundary scores."""
+    from fizgig.training.selective_effective_shadow import ProbeAudit
+    audit=ProbeAudit(step)
+    audit.pairs=224
+    for i,(a,b) in enumerate(zip(ref,candidate)):
+        audit.blocks[i]={"reference":{"score":a,"reason":None if a is not None else "unresolved_signal","observability":.5},
+                         "candidate":{"score":b,"reason":None if b is not None else "unresolved_signal","observability":.5},
+                         "matched":True,"missing":False}
+    report,_=audit.finish(prior,prior,.5,0.)
+    return {"same_state_fast_gate":True,"same_state_prior_ema":list(prior),"same_state_decay":.5,
+            "cosines":{i:x for i,x in enumerate(candidate) if x is not None},"speed_shadow":report}
+
+
+def test_adversarial_near_zero_ema_decisions():
+    import random
+    rng=random.Random(991)
+    passed=blocked=0
+    for _ in range(512):
+        # Make one block near cancellation; other blocks stay active.
+        prior=[.5]*28
+        ref=[.5]*28
+        candidate=ref[:]
+        prior[0]=rng.uniform(1e-11,3e-10)
+        ref[0]=-prior[0]+rng.uniform(-.5,.5)*prior[0]
+        candidate[0]=-prior[0]+rng.uniform(-.5,.5)*prior[0]
+        snap=_adversarial_probe(16,prior,ref,candidate)
+        # Independent sign oracle, no reuse of advance or reported mask.
+        agrees=(prior[0]+ref[0]>0)==(prior[0]+candidate[0]>0)
+        if agrees:
+            vesper.validate_fast_probe(snap,16,prior=prior)
+            passed+=1
+        else:
+            with pytest.raises(RuntimeError,match="same-state Astra mismatch"):
+                vesper.validate_fast_probe(snap,16,prior=prior)
+            blocked+=1
+    assert passed>100 and blocked>100
+    # Unknown is active, zero is not; all nonpositive uses the highest score,
+    # with the highest block index as the exact-tie fallback.
+    prior=[None]*28
+    for values,expected in [([-.1]*28,[27]),([0.]*28,[27]),
+                            ([None]+[-.1]*27,[0]),([-.1]*27+[0.],[27])]:
+        snap=_adversarial_probe(8,prior,values,values)
+        assert vesper.validate_fast_probe(snap,8,prior=prior)["candidate_active"]==expected
+
+
+def test_fast_resume_serialized_history_rejects_corruption_before_restore():
+    import copy, io, math, torch
+    from types import SimpleNamespace
+    from fizgig.krea2.driver import Krea2Driver
+    from fizgig.training.vesper_checkpoint import pack,restore
+    def make():
+        d=Krea2Driver()
+        d.set_options({"training_method":"selective_global_replay"})
+        d._selective_optimizer_steps=0
+        d._selective_warmup_updates=8
+        d._selective_reactivate_every=8
+        d._selective_score_decay=.5
+        d._selective_block_count=28
+        d._selective_effective_score=True
+        d._selective_scores=[None]*28
+        d._selective_active=set(range(28))
+        d._selective_params_by_block={i:[torch.nn.Parameter(torch.ones(2))] for i in range(28)}
+        d._selective_pair_specs={i:[] for i in range(28)}
+        d._selective_anchor={i:torch.ones(2) for i in range(28)}
+        d._vesper_fast=d._vesper_shadow=d._vesper_same_state_gate=True
+        return d
+    driver=make()
+    opt=SimpleNamespace(_adapter_scales=[1.],_step_count=0)
+    n,l=torch.Generator().manual_seed(1),torch.Generator().manual_seed(2)
+    ds=[SimpleNamespace(seed=1051)]
+    rows=[]
+    previous=list(range(28))
+    for step in range(1,14):
+        active=driver.selective_active_blocks()
+        block={str(i):.01 if i in active else 0. for i in range(28)}
+        row=dict(update=step,active_blocks=active,reactivated_blocks=sorted(set(active)-set(previous)),
+                 inactive_state_unchanged=True,input_hash=str(step),blocks=block,norm=math.hypot(*block.values()))
+        snap=None
+        if step==8:
+            scores=[.1]*27+[-.1]
+            snap=_adversarial_probe(step,driver._selective_scores,scores,scores)
+            row["selective_probe"]=snap
+        driver.finish_selective_optimizer_step(snap)
+        rows.append(row)
+        previous=active
+    opt._step_count=13
+    contract={"steps_per_epoch":13,"epochs":3}
+    state=pack(driver,opt,n,l,ds,case=vesper.FAST,profile="short",epoch=1,step=13,
+               contract=contract,rows=rows,validation=[],initial="initial",previous=previous)
+    buf=io.BytesIO(); torch.save(state,buf);buf.seek(0)
+    state=torch.load(buf,map_location="cpu",weights_only=True)
+    fresh=make()
+    restore(state,fresh,opt,n,l,ds,epoch=1,step=13,contract=contract)
+    assert fresh.selective_state_dict()==driver.selective_state_dict()
+    assert all(torch.equal(fresh._selective_anchor[i],driver._selective_anchor[i]) for i in range(28))
+    for step in range(14,26):
+        assert fresh.selective_active_blocks()==driver.selective_active_blocks()
+        snap=None
+        if step%8==0:
+            scores=[-.1]+[.3]*27
+            snap=_adversarial_probe(step,driver._selective_scores,scores,scores)
+            vesper.validate_fast_probe(snap,step,prior=fresh._selective_scores)
+        fresh.finish_selective_optimizer_step(snap)
+        driver.finish_selective_optimizer_step(snap)
+        assert fresh.selective_state_dict()==driver.selective_state_dict()
+    for kind in ("mask","ema","prior","inactive","anchor_nan"):
+        bad=copy.deepcopy(state)
+        if kind=="mask": bad["selector"]["meta"]["active_blocks"]=list(range(28))
+        if kind=="ema": bad["selector"]["meta"]["scores"]=[.9]*28
+        if kind=="prior": bad["rows"][7]["selective_probe"]["same_state_prior_ema"]=[.1]*28
+        if kind=="inactive": bad["rows"][8]["inactive_state_unchanged"]=False
+        if kind=="anchor_nan": bad["selector"]["anchors"][27][0]=float("nan")
+        fresh=make()
+        old=fresh.selective_state_dict()
+        with pytest.raises((RuntimeError,ValueError)):
+            restore(bad,fresh,opt,n,l,ds,epoch=1,step=13,contract=contract)
+        assert fresh.selective_state_dict()==old

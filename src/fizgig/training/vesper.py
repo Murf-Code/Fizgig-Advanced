@@ -314,10 +314,23 @@ def validate_fast_history(rows):
     """Verify every completed update, including a partial epoch audit on resume."""
     prior=[None]*28
     active=list(range(28))
+    previous=active
     for i,row in enumerate(rows,1):
-        if (row.get("update")!=i or row.get("inactive_state_unchanged") is not True
-                or sorted(row["active_blocks"])!=active):
+        if (type(row.get("update")) is not int or row["update"]!=i or row.get("inactive_state_unchanged") is not True
+                or sorted(row["active_blocks"])!=active
+                or any(type(b) is not int for b in row["active_blocks"])
+                or sorted(row.get("reactivated_blocks",[]))!=sorted(set(active)-set(previous))):
             raise RuntimeError("Vesper invalid accelerated update or applied mask history")
+        movement=row.get("blocks",{})
+        norm=row.get("norm")
+        if (type(norm) not in (int,float) or not math.isfinite(norm) or norm<0
+                or set(movement)!={str(b) for b in range(28)}
+                or any(type(x) not in (int,float) or not math.isfinite(x) or x<0 for x in movement.values())
+                or any(movement[str(b)]!=0 for b in set(range(28))-set(active))):
+            raise RuntimeError("Vesper invalid accelerated movement history")
+        if not math.isclose(norm,math.hypot(*movement.values()),rel_tol=1e-8,abs_tol=1e-15):
+            raise RuntimeError("Vesper aggregate movement differs from block movement")
+        previous=active
         if i%8==0:
             result=validate_fast_probe(row.get("selective_probe"),i,prior=prior)
             prior=list(result["candidate_ema"])
