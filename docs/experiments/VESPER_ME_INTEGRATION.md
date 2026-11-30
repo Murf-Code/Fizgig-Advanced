@@ -26,3 +26,5 @@ Report paired initialization/input hashes, effective movement, per-update suspen
 ## Verification
 
 Code pushed to research branch; new GitHub CPU workflow [run 46397103816](https://github.com/Murf-Code/Fizgig-Advanced/actions/runs/46397103816) started. Actual full compact source/GPU training unavailable to this environment. User's original compact file from ME closeout required on local checkout. No WIP or production runtime changes.
+
+CPU workflow result: **14 passed, 4 skipped** (CUDA-only compatibility checks), 2.97 seconds. Python compile and JavaScript parse steps passed. Actual GitHub run 46397103816/job 141773795893, tested commit 77c6c2fb5e302f6bcba00f82c7676f2ba4f0eada. This verifies the new recipe, source absence guard, shadow gate, existing Astra math and CPU Selective tests; it does not execute the uncommitted compact R13 archive or the integrated GPU training loop.
