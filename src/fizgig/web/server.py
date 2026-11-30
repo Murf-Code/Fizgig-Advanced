@@ -2267,7 +2267,7 @@ def _littlebit_run_ended(result, lora, starter):
     values=_run.get("values") or {}
     if values.get("__littlebit_case"):
         from fizgig.web import littlebit_benchmark
-        precision=values.get("__littlebit_impl")==littlebit_benchmark.PRECISION_IMPLEMENTATION
+        precision=values.get("__littlebit_impl") in (littlebit_benchmark.PRECISION_IMPLEMENTATION,littlebit_benchmark.COMBINED_IMPLEMENTATION)
         try:
             recorded=littlebit_benchmark.update(values, result, _run_log.get("path"))
             if precision and result=="finished" and recorded!="finished":
@@ -5044,7 +5044,10 @@ class Handler(BaseHTTPRequestHandler):
                 precision_retest = b.get("precision_retest", False)
                 if type(precision_retest) is not bool or (precision_retest and (capture_bank or qh_mp is not None)):
                     return self.json({"error": "Invalid or conflicting precision retest mode."}, 400)
-                configs = lb.settings(root, capture_bank=capture_bank, qh_mp=qh_mp, precision_retest=precision_retest)
+                combined = b.get("combined", False)
+                if type(combined) is not bool or (combined and (capture_bank or qh_mp is not None or precision_retest)):
+                    return self.json({"error": "Invalid or conflicting combined compression mode."}, 400)
+                configs = lb.settings(root, capture_bank=capture_bank, qh_mp=qh_mp, precision_retest=precision_retest, combined=combined)
                 entries = []
                 for vals in configs:
                     _, inputs, plan = _plan("krea2", vals, folder)

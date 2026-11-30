@@ -89,9 +89,17 @@ class FastFrozen(torch.autograd.Function):
         return backward(dy,p,s,down,fp32_partial),None,None,None,None
 
 
+def training_input(x):
+    if x.dtype==torch.bfloat16:
+        return x
+    if x.dtype==torch.float32 and torch.is_autocast_enabled(x.device.type) and torch.get_autocast_dtype(x.device.type)==torch.bfloat16:
+        return x.bfloat16()
+    raise ValueError("packed H64 training requires BF16 or active BF16 autocast")
+
+
 def _fast_forward(self,x):
     down,fp32_partial=self._fast_q4_config
-    y=FastFrozen.apply(x,self.weight.data,self._compact_spec,down,fp32_partial)
+    y=FastFrozen.apply(training_input(x),self.weight.data,self._compact_spec,down,fp32_partial)
     return y if self.bias is None else y+self.bias.to(y.dtype)
 
 

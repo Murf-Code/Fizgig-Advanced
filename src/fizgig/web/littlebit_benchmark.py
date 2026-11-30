@@ -13,6 +13,8 @@ CASES = {"stock": ("int8", 0), "nf4": ("nf4", 0),
          "q4-had": ("q4-had", 0), "hqq-had": ("hqq-had", 0),
          "lb2-r512-hqq": ("lb2-hqq", 512), "mixed": ("mixed", 0)}
 CASES["stock-repeat"] = ("int8",0)
+COMBINED_CASE="compression-me"
+COMBINED_IMPLEMENTATION="compression-suite-v1"
 SMOKE_CASES=("stock","stock-repeat","q6-had")
 LEGACY_CASES=tuple(CASES)
 CASES.update({k:(k,0) for k in ("qh2","qh3","qh-mix25")})
@@ -49,8 +51,18 @@ def sha(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def settings(root,full=False,capture_bank=False,qh_mp=None,precision_retest=False):
+def settings(root,full=False,capture_bank=False,qh_mp=None,precision_retest=False,combined=False):
     root = Path(root).resolve()
+    if combined:
+        if full or capture_bank or qh_mp is not None or precision_retest:
+            raise ValueError("Conflicting combined compression mode")
+        return [{**COMMON, **{"KREA2_TRAINING_METHOD":"Global replay","KREA2_SELECTIVE_BLOCK_CHECK":False,
+                 "KREA2_SELECTIVE_COMPENSATION":False,"DATASET_MEGAPIXELS":"1.00","BUCKET_NO_UPSCALE":False,
+                 "LEARNING_RATE":"0.00045","MAX_TRAIN_EPOCHS":"2","FAMILY_EMA":"0.98 (recommended)",
+                 "VALIDATION_GROUPS":"1","BLOCKS_SWAP":"26","FAMILY_PRECISION":"INT8 (8-bit, fastest)",
+                 "OPTIMIZER_ARGS":"adjust_lr_fn=match_rms_adamw weight_decay=0.01 momentum=0.95 nesterov=True ns_steps=5",
+                 "__littlebit_case":COMBINED_CASE,"__littlebit_impl":COMBINED_IMPLEMENTATION,
+                 "LORA_NAME":root.name+"-"+COMBINED_CASE,"LORA_OUTPUT_DIR":str(root/COMBINED_CASE)}}]
     if precision_retest:
         if capture_bank or full or qh_mp is not None:
             raise ValueError("Conflicting precision retest mode")
@@ -99,6 +111,9 @@ def adjust_plan(desc, values, plan, repo, resume=False):
     case = values.get("__littlebit_case")
     if not case or plan.problems:
         return plan
+    if values.get("__littlebit_impl")==COMBINED_IMPLEMENTATION:
+        from fizgig.web.combined_compression_plan import adjust
+        return adjust(desc,values,plan,repo,resume)
     try:
         qh=values.get("__littlebit_impl")==QH_IMPLEMENTATION
         retest=values.get("__littlebit_impl")==PRECISION_IMPLEMENTATION
@@ -255,6 +270,10 @@ def precision_queue_problem(values):
     """Require ordered completion and fresh output before starting a dependent arm.
     Called by the actual queue starter, not by the initial UI plan preview.
     """
+    if (values or {}).get("__littlebit_impl")==COMBINED_IMPLEMENTATION:
+        out=Path(values["LORA_OUTPUT_DIR"])
+        if (out/"compression-suite-report.json").exists(): return "Combined suite already started; queue a fresh run."
+        return ""
     if (values or {}).get("__littlebit_impl")!=PRECISION_IMPLEMENTATION:
         return ""
     case=values.get("__littlebit_case")
@@ -319,6 +338,17 @@ def precision_completion_problem(case,entry,cases):
 
 def update(values, status, log=None):
     case = (values or {}).get("__littlebit_case")
+    if case==COMBINED_CASE and values.get("__littlebit_impl")==COMBINED_IMPLEMENTATION:
+        out=Path(values["LORA_OUTPUT_DIR"])
+        root=out.parent
+        data=read_json(root/"littlebit-report.json")
+        if not data: return "failed"
+        suite=read_json(out/"compression-suite-report.json")
+        if status=="finished" and (not suite or suite.get("status") not in ("completed","completed_with_oom")):
+            status="failed"
+        data["cases"][case].update(status=status,suite=suite)
+        atomic_json(root/"littlebit-report.json",data)
+        return status
     if case not in CASES:
         return
     out = Path(values["LORA_OUTPUT_DIR"])

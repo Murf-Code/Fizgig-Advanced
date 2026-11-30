@@ -181,7 +181,8 @@ class Frozen(torch.autograd.Function):
 
 def _forward(self,x):
     import native_codec as codec
-    y=Frozen.apply(x,self.weight.data,self._compact_spec,codec._unpack)
+    from q4_fast import training_input
+    y=Frozen.apply(training_input(x),self.weight.data,self._compact_spec,codec._unpack)
     return y if self.bias is None else y+self.bias.to(y.dtype)
 
 
