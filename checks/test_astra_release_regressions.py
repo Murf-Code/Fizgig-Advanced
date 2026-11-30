@@ -245,9 +245,16 @@ def test_sol_history_continue_backup(tmp_path):
 
 @pytest.mark.parametrize("class_name", ["AdamW8bit", "PagedAdamW8bit", "AdEMAMix8bit",
                                        "PagedAdEMAMix8bit", "Lion8bit"])
-def test_sol_native_bnb_serialization_roundtrip(tmp_path, class_name):
+def test_sol_native_bnb_serialization_roundtrip(tmp_path, class_name, monkeypatch):
     bnb = pytest.importorskip("bitsandbytes")
     assert bnb.__version__ == "0.50.2"
+    # Native manager is process-global and keys overrides by bare id(p).
+    # Previous test parameters can be freed and their Python ids reused.
+    # Isolate the fixture, including index overrides; do not change runtime.
+    manager = bnb.optim.GlobalOptimManager.get_instance()
+    for key, value in (("pid2config", {}), ("index2config", {}), ("optimizer", None),
+                       ("uses_config_override", False), ("module_weight_config_triple", [])):
+        monkeypatch.setattr(manager, key, value)
     net = adapter()
     params = net.parameters()
     cls = getattr(bnb.optim, class_name)
