@@ -298,3 +298,17 @@ Pre-backport research workflow [46411757260](https://github.com/Murf-Code/Fizgig
 
 
 Verified WIP backport CPU workflow [46412137584](https://github.com/Murf-Code/Fizgig-Advanced/actions/runs/46412137584): **99 passed, 6 skipped, zero failed**, CPU job 141825497162; all four small SOAP offline decision arms completed and dialog job passed. Exact R13 cases skipped due to absent installed sources; no new CUDA/full-training validation claimed.
+
+
+### Nov 30 — original local four-arm Vesper pilot, completed (queue 024347-8302cb)
+
+User supplied vesper-compact-effective.zip with all four audits, reports, manifests, telemetry and 28 previews per arm. Original six-epoch recipe rank32/alpha32, INT8, 0.25 MP, swap22, LR .005, EMA .98, batch1, compensation off, 29 training batches and three held-outs, 174 updates per arm (696 total). Original checkout SHA not supplied; do not assign the latest source revision to these results.
+
+| Arm | Final validation | Lowest validation | Mean active blocks | Optimizer median s | Measured step s | Device peak GiB (reported GB) |
+|---|---:|---:|---:|---:|---:|---:|
+| Legacy TSD + reference Astra | .198704199 | .197021835 | 13.190 | 1.346 | 8.637 | 10.77 |
+| Compact full | .195230183 | .195230183 | 28 | 3.973 | 7.448 | 11.31 |
+| Compact reference Astra | .195665870 | .195665870 | 17.920 | 2.547 | 8.811 | 11.02 |
+| Compact fast Astra | .195015459 | .195015459 | 19.057 | 2.485 | 8.455 | 10.77 |
+
+All arms measured, same initial fingerprint and dataset contract, but original report flags input_mismatch on all three compact arms versus legacy. Reference compact vs full 0/174 same realized hashes; fast vs reference 2/174, fast vs full 2/174; fast vs reference masks match 28/174. **Not a matched quality/selector equivalence pass**; newer gate would block accelerated run. Investigate realized input determinism before repeat; do not loosen hash comparison. Descriptive final fast loss is lowest and decreases every epoch, but no causal quality claim. All audits report inactive state unchanged. Reference compact withheld 1754/4872 block-updates, 236/236 reactivations moved; fast withheld 1556/4872, 212/212 reactivations moved. All 522 compact clip ratios exactly 1: no actual clipping exercised at threshold 1.0. Separate local exact-source guard and active-clip cases still required. Three same-input dual probes at steps 8/16/24: 672/672 pair matches, all 84 block comparisons/masks matched, 0 invalid/fallback, max relative term error 2.19e-13; summed scoring 16.8615 vs 11.2362 s, 1.5006x. This is legitimate same-probe evidence independent of unpaired training streams; no late dual coverage. Fast total single-probe 88.44s/21 vs reference single 114.68s/18, not matched. Fast optimizer time sum 468.19s vs full 679.96s (-31.1%), yet measured step time 8.455 vs 7.448 (+13.5%); audit overhead and actual different inputs/masks confound causal timing. GPU memory fits and measured device peak lower, but no clean throughput advantage. All four epoch-six prompt grids coherent; no training targets available for a likeness ranking. Preserve compact full as the practical throughput control. Next: identify input divergence, run exact R13 tests, short matched safety/continuation and clean timing; no need to rerun long six-epoch queue until matching established. SOAP remains separate. No runtime or WIP changes made in recording this pilot.
