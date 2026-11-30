@@ -12,7 +12,18 @@ on:
       - 'src/fizgig/families/train.py'
       - 'src/fizgig/web/optimizer_match.py'
       - 'checks/test_vesper_integration.py'
+      - 'src/fizgig/web/static/index.html'
+      - 'src/fizgig/web/server.py'
+      - 'checks/test_vesper_dialog.cjs'
 jobs:
+  dialog:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: node checks/test_vesper_dialog.cjs
   cpu:
     runs-on: ubuntu-latest
     timeout-minutes: 10

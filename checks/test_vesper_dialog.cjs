@@ -1,0 +1,69 @@
+"use strict";
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+const html = fs.readFileSync("src/fizgig/web/static/index.html","utf8");
+const source = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m=>m[1]).find(s=>s.includes("const queueBackwardSuite"));
+assert(source, "matrix dialog script exists");
+const els = new Map(), requests = [];
+let dialog, response, focused;
+class Element {
+  constructor() { this.style={}; this.listeners={}; this.children=new Map(); }
+  addEventListener(k,v) {this.listeners[k]=v;}
+  setAttribute(k,v) {this[k]=v;}
+  querySelector(k) {
+    if (k.includes("data-closeout-remaining")) return null;
+    if (!this.children.has(k)) this.children.set(k,new Element());
+    return this.children.get(k);
+  }
+  focus(){focused=this;}
+  showModal(){this.open=true;}
+  close(){this.open=false;this.listeners.close?.();}
+  remove(){this.removed=true;}
+}
+const document={
+  getElementById(id){if (!els.has(id)) els.set(id,new Element());return els.get(id);},
+  createElement(tag){assert.equal(tag,"dialog");return new Element();},
+  querySelector(){return {content:"test-token"};},
+  body:{appendChild(el){dialog=el;}}
+};
+vm.runInNewContext(source,{
+  document,
+  alert(){throw Error("Native alert must not be used by Vesper");},
+  confirm(){throw Error("Native confirm must not be used by Vesper");},
+  fetch:async (url,options)=>{requests.push({url,...options});return response;}
+});
+const button=document.getElementById("btnGeometryVesper");
+const folder=document.getElementById("imageFolder");
+const open=()=>{button.listeners.click();assert(dialog.open);return dialog;};
+(async()=>{
+  folder.value="";
+  let d=open();
+  assert(d.className.includes("research-test"));
+  assert(d.querySelector("[data-start]").disabled);
+  assert(d.querySelector('[role="alert"]').textContent.includes("dataset"));
+  d.querySelector("[data-cancel]").onclick();
+  assert.equal(requests.length,0);
+  assert.equal(focused,button);
+  folder.value="different dataset";
+  d=open();
+  assert(d.innerHTML.includes("Vesper-ME — optimizer validation"));
+  assert.equal(d.querySelector("[data-vesper-folder]").textContent,"Dataset: different dataset");
+  assert.equal(d.style.background,"var(--bg-deep)");
+  assert.equal(requests.length,0,"opening is not consent to queue");
+  response={ok:false,json:async()=>({error:"missing validation cache"})};
+  await d.querySelector("[data-start]").onclick();
+  assert.equal(d.querySelector('[role="alert"]').textContent,"missing validation cache");
+  assert.equal(d.querySelector("[data-start]").disabled,false);
+  response={ok:true,json:async()=>({ok:true,count:4,output_dir:"new-report"})};
+  await d.querySelector("[data-start]").onclick();
+  assert.equal(requests.length,2);
+  assert.equal(requests[1].url,"/api/queue/geometry-vesper");
+  assert.equal(JSON.parse(requests[1].body).image_folder,"different dataset");
+  assert(d.querySelector('[role="status"]').textContent.includes("4 arms queued"));
+  assert(d.querySelector('[role="status"]').textContent.includes("new-report"));
+  assert(d.querySelector("[data-start]").disabled);
+  d.querySelector("[data-cancel]").onclick();
+  assert.equal(focused,button);
+  console.log("Vesper themed dialog: cancel, missing dataset, error, retry, success, focus and duplicate submission guards passed");
+})().catch(e=>{console.error(e);process.exitCode=1;});
