@@ -114,7 +114,7 @@ def test_real_writer_checkpoint_continuation(tmp_path,name,effective,save_after,
     assert [step(restored,name,n,compensated) for n in range(save_after+1,25)]==rows[save_after:]
 
 
-def make_tiny_replay(effective):
+def make_tiny_replay(effective,parallel_fixture=False):
     from fizgig.krea2.model import SingleMMDiTConfig, SingleStreamDiT
     torch.manual_seed(371)
     cfg=SingleMMDiTConfig(features=16,tdim=16,txtdim=16,heads=1,multiplier=2,layers=2,
@@ -123,7 +123,8 @@ def make_tiny_replay(effective):
     fmt=SimpleNamespace(file_prefix="",kohya=False,down="down",up="up",
                         alpha_key="{prefix}.alpha",save_fused=False)
     layout=SimpleNamespace(description=SimpleNamespace(lora=fmt),
-                           lora_target_names=lambda _:tuple(f"blocks.{i}.mlp.gate" for i in range(2)))
+                           lora_target_names=lambda _:tuple(f"blocks.{i}.mlp.{name}" for i in range(2)
+                                  for name in (("gate","up") if parallel_fixture else ("gate",))))
     net=FamilyLoRA(model,layout)
     net.add_trainable(2,2)
     d=Krea2Driver()

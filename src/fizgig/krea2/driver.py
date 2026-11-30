@@ -360,7 +360,15 @@ class Krea2Driver(FamilyDriver):
         return {"cosines": cosines}
 
     def _effective_snapshot_before_step(self):
-        from fizgig.training.selective_effective_score import pair_terms, block_score
+        from fizgig.training.selective_effective_parallel import ReferenceScorer
+        # Historical research shadow/fast arms retain their pinned serial
+        # implementation. This opt-in changes reference scheduling only.
+        requested = getattr(self, "_effective_reference_workers", 1)
+        with ReferenceScorer(requested) as scorer:
+            return self._effective_snapshot_with_scorer(scorer)
+
+    def _effective_snapshot_with_scorer(self, scorer):
+        from fizgig.training.selective_effective_score import block_score
         import time
 
         start = time.perf_counter()
@@ -394,18 +402,22 @@ class Krea2Driver(FamilyDriver):
                 return flat[offsets[j]:offsets[j+1]].view(params[j].shape)
             terms = []
             fast_terms = []
-            for j, scale in self._selective_pair_specs[index]:
-                args = (part(now,j),part(now,j+1),part(anchor,j),part(anchor,j+1),
-                        part(grad,j),part(grad,j+1),scale)
-                if shadow:
-                    original, candidate = audit.pair(args)
-                    terms.append(original)
-                    fast_terms.append(candidate)
-                else:
-                    try:
-                        terms.append(fast_pair_terms(*args, metrics=fast_metrics) if fast else pair_terms(*args))
-                    except torch.linalg.LinAlgError:
-                        terms.append(None)
+            pairs = [(part(now,j),part(now,j+1),part(anchor,j),part(anchor,j+1),
+                      part(grad,j),part(grad,j+1),scale)
+                     for j, scale in self._selective_pair_specs[index]]
+            if not shadow and not fast:
+                terms = scorer.block(pairs)
+            else:
+                for args in pairs:
+                    if shadow:
+                        original, candidate = audit.pair(args)
+                        terms.append(original)
+                        fast_terms.append(candidate)
+                    else:
+                        try:
+                            terms.append(fast_pair_terms(*args, metrics=fast_metrics))
+                        except torch.linalg.LinAlgError:
+                            terms.append(None)
             result = block_score(terms)
             if result["observability"] is not None and result["observability"] <= 1e-12:
                 result.update(score=None, reason="unobservable_displacement")
@@ -417,6 +429,9 @@ class Krea2Driver(FamilyDriver):
                 audit.block(index, result, fast_terms)
         snapshot = {"cosines": cosines, "effective_diagnostics": diagnostics,
                     "effective_probe_seconds": time.perf_counter()-start}
+        if not shadow and not fast:
+            snapshot["reference_workers"] = scorer.workers
+            snapshot["reference_intraop_threads"] = scorer.intraop
         if fast:
             snapshot["effective_fast_fallbacks"] = fast_metrics.get("fallbacks", 0)
         if shadow:

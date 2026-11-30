@@ -2729,6 +2729,14 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             driver._effective_speed_shadow = optimizer_match == "polora-speed-shadow-effective"
             driver._vesper_shadow = optimizer_match == vesper.REFERENCE
             driver._vesper_fast = False  # Reference remains authoritative on this branch.
+            if selective_score_mode == "astra_reference" and not optimizer_match and not optimizer_smoke:
+                from fizgig.training.selective_effective_parallel import requested_workers
+                driver._effective_reference_workers = requested_workers(
+                    os.environ.get("FIZGIG_ASTRA_REFERENCE_WORKERS", "1"))
+                if driver._effective_reference_workers > 1:
+                    logger.info("[astra-reference] experimental requested CPU workers=%d; "
+                                "actual concurrency is capped by CPU budget and Torch intra-op threads",
+                                driver._effective_reference_workers)
             logger.info("[selective-replay] all blocks train for the first 8 optimizer updates; then each block's "
                         "displacement since its last probe is scored against the fresh global-loss gradient. Uphill "
                         "blocks skip LoRA-factor gradients; all blocks are reactivated for one probe update every 8 "
@@ -3964,6 +3972,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if selective_global_replay:
             driver.validate_selective_gradients()
         selective_snapshot = driver.selective_snapshot_before_step() if selective_global_replay else None
+        if selective_snapshot is not None and getattr(driver, "_effective_reference_workers", 1) > 1:
+            logger.info("[astra-reference] probe %.3fs; actual workers=%s intra-op threads=%s",
+                        selective_snapshot["effective_probe_seconds"],
+                        selective_snapshot.get("reference_workers"), selective_snapshot.get("reference_intraop_threads"))
         if optimizer_match and selective_arm(optimizer_match):
             from fizgig.web.optimizer_match import selective_audit
             match_active = driver.selective_active_blocks()
