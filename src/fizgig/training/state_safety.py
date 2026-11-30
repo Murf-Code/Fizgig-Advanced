@@ -9,6 +9,34 @@ from contextlib import contextmanager
 
 log = logging.getLogger(__name__)
 
+# Same-named LoRATSD classes must not share optimizer resume state.
+R13_IMPLEMENTATIONS = {
+    "compact": {"id": "fizgig.lora_tsd.round13.compact", "schema": 1},
+    "reference": {"id": "fizgig.lora_tsd.round13.reference", "schema": 1},
+    "legacy": {"id": "fizgig.lora_tsd.legacy", "schema": 1},
+}
+_R13_MODULES = {
+    "fizgig.training.lora_tsd_r13_compact": "compact",
+    "fizgig.training.lora_tsd_r13_reference": "reference",
+    "fizgig.training.lora_tsd_legacy": "legacy",
+}
+
+
+def optimizer_implementation(optimizer):
+    mode = _R13_MODULES.get(type(optimizer).__module__)
+    return dict(R13_IMPLEMENTATIONS[mode]) if mode else None
+
+
+def validate_resume_implementation(meta, optimizer, *, vesper_case=None):
+    current = optimizer_implementation(optimizer)
+    saved = meta.get("optimizer_implementation")
+    marked = meta.get("vesper_checkpoint") is True
+    if saved != current or marked != bool(vesper_case):
+        raise RuntimeError("[resume] incompatible optimizer implementation or Vesper checkpoint; start a new weights-only run instead")
+    if marked and (current != R13_IMPLEMENTATIONS["compact"] or meta.get("vesper_case") != vesper_case):
+        raise RuntimeError("[resume] incompatible Vesper checkpoint arm; start a new weights-only run instead")
+
+
 def parameter_identity(net, optimizer):
     """Names and shapes in the actual optimizer order, not just group counts."""
     named = dict(net.named_parameters()) if hasattr(net, "named_parameters") else {}

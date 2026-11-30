@@ -630,3 +630,32 @@ def test_adversarial_rank_sweep_dense_oracle():
                     assert math.isclose(x[key],value,rel_tol=1e-7,abs_tol=1e-9), (r,mode,key,x[key],value)
                 tested+=1
     assert tested==1008 and 0<metrics.get("fallbacks",0)<tested
+
+
+def test_vesper_history_recipe_keeps_arm_and_actual_target(tmp_path):
+    from fizgig.training.state_safety import R13_IMPLEMENTATIONS
+    group = tmp_path / "run"
+    rows = match.vesper_settings(group, "prompt", short=True)
+    match.initialize(group, "dataset", rows)
+    path = group / vesper.FAST / "arm-000001-state"
+    path.mkdir(parents=True)
+    manifest_path = group / match.MANIFEST
+    manifest = json.loads(manifest_path.read_text())
+    manifest["dataset_contract"] = {"short": True, "epochs": 2, "steps_per_epoch": 29}
+    manifest_path.write_text(json.dumps(manifest))
+    meta = {"vesper_checkpoint": True, "vesper_case": vesper.FAST, "vesper_profile": "short",
+            "optimizer_implementation": R13_IMPLEMENTATIONS["compact"], "epoch": 1, "global_step": 29}
+    (path / "training_state.json").write_text(json.dumps(meta))
+    for name in ("vesper-resume.pt", "optimizer.pt", "ema.pt", "rng.pt", "lora.safetensors"):
+        (path / name).write_bytes(b"fixture")
+    saved = rows[-1]
+    resumed, target = match.vesper_continue_recipe(saved, path, {**saved, "__continue": "id"})
+    assert resumed == saved and target == 2
+    with pytest.raises(ValueError, match="edit"):
+        match.vesper_continue_recipe(saved, path, {**saved, "LEARNING_RATE": ".01"})
+    with pytest.raises(ValueError, match="epoch target"):
+        match.vesper_continue_recipe(saved, path, more="3")
+    meta.update(epoch=2, global_step=58)
+    (path / "training_state.json").write_text(json.dumps(meta))
+    with pytest.raises(ValueError, match="intermediate"):
+        match.vesper_continue_recipe(saved, path)

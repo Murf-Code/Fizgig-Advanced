@@ -244,8 +244,9 @@ def _save_state(output_dir, output_name, net, optimizer, *, epoch, global_step, 
     require_finite_tensors(tensor_leaves(opt_state), "resume optimizer")
     ema_state = ema.state_dict() if ema is not None else None
     require_finite_tensors(tensor_leaves(ema_state), "resume EMA")
-    from fizgig.training.state_safety import staged_state, parameter_identity, capture_global_rng
+    from fizgig.training.state_safety import staged_state, parameter_identity, capture_global_rng, optimizer_implementation
     identity = parameter_identity(net, optimizer)
+    implementation = optimizer_implementation(optimizer)
     with staged_state(state_dir) as stage:
         net.save(os.path.join(stage, "lora.safetensors"), dtype=torch.float32)
         if calibration_path:
@@ -267,7 +268,9 @@ def _save_state(output_dir, output_name, net, optimizer, *, epoch, global_step, 
                        "optimizer": optimizer.__class__.__name__,
                        "calibration_active": bool(calibration_path), **(extra or {}),
                        "parameter_identity": identity,
-                       **({"vesper_checkpoint": True} if vesper_payload is not None else {})}, f)
+                       **({"optimizer_implementation": implementation} if implementation is not None else {}),
+                       **({"vesper_checkpoint": True, "vesper_case": vesper_payload["case"],
+                           "vesper_profile": vesper_payload["profile"]} if vesper_payload is not None else {})}, f)
     logger.info(f"[state] saved -> {state_dir}")
     return state_dir
 
@@ -314,7 +317,7 @@ def _legacy_perm(driver, net):
     return {k: here[key] for k, key in enumerate(old)}
 
 
-def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, driver=None):
+def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, driver=None, vesper_case=None):
     """(epoch, global step, training_state.json) of a saved state, its LoRA weights and RNG restored. The optimizer
     (and, by the caller, the EMA) is restored only from a state this family wrote: another trainer's (the original
     Krea 2's) orders its parameters differently, so its moments would land on the wrong tensors - that state goes on
@@ -323,9 +326,10 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
     folder name, adaptive_lr_state.json beside it) goes on the same way; its global step is None (the caller counts
     it from the epoch)."""
     from fizgig.training.state_safety import (parameter_identity, validate_optimizer_scalars,
-                                              validate_optimizer_layout, restore_global_rng)
+                                              validate_optimizer_layout, restore_global_rng, validate_resume_implementation)
     legacy = os.path.join(state_dir, "model.safetensors")
     if not os.path.isfile(os.path.join(state_dir, "training_state.json")) and os.path.isfile(legacy):
+        validate_resume_implementation({}, optimizer, vesper_case=vesper_case)
         m = re.search(r"-(\d{6})-state$", os.path.basename(os.path.normpath(state_dir)))
         if not m:
             raise RuntimeError(f"[resume] {state_dir}: no epoch in the folder name ('<lora name>-000012-state')")
@@ -348,6 +352,7 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
                                f"folder named like '<lora name>-000012-state'.")
     with open(os.path.join(state_dir, "training_state.json"), encoding="utf-8") as f:
         meta = json.load(f)
+    validate_resume_implementation(meta, optimizer, vesper_case=vesper_case)
     meta["own_state"] = meta.get("architecture") == arch or (untagged_own and "architecture" not in meta)
     saved_identity = meta.get("parameter_identity")
     current_identity = parameter_identity(net, optimizer) if optimizer is not None else None
@@ -2892,7 +2897,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     if resume_state_dir:
         _fresh_lrs = [g["lr"] for g in optimizer.param_groups] if optimizer is not None else []
         start_epoch, global_step, meta = _load_state(resume_state_dir, net, optimizer, device, state_arch,
-                                                     untagged_own=desc.resumes_untagged_states, driver=driver)
+                                                     untagged_own=desc.resumes_untagged_states, driver=driver, vesper_case=vesper_case)
         if vesper_resume is not None:
             if (not meta.get("own_state") or meta.get("fresh_optimizer") or meta.get("mid_epoch") is not None
                     or ema is None or not os.path.isfile(os.path.join(resume_state_dir,"ema.pt"))

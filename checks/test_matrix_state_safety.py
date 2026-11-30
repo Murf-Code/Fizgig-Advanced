@@ -207,3 +207,23 @@ def test_vesper_sidecar_publication_rejects_incomplete(tmp_path):
                 json.dump({"epoch":1,"vesper_checkpoint":True},f)
     assert complete_state(dst)
     assert json.load(open(os.path.join(dst,"training_state.json")))["value"]==1
+
+
+def test_same_named_r13_optimizer_resume_identity():
+    from fizgig.training.state_safety import optimizer_implementation, validate_resume_implementation
+    from fizgig.training.closeout_probe import load_r13
+    from fizgig.training.lora_tsd import LoRATSD
+    def make(cls):
+        return cls([(torch.nn.Parameter(torch.ones(2,3)), torch.nn.Parameter(torch.ones(4,2)))], lr=.005)
+    ordinary, compact, reference = (make(c) for c in (LoRATSD, load_r13("compact"), load_r13("reference")))
+    assert type(ordinary).__name__ == type(compact).__name__ == type(reference).__name__
+    meta = {"optimizer_implementation": optimizer_implementation(compact),
+            "vesper_checkpoint": True, "vesper_case": "vesper-fast-effective"}
+    validate_resume_implementation(meta, compact, vesper_case="vesper-fast-effective")
+    validate_resume_implementation({}, ordinary)
+    for opt, case in [(ordinary, None), (compact, None), (reference, "vesper-fast-effective"),
+                      (compact, "vesper-compact-effective")]:
+        with pytest.raises(RuntimeError, match="incompatible"):
+            validate_resume_implementation(meta, opt, vesper_case=case)
+    with pytest.raises(RuntimeError, match="incompatible"):
+        validate_resume_implementation({}, compact, vesper_case="vesper-fast-effective")

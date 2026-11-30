@@ -195,6 +195,42 @@ def vesper_settings(group, prompt, short=False, trace=False, block27=False):
              "LORA_OUTPUT_DIR": str(group / case)} for case in ((vesper.FULL,) if block27 else vesper.COMPACT_CASES if short else vesper.CASES)]
 
 
+def vesper_continue_recipe(saved, path, proposed=None, more=""):
+    """Freeze the original research recipe; never accept edited internal flags."""
+    name = saved.get("__optimizer_match")
+    if name not in vesper.COMPACT_CASES or saved.get("__vesper_trace") or saved.get("__vesper_block27"):
+        raise ValueError("Vesper diagnostic or historical arm cannot resume")
+    if str(more or "").strip():
+        raise ValueError("Vesper continuation cannot change its epoch target")
+    public = {k: v for k, v in saved.items() if not str(k).startswith("__")}
+    for k, v in (proposed or {}).items():
+        if not str(k).startswith("__") and (k not in public or public[k] != v):
+            raise ValueError("Vesper continuation cannot edit its saved recipe")
+    output, checkpoint = Path(saved["LORA_OUTPUT_DIR"]), Path(path)
+    if checkpoint.resolve().parent != output.resolve():
+        raise ValueError("Vesper continuation must use its own checkpoint")
+    manifest = json.loads((output.parent / MANIFEST).read_text(encoding="utf-8"))
+    expected = next((r for r in manifest["settings"] if r.get("__optimizer_match") == name), None)
+    if expected is None or any(saved.get(k) != v for k, v in expected.items()):
+        raise ValueError("Vesper continuation manifest recipe differs")
+    contract = manifest["dataset_contract"]
+    short = saved.get("__vesper_short") is True
+    profile = "short" if short else "full"
+    meta = json.loads((checkpoint / "training_state.json").read_text(encoding="utf-8"))
+    from fizgig.training.state_safety import R13_IMPLEMENTATIONS
+    if (contract.get("short") != short or meta.get("vesper_checkpoint") is not True or
+            meta.get("optimizer_implementation") != R13_IMPLEMENTATIONS["compact"] or
+            meta.get("vesper_case") != name or meta.get("vesper_profile") != profile or
+            meta.get("mid_epoch") is not None or type(meta.get("epoch")) is not int or
+            not 0 < meta["epoch"] < contract["epochs"] or
+            meta.get("global_step") != meta["epoch"] * contract["steps_per_epoch"] or
+            not all((checkpoint / f).is_file() for f in
+                    ("vesper-resume.pt", "optimizer.pt", "ema.pt", "rng.pt", "lora.safetensors"))):
+        raise ValueError("Vesper continuation requires a compatible intermediate epoch checkpoint")
+    return {**public, "__optimizer_match": name,
+            **({"__vesper_short": True} if short else {})}, contract["epochs"]
+
+
 def attach(plan, values, family, resume=""):
     name = values["__optimizer_match"]
     group = Path(values["LORA_OUTPUT_DIR"]).parent

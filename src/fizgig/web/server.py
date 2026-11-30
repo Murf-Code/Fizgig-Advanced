@@ -1933,7 +1933,16 @@ def _continue_run(run_id, more="", queue_ok=True, values=None):
     pt = _continue_point(rec)
     if pt is None:
         return {"error": "Nothing to continue from: this run's saved state isn't there any more."}
-    values = {k: v for k, v in (values or rec.get("values") or {}).items() if not str(k).startswith("__")}
+    saved = rec.get("values") or {}
+    vesper_target = None
+    if str(saved.get("__optimizer_match", "")).startswith("vesper-"):
+        from fizgig.web.optimizer_match import vesper_continue_recipe
+        try:
+            values, vesper_target = vesper_continue_recipe(saved, pt["path"], values, more)
+        except (ValueError, OSError, KeyError, TypeError) as exc:
+            return {"error": str(exc)}
+    else:
+        values = {k: v for k, v in (values or saved).items() if not str(k).startswith("__")}
     if str(more or "").strip():
         try:
             values[pt["key"]] = str(int(str(more).strip()))
@@ -1945,7 +1954,7 @@ def _continue_run(run_id, more="", queue_ok=True, values=None):
                                                     values.get("FAMILY_FT_ROTATE_EVERY"))
         target = done + left
     else:
-        done, target = pt["done"], int(str(values.get("MAX_TRAIN_EPOCHS") or "0").strip() or 0)
+        done, target = pt["done"], (vesper_target if vesper_target is not None else int(str(values.get("MAX_TRAIN_EPOCHS") or "0").strip() or 0))
     if done >= target:
         return {"need": pt["key"], "done": done, "unit": pt["unit"],
                 "error": f"This run has trained all {target} {unit}. Choose how many {unit} to train to, then "
