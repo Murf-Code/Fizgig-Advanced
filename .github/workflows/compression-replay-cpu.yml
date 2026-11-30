@@ -8,6 +8,7 @@ on:
       - 'src/fizgig/krea2/**'
       - 'checks/test_compression_replay_me.py'
       - 'checks/test_muon_me_integration.py'
+      - 'checks/test_qh_overlay_runtime.py'
       - 'scripts/research/krea2_littlebit/**'
       - '.github/workflows/compression-replay-cpu.yml'
   workflow_dispatch:
@@ -28,4 +29,4 @@ jobs:
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -r checks/requirements.txt
       - run: python -m py_compile src/fizgig/families/train.py src/fizgig/training/optimizers.py
-      - run: python -m pytest checks/test_muon_me_integration.py checks/test_compression_replay_me.py -q
+      - run: python -m pytest checks/test_muon_me_integration.py checks/test_compression_replay_me.py checks/test_qh_overlay_runtime.py -q
