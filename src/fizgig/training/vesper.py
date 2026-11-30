@@ -19,6 +19,14 @@ FAST = "vesper-fast-effective"
 CASES = (LEGACY, FULL, REFERENCE, FAST)
 COMPACT_CASES = (FULL, REFERENCE, FAST)
 EPOCHS = 6
+SHORT_MIN_UPDATES = 33
+
+
+def resolved_epochs(steps_per_epoch, short=False):
+    if type(steps_per_epoch) is not int or steps_per_epoch < 1:
+        raise ValueError("Vesper requires actual training batches")
+    return max(1, math.ceil(SHORT_MIN_UPDATES / steps_per_epoch)) if short else EPOCHS
+
 COMPACT_ARGS = ("magnitude_scale=3 balance=False max_delta_norm=0.1 ball_iters=1 "
                 "tangent_lr_scale=2 budget=snr_inv tangent_clip=1.0 research_r13=compact")
 
@@ -38,14 +46,15 @@ def load_compact():
     verify_sources()
     return importlib.import_module("fizgig.training." + SOURCE_NAME).LoRATSD
 
-def shadow_gate(rows):
+def shadow_gate(rows, expected_probes=(8,16,24)):
     """Only real, complete, same-input probes qualify the accelerated path."""
     probes = [r["selective_probe"]["speed_shadow"] for r in rows
               if r.get("selective_probe", {}).get("speed_shadow")]
-    parity = (len(probes) == 3 and [p["step"] for p in probes] == [8,16,24]
+    parity = (bool(expected_probes) and [p["step"] for p in probes] == list(expected_probes)
               and all(p["pairs"] == 224 and len(p["blocks"]) == 28
                       and p["valid_reference_blocks"] > 0
                       and not p["invalid_pairs"] and not p["pair_mismatches"]
+                      and 0 <= p["fallbacks"] <= p["pairs"]
                       and p["mask_match"]
                       and p.get("reference_active") == p.get("candidate_active")
                       and bool(p.get("reference_active"))
@@ -111,8 +120,12 @@ def require_fast_gate(output_dir):
     manifest = json.loads((p.parent.parent / "optimizer-match-manifest.json").read_text(encoding="utf-8"))
     count = manifest.get("expected_updates")
     contract = manifest.get("dataset_contract")
-    if (type(count) is not int or count < 24 or not isinstance(contract, dict)
-            or count != EPOCHS * contract.get("steps_per_epoch", 0)):
+    short = bool((contract or {}).get("short", False))
+    if (type(count) is not int or count < (SHORT_MIN_UPDATES if short else 24)
+            or not isinstance(contract, dict)
+            or type(contract.get("steps_per_epoch")) is not int or contract["steps_per_epoch"] < 1
+            or contract.get("epochs") != resolved_epochs(contract["steps_per_epoch"], short)
+            or count != contract["epochs"] * contract["steps_per_epoch"]):
         raise RuntimeError("Vesper accelerated arm requires a verified dataset contract.")
     a = json.loads(p.read_text(encoding="utf-8"))
     full_path = p.parent.parent / FULL / "optimizer-match-audit.json"
@@ -122,7 +135,7 @@ def require_fast_gate(output_dir):
     if not (_complete(a, REFERENCE, count, contract) and _complete(full, FULL, count, contract)
             and paired(full, a) and all(set(r.get("active_blocks", [])) == set(range(28)) for r in full["steps"])):
         raise RuntimeError("Vesper accelerated arm blocked: incomplete or unpaired compact controls.")
-    shadow = shadow_gate(a["steps"])
+    shadow = shadow_gate(a["steps"], range(8,count+1,8) if short else (8,16,24))
     if not shadow["passed"] or not suspension_coverage(a["steps"]):
         raise RuntimeError("Vesper accelerated arm blocked: shadow mask or suspension/reactivation coverage failed.")
     if not shadow["has_fast_path"]:

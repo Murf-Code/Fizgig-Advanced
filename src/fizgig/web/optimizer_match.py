@@ -177,21 +177,22 @@ def speed_settings(group):
              "LORA_OUTPUT_DIR": str(group / case)}]
 
 
-def vesper_settings(group, prompt):
+def vesper_settings(group, prompt, short=False):
     group = Path(group)
     template = selective_settings(group, prompt, ["lora_tsd"])[1]
-    return [{**template, "MAX_TRAIN_EPOCHS": str(vesper.EPOCHS),
+    return [{**template, **({"__vesper_short": True} if short else {}),
+             "MAX_TRAIN_EPOCHS": str(vesper.EPOCHS),
              "OPTIMIZER_ARGS": vesper.COMPACT_ARGS if case in vesper.COMPACT_CASES else "magnitude_scale=3 research_r13=legacy",
              "MAX_GRAD_NORM": "0" if case in vesper.COMPACT_CASES else "1.0",
              "KREA2_SELECTIVE_BLOCK_CHECK": case != vesper.FULL,
              "__optimizer_match": case, "LORA_NAME": f"{group.name}-{case}",
-             "LORA_OUTPUT_DIR": str(group / case)} for case in vesper.CASES]
+             "LORA_OUTPUT_DIR": str(group / case)} for case in (vesper.COMPACT_CASES if short else vesper.CASES)]
 
 
 def attach(plan, values, family, resume=""):
     name = values["__optimizer_match"]
     group = Path(values["LORA_OUTPUT_DIR"]).parent
-    choices = (vesper_settings(group, values.get("SAMPLE_PROMPT", "")) if name in vesper.CASES
+    choices = (vesper_settings(group, values.get("SAMPLE_PROMPT", ""), short=values.get("__vesper_short") is True) if name in vesper.CASES
                else speed_settings(group) if name == SPEED_CASE
                else pair_comp_settings(group, values.get("SAMPLE_PROMPT", "")) if name in PAIR_COMP_CASES
                else effective_settings(group, values.get("SAMPLE_PROMPT", ""), epochs=6) if name in EFFECTIVE_SIX
@@ -211,6 +212,8 @@ def attach(plan, values, family, resume=""):
         if len(stages) != 1:
             raise ValueError("Optimizer match needs one Training stage")
         stages[0].cmd.extend(["--family_option", "optimizer_match=" + name])
+        if name in vesper.CASES and values.get("__vesper_short") is True:
+            stages[0].cmd.extend(["--family_option", "vesper_profile=short"])
     return plan
 
 
@@ -222,26 +225,30 @@ def initialize(group, dataset, values):
     return refresh(group)
 
 
-def register_vesper_dataset(output, case, holdout_list, val_held, steps_per_epoch, bsz):
+def register_vesper_dataset(output, case, holdout_list, val_held, steps_per_epoch, bsz, short=False):
     """Resolve the comparison size once from real caches; later arms must match exactly."""
     output = Path(output)
     paths = [str(p) for p in (holdout_list or {}).get("paths") or []]
     if not paths or len(set(paths)) != len(paths) or len(val_held) != len(paths):
         raise RuntimeError(f"Vesper requires all selected held-out images cached: selected={len(paths)}, cached={len(val_held)}")
-    if type(steps_per_epoch) is not int or steps_per_epoch < 4 or bsz != 1:
-        raise RuntimeError("Vesper requires batch 1 and at least four actual training batches per epoch")
+    if type(steps_per_epoch) is not int or steps_per_epoch < (1 if short else 4) or bsz != 1:
+        raise RuntimeError("Vesper requires batch 1 and enough training batches to exercise the probe schedule; choose the short safety profile for very small datasets")
     if output.name != case or case not in vesper.CASES:
         raise ValueError("Invalid Vesper output or case")
     path = output.parent / MANIFEST
     manifest = json.loads(path.read_text(encoding="utf-8"))
-    if [r.get("__optimizer_match") for r in manifest.get("settings", [])] != list(vesper.CASES):
+    settings = manifest.get("settings", [])
+    cases = vesper.COMPACT_CASES if short else vesper.CASES
+    if ([r.get("__optimizer_match") for r in settings] != list(cases)
+            or any((r.get("__vesper_short") is True) != short for r in settings)):
         raise RuntimeError("Invalid Vesper comparison manifest")
     contract = {"steps_per_epoch": steps_per_epoch, "holdout_paths": sorted(paths),
-                "holdout_keys": sorted(map(str, val_held)), "epochs": vesper.EPOCHS}
-    count = steps_per_epoch * vesper.EPOCHS
+                "holdout_keys": sorted(map(str, val_held)),
+                "epochs": vesper.resolved_epochs(steps_per_epoch, short), "short": short}
+    count = steps_per_epoch * contract["epochs"]
     prior = manifest.get("dataset_contract")
     if prior is None:
-        if case != vesper.LEGACY:
+        if case != cases[0]:
             raise RuntimeError("Vesper must establish the dataset contract in the first control")
         manifest.update(dataset_contract=contract, expected_updates=count)
         _write(path, manifest)
@@ -510,12 +517,13 @@ def refresh(group):
                 "not_exercised" if selective_arm(r["case"]) and (not r["suspended_updates"] or not r["reactivated_blocks"]) else
                 "reactivation_movement_missing" if r["reactivated_blocks"] != r["reactivated_moved_blocks"] else "passed")
             if r["case"] == vesper.REFERENCE:
-                r["shadow_gate"] = vesper.shadow_gate(rows)
+                required = range(8,len(rows)+1,8) if manifest.get("dataset_contract",{}).get("short") else (8,16,24)
+                r["shadow_gate"] = vesper.shadow_gate(rows, required)
             if r["case"] == vesper.FAST:
                 r["fast_fallbacks"] = sum(x.get("selective_probe", {}).get("effective_fast_fallbacks",0) for x in rows)
         report = {**manifest, "runs": runs, "experiment": "vesper_me_integration", "pilot_only": True,
                   "external_compensation": False,
-                  "note": "Reference control includes three dual probes; compare raw single-probe timings and clean log throughput separately."}
+                  "note": "Short profile shadows all probes; full profile shadows three. Instrumented runs are not clean throughput benchmarks."}
         _write(group / REPORT, report)
         return report
     if runs[0]["case"] in SELECTIVE_BASE:

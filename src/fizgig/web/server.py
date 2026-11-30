@@ -5133,7 +5133,10 @@ class Handler(BaseHTTPRequestHandler):
                     if webqueue.status()["items"]:
                         raise ValueError("Empty the queue before Vesper testing.")
                     group = os.path.join(default_output_dir(), "matrix_geometry_comparisons", "vesper-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(3))
-                    configs = vm.vesper_settings(group, str(b.get("sample_prompt") or geometry_benchmark.DEFAULT_PREVIEW_PROMPTS))
+                    short = b.get("short", False)
+                    if type(short) is not bool:
+                        raise ValueError("Vesper short profile must be boolean")
+                    configs = vm.vesper_settings(group, str(b.get("sample_prompt") or geometry_benchmark.DEFAULT_PREVIEW_PROMPTS), short=short)
                     entries = []
                     for vals in configs:
                         _, inputs, plan = _plan("krea2", vals, folder)

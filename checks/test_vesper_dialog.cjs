@@ -13,7 +13,11 @@ class Element {
   setAttribute(k,v) {this[k]=v;}
   querySelector(k) {
     if (k.includes("data-closeout-remaining")) return null;
-    if (!this.children.has(k)) this.children.set(k,new Element());
+    if (!this.children.has(k)) {
+      const child = new Element();
+      if (k === "[data-vesper-short]") child.checked = true;
+      this.children.set(k,child);
+    }
     return this.children.get(k);
   }
   focus(){focused=this;}
@@ -55,15 +59,24 @@ const open=()=>{button.listeners.click();assert(dialog.open);return dialog;};
   await d.querySelector("[data-start]").onclick();
   assert.equal(d.querySelector('[role="alert"]').textContent,"missing validation cache");
   assert.equal(d.querySelector("[data-start]").disabled,false);
-  response={ok:true,json:async()=>({ok:true,count:4,output_dir:"new-report"})};
+  response={ok:true,json:async()=>({ok:true,count:3,output_dir:"new-report"})};
   await d.querySelector("[data-start]").onclick();
   assert.equal(requests.length,2);
   assert.equal(requests[1].url,"/api/queue/geometry-vesper");
   assert.equal(JSON.parse(requests[1].body).image_folder,"different dataset");
-  assert(d.querySelector('[role="status"]').textContent.includes("4 arms queued"));
+  assert.equal(JSON.parse(requests[1].body).short,true);
+  assert(d.querySelector('[role="status"]').textContent.includes("3 arms queued"));
   assert(d.querySelector('[role="status"]').textContent.includes("new-report"));
   assert(d.querySelector("[data-start]").disabled);
   d.querySelector("[data-cancel]").onclick();
   assert.equal(focused,button);
+  d=open();
+  d.querySelector("[data-vesper-short]").checked=false;
+  d.querySelector("[data-vesper-short]").listeners.change();
+  response={ok:true,json:async()=>({ok:true,count:4,output_dir:"full-report"})};
+  await d.querySelector("[data-start]").onclick();
+  assert.equal(JSON.parse(requests[2].body).short,false);
+  assert(d.querySelector('[role="status"]').textContent.includes("4 arms queued"));
+  d.querySelector("[data-cancel]").onclick();
   console.log("Vesper themed dialog: cancel, missing dataset, error, retry, success, focus and duplicate submission guards passed");
 })().catch(e=>{console.error(e);process.exitCode=1;});

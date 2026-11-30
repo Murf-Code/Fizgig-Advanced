@@ -344,8 +344,9 @@ class Krea2Driver(FamilyDriver):
 
         start = time.perf_counter()
         cosines, diagnostics = {}, {}
+        limit = getattr(self, "_vesper_shadow_limit", 24)
         shadow = (getattr(self, "_effective_speed_shadow", False) or
-                  (getattr(self, "_vesper_shadow", False) and self._selective_optimizer_steps + 1 <= 24))
+                  (getattr(self, "_vesper_shadow", False) and (limit is None or self._selective_optimizer_steps + 1 <= limit)))
         fast = getattr(self, "_vesper_fast", False)
         fast_metrics = {}
         if fast:

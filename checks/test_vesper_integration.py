@@ -114,3 +114,39 @@ def test_failed_report(tmp_path):
     report = json.loads((root/match.REPORT).read_text())
     assert report["runs"][0]["status"] == "failed"
     assert report["runs"][0]["reason"] == "actual error"
+
+@pytest.mark.parametrize("batches,epochs",[(29,2),(13,3),(4,9),(1,33),(100,1)])
+def test_short_profile_resolves_whole_epochs(tmp_path,batches,epochs):
+    root=tmp_path/"short"
+    settings=match.vesper_settings(root,"prompt",short=True)
+    assert [r["__optimizer_match"] for r in settings] == list(vesper.COMPACT_CASES)
+    assert all(r["__vesper_short"] is True for r in settings)
+    match.initialize(root,"dataset",settings)
+    for case in vesper.COMPACT_CASES:
+        assert match.register_vesper_dataset(root/case,case,{"paths":["a"]},{"a":None},batches,1,short=True)==batches*epochs
+    manifest=json.loads((root/match.MANIFEST).read_text())
+    assert manifest["dataset_contract"]["epochs"]==epochs
+    assert manifest["dataset_contract"]["short"] is True
+    assert manifest["expected_updates"]>=33
+
+def test_short_gate_requires_late_probes(tmp_path):
+    count=39
+    root=tmp_path/"short"
+    match.initialize(root,"dataset",match.vesper_settings(root,"prompt",short=True))
+    for case in (vesper.FULL,vesper.REFERENCE):
+        match.register_vesper_dataset(root/case,case,{"paths":["a"]},{"a":None},13,1,short=True)
+    contract=json.loads((root/match.MANIFEST).read_text())["dataset_contract"]
+    rows=shadow_rows(count)
+    full_rows=[dict(r,active_blocks=list(range(28)),reactivated_blocks=[]) for r in rows]
+    common=dict(status="measured",dataset_contract=contract,initial_fingerprint="same")
+    def save():
+        (root/vesper.FULL/match.AUDIT).write_text(json.dumps(dict(case=vesper.FULL,steps=full_rows,**common)))
+        (root/vesper.REFERENCE/match.AUDIT).write_text(json.dumps(dict(case=vesper.REFERENCE,steps=rows,**common)))
+    save()
+    with pytest.raises(RuntimeError,match="coverage"):
+        vesper.require_fast_gate(root/vesper.FAST)
+    from copy import deepcopy
+    rows[31]["selective_probe"]=deepcopy(rows[23]["selective_probe"])
+    rows[31]["selective_probe"]["speed_shadow"]["step"]=32
+    save()
+    assert vesper.require_fast_gate(root/vesper.FAST)["case"]==vesper.REFERENCE

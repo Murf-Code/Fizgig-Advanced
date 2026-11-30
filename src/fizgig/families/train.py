@@ -1612,6 +1612,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         raise RuntimeError("A Context LoRA trains a LoRA on top of another one; a fine-tune trains the base model "
                            "itself, so the two don't combine. Drop --context_lora_path.")
     vesper_case = (family_options or {}).get("vesper_case")
+    vesper_profile = (family_options or {}).get("vesper_profile", "full")
+    vesper_short = vesper_profile == "short"
     vesper_initial, vesper_previous = None, set(range(28))
     if vesper_case:
         from fizgig.training import vesper
@@ -1619,7 +1621,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         from fizgig.training.optimizers import parse_optimizer_args
         vesper.verify_sources()
         expected = vesper.COMPACT_ARGS if vesper_case in vesper.COMPACT_CASES else "magnitude_scale=3 research_r13=legacy"
-        if (vesper_case not in vesper.CASES or desc.key != "krea2" or finetune or resume_state_dir
+        if (vesper_case not in vesper.CASES or vesper_profile not in ("short", "full")
+                or (vesper_short and vesper_case not in vesper.COMPACT_CASES) or desc.key != "krea2" or finetune or resume_state_dir
                 or int(network_dim) != 32 or int(network_alpha) != 32 or int(seed) != 42
                 or int(max_train_epochs) != 6 or float(learning_rate) != .005 or float(ema_decay) != .98
                 or int(gradient_accumulation_steps) != 1 or adaptive_lr or per_image_lr or validation_early_stop
@@ -1704,7 +1707,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         suite_features = choose(fixed_case, output_dir)
         logger.info("[geometry-suite] %s selected=%s", fixed_case, list(suite_features))
     driver = desc.load_driver()
-    driver.set_options({k:v for k,v in (family_options or {}).items() if k not in ("geometry_feasibility_steps", "geometry_optimizer_timing", "geometry_memory_phase", "geometry_activation_mib", "geometry_host_floor_mib", "geometry_memory_require_h2d", "geometry_memory_pair", "geometry_activation_mode", "geometry_fixed_probe", "geometry_full_quality", "geometry_park_vae", "vesper_case")})      # before the data: an option may shape the dataset
+    driver.set_options({k:v for k,v in (family_options or {}).items() if k not in ("geometry_feasibility_steps", "geometry_optimizer_timing", "geometry_memory_phase", "geometry_activation_mib", "geometry_host_floor_mib", "geometry_memory_require_h2d", "geometry_memory_pair", "geometry_activation_mode", "geometry_fixed_probe", "geometry_full_quality", "geometry_park_vae", "vesper_case", "vesper_profile")})      # before the data: an option may shape the dataset
     _method = str((family_options or {}).get("training_method", "") or "").strip()
     if desc.key == "krea2" and _method and not getattr(driver, "global_replay", False):
         # a method from the test build that was not kept (Blockwise flow, Residual-path hybrid): train Standard
@@ -2123,8 +2126,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             return next(low_iter[0])
     steps_per_epoch = len(loader)
     if vesper_case:
-        vesper_expected = vm.register_vesper_dataset(output_dir, vesper_case, holdout_list, val_held, steps_per_epoch, bsz)
-        logger.info(f"[vesper] verified {len(val_held)} held-out images, {steps_per_epoch} actual training batches/epoch, {vesper_expected} updates")
+        vesper_expected = vm.register_vesper_dataset(output_dir, vesper_case, holdout_list, val_held, steps_per_epoch, bsz, short=vesper_short)
+        max_train_epochs = vesper_expected // steps_per_epoch
+        logger.info(f"[vesper] {vesper_profile}: verified {len(val_held)} held-out images, {steps_per_epoch} actual training batches/epoch, {max_train_epochs} epochs, {vesper_expected} updates")
     if full_quality:
         quality_extra = {}
         if highres:
@@ -2652,6 +2656,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                                      effective_score=bool(vesper_case))
             if vesper_case:
                 driver._vesper_shadow = vesper_case == vesper.REFERENCE
+                driver._vesper_shadow_limit = None if vesper_short else 24
                 driver._vesper_fast = vesper_case == vesper.FAST
             logger.info("[selective-replay] all blocks train for the first 8 optimizer updates; then each block's "
                         "displacement since its last probe is scored against the fresh global-loss gradient. Uphill "
