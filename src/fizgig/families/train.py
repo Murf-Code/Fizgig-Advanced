@@ -2694,9 +2694,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             driver.configure_selective_global_replay(dit, net, warmup_updates=8, reactivate_every=8, score_decay=0.5,
                                                      effective_score=bool(vesper_case))
             if vesper_case:
-                driver._vesper_shadow = vesper_case == vesper.REFERENCE
-                driver._vesper_shadow_limit = None if vesper_short else 24
                 driver._vesper_fast = vesper_case == vesper.FAST
+                driver._vesper_same_state_gate = driver._vesper_fast and not vesper_trace
+                driver._vesper_shadow = vesper_case == vesper.REFERENCE or driver._vesper_same_state_gate
+                driver._vesper_shadow_limit = None if vesper_short or driver._vesper_same_state_gate else 24
             logger.info("[selective-replay] all blocks train for the first 8 optimizer updates; then each block's "
                         "displacement since its last probe is scored against the fresh global-loss gradient. Uphill "
                         "blocks skip LoRA-factor gradients; all blocks are reactivated for one probe update every 8 "
@@ -3925,10 +3926,16 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             if vesper_initial is None:
                 vesper_initial = vm.fingerprint(before)
             active = driver.selective_active_blocks() if selective_global_replay else list(range(28))
+            independent_mask_difference = None
             if vesper_input_control is not None:
-                vesper.check_input(vesper_input_control, len(vesper_rows), vesper_initial,
+                independent_mask_difference = vesper.check_input(vesper_input_control, len(vesper_rows), vesper_initial,
                                    vesper_input_hash, vesper_input_components,
                                    active if vesper_case == vesper.FAST else None)
+            if vesper_case == vesper.FAST and not vesper_trace:
+                if sorted(active) != vesper.expected_fast_active(vesper_rows,len(vesper_rows)):
+                    raise RuntimeError("Vesper applied mask differs from own audited probe; no optimizer update applied")
+            if vesper_case in vesper.COMPACT_CASES:
+                vesper.require_finite_optimizer(optimizer,"before step")
             if selective_global_replay:
                 if any((p.grad is not None) != (b in active) for b, ps in driver._selective_params_by_block.items() for p in ps):
                     raise RuntimeError("Vesper gradient mask mismatch")
@@ -3938,6 +3945,12 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             trajectory = {"replay": driver._vesper_trace,
                           "before": factor_hashes(net,optimizer,gradients=True)}
         selective_snapshot = driver.selective_snapshot_before_step() if selective_global_replay else None
+        if vesper_case == vesper.FAST and not vesper_trace and (len(vesper_rows)+1)%8 == 0:
+            try:
+                vesper.validate_fast_probe(selective_snapshot,len(vesper_rows)+1)
+            except (RuntimeError, KeyError, TypeError, ValueError):
+                vm.checkpoint(output_dir,vesper_case,failed_same_state_probe=selective_snapshot)
+                raise
         if geometry_timing:
             torch.cuda.synchronize(device)
             _geo_t0 = time.perf_counter()
@@ -3950,6 +3963,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if vesper_case:
             torch.cuda.synchronize(device)
             elapsed = time.perf_counter() - vesper_t0
+            if vesper_case in vesper.COMPACT_CASES:
+                vesper.require_finite_optimizer(optimizer,"after step")
             row = vm.movement(before, net)
             unchanged = not selective_global_replay or inactive == vm.selective_audit(optimizer, driver, vesper_case, active)
             if not unchanged:
@@ -3959,6 +3974,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                        reactivated_blocks=sorted(set(active)-vesper_previous), inactive_state_unchanged=unchanged,
                        optimizer_seconds_including_sync=elapsed, cuda_peak_allocated_bytes=torch.cuda.max_memory_allocated(device),
                        cuda_peak_reserved_bytes=torch.cuda.max_memory_reserved(device))
+            if independent_mask_difference is not None:
+                row["independent_reference_mask_difference"] = independent_mask_difference
             if vesper_trace:
                 trajectory["after"] = factor_hashes(net,optimizer,gradients=False)
                 row["trajectory"] = trajectory

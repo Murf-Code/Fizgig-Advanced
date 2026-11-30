@@ -560,9 +560,13 @@ def refresh(group):
                 r["shadow_gate"] = vesper.shadow_gate(rows, required)
             if r["case"] == vesper.FAST:
                 r["fast_fallbacks"] = sum(x.get("selective_probe", {}).get("effective_fast_fallbacks",0) for x in rows)
+                r["same_state_fast_gate"] = vesper.fast_gate_result(rows)
+                r["independent_mask_difference_updates"] = sum(bool(x.get("independent_reference_mask_difference")) for x in rows)
+                if r["compatibility"] == "passed" and not r["same_state_fast_gate"]["passed"]:
+                    r["compatibility"] = "same_state_gate_failed"
         report = {**manifest, "runs": runs, "experiment": "vesper_me_integration", "pilot_only": True,
                   "external_compensation": False,
-                  "note": "Short profile shadows all probes; full profile shadows three. Instrumented runs are not clean throughput benchmarks."}
+                  "note": "Reference short profile shadows all probes; reference full profile shadows three. Accelerated arm checks both formulations on its own state at every probe. Independent mask differences are telemetry. Instrumented runs are not clean throughput benchmarks."}
         _write(group / REPORT, report)
         return report
     if runs[0]["case"] in SELECTIVE_BASE:

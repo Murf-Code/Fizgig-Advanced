@@ -207,5 +207,61 @@ def check_input(control, index, initial, digest, components, active=None):
         keys = sorted(set(components) | set(row.get("input_components",{})))
         different = [k for k in keys if components.get(k) != row["input_components"].get(k)]
         raise RuntimeError(f"Vesper input mismatch at update {index+1}; changed components: {different}; no optimizer update applied")
-    if active is not None and sorted(active) != sorted(row["active_blocks"]):
-        raise RuntimeError(f"Vesper accelerated mask mismatch at update {index+1}; no optimizer update applied")
+    # Different independent GPU trajectories may choose different masks.
+    return None if active is None else sorted(set(active) ^ set(row["active_blocks"]))
+
+
+def validate_fast_probe(snapshot, step):
+    """Validate both formulations on the accelerated arm's own state."""
+    if not isinstance(snapshot, dict) or snapshot.get("same_state_fast_gate") is not True:
+        raise RuntimeError(f"Vesper missing same-state fast audit at update {step}; no optimizer update applied")
+    report = snapshot.get("speed_shadow", {})
+    if not shadow_gate([{"selective_probe": snapshot}], (step,))["passed"]:
+        raise RuntimeError(f"Vesper same-state Astra mismatch at update {step}; no optimizer update applied")
+    blocks = report["blocks"]
+    if set(map(str,blocks)) != {str(i) for i in range(28)}:
+        raise RuntimeError("Vesper invalid same-state block inventory")
+    expected = {int(i): b["candidate"]["score"] for i,b in blocks.items()
+                if b["candidate"]["score"] is not None}
+    if {int(i):s for i,s in snapshot.get("cosines",{}).items()} != expected:
+        raise RuntimeError("Vesper accelerated selector did not use audited candidate scores")
+    return report
+
+
+def expected_fast_active(rows, index):
+    if index < 8 or (index+1) % 8 == 0:
+        return list(range(28))
+    previous = rows[index - index % 8 - 1].get("selective_probe", {})
+    return sorted(validate_fast_probe(previous, index - index % 8)["candidate_active"])
+
+
+def fast_gate_result(rows):
+    summary = shadow_gate(rows,range(8,len(rows)+1,8))
+    try:
+        if not rows or not summary["passed"]:
+            raise RuntimeError("Incomplete same-state audits")
+        for i,row in enumerate(rows):
+            if sorted(row["active_blocks"]) != expected_fast_active(rows,i):
+                raise RuntimeError("Applied accelerated mask differs from own probe")
+            if (i+1)%8 == 0:
+                validate_fast_probe(row.get("selective_probe"),i+1)
+        summary["passed"] = bool(summary["has_fast_path"] and suspension_coverage(rows))
+    except (RuntimeError,KeyError,TypeError,ValueError,IndexError):
+        summary["passed"] = False
+    return summary
+
+
+def require_finite_optimizer(optimizer, where):
+    """Research-only safety boundary; do not serialize poisoned state."""
+    from fizgig.training.numerical_safety import require_finite_tensors, tensor_leaves, NumericalError
+    def scalars(value):
+        if isinstance(value, float) and not math.isfinite(value):
+            raise NumericalError(f"Nonfinite Vesper optimizer scalar ({where})")
+        if isinstance(value, dict):
+            for child in value.values(): scalars(child)
+        elif isinstance(value,(tuple,list)):
+            for child in value: scalars(child)
+    values = list(optimizer.state.values())
+    scalars(values)
+    require_finite_tensors(tensor_leaves(values), f"Vesper optimizer state ({where})")
+

@@ -350,7 +350,7 @@ class Krea2Driver(FamilyDriver):
         fast = getattr(self, "_vesper_fast", False)
         fast_metrics = {}
         capture_path = None
-        if shadow and getattr(self, "_vesper_shadow", False):
+        if shadow and getattr(self, "_vesper_shadow", False) and not fast:
             from fizgig.training.vesper_timing import capture_requested
             capture_path = capture_requested(self._selective_optimizer_steps+1,shadow)
         captured_pairs = {} if capture_path else None
@@ -407,10 +407,16 @@ class Krea2Driver(FamilyDriver):
         if fast:
             snapshot["effective_fast_fallbacks"] = fast_metrics.get("fallbacks", 0)
         if shadow:
+            same_state = fast and getattr(self, "_vesper_same_state_gate", False)
             result, self._effective_shadow_ema = audit.finish(
-                self._selective_scores, getattr(self, "_effective_shadow_ema", None),
+                self._selective_scores, self._selective_scores if same_state else getattr(self, "_effective_shadow_ema", None),
                 self._selective_score_decay, snapshot["effective_probe_seconds"])
             snapshot["speed_shadow"] = result
+            if same_state:
+                snapshot["same_state_fast_gate"] = True
+                snapshot["cosines"] = {i:b["candidate"]["score"] for i,b in result["blocks"].items()
+                                       if b["candidate"] is not None and b["candidate"]["score"] is not None}
+                snapshot["effective_fast_fallbacks"] = result["fallbacks"]
             if capture_path:
                 from fizgig.training.vesper_timing import write_capture
                 write_capture(capture_path,self._selective_optimizer_steps+1,captured_pairs,

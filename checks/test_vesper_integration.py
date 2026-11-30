@@ -225,8 +225,7 @@ def test_first_mismatch_names_component_before_step():
     vesper.check_input(control,0,"init","digest",{"items":"a","noise":"b"})
     with pytest.raises(RuntimeError,match="changed components: .*noise"):
         vesper.check_input(control,0,"init","other",{"items":"a","noise":"x"})
-    with pytest.raises(RuntimeError,match="mask mismatch"):
-        vesper.check_input(control,0,"init","digest",{"items":"a","noise":"b"},[0])
+    assert vesper.check_input(control,0,"init","digest",{"items":"a","noise":"b"},[0]) == [1]
     with pytest.raises(RuntimeError,match="initialization"):
         vesper.check_input(control,0,"different","digest",{"items":"a","noise":"b"})
 
@@ -326,3 +325,46 @@ def test_block27_real_tiny_int8_gqa_diagnostic(monkeypatch):
         assert len(row["int8_fallback"])==8
         assert all(x["finite"] and x["exact"] for x in row["within_backend"].values())
     assert all(p.grad is None for p in b.parameters())
+
+
+def test_fast_own_probe_gate_and_applied_mask():
+    import copy
+    rows=shadow_rows(25)
+    for row in rows:
+        probe=row.get("selective_probe")
+        if probe:
+            probe["same_state_fast_gate"]=True
+            for i,b in probe["speed_shadow"]["blocks"].items():
+                b["candidate"]={"score":.1 if i<27 else -.1}
+            probe["cosines"]={i:b["candidate"]["score"] for i,b in probe["speed_shadow"]["blocks"].items()}
+    # Cross-run disagreements are explicitly allowed.
+    rows[8]["independent_reference_mask_difference"]=[27]
+    assert vesper.fast_gate_result(rows)["passed"]
+    assert vesper.expected_fast_active(rows,8)==list(range(27))
+    assert vesper.expected_fast_active(rows,15)==list(range(28))
+    # Serialization turns dict keys into strings.
+    assert vesper.fast_gate_result(json.loads(json.dumps(rows)))["passed"]
+    for failure in ("missing","mask","score","applied","pairs"):
+        bad=copy.deepcopy(rows)
+        p=bad[7]["selective_probe"]
+        if failure=="missing": del p["same_state_fast_gate"]
+        if failure=="mask": p["speed_shadow"]["mask_match"]=False
+        if failure=="score": p["cosines"][0]=.2
+        if failure=="applied": bad[8]["active_blocks"]=list(range(28))
+        if failure=="pairs": p["speed_shadow"]["pair_mismatches"]=1
+        assert not vesper.fast_gate_result(bad)["passed"]
+
+
+def test_finite_optimizer_state_gate():
+    import torch
+    from types import SimpleNamespace
+    p=torch.nn.Parameter(torch.ones(2))
+    opt=SimpleNamespace(state={p:{"m":torch.ones(2),"step":1.}})
+    vesper.require_finite_optimizer(opt,"before")
+    opt.state[p]["m"][1]=float("nan")
+    with pytest.raises(RuntimeError,match="nonfinite"):
+        vesper.require_finite_optimizer(opt,"before")
+    opt.state[p]["m"].fill_(1.)
+    opt.state[p]["step"]=float("inf")
+    with pytest.raises(RuntimeError,match="Nonfinite"):
+        vesper.require_finite_optimizer(opt,"after")
