@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import stat
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -11,7 +12,7 @@ _BATCH = 256
 
 
 def signature(st):
-    return ":".join(str(x) for x in (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino))
+    return ":".join(str(x) for x in (st.st_dev, st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino))
 
 
 class FolderIndex:
@@ -72,10 +73,14 @@ class FolderIndex:
             entry = self.entries.get(key)
             if entry is None:
                 continue
+            path = os.path.join(self.folder, entry.name)
             try:
-                if not entry.is_file():
+                # DirEntry.stat caches a result for the life of a scan. A caption
+                # or mask can be replaced atomically while a long scan is active.
+                st = os.stat(path)
+                if not stat.S_ISREG(st.st_mode):
                     continue
-                before = signature(entry.stat())
+                before = signature(st)
             except OSError:
                 continue
             hit = self.rows.get((key, kind))
@@ -89,19 +94,28 @@ class FolderIndex:
             if k in misses:
                 misses[k][4].append(i)
             else:
-                misses[k] = (os.path.join(self.folder, name), before, reader, k, [i])
+                misses[k] = (path, before, reader, k, [i])
 
         def read_file(job):
             path, _, reader, _, _ = job
-            check()
-            try:
-                return reader(path)
-            except OSError:
-                return None
+            for _ in range(3):
+                check()
+                try:
+                    before = signature(os.stat(path))
+                    value = reader(path)
+                    after = signature(os.stat(path))
+                except OSError:
+                    return None, None
+                if before == after:
+                    return value, after
+            # No stable generation: retry the scan rather than publishing a
+            # caption assembled from bytes that changed under the reader.
+            raise RuntimeError(f"File changed repeatedly during caption indexing: {path}")
 
-        def record(job, value):
+        def record(job, result):
             check()
-            path, before, _, (key, kind), positions = job
+            path, _, _, (key, kind), positions = job
+            value, before = result
             for i in positions:
                 results[i] = value
             if value is not None and self.conn is not None:
