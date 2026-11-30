@@ -36,8 +36,8 @@ const S = {
 };
 
 // ---- server ------------------------------------------------------------------------------------------------
-async function api(path, body) {
-  const opt = {headers: {"X-Fizgig-Token": TOKEN}};
+async function api(path, body, signal) {
+  const opt = {headers: {"X-Fizgig-Token": TOKEN}, signal};
   if (body !== undefined) {
     opt.method = "POST";
     opt.headers["Content-Type"] = "application/json";
@@ -11704,8 +11704,10 @@ function capSentShow() {                         // the line under the ticks: ex
 }
 
 
-async function loadCaptionOptions() {
-  const o = S.cap.opts = await api("/api/captions/options?family=" + encodeURIComponent(S.family));
+async function loadCaptionOptions(signal, family=S.family) {
+  const o = await api("/api/captions/options?family=" + encodeURIComponent(family),undefined,signal);
+  if(signal?.aborted||family!==S.family)return;
+  S.cap.opts=o;
   const saved = S.capSaved || {};
   const model = $("capModel");
   model.innerHTML = "";
@@ -11942,10 +11944,11 @@ async function capRun(path, body) {
 
 // while captioning runs: the captions written so far fill in every few seconds - never over one you're editing
 async function captionsLive() {
-  if (!S.imageFolder || !document.querySelector("#tab-captions.active")) return;
+  if (!S.imageFolder || !document.querySelector("#tab-captions.active") || $("tab-captions").dataset.captionLoad!=="ready") return;
+  const requestKey=JSON.stringify([S.imageFolder,capExt(),S.family,S.cap.loadSerial]);
   const r = await api(`/api/captions?folder=${encodeURIComponent(capFolder())}&ext=${encodeURIComponent(capExt())}&family=${encodeURIComponent(S.family || "")}`)
     .catch(() => null);
-  if (!r || !r.items) return;
+  if (!r || !r.items || requestKey!==JSON.stringify([S.imageFolder,capExt(),S.family,S.cap.loadSerial]) || $("tab-captions").dataset.captionLoad!=="ready") return;
   const now = new Map(r.items.map((i) => [i.path, i]));
   for (const it of S.cap.items) {
     const n = now.get(it.path);
@@ -12012,11 +12015,209 @@ function captionModelsChanged() {
   if (document.querySelector("#tab-captions.active")) loadCaptions();
 }
 
+function captionInitialState(state,detail=""){
+  const tab=$("tab-captions");
+  tab.dataset.captionLoad=state;
+  $("captionScanPreview")?.remove();
+  const grid=$("captionsGrid");
+  grid.hidden=grid.inert=state!=="ready";
+  $("captionInitialState").hidden=state==="ready";
+  const drawer=tab.querySelector(".caption-tools-drawer");
+  if(drawer)drawer.inert=state!=="ready";
+  $("captionInitialTitle").textContent=state==="error"?"Couldn't load Caption Workbench":
+    state==="empty"?"Choose a dataset":"Loading Caption Workbench";
+  $("captionInitialDetail").textContent=state==="error"?(detail||"Please retry."):
+    state==="empty"?"Choose the training folder on the Start tab.":"Preparing dataset and captions…";
+  $("captionInitialRetry").hidden=state!=="error";
+  $("captionInitialState").setAttribute("aria-busy",String(state==="loading"||state==="initial"));
+}
+// Abort hung reads instead of leaving the workbench skeleton indefinitely.
+async function captionLoadRequest(label,ms,request){
+  const controller=new AbortController();
+  let timer;
+  try{
+    return await Promise.race([
+      Promise.resolve().then(()=>request(controller.signal)),
+      new Promise((_,reject)=>{timer=setTimeout(()=>{
+        reject(new Error(label+" timed out. Check the dataset drive or retry."));
+        controller.abort();
+      },ms);})
+    ]);
+  }finally{clearTimeout(timer);}
+}
+function cancelCaptionScan(){
+  const scan=S.cap.studioScan;
+  S.cap.studioScan=null;
+  if(!scan)return;
+  scan.controller.abort();
+  if(!scan.serverDone)void api("/api/captions/scan_cancel",{id:scan.id}).catch(()=>{});
+}
+// Progressive preview is intentionally read-only. The real workspace stays
+// inert until both the complete listing and review locks are available.
+function captionScanBrowser(items){
+  let selected=0,browsed=false,box=null,img=null,caption=null,position=null,prev=null,next=null,name=null;
+  const draw=()=>{
+    const it=items[selected];
+    if(!it||!box)return;
+    const path=it.image||(it.size?it.path:null);
+    if(path){
+      const url="/api/thumb?path="+encodeURIComponent(path)+"&size=768&t="+encodeURIComponent(TOKEN);
+      if(img.getAttribute("src")!==url)img.src=url;
+      img.hidden=false;
+    }else{img.removeAttribute("src");img.hidden=true;}
+    name.textContent=it.name;
+    caption.textContent=it.caption===null?"No caption yet.":it.caption||"";
+    update();
+  };
+  const update=()=>{
+    if(!box)return;
+    position.textContent=(selected+1)+" / "+items.length.toLocaleString()+" indexed";
+    prev.disabled=selected===0;next.disabled=selected>=items.length-1;
+  };
+  const step=delta=>{
+    selected=Math.max(0,Math.min(items.length-1,selected+delta));
+    browsed=true;draw();
+  };
+  return {
+    refresh(){
+      if(!items.length)return;
+      if(!box){
+        box=el("section",{id:"captionScanPreview",class:"caption-scan-preview","aria-label":"Read-only dataset preview"});
+        name=el("strong",{class:"caption-scan-name"});
+        img=el("img",{alt:"Indexed image preview",decoding:"async"});
+        caption=el("pre",{class:"caption-scan-caption"});
+        prev=el("button",{type:"button",class:"btn btn-sm",text:"‹",title:"Previous indexed image",onclick:()=>step(-1)});
+        next=el("button",{type:"button",class:"btn btn-sm",text:"›",title:"Next indexed image",onclick:()=>step(1)});
+        position=el("span",{class:"field-hint"});
+        box.append(el("div",{class:"caption-scan-nav"},prev,position,next,name),
+          el("div",{class:"caption-scan-body"},el("div",{class:"caption-scan-picture"},img),caption),
+          el("small",{class:"field-hint",text:"Browse while indexing. Editing and dataset-wide actions unlock when indexing and review checks finish."}));
+        $("captionInitialState").append(box);
+        draw();
+      }else update();
+    },
+    picked(){return browsed?items[selected]?.path:null;}
+  };
+}
+async function captionProgressiveScan(url,scan,onEvent){
+  const signal=scan.controller.signal;
+  let timer,timedOut=false,reader=null;
+  const touch=()=>{
+    clearTimeout(timer);
+    timer=setTimeout(()=>{timedOut=true;scan.controller.abort();},120000);
+  };
+  try{
+    touch();
+    const response=await fetch(url,{headers:{"X-Fizgig-Token":TOKEN},signal});
+    if(!response.ok){
+      const data=await response.json().catch(()=>({}));
+      if(response.status===401&&data.login)showLogin();
+      if(response.status===404)throw new Error("Restart Fizgig after updating to enable progressive caption indexing.");
+      throw new Error(data.error||response.statusText||"Dataset scan failed");
+    }
+    if(!response.body||!response.headers.get("Content-Type")?.includes("application/x-ndjson"))
+      throw new Error("The server does not support progressive caption indexing. Restart Fizgig after updating.");
+    reader=response.body.getReader();
+    const decoder=new TextDecoder();
+    let pending="",total=null,received=0,done=false;
+    const consume=line=>{
+      if(!line.trim())return;
+      const event=JSON.parse(line);
+      if(done)throw new Error("Unexpected data after dataset completion.");
+      if(event.type==="error")throw new Error(event.error||"Dataset scan failed");
+      if(event.type==="manifest"){
+        if(total!==null||!Number.isSafeInteger(event.total)||event.total<0)throw new Error("Invalid scan manifest.");
+        total=event.total;
+      }else if(event.type==="batch"){
+        if(total===null||!Array.isArray(event.items)||event.total!==total||
+            event.scanned!==received+event.items.length||event.scanned>total)
+          throw new Error("Incomplete or invalid dataset scan batch.");
+        received=event.scanned;
+      }else if(event.type==="done"){
+        if(total===null||received!==total||event.total!==total)throw new Error("Dataset scan ended with missing images.");
+        done=true;
+      }else if(event.type!=="discovering")throw new Error("Unknown dataset scan event.");
+      onEvent(event);
+    };
+    while(!done){
+      const chunk=await reader.read();
+      if(chunk.done){pending+=decoder.decode();break;}
+      touch();
+      pending+=decoder.decode(chunk.value,{stream:true});
+      let newline;
+      while((newline=pending.indexOf("\n"))>=0){
+        const line=pending.slice(0,newline);pending=pending.slice(newline+1);consume(line);
+      }
+    }
+    if(pending.trim())consume(pending);
+    if(!done)throw new Error("Dataset scan ended before completion. Retry to continue.");
+    scan.serverDone=true;
+  }catch(error){
+    if(timedOut)throw new Error("Dataset scan timed out. Check the dataset drive or retry.");
+    throw error;
+  }finally{
+    clearTimeout(timer);
+    if(reader)void reader.cancel().catch(()=>{});
+  }
+}
+async function captionIndexForLoad(items,delimiter,signal){
+  const rows=items.map(it=>[it.caption,S.cap.studioModes?.get(it.path)||"auto"]);
+  const check=()=>{if(signal.aborted)throw new Error("Dataset indexing canceled.");};
+  check();
+  if(typeof Worker!=="undefined"){
+    try{
+      return await new Promise((resolve,reject)=>{
+        const worker=new Worker("/caption_studio_index_worker.js");
+        let timer;
+        const finish=(error,value)=>{
+          clearTimeout(timer);signal.removeEventListener("abort",abort);worker.terminate();
+          error?reject(error):resolve(value);
+        };
+        const abort=()=>finish(new Error("Dataset indexing canceled."));
+        worker.onmessage=e=>e.data?.error?finish(new Error(e.data.error)):finish(null,e.data);
+        worker.onerror=e=>finish(new Error(e.message||"Tag index worker failed"));
+        signal.addEventListener("abort",abort,{once:true});
+        if(signal.aborted){abort();return;}
+        timer=setTimeout(()=>finish(new Error("Tag index worker timed out")),120000);
+        try{worker.postMessage({rows,delimiter});}catch(e){finish(e);}
+      });
+    }catch(error){check();console.warn("Tag indexing worker:",error.message);}
+  }
+  // Older browsers still yield between chunks rather than freezing the UI.
+  const index=CaptionStudioTags.datasetIndex(delimiter);
+  for(let start=0;start<rows.length;start+=256){
+    check();index.add(rows.slice(start,start+256));
+    await new Promise(resolve=>setTimeout(resolve,0));
+  }
+  check();return index.finish();
+}
 async function loadCaptions() {
   // Discard stale requests when datasets or caption extensions change while
   // a slower media/review/status request is still in flight.
+  cancelCaptionScan();
+  let scan=null;
   const serial=S.cap.loadSerial=(S.cap.loadSerial||0)+1;
   const current=()=>serial===S.cap.loadSerial;
+  const tab=$("tab-captions");
+  const key=()=>JSON.stringify([String(S.imageFolder||""),capExt(),S.family||""]);
+  const datasetKey=key();
+  const valid=()=>{
+    if(!current())return false;
+    if(key()===datasetKey)return true;
+    // Do not abandon the only opening request if the dataset changes.
+    if(tab.classList.contains("active"))void loadCaptions().catch(console.warn);
+    return false;
+  };
+  const sameWorkspace=S.cap.studioMountedDataset===datasetKey;
+  const stage=detail=>{
+    if(current()){
+      const node=$("captionInitialDetail");
+      if(node)node.textContent=detail;
+    }
+  };
+  try {
+  captionInitialState("loading");
+  stage("Preparing caption controls…");
   // A dataset switch must not leave Image Prep mounted on the former folder.
   if(S.cap?.imageEditing&&!S.cap.imageClosing){
     const normalized=p=>String(p||"").replace(/\\/g,"/").replace(/\/+$/,"").toLowerCase();
@@ -12024,14 +12225,15 @@ async function loadCaptions() {
     if(!currentFolder||(old!==currentFolder&&!old.startsWith(currentFolder+"/"))){
       if(!(await captionImageClose()))
         throw new Error("Finish and close the previous dataset's picture editor first.");
-      if(!current())return;
+      if(!valid())return;
     }
   }
-  if (!S.cap.opts || S.cap.optsFamily !== S.family) {        // a model change can bring the song card
-    await loadCaptionOptions().catch((e) => {        // said, and asked again next time the tab opens
-      S.cap.opts = null; $("capModelHint").textContent = `Couldn't get the caption models: ${e.message}`; });
-    if(!current())return;
-    S.cap.optsFamily = S.family;
+  if (!S.cap.opts || S.cap.optsFamily !== S.family) {
+    stage("Checking caption model options…");
+    await captionLoadRequest("Caption model options",8000,signal=>loadCaptionOptions(signal))
+      .catch(e=>{if(current()){S.cap.opts=null;$("capModelHint").textContent="Couldn't get the caption models: "+e.message;}});
+    if(!valid())return;
+    if(S.cap.opts)S.cap.optsFamily=S.family;
   }
   pollCaptions();
   $("captionExt").value = capExt();         // the files this tab writes and reads are the ones training reads
@@ -12055,32 +12257,54 @@ async function loadCaptions() {
     "Choose the training folder on the Start tab first.") + subfoldersHint();
   if (!S.imageFolder) {
     S.cap.items=[];
+    S.cap.studioStageDispose?.();
+    captionAiControlsRestore();
     $("captionsGrid").replaceChildren();
     $("captionsSummary").textContent="Choose the training folder on the Start tab.";
+    captionInitialState("empty");
     return;
   }
   const ext = $("captionExt").value.trim() || ".txt",folderAtRequest=String(S.imageFolder);
-  const r = await api(`/api/captions?folder=${encodeURIComponent(capFolder())}` +
-    `&ext=${encodeURIComponent(ext)}&family=${encodeURIComponent(S.family || "")}`);
-  if(!current()||String(S.imageFolder)!==folderAtRequest||capExt()!==ext)return;
-  const items=r.items;                      // pictures and largest detail crops
+  stage("Discovering dataset images…");
+  scan={id:typeof crypto!=="undefined"&&crypto.randomUUID?crypto.randomUUID():
+    Date.now().toString(36)+"-"+Math.random().toString(36).slice(2),controller:new AbortController(),serverDone:false};
+  S.cap.studioScan=scan;
+  const items=[],browser=captionScanBrowser(items);
+  await captionProgressiveScan(
+    `/api/captions/scan?folder=${encodeURIComponent(folderAtRequest)}&ext=${encodeURIComponent(ext)}&family=${encodeURIComponent(S.family||"")}&id=${encodeURIComponent(scan.id)}`,
+    scan,event=>{
+      if(!current()||key()!==datasetKey){scan.controller.abort();return;}
+      if(event.type==="manifest")stage("Indexing "+event.total.toLocaleString()+" images…");
+      if(event.type==="batch"){
+        for(const item of event.items)items.push(item);
+        stage("Indexing "+event.scanned.toLocaleString()+" / "+event.total.toLocaleString()+
+          " images · "+Math.floor(event.scanned*100/Math.max(1,event.total))+"%");
+        browser.refresh();
+      }
+    });
+  if(!valid())return;
   const folders=[...new Set(items.map(capItemFolder))];
   const reviewLookup=new Map();
+  stage("Checking reviewed images ("+items.length+" files)…");
   await Promise.all(folders.map(async folder=>{
     try{
-      const data=await api("/api/captions/reviews?folder="+encodeURIComponent(folder));
-      reviewLookup.set(folder,new Set(data.reviewed||[]));
-    }catch(e){reviewLookup.set(folder,new Set());console.warn("Caption review status:",e.message);}
+      const data=await captionLoadRequest("Review status",15000,signal=>api(
+        "/api/captions/reviews?folder="+encodeURIComponent(folder),undefined,signal));
+      if(!Array.isArray(data.reviewed))throw new Error("Invalid review status");
+      reviewLookup.set(folder,new Set(data.reviewed));
+    }catch(e){throw new Error("Could not check reviewed images in "+folder+": "+e.message);}
   }));
-  if(!current())return;
+  if(!valid())return;
   const reviewed=new Set(items.filter(it=>reviewLookup.get(capItemFolder(it))?.has(it.name)).map(it=>it.path));
-  let liveStatus=null;
-  try{liveStatus=await api("/api/captions/live_status?folder="+encodeURIComponent(folderAtRequest));}
-  catch(e){liveStatus=null;}
-  if(!current()||String(S.imageFolder)!==folderAtRequest||capExt()!==ext)return;
+  stage("Indexing dataset tags ("+items.length.toLocaleString()+" images)…");
+  const delimiter=S.cap.studioDelimiter||(typeof localStorage!=="undefined"&&localStorage.getItem("fizgig_caption_separator"))||",";
+  S.cap.studioDelimiter=delimiter;
+  const indexRevision=S.cap.studioRevision||0;
+  const tagIndex=await captionIndexForLoad(items,delimiter,scan.controller.signal);
+  if(!valid())return;
   // Refresh must not keep removed paths in a bulk selection or as the active image.
   const kept=CaptionStudioSelection.prune(items,S.cap.studioSelection||[],
-    S.cap.studioPath,S.cap.studioSelectionAnchor);
+    browser.picked()||S.cap.studioPath,S.cap.studioSelectionAnchor);
   if(S.cap.studioSelection){
     S.cap.studioSelection.clear();
     kept.selected.forEach(path=>S.cap.studioSelection.add(path));
@@ -12089,8 +12313,33 @@ async function loadCaptions() {
   S.cap.studioSelectionAnchor=kept.anchor;
   S.cap.items=items;
   S.cap.studioReviewed=reviewed;
-  S.cap.liveStatus=liveStatus;
-  renderCaptions();
+  if((S.cap.studioRevision||0)===indexRevision&&S.cap.studioDelimiter===delimiter){
+    S.cap.studioTagCache={items,rev:indexRevision,sorted:tagIndex.sorted,
+      searchRows:tagIndex.sorted.map(([tag,count])=>[tag,count,tag.toLocaleLowerCase()])};
+    S.cap.studioSearchVocabulary={items,revision:indexRevision,delimiter,vocabulary:new Set(tagIndex.vocabulary)};
+  }
+  if(!sameWorkspace)S.cap.liveStatus=null;
+  stage("Building Caption Workbench ("+items.length+" files)…");
+  S.cap.studioMounting=true;
+  try{renderCaptions();}
+  finally{S.cap.studioMounting=false;}
+  S.cap.studioMountedDataset=datasetKey;
+  captionInitialState("ready");
+  // Optional training diagnostics must not gate the editor mount.
+  void captionLoadRequest("Live training status",10000,signal=>api(
+    "/api/captions/live_status?folder="+encodeURIComponent(folderAtRequest),undefined,signal))
+    .then(status=>{if(current()&&key()===datasetKey){S.cap.liveStatus=status;S.cap.studioStatusRefresh?.();}})
+    .catch(e=>console.warn("Caption live status:",e.message));
+  }catch(error){
+    if(current()&&key()!==datasetKey){valid();return;}
+    if(current()){
+      console.error("Caption Workbench initialization:",error);
+      // A failed review refresh is not permission to reopen a stale editable view.
+      captionInitialState("error",error.message||String(error));
+    }
+  }finally{
+    if(scan&&S.cap.studioScan===scan)cancelCaptionScan();
+  }
 }
 
 const CAP_LEARNING_REFRESH_MS = 30000;
@@ -12163,6 +12412,7 @@ function captionLearningRefresh() {
 }
 
 function renderCaptions() {
+  if(!S.cap.studioMounting&&$("tab-captions").dataset.captionLoad!=="ready")return;
   if(typeof S.cap.studioLearningColors!=="boolean") {
     try { S.cap.studioLearningColors=localStorage.getItem("fizgig.caption.learning_colors")==="1"; }
     catch(e) { S.cap.studioLearningColors=false; }
@@ -16217,6 +16467,7 @@ async function findReplace(apply) {
 }
 
 function wireCaptions() {
+  $("captionInitialRetry").addEventListener("click",()=>void loadCaptions().catch(console.warn));
   $("captionsReload").addEventListener("click", loadCaptions);
   // the box is the Training tab's Caption Extension (one setting, as in the desktop app): a change here is that
   $("captionExt").addEventListener("change", () => {

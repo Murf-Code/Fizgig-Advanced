@@ -960,7 +960,20 @@
             </div>
             <div id="captionImageEditorSlot"></div>
           </section>
-          <div class="captions-grid" id="captionsGrid"></div>
+          <section id="captionInitialState" class="caption-initial-state" aria-label="Caption Workbench status">
+            <div class="caption-initial-heading" role="status">
+              <span class="caption-bench-monogram caption-loading-star" data-state="loading" aria-hidden="true"><span>✦</span></span>
+              <div><strong id="captionInitialTitle">Loading Caption Workbench</strong>
+                <div class="field-hint" id="captionInitialDetail">Preparing dataset and captions…</div></div>
+              <button type="button" class="btn btn-sm" id="captionInitialRetry" hidden>Retry</button>
+            </div>
+            <div class="caption-initial-skeleton" aria-hidden="true">
+              <div class="caption-initial-rail"><i></i><i></i><i></i><i></i></div>
+              <div class="caption-initial-preview"></div>
+              <div class="caption-initial-tags"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+            </div>
+          </section>
+          <div class="captions-grid" id="captionsGrid" hidden inert></div>
           <!-- No standalone Log card: caption progress/errors stay in the
                Auto-Captioner controls. Preserve the hidden log sink used by
                pollCaptions(), avoiding changes to existing job polling. -->

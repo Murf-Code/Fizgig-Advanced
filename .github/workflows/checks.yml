@@ -101,6 +101,10 @@ jobs:
         run: node checks/test_caption_studio_tags.cjs
       - name: Caption AI presets and append routing
         run: node checks/test_caption_ai_presets.cjs
+      - name: Progressive Caption Workbench loading
+        run: |
+          node checks/test_caption_progressive_scan.cjs
+          node checks/test_caption_workbench_loading.cjs
       - name: Caption Studio constellation and waterfall regression checks
         run: node checks/test_caption_studio_viz.cjs
       - name: Caption Studio cross-view selection regression checks

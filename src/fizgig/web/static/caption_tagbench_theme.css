@@ -190,3 +190,34 @@
 @media(prefers-reduced-motion:reduce){
   #tab-captions .studio-file,#tab-captions .studio-chip,#tab-captions .btn{transition:none!important;transform:none!important}
 }
+
+/* Released Workbench progressive loading; old editors remain mounted but inert. */
+#tab-captions:not([data-caption-load="ready"])>#captionsGrid,
+#tab-captions:not([data-caption-load="ready"])>.caption-tools-drawer,
+#tab-captions #captionsGrid[hidden],
+#tab-captions .caption-initial-state[hidden]{display:none!important}
+#tab-captions .caption-initial-state{padding:16px;display:flex;flex-direction:column;gap:12px;min-height:240px}
+#tab-captions .caption-initial-heading{display:flex;align-items:center;gap:12px}
+#tab-captions .caption-initial-heading>.btn{margin-left:auto}
+#tab-captions .caption-initial-heading>.btn[hidden]{display:none!important}
+#tab-captions .caption-initial-skeleton{display:grid;grid-template-columns:1fr 3fr 1fr;gap:12px;min-height:180px}
+#tab-captions .caption-initial-skeleton>div{border:1px solid var(--border);border-radius:8px;background:var(--bg-inset)}
+#tab-captions .caption-initial-skeleton i{display:block;margin:8px;height:20px;background:var(--border);border-radius:6px}
+#tab-captions .caption-initial-state:has(>.caption-scan-preview) .caption-initial-skeleton,
+#tab-captions:is([data-caption-load="error"],[data-caption-load="empty"]) .caption-initial-skeleton{display:none}
+#tab-captions .caption-scan-preview{display:flex;flex-direction:column;gap:10px;min-width:0}
+#tab-captions .caption-scan-nav{display:flex;align-items:center;gap:8px}
+#tab-captions .caption-scan-name{margin-left:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#tab-captions .caption-scan-body{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:12px}
+#tab-captions .caption-scan-picture img{width:100%;height:min(50vh,500px);object-fit:contain}
+#tab-captions .caption-scan-caption{margin:0;overflow:auto;max-height:50vh;white-space:pre-wrap;overflow-wrap:anywhere}
+@media(max-width:650px){#tab-captions .caption-scan-body{grid-template-columns:1fr}}
+#tab-captions .studio-ai-instruction-model .field-row:has(>#capTask),
+#tab-captions .studio-ai-instruction-model :is(#capTaskHint,#capInstrBox),
+#tab-captions .studio-ai-tag-format #capExtrasBox{display:none!important}
+#tab-captions .studio-ai-preset-settings,#tab-captions .studio-ai-prompt-settings{display:flex;flex-direction:column;gap:10px;min-width:0}
+#tab-captions :is(.studio-ai-preset-settings,.studio-ai-prompt-settings,.studio-ai-field)[hidden],
+#tab-captions .studio-ai-prompt-settings:not([open])>:not(summary){display:none!important}
+#tab-captions .studio-ai-detail-options{display:flex;flex-wrap:wrap;gap:4px}
+#tab-captions .studio-ai-detail-options .btn[aria-pressed="true"]{border-color:var(--accent);color:var(--accent)}
+#tab-captions .studio-ai-prompt-settings textarea{width:100%;min-width:0;resize:vertical}
