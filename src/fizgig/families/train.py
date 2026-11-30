@@ -2828,9 +2828,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         optimizer.set_adapter_scales([scales[id(g["params"][0])] for g in optimizer.param_groups])
         if not optimizer.clips_internally or max_grad_norm:
             raise RuntimeError("Vesper requires internal tangent clipping only")
+    if (selective_global_replay or optimizer_match or optimizer_smoke) and "fallback" in opt_label.lower():
+        raise RuntimeError("Selective or optimizer qualification refuses optimizer fallback")
     if optimizer_match:
-        if "fallback" in opt_label.lower():
-            raise RuntimeError("Optimizer match refuses optimizer fallback")
         from fizgig.web.optimizer_match import optimizer_manifest, checkpoint
         _match_manifest = optimizer_manifest(optimizer, optimizer_match)
         from fizgig.training import soap_memory as _soap_module
