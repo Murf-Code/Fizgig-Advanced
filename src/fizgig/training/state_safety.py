@@ -132,7 +132,22 @@ def complete_state(path, *, own_only=False):
     """Sealed checkpoints must verify; legacy states remain selectable, never authorize deletion."""
     if os.path.lexists(os.path.join(path, _MANIFEST)):
         return verified_state(path)
-    return _structural_state(path, own_only=own_only)
+    if not _structural_state(path, own_only=own_only):
+        return False
+    try:
+        if os.path.isfile(os.path.join(path, "training_state.json")):
+            meta = _read_meta(path)
+            if meta.get("integrity_version"):
+                return False  # a sealed state with its manifest missing is damaged
+            if meta.get("parameter_identity") is not None:
+                names = {"lora.safetensors", "optimizer.pt"}
+                names |= {n for n in ("rng.pt", *_OPTIONAL) if os.path.isfile(os.path.join(path, n))}
+                if meta.get("calibration_active"):
+                    names.add("calibration.safetensors")
+                _readable_payload(path, names)
+        return True
+    except Exception:
+        return False
 
 
 def resolve_state(path):
@@ -173,7 +188,6 @@ def staged_state(destination):
     parent = os.path.dirname(os.path.abspath(destination))
     os.makedirs(parent, exist_ok=True)
     backup = destination + ".previous"
-    destination = os.fspath(destination)
     # Do not discard an unverified legacy generation to make room for a replacement.
     if os.path.exists(backup):
         if verified_state(destination, fresh=True):

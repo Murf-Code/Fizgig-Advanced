@@ -258,3 +258,64 @@ def test_sol_native_bnb_serialization_roundtrip(tmp_path, class_name):
     train._load_state(path, twin, restored, "cpu", "test")
     assert restored.state[twin.parameters()[1]]["state1"].dtype == torch.uint8
     assert restored.state[twin.parameters()[0]]["state1"].dtype == torch.float32
+
+
+@pytest.mark.parametrize("alpha,update", [(1, True), (2, False)])
+def test_sol_fibo_native_split_checkpoint(tmp_path, alpha, update):
+    from fizgig.families.fibo2 import _FIBO2
+    from fizgig.fibo2.driver import DIM
+    driver = _FIBO2.load_driver()
+    attention = torch.nn.ModuleDict({f"to_{part}": torch.nn.Linear(4, DIM) for part in "qkv"})
+    model = torch.nn.ModuleDict({"layers": torch.nn.ModuleList([torch.nn.ModuleDict({"attention": attention})])})
+    model.requires_grad_(False)
+    net = FamilyLoRA(model, driver)
+    net.add_trainable(2, alpha)
+    opt = torch.optim.AdamW(net.parameters())
+    if update:
+        for p in net.parameters():
+            p.grad = torch.ones_like(p)
+        opt.step()
+    path = state(tmp_path, net, opt)
+    original = [p.detach().clone() for p in net.parameters()]
+    with torch.no_grad():
+        for p in net.parameters():
+            p.zero_()
+    train._load_state(path, net, opt, "cpu", "test")
+    assert all(torch.equal(a, b) for a, b in zip(original, net.parameters()))
+
+
+@pytest.mark.parametrize("kind", ["missing_step", "negative_variance"])
+@pytest.mark.parametrize("optimizer", ["adamw", "adafactor"])
+def test_sol_semantic_optimizer_rejects_before_weights_change(tmp_path, optimizer, kind):
+    from fizgig.training.state_safety import seal_state
+    if optimizer == "adafactor":
+        from transformers.optimization import Adafactor
+        make = lambda net: Adafactor(net.parameters(), lr=.001, relative_step=False, scale_parameter=False)
+        variance = "exp_avg_sq_col"
+    else:
+        make = lambda net: torch.optim.AdamW(net.parameters(), lr=.001)
+        variance = "exp_avg_sq"
+    net = adapter()
+    opt = make(net)
+    for p in net.parameters():
+        p.grad = torch.ones_like(p)
+    opt.step()
+    path = state(tmp_path, net, opt)
+    sd = torch.load(path / "optimizer.pt", weights_only=True)
+    entry = next(iter(sd["state"].values()))
+    if kind == "missing_step":
+        if optimizer == "adafactor":
+            entry["step"] = -3
+        else:
+            del entry["step"]
+    else:
+        entry[variance].fill_(-100)
+    torch.save(sd, path / "optimizer.pt")
+    seal_state(path)
+    twin = adapter()
+    restored = make(twin)
+    before = [p.detach().clone() for p in twin.parameters()]
+    with pytest.raises(RuntimeError, match="scalar|counter|variance"):
+        train._load_state(path, twin, restored, "cpu", "test")
+    assert all(torch.equal(a, b) for a, b in zip(before, twin.parameters()))
+    assert not restored.state

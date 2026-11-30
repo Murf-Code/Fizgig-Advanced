@@ -681,14 +681,19 @@ class FamilyLoRA:
             sd = self.driver.export_lora_state_dict(sd)
         save_finite_safetensors(sd, path, metadata={k: str(v) for k, v in (metadata or {}).items()})
 
+    def save_training_state(self, path):
+        """Keep exact native factor coordinates, not the fused inference representation."""
+        from fizgig.training.numerical_safety import save_finite_safetensors
+        save_finite_safetensors(self.state_dict(torch.float32), path)
+
     @torch.no_grad()
-    def load_trainable(self, path, *, strict=False):
+    def load_trainable(self, path, *, strict=False, native_split=False):
         """Restore the trainable adapter from a file saved by save(). Returns modules matched."""
         from safetensors.torch import load_file
         sd = load_file(path)
         from fizgig.training.numerical_safety import require_finite_tensors
         require_finite_tensors(sd.items(), "loaded adapter")
-        if self.desc.lora.save_fused:                # saved in the checkpoint's layout: back onto the split Linears
+        if self.desc.lora.save_fused and not native_split:  # inference checkpoint layout
             sd = self.driver.convert_lora_state_dict(sd)
         if strict:
             expected = self.state_dict(torch.float32)

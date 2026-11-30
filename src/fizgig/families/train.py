@@ -249,7 +249,10 @@ def _save_state(output_dir, output_name, net, optimizer, *, epoch, global_step, 
     from fizgig.training.state_safety import staged_state, parameter_identity, capture_global_rng
     identity = parameter_identity(net, optimizer)
     with staged_state(state_dir) as stage:
-        net.save(os.path.join(stage, "lora.safetensors"), dtype=torch.float32)
+        if isinstance(net, FamilyLoRA):
+            net.save_training_state(os.path.join(stage, "lora.safetensors"))
+        else:
+            net.save(os.path.join(stage, "lora.safetensors"), dtype=torch.float32)
         if calibration_path:
             if not os.path.isfile(calibration_path):
                 raise RuntimeError(f"[calibration] accepted calibration missing at state save: {calibration_path}")
@@ -265,7 +268,8 @@ def _save_state(output_dir, output_name, net, optimizer, *, epoch, global_step, 
             json.dump({"epoch": epoch, "global_step": global_step, "architecture": arch_id,
                        "optimizer": optimizer.__class__.__name__,
                        **(extra or {}), "calibration_active": bool(calibration_path),
-                       "ema_active": ema is not None,
+                       "ema_active": ema is not None, "integrity_version": 1,
+                       "adapter_format": "native-split-v1" if isinstance(net, FamilyLoRA) else "native",
                        "parameter_identity": identity}, f)
     logger.info(f"[state] saved -> {state_dir}")
     return state_dir
@@ -359,14 +363,11 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
             raise RuntimeError("[resume] adapter parameter layout differs; start a new run from LoRA weights instead")
     elif meta["own_state"]:
         logger.warning("[resume] legacy state lacks ordered parameter identity; exact compatibility cannot be verified")
-    if saved_identity is not None and meta["own_state"] and isinstance(net, FamilyLoRA):
-        loaded = net.load_trainable(os.path.join(state_dir, "lora.safetensors"), strict=True)
-    else:
-        loaded = net.load_trainable(os.path.join(state_dir, "lora.safetensors"))
-    if loaded == 0:
-        raise RuntimeError(f"[resume] {state_dir} matched none of this LoRA's modules - different rank or "
-                           f"target modules?")
-    require_finite_tensors(enumerate(net.parameters()), "loaded resume adapter")
+    if (meta["own_state"] and isinstance(net, FamilyLoRA) and net.desc.lora.save_fused
+            and meta.get("adapter_format") != "native-split-v1"):
+        raise RuntimeError("[resume] historical fused Fibo 2 factors cannot safely reuse optimizer moments; "
+                           "start a new run from the exported LoRA weights instead")
+    restore_optimizer = False
     if meta["own_state"]:
         sd = torch.load(os.path.join(state_dir, "optimizer.pt"), map_location="cpu")
         require_finite_tensors(tensor_leaves(sd), "loaded resume optimizer")
@@ -393,12 +394,22 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
                         f"optimizer (it settles within a few steps). To carry the optimizer on too, resume with "
                         f"{was or 'the run' + chr(39) + 's own'} Optimizer Type.")
         else:
-            if saved_identity is not None:
+            if saved_identity is not None or perm is not None:
                 validate_optimizer_layout(optimizer, sd)
-            optimizer.load_state_dict(sd)
+            restore_optimizer = True
     else:
         logger.info("[resume] this state was saved by another trainer: continuing from its LoRA weights, with a "
                     "fresh optimizer and weight average (they settle within a few steps)")
+    if saved_identity is not None and meta["own_state"] and isinstance(net, FamilyLoRA):
+        loaded = net.load_trainable(os.path.join(state_dir, "lora.safetensors"), strict=True, native_split=meta.get("adapter_format") == "native-split-v1")
+    else:
+        loaded = net.load_trainable(os.path.join(state_dir, "lora.safetensors"))
+    if loaded == 0:
+        raise RuntimeError(f"[resume] {state_dir} matched none of this LoRA's modules - different rank or "
+                           f"target modules?")
+    require_finite_tensors(enumerate(net.parameters()), "loaded resume adapter")
+    if restore_optimizer:
+        optimizer.load_state_dict(sd)
     rng_path = os.path.join(state_dir, "rng.pt")
     if os.path.exists(rng_path):
         rng = torch.load(rng_path, map_location="cpu")
@@ -1621,6 +1632,12 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     if context_lora_path and finetune:
         raise RuntimeError("A Context LoRA trains a LoRA on top of another one; a fine-tune trains the base model "
                            "itself, so the two don't combine. Drop --context_lora_path.")
+    if resume_state_dir and not finetune:
+        from fizgig.training.state_safety import resolve_state
+        resolved = resolve_state(resume_state_dir)
+        if resolved is None:
+            raise RuntimeError(f"[resume] checkpoint integrity or required files invalid: {resume_state_dir}")
+        resume_state_dir = resolved
     driver = desc.load_driver()
     driver.set_options(dict(family_options or {}))      # before the data: an option may shape the dataset
     _method = str((family_options or {}).get("training_method", "") or "").strip()
