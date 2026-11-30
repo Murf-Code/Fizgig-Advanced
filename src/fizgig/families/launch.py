@@ -1889,10 +1889,12 @@ def _cd_share(value):
     """A Caption dropout value (upstream's share) as a share of steps, 0..0.5; an old Fizgig Advanced percent ("5")
     reads as 0.05."""
     try:
-        v = float(str(value or "0").split(" ")[0])
+        token = str(value or "0").strip().split(" ")[0]
+        percent = token.endswith("%")
+        v = float(token.rstrip("%"))
     except ValueError:
         return 0.0
-    return max(0.0, min(0.5, v / 100.0 if v >= 1 else v))
+    return max(0.0, min(0.5, v / 100.0 if percent or v >= 1 else v))
 
 
 def _batch_size(desc, inputs):

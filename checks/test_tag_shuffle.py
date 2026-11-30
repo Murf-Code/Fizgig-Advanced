@@ -231,7 +231,8 @@ def test_wiring():
     assert t.index("variant_seed = int(seed)") < t.index("generate_dataset_group_by_blueprint(blueprint.dataset_group")
     assert "_encode_tag_variants(args, datasets, driver, te, desc)" in inspect.getsource(cache._stage)
     c = inspect.getsource(loss_watch.Watch._captions)
-    assert c.index("cache.save_cond") < c.index("write_variants")
+    assert c.index("_save_live_text(") < c.index("write_variants")
+    assert "cache.save_cond" in inspect.getsource(loss_watch._save_live_text)
 
 
 # ---- Batch Size > 1 through a real driver ----------------------------------------------------------------------------
@@ -288,7 +289,7 @@ def test_dataset_toml_and_cache_pass(tmp_path):
     import toml
     from fizgig.dataset.config import BlueprintGenerator, ConfigSanitizer, generate_dataset_group_by_blueprint
     text = _dataset_toml(tmp_path, TAG_SHUFFLE=True, TAG_KEEP_FIRST="1", TAG_DROPOUT="10", CAPTION_DROPOUT="5%",
-                         TAG_VARIANTS="4")
+                         TAG_VARIANTS="4", BATCH_SIZE="2", batch_size=2)
     cfg = toml.loads(text)
     assert cfg["general"]["tag_shuffle"] is True and cfg["general"]["tag_dropout"] == 10
     assert cfg["general"]["caption_dropout"] == 5 and cfg["general"]["caption_variants"] == 4
@@ -328,7 +329,10 @@ def test_launch_rules():
     if get("acestep") is not None:
         assert launch.tag_settings(get("acestep"), on) is None
     assert launch.tag_settings(get("sdxl"), {}) is None               # all off by default
-    assert launch.tag_settings(get("sdxl"), {"CAPTION_DROPOUT": "5"})["caption_dropout"] == 5
+    # Single-picture runs use native step-level dropout, not a cached empty variant.
+    assert launch.tag_settings(get("sdxl"), {"CAPTION_DROPOUT": "5"}) is None
+    assert launch.tag_settings(get("sdxl"), {"CAPTION_DROPOUT": "5", "BATCH_SIZE": "2"})["caption_dropout"] == 5
+    assert launch.tag_settings(get("sdxl"), {"CAPTION_DROPOUT": "5%", "BATCH_SIZE": "2"})["caption_dropout"] == 5
     assert launch.tag_problems(get("sdxl"), {**on, "TAG_DROPOUT": "lots"})
     assert launch.tag_problems(get("sdxl"), {**on, "TAG_DROPOUT": "150"})
     assert not launch.tag_problems(get("sdxl"), on)
@@ -344,6 +348,8 @@ def test_form_card_and_cost_note():
     st = form.state(get("sdxl"), dict(form.DEFAULTS))
     assert {"TAG_KEEP_FIRST", "TAG_VARIANTS"} <= set(st["disabled"]) and "TAG_VARIANTS" not in st["notes"]
     st = form.state(get("sdxl"), {**form.DEFAULTS, "TAG_SHUFFLE": True, "CAPTION_DROPOUT": "5"})
+    assert "4 encoding(s) a caption" in st["notes"]["TAG_VARIANTS"]
+    st = form.state(get("sdxl"), {**form.DEFAULTS, "TAG_SHUFFLE": True, "CAPTION_DROPOUT": "5", "BATCH_SIZE": "2"})
     assert "5 encoding(s) a caption" in st["notes"]["TAG_VARIANTS"]
     assert form.tag_cost_note({"TAG_SHUFFLE": True, "TAG_VARIANTS": "4"}, 30).count("120 extra") == 1
     st = form.state(get("sdxl"), {**form.DEFAULTS, "FAMILY_KIND": "Edit (original + edited photo pairs)"})
