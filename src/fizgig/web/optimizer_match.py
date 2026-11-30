@@ -459,7 +459,11 @@ def refresh(group):
                 and len(rows) == len(ref["steps"])
                 and all(x.get("input_hash") and x["input_hash"] == y.get("input_hash") for x,y in zip(rows,ref["steps"])))
             r["optimizer_seconds"] = sum(x["optimizer_seconds_including_sync"] for x in rows)
-            r["probe_seconds"] = sum(x.get("selective_probe", {}).get("effective_probe_seconds",0.) for x in rows)
+            probes = [x["selective_probe"] for x in rows if x.get("selective_probe")]
+            single_probes = [x for x in probes if not x.get("speed_shadow")]
+            r["probe_seconds"] = sum(x.get("effective_probe_seconds",0.) for x in probes)
+            r["single_probe_seconds"] = sum(x.get("effective_probe_seconds",0.) for x in single_probes)
+            r["single_probe_count"] = len(single_probes)
             r["peak_allocated_bytes"] = max(x.get("cuda_peak_allocated_bytes",0) for x in rows)
             r["peak_reserved_bytes"] = max(x.get("cuda_peak_reserved_bytes",0) for x in rows)
             r["active_block_mean"] = sum(len(x["active_blocks"]) for x in rows)/len(rows)

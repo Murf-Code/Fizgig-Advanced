@@ -1591,7 +1591,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     match_previous_active = set(range(28))
     from fizgig.training import vesper
     from fizgig.training.optimizers import parse_optimizer_args as _vesper_parse_args
-    _vesper_mode = _vesper_parse_args(optimizer_args or "").get("research_r13")
+    _vesper_mode = (_vesper_parse_args(optimizer_args or "").get("research_r13")
+                    if "research_r13" in (optimizer_args or "") else None)
     if _vesper_mode is not None and optimizer_match not in vesper.COMPACT_CASES:
         raise RuntimeError("Compact R13 is restricted to the Vesper research queue")
     if optimizer_match in vesper.CASES:
