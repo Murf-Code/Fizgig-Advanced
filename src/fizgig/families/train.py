@@ -2043,9 +2043,13 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     _saved_mid = _reg_meta.get("mid_epoch") or {}
     # Legacy staged mid-epoch states predate the independent low-resolution stream. Preserve their
     # old best-effort policy; new staged runs and epoch-boundary resumes use versioned ordering.
-    _staged_order = _reg_staged and (not _saved_mid or "stage" in _saved_order)
+    _mid_same_batch = bool(_saved_mid and int(_reg_meta.get("batch_size", 1)) == bsz)
+    if _mid_same_batch and _saved_order and bool("stage" in _saved_order) != _reg_staged:
+        raise RuntimeError("[resume] staged training setting changed; restore the original settings "
+                           "or use an epoch-boundary checkpoint")
+    _staged_order = _reg_staged and (not _mid_same_batch or "stage" in _saved_order)
     _ordered = not (slider_prompts or share_worker is not None or finetune or (_reg_staged and not _staged_order))
-    if _saved_mid and "stage" in _saved_order and not _ordered:
+    if _mid_same_batch and "stage" in _saved_order and not _ordered:
         raise RuntimeError("[resume] staged sampler cannot be restored with these training settings; "
                            "restore the original settings or use an epoch-boundary checkpoint")
     if _reg_staged and not _staged_order:
@@ -2098,7 +2102,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     if _staged_order and _ordered:
         _order_contract = _epoch_order.staged_contract(_order_contract, low_group if low_loader is not None else None,
             seed, until=stage_until, blend=stage_blend, epochs=max_train_epochs)
-    if _ordered and _saved_mid and _saved_order and int(_reg_meta.get("batch_size", 1)) == bsz:
+    if _ordered and _mid_same_batch and _saved_order:
         if _saved_order != _order_contract:
             raise RuntimeError("[resume] epoch sampler contract changed; restore original dataset/settings or choose an epoch-boundary state")
     if _reg_meta.get("live_schedule_changed"):

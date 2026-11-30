@@ -96,3 +96,18 @@ def test_live_pool_requires_epoch_boundary():
     manager.live_pools[(512,512)] = [object()]
     assert has_live_schedule(group)
     assert not has_live_schedule(None)
+
+
+def test_stage_contract_detects_low_layout_and_schedule_changes():
+    from types import SimpleNamespace
+    from fizgig.training.epoch_order import contract, staged_contract
+    def group(key):
+        res = (512, 512)
+        bm = SimpleNamespace(batch_size=1, buckets={res: [SimpleNamespace(item_key=key)]},
+                             bucket_resos=[res], bucket_batch_indices=[(res, 0)], quota_mode=None)
+        return SimpleNamespace(datasets=[SimpleNamespace(seed=13, batch_manager=bm)])
+    high = contract(group("full"), 42)
+    saved = staged_contract(high, group("low"), 42, until=.4, blend=.2, epochs=8)
+    assert saved == staged_contract(high, group("low"), 42, until=.4, blend=.2, epochs=8)
+    assert saved != staged_contract(high, group("other"), 42, until=.4, blend=.2, epochs=8)
+    assert saved != staged_contract(high, group("low"), 42, until=.4, blend=.2, epochs=9)
