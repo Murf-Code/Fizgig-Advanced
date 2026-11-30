@@ -185,13 +185,17 @@ def highres_settings(group, output_root, swap=24, park_vae=True):
             for case,(rank,n,arm) in memory_benchmark.HIGHRES_CASES.items() if n==swap and case not in memory_benchmark.ME_HIGHRES_CASES and case not in memory_benchmark.CLOSEOUT_CASES]
 
 
-def closeout_settings(group, output_root):
+def closeout_settings(group, output_root, *, remaining_only=False):
+    if type(remaining_only) is not bool:
+        raise ValueError('remaining_only must be boolean.')
     from fizgig.training.closeout_probe import check_r13_sources
     check_r13_sources()
     base = highres_settings(group, output_root, 26, True)[0]
     arms = []
     for case, recipe in memory_benchmark.CLOSEOUT_CASES.items():
         rank, _, phase = memory_benchmark.HIGHRES_CASES[case]
+        if remaining_only and (rank != 32 or recipe != 'tsd-r13-compact'):
+            continue
         opt, lr, args, _ = memory_benchmark.quality_recipe(case)
         arms.append({**base, "__geometry_compare": case,
                      "LORA_NAME": f"{group}-{case}",

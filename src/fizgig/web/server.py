@@ -5110,13 +5110,16 @@ class Handler(BaseHTTPRequestHandler):
                 park_vae = b.get("park_vae", True)
                 if highres and type(park_vae) is not bool:
                     return self.json({"error":"VAE parking must be boolean."},400)
+                remaining_only = b.get("remaining_only", False) if closeout else False
+                if type(remaining_only) is not bool:
+                    return self.json({"error": "remaining_only must be boolean."}, 400)
                 if closeout:
                     from fizgig.training.closeout_probe import check_r13_sources
                     try:
                         check_r13_sources()
                     except ValueError as exc:
                         return self.json({"error": str(exc)}, 400)
-                configs = (geometry_benchmark.closeout_settings(group, root) if closeout else geometry_benchmark.full_validation_settings(group, root) if full_validation else geometry_benchmark.highres_settings(group, root, swap, park_vae) if highres else geometry_benchmark.quality_suite_settings(group, root) if round9b_test and b.get('include_quality') is True else
+                configs = (geometry_benchmark.closeout_settings(group, root, remaining_only=remaining_only) if closeout else geometry_benchmark.full_validation_settings(group, root) if full_validation else geometry_benchmark.highres_settings(group, root, swap, park_vae) if highres else geometry_benchmark.quality_suite_settings(group, root) if round9b_test and b.get('include_quality') is True else
                            geometry_benchmark.memory_settings(group, root, paired=paired, async_test=async_test, fixed_test=fixed_test, profile_test=profile_test, suite_test=suite_test, swap15_test=swap15_test, round9_test=round9_test, round9b_test=round9b_test) if memory else
                            geometry_benchmark.muon_me_settings(group, root) if muon_me else
                            geometry_benchmark.round10_settings(group, root) if round10 else

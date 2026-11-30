@@ -57,3 +57,20 @@ def test_historical_source_exact():
     data = path.read_bytes().replace(b'\r\n', b'\n')
     assert hashlib.sha1(b'blob ' + str(len(data)).encode() + b'\0' + data).hexdigest() == '481f974d24df96354130683beda7c0e86daa4937'
     assert p.load_r13('legacy').__module__.endswith('lora_tsd_legacy')
+
+
+def test_remaining_closeout_only(monkeypatch):
+    monkeypatch.setattr(p, 'check_r13_sources', lambda: None)
+    all_arms = g.closeout_settings('test', 'out')
+    arms = g.closeout_settings('test', 'out', remaining_only=True)
+    cases = ['hires-closeout-tsd-r13-compact-r32-preflight26',
+             'hires-closeout-tsd-r13-compact-r32-combined26']
+    assert [a['__geometry_compare'] for a in arms] == cases
+    assert arms == [a for a in all_arms if a['__geometry_compare'] in cases]
+    assert sum(int(a['MAX_TRAIN_EPOCHS']) for a in arms) == 7
+    assert m.highres_arm(cases[1], 'preflight') == cases[0]
+    assert cases[0] in m.highres_gate(cases[1], {})
+    assert len(all_arms) == 18
+    import pytest
+    with pytest.raises(ValueError, match='remaining_only'):
+        g.closeout_settings('test', 'out', remaining_only='false')
