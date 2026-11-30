@@ -166,7 +166,8 @@ def test_maps_restore_error_propagates(tmp_path, monkeypatch):
     assert calls == [True, False]
 
 
-def test_process_kill_between_checkpoint_renames(tmp_path):
+@pytest.mark.parametrize("after_install", [False, True])
+def test_process_kill_between_checkpoint_renames(tmp_path, after_install):
     import subprocess
     import sys
     net = adapter()
@@ -179,21 +180,28 @@ sys.path.insert(0, sys.argv[2])
 from fizgig.training.state_safety import staged_state
 dst = sys.argv[1]
 replace = os.replace
-def stop_before_install(src, target):
+def stop_at_install(src, target):
     if target == dst and os.path.basename(src).startswith('.fizgig-state-'):
+        if sys.argv[3] == "after":
+            replace(src, target)
         os._exit(86)
     return replace(src, target)
-os.replace = stop_before_install
+os.replace = stop_at_install
 with staged_state(dst) as stage:
     for name in ('training_state.json', 'lora.safetensors', 'optimizer.pt', 'rng.pt'):
         shutil.copyfile(os.path.join(dst, name), os.path.join(stage, name))
 """
     src = str(Path(__file__).resolve().parents[1] / "src")
-    proc = subprocess.run([sys.executable, "-c", child, str(dst), src], check=False)
-    assert proc.returncode == 86 and not dst.exists()
+    proc = subprocess.run([sys.executable, "-c", child, str(dst), src,
+                           "after" if after_install else "before"], check=False)
+    assert proc.returncode == 86 and dst.exists() == after_install
     prev = Path(str(dst) + ".previous")
     assert (prev / "optimizer.pt").exists()
-    assert Path(launch.latest_state(str(tmp_path), "test")) == prev
+    resolved = dst if after_install else prev
+    assert Path(launch.latest_state(str(tmp_path), "test")) == resolved
+    train._load_state(resolved, net, opt, "cpu", "test")
+    prune_state_dirs(str(tmp_path), "test", 1)
+    assert resolved.exists()
 
 
 def test_sol_corrupt_newest_does_not_prune_last_good(tmp_path):
@@ -408,3 +416,24 @@ def test_sol_manual_resume_resolves_recovered_backup(tmp_path):
     problems = checks.run({"RESUME_TRAINING": str(path), "LORA_OUTPUT_DIR": str(tmp_path)},
                           blocks_swap=0, swap_max=10, arch_label="test", name_error=None)
     assert not any("Resume" in p for p in problems)
+
+
+def test_sol_same_length_payload_corruption_rejected(tmp_path):
+    from fizgig.training.state_safety import complete_state
+    net = adapter()
+    path = state(tmp_path, net, torch.optim.AdamW(net.parameters()))
+    data = path / "optimizer.pt"
+    raw = bytearray(data.read_bytes())
+    raw[len(raw)//2] ^= 1
+    data.write_bytes(raw)
+    assert not complete_state(path)
+
+
+def test_sol_missing_declared_ema_rejected(tmp_path):
+    from fizgig.training.epoch_safety import TransactionalEMA
+    from fizgig.training.state_safety import complete_state
+    net = adapter()
+    path = Path(train._save_state(str(tmp_path), "test", net, torch.optim.AdamW(net.parameters()),
+                                  epoch=1, global_step=1, arch_id="test", ema=TransactionalEMA(net,.98)))
+    (path / "ema.pt").unlink()
+    assert not complete_state(path)
