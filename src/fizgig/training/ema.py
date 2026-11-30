@@ -55,6 +55,15 @@ class EMAWeights:
             p.data.copy_(b.to(p.device, p.dtype))
         self._backup = None
 
+    @torch.no_grad()
+    def reset_from_raw(self):
+        """Initialize newly enabled EMA from loaded raw factors without a second shadow list."""
+        if self._backup is not None or getattr(self, "poisoned", False):
+            raise RuntimeError("cannot reset EMA while raw state is uncertain")
+        for shadow, param in zip(self.shadow, self.params):
+            shadow.copy_(param.detach())
+        self.n = 0
+
     def state_dict(self):
         return {"n": self.n, "decay": self.decay,
                 "shadow": [s.detach().cpu() for s in self.shadow]}
@@ -64,4 +73,6 @@ class EMAWeights:
         if len(sd["shadow"]) != len(self.shadow):
             raise ValueError(f"EMA state has {len(sd['shadow'])} tensors, network has "
                              f"{len(self.shadow)} — different run configuration?")
-        self.shadow = [t.to(s.device, torch.float32) for t, s in zip(sd["shadow"], self.shadow)]
+        with torch.no_grad():
+            for t, s in zip(sd["shadow"], self.shadow):
+                s.copy_(t)

@@ -14,6 +14,7 @@ import os
 import time
 
 import torch
+from fizgig.training.epoch_safety import restore_all, StateRestorationError
 
 logger = logging.getLogger(__name__)
 
@@ -354,9 +355,8 @@ class Watch:
         if not prepared:
             return
         if parkable:
-            quant.move(dit, "cpu")
-            gc.collect()
-            torch.cuda.empty_cache()
+            restore_all([("live model park", lambda: quant.move(dit, "cpu")),
+                         ("live park cleanup", lambda: (gc.collect(), torch.cuda.empty_cache()))])
         latent_prepared = []
         admitted = []
         try:
@@ -478,7 +478,7 @@ class Watch:
             for row in latent_prepared:
                 _remove(row[4].latent_cache_path + ".live-update")
             if parkable:
-                quant.move(dit, device)
+                restore_all([("live model unpark", lambda: quant.move(dit, device))])
 
     def _unscheduled_inputs(self):
         """Keys of newly present source media outside the fixed active batch schedule.
@@ -847,30 +847,42 @@ class Watch:
             self.watch.epoch_boundary(epoch)
         try:
             changed_images, changed_text = self._scan_sources()
+        except StateRestorationError:
+            raise
         except Exception:
             logger.warning("[live-dataset] source scan failed; queued UI edits still apply", exc_info=True)
             changed_images, changed_text = {}, {}
         try:
             self._images(epoch, dit, device, parkable, changed_images)
+        except StateRestorationError:
+            raise
         except Exception:
             _recover_processing(os.path.join(self.output_dir, "loss_log", "image_updates.json"), changed_images)
             logger.warning("[image-fix] image refresh failed this boundary - training continues", exc_info=True)
         try:
             self._admit_new_images(epoch, dit, device, parkable)
+        except StateRestorationError:
+            raise
         except Exception:
             logger.warning("[live-dataset] new-image admission failed; no unencoded images were scheduled",
                            exc_info=True)
         try:
             self._refresh_masks(changed_images)
+        except StateRestorationError:
+            raise
         except Exception:
             logger.warning("[live-mask] mask refresh failed; old mask state retained", exc_info=True)
         try:
             self._captions(epoch, dit, device, parkable, changed_text)
+        except StateRestorationError:
+            raise
         except Exception:
             _recover_processing(os.path.join(self.output_dir, "loss_log", "caption_updates.json"), changed_text)
             logger.warning("[caption-fix] caption repair failed this boundary - training continues", exc_info=True)
         try:
             self._report_unscheduled_inputs()
+        except StateRestorationError:
+            raise
         except Exception:
             logger.warning("[live-dataset] could not report outstanding source changes", exc_info=True)
 
@@ -1060,9 +1072,8 @@ class Watch:
         from fizgig.utils.upright import open_upright
         pending = {}
         if parkable:
-            quant.move(dit, "cpu")
-            gc.collect()
-            torch.cuda.empty_cache()
+            restore_all([("live model park", lambda: quant.move(dit, "cpu")),
+                         ("live park cleanup", lambda: (gc.collect(), torch.cuda.empty_cache()))])
         try:
             # H3 media needs the native encoder, NOT the preview video decoder
             # returned by driver.load_vae (which would double-load many GB).
@@ -1157,7 +1168,7 @@ class Watch:
             logger.warning("[image-fix] VAE load/encode failed; retry at next boundary", exc_info=True)
         finally:
             if parkable:
-                quant.move(dit, device)
+                restore_all([("live model unpark", lambda: quant.move(dit, device))])
         if pending:
             _requeue(path, processing, pending)
         else:
@@ -1209,9 +1220,8 @@ class Watch:
                     f"to auto-recaption...")
         from fizgig.families import cache, quant
         if parkable:
-            quant.move(dit, "cpu")
-            gc.collect()
-            torch.cuda.empty_cache()
+            restore_all([("live model park", lambda: quant.move(dit, "cpu")),
+                         ("live park cleanup", lambda: (gc.collect(), torch.cuda.empty_cache()))])
         ok = False
         try:
             if auto:
@@ -1318,7 +1328,7 @@ class Watch:
             ok = True
         finally:
             if parkable:
-                quant.move(dit, device)
+                restore_all([("live model unpark", lambda: quant.move(dit, device))])
         if not ok:     # already-written AI captions re-queue as if manual: no need to regenerate them
             _requeue(path, processing, {**updates, **{k: c for k, _, c, a in todo if a > 0}})
             return

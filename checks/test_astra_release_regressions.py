@@ -319,3 +319,71 @@ def test_sol_semantic_optimizer_rejects_before_weights_change(tmp_path, optimize
         train._load_state(path, twin, restored, "cpu", "test")
     assert all(torch.equal(a, b) for a, b in zip(before, twin.parameters()))
     assert not restored.state
+
+
+def test_sol_map_multiplier_restore_is_fatal(tmp_path):
+    from fizgig.training.train_maps import TrainingMaps
+    class Net:
+        multiplier = 1.0
+        def set_trainable_multiplier(self, m):
+            if m == 1.0:
+                raise RuntimeError("injected failed multiplier restoration")
+            self.multiplier = m
+    maps = TrainingMaps(tmp_path, "audit", [])
+    maps.keys = ["picture"]
+    maps.batches = {"picture": {"latents": torch.ones(1, 1, 4, 4)}}
+    maps.ts = (.5,)
+    maps.trig = {}
+    maps.dir = tmp_path
+    driver = SimpleNamespace(batch_cond=lambda *a: {}, noise_latents=lambda lat, *a, **k: lat,
+                             map_target=lambda lat, s: lat, predict=lambda dit, s, cond: s)
+    net = Net()
+    with pytest.raises(StateRestorationError, match="multiplier"):
+        maps.capture(1, driver, torch.nn.Identity(), net, "cpu")
+    assert net.multiplier == 0.0
+
+
+def test_sol_live_caption_unpark_is_fatal(tmp_path, monkeypatch):
+    from fizgig.families import loss_watch, quant
+    placement = {"device": "cuda"}
+    def move(_model, device):
+        if device == "cuda":
+            raise OSError("injected unpark failure")
+        placement["device"] = device
+    def load_encoder(*_):
+        raise ValueError("injected recoverable encoder failure")
+    watcher = loss_watch.Watch.__new__(loss_watch.Watch)
+    watcher.output_dir, watcher.watch = tmp_path, None
+    item = SimpleNamespace(item_key="image")
+    watcher.group = SimpleNamespace(datasets=[SimpleNamespace(
+        batch_manager=SimpleNamespace(buckets={(512, 512): [item]}))])
+    watcher.driver = SimpleNamespace(description=SimpleNamespace(), load_text_encoder=load_encoder)
+    watcher.auto_recaption, watcher.te_path = False, "unused"
+    monkeypatch.setattr(quant, "move", move)
+    monkeypatch.setattr(watcher, "_scan_sources", lambda: ({}, {"image": "edited caption"}))
+    monkeypatch.setattr(watcher, "_images", lambda *a: None)
+    monkeypatch.setattr(watcher, "_admit_new_images", lambda *a: None)
+    monkeypatch.setattr(watcher, "_refresh_masks", lambda *a: None)
+    monkeypatch.setattr(watcher, "_report_unscheduled_inputs", lambda: None)
+    monkeypatch.setattr(watcher, "_owner_dataset", lambda key: None)
+    monkeypatch.setattr(loss_watch, "_tag_settings", lambda group: {})
+    with pytest.raises(StateRestorationError, match="unpark"):
+        watcher.boundary(1, object(), "cuda", parkable=True)
+    assert placement["device"] == "cpu"
+
+
+def test_sol_new_ema_shadow_uses_loaded_raw_factors(tmp_path):
+    from fizgig.training.epoch_safety import TransactionalEMA
+    original = adapter()
+    with torch.no_grad():
+        for p in original.parameters():
+            p.fill_(3)
+    path = state(tmp_path, original, torch.optim.AdamW(original.parameters()))
+    net = adapter()
+    ema = TransactionalEMA(net, .98)
+    train._load_state(path, net, torch.optim.AdamW(net.parameters()), "cpu", "test")
+    ema.reset_from_raw()
+    ema.swap_in()
+    assert all(torch.all(p == 3) for p in net.parameters())
+    ema.swap_out()
+    assert all(torch.all(p == 3) for p in net.parameters())

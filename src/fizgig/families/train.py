@@ -2858,6 +2858,12 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             if len(_esd["shadow"]) != len(ema.shadow) or any(a.shape != b.shape for a, b in zip(_esd["shadow"], ema.shadow)):
                 raise NumericalError("[resume] EMA shadow layout mismatch")
             ema.load_state_dict(_esd)
+            del _esd
+        elif ema is not None:
+            if meta.get("own_state") and meta.get("ema_active"):
+                raise NumericalError("[resume] promised EMA shadow is missing")
+            ema.reset_from_raw()
+            logger.info("[resume] initialized new EMA shadow from restored raw adapter")
         logger.info(f"[resume] from {resume_state_dir}: continuing at epoch {start_epoch + 1}/{max_train_epochs}"
                     + (f", after the {len(resume_mid.get('batches') or [])} of its steps trained before Save & stop"
                        if resume_mid else ""))
