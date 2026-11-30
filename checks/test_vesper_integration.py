@@ -229,3 +229,31 @@ def test_first_mismatch_names_component_before_step():
         vesper.check_input(control,0,"init","digest",{"items":"a","noise":"b"},[0])
     with pytest.raises(RuntimeError,match="initialization"):
         vesper.check_input(control,0,"different","digest",{"items":"a","noise":"b"})
+
+
+def test_input_control_requires_completed_current_schema(tmp_path):
+    root=tmp_path/"short"
+    settings=match.vesper_settings(root,"prompt",short=True)
+    assert [r["SAVE_STATE"] for r in settings]==[False,True,False]
+    assert all(not r["SAMPLE_ENABLED"] and not r["SAMPLE_AT_FIRST"] for r in settings)
+    match.initialize(root,"dataset",settings)
+    layout=[{"seed":1051,"buckets":[{"resolution":[32,48],"items":[["image","cache","te"]]}]}]
+    for case in (vesper.FULL,vesper.REFERENCE):
+        match.register_vesper_dataset(root/case,case,{"paths":["a"]},{"a":None},29,1,short=True,layout=layout)
+    assert vesper.require_input_control(root/vesper.FULL,vesper.FULL) is None
+    with pytest.raises(RuntimeError,match="incomplete"):
+        vesper.require_input_control(root/vesper.REFERENCE,vesper.REFERENCE)
+    manifest=json.loads((root/match.MANIFEST).read_text())
+    rows=[dict(update=i,input_hash=str(i),norm=.01,inactive_state_unchanged=True)
+          for i in range(1,manifest["expected_updates"]+1)]
+    audit=dict(case=vesper.FULL,status="measured",dataset_contract=manifest["dataset_contract"],
+               initial_fingerprint="init",steps=rows)
+    path=root/vesper.FULL/match.AUDIT
+    path.write_text(json.dumps(audit))
+    with pytest.raises(RuntimeError,match="component-hash"):
+        vesper.require_input_control(root/vesper.REFERENCE,vesper.REFERENCE)
+    for r in rows: r["input_components"]={"items":"a","noise":"b"}
+    path.write_text(json.dumps(audit))
+    assert vesper.require_input_control(root/vesper.REFERENCE,vesper.REFERENCE)["case"]==vesper.FULL
+    with pytest.raises(RuntimeError,match="changed"):
+        match.register_vesper_dataset(root/vesper.FAST,vesper.FAST,{"paths":["a"]},{"a":None},29,1,short=True,layout=[])

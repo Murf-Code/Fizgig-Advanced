@@ -2544,7 +2544,7 @@
         }
         if (vesperShort) {
           vesperShort.disabled = busy || queued;
-          dialog.querySelector("[data-suite-description]").textContent = vesperShort.checked ? "Three fresh matched compact runs: unrestricted, reference Astra, accelerated Astra. No historical TSD arm. The accelerated run is gated by matching initialization, realized inputs, actual suspension/reactivation and agreement at every reference probe." : "Four matched six-epoch runs: historical TSD + Astra, compact TSD unrestricted, compact TSD + reference Astra, compact TSD + accelerated Astra. The last arm is conditional on the reference safety gate.";
+          dialog.querySelector("[data-suite-description]").textContent = vesperShort.checked ? "Three fresh compact runs: unrestricted, reference Astra, accelerated Astra. Same canonical dataset order; the first input mismatch stops the arm before its optimizer update. Every reference probe must agree, with real suspension and moving reactivation, before acceleration is allowed. Previews off; reference epoch checkpoints saved." : "Four matched six-epoch runs: historical TSD + Astra, compact TSD unrestricted, compact TSD + reference Astra, compact TSD + accelerated Astra. The last arm is conditional on the reference safety gate.";
           dialog.querySelector("[data-suite-summary]").textContent = "Rank 32 · 0.25 MP · 22 swaps · EMA 0.98 · LR 0.005 · " + (vesperShort.checked ? "At least 33 updates per arm; rounded to full epochs" : "24 epochs maximum");
         }
         start.disabled = busy || queued || !folder;

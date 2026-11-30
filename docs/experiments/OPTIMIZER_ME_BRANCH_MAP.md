@@ -90,3 +90,8 @@ Matrix cecf975 selectively backports WIP 5cb91ad checkpoint publication, state i
 
 
 Verified WIP backport CPU workflow [46412137584](https://github.com/Murf-Code/Fizgig-Advanced/actions/runs/46412137584): **99 passed, 6 skipped, zero failed**, CPU job 141825497162; all four small SOAP offline decision arms completed and dialog job passed. Exact R13 cases skipped due to absent installed sources; no new CUDA/full-training validation claimed.
+
+
+### Vesper input determinism repair
+
+Matrix 3da80d3 seeds Python/NumPy, canonicalizes cache bucket/item order and assigns stable dataset seeds. New component-hash input schema fails before a mismatched optimizer update; all non-first arms require completed matched controls, fast also requires mask agreement. Default short queue saves reference epoch states and skips previews; active clipping is required by exact-source local tests. Original GPU pilot remains useful but unpaired. See matrix register for commands and limitations. No WIP runtime changes.
