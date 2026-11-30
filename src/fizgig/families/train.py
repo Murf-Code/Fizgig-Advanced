@@ -3950,7 +3950,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             trajectory = {"replay": driver._vesper_trace,
                           "before": factor_hashes(net,optimizer,gradients=True)}
         selective_snapshot = driver.selective_snapshot_before_step() if selective_global_replay else None
-        if vesper_case == vesper.FAST and not vesper_trace and (len(vesper_rows)+1)%8 == 0:
+        if vesper_case and vesper_case == vesper.FAST and not vesper_trace and (len(vesper_rows)+1)%8 == 0:
             try:
                 vesper.validate_fast_probe(selective_snapshot,len(vesper_rows)+1,prior=driver._selective_scores)
             except (RuntimeError, KeyError, TypeError, ValueError):

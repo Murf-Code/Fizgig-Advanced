@@ -120,13 +120,16 @@ def main():
     p.add_argument("--refresh",type=int,default=4)
     p.add_argument("--updates",type=int,default=11)
     p.add_argument("--lr",type=float,default=.00025)
+    p.add_argument("--cases", nargs="+", choices=("native512","chunked512","diagonal","momentum"),
+                   default=("diagonal","momentum"), help="Current decision: transport comparison only; native/chunked are historical controls")
     p.add_argument("--output",type=Path,required=True)
     a=p.parse_args()
     if a.rank<1 or a.width<a.rank or a.refresh<1 or a.updates<2*a.refresh+2 or a.lr<=0:
         p.error("positive rank/LR, width>=rank and at least two refreshes plus one update required")
     if a.device=="cuda" and not torch.cuda.is_available(): p.error("CUDA required; no CPU fallback")
     rows=[]
-    for case in ("native512","chunked512","diagonal","momentum"):
+    if len(set(a.cases)) != len(a.cases): p.error("duplicate cases")
+    for case in a.cases:
         print("Running",case,flush=True)
         try:
             result=run(case,a.rank,a.width,a.refresh,a.updates,a.lr,a.device)
