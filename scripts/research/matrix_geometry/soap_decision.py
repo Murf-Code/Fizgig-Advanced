@@ -1,6 +1,6 @@
 """Common-gradient SOAP decision screen: not a diffusion-quality test."""
 import argparse
-import copy
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -103,7 +103,11 @@ def run(case,rank,width,refresh,updates,lr,device):
             checkpoint=io.BytesIO()
             torch.save({"weights":[p.detach().cpu() for p in ps],
                         "optimizer":opt.state_dict()},checkpoint)
+    h=hashlib.sha256()
+    for p in ps:
+        h.update(p.detach().cpu().contiguous().numpy().tobytes())
     return {"case":case,"checkpoint_bitwise":checkpoint_ok,"rows":rows,
+            "final_weights_sha256":h.hexdigest(),
             "median_update_seconds":statistics.median(r["seconds"] for r in rows[1:]),
             "refresh_count":sum(bool(r.get("refresh")) for r in rows)}
 
