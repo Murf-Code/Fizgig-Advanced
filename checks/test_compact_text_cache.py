@@ -17,8 +17,15 @@ def _cond(n, seq=64, seed=1):
     return {"hidden_states": h, "attention_mask": m}
 
 
+def _encoder_stamp(tmp_path):
+    from fizgig.families.cache import encoder_stamp
+    model = tmp_path / "encoder.safetensors"
+    model.write_bytes(b"tiny test encoder")
+    return encoder_stamp(str(model), strict=True)
+
+
 def _item(tmp_path, name, cap):
-    return types.SimpleNamespace(text_encoder_output_cache_path=str(tmp_path / f"{name}_krea2_te.safetensors"),
+    return types.SimpleNamespace(text_encoder_output_cache_path=str(tmp_path / f"{name}_krea2drv_te.safetensors"),
                                  caption=cap, item_key=name)
 
 
@@ -32,6 +39,7 @@ def test_compact_cache_is_lossless_for_a_tiny_krea2(tmp_path, monkeypatch):
     monkeypatch.setattr(KD, "DTYPE", torch.float32)
     desc = get_family("krea2")
     assert desc.text_cache_trim
+    stamp = _encoder_stamp(tmp_path)
     conds = [_cond(n, seed=i) for i, n in enumerate((5, 11, 3))]
     full, comp = [], []
     for i, c in enumerate(conds):
@@ -39,7 +47,7 @@ def test_compact_cache_is_lossless_for_a_tiny_krea2(tmp_path, monkeypatch):
         save_file({f"cond__{k}": v for k, v in c.items()}, old.text_encoder_output_cache_path,
                   metadata={"caption1": "a, b"})                       # a cache written before: full length
         new = _item(tmp_path, f"new{i}", "a, b")
-        cache.save_cond(desc, new, c)
+        cache.save_cond(desc, new, c, encoder=stamp)
         assert compact_text.is_compact(new.text_encoder_output_cache_path)
         assert os.path.getsize(new.text_encoder_output_cache_path) < 0.6 * os.path.getsize(
             old.text_encoder_output_cache_path)
@@ -75,13 +83,15 @@ def test_compact_cache_is_lossless_for_a_tiny_krea2(tmp_path, monkeypatch):
 
 
 def test_variants_dop_files_and_the_share_read_compact_files(tmp_path, monkeypatch):
-    from fizgig.dataset import compact_text, tag_variants as TV
+    from fizgig.dataset import compact_text, tag_variants as TV, cache_validation
+    monkeypatch.setattr(cache_validation, "TEXT_AXES", (3, 24))  # tiny model fixture
     from fizgig.families import cache, train
     from fizgig.families.registry import get as get_family
     from fizgig.web import helpers
     desc = get_family("krea2")
     it = _item(tmp_path, "img", "girl, red hat, smile, outdoors")
-    cache.save_cond(desc, it, _cond(6))
+    stamp = _encoder_stamp(tmp_path)
+    cache.save_cond(desc, it, _cond(6), encoder=stamp)
     s = TV.TagSettings.from_params(shuffle=True, variants=3, caption_dropout=0.1)
     enc = lambda caps: [_cond(4 + len(c) % 5, seed=len(c)) for c in caps]   # noqa: E731
     TV.write_variants(enc, it.text_encoder_output_cache_path, it.caption, s, compact=True)
@@ -93,11 +103,11 @@ def test_variants_dop_files_and_the_share_read_compact_files(tmp_path, monkeypat
     assert torch.equal(got["cond__attention_mask"], m)
     assert torch.equal(got["cond__hidden_states"][m], want["hidden_states"][m])
     # a DOP / uncond file in the same format
-    up = str(tmp_path / "uncond_krea2_te.safetensors")
-    cache.save_cond_file(desc, up, "", _cond(2))
+    up = str(tmp_path / "uncond_krea2drv_te.safetensors")
+    cache.save_cond_file(desc, up, "", _cond(2), encoder=stamp)
     assert train._load_dop_cond(up)["hidden_states"].shape == (1, 64, 3, 24)
     # a training share: a compact file goes as it is and comes back as it is
-    dst = str(tmp_path / "share" / "img_krea2_te.safetensors")
+    dst = str(tmp_path / "share" / "img_krea2drv_te.safetensors")
     assert helpers._trim(it.text_encoder_output_cache_path, dst)
     back = str(tmp_path / "back.safetensors")
     helpers._untrim(dst, back)
@@ -105,9 +115,9 @@ def test_variants_dop_files_and_the_share_read_compact_files(tmp_path, monkeypat
     assert all(torch.equal(a[k], b[k]) for k in b)
     # off: full files again; a family whose model reads its padding is never compacted
     monkeypatch.setenv("FIZGIG_COMPACT_TEXT", "0")
-    cache.save_cond(desc, _item(tmp_path, "off", "x"), _cond(3))
-    assert not compact_text.is_compact(str(tmp_path / "off_krea2_te.safetensors"))
+    cache.save_cond(desc, _item(tmp_path, "off", "x"), _cond(3), encoder=stamp)
+    assert not compact_text.is_compact(str(tmp_path / "off_krea2drv_te.safetensors"))
     monkeypatch.delenv("FIZGIG_COMPACT_TEXT")
     other = types.SimpleNamespace(arch_id="qwen_image21", text_cache_trim=False)
     cache.save_cond(other, _item(tmp_path, "q", "x"), _cond(3))
-    assert not compact_text.is_compact(str(tmp_path / "q_krea2_te.safetensors"))
+    assert not compact_text.is_compact(str(tmp_path / "q_krea2drv_te.safetensors"))
