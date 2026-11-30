@@ -82,3 +82,8 @@ Disposition: retain Muon-ME and Polaris-ME in WIP; core research stays closed, C
 ## 2026-11-30 — Sol audit revised roadmap and follow-up
 
 Supersedes earlier plans for additional custom ME families: Muon-ME and Polaris-ME remain closed in WIP. Compact Round13 is Vesper foundation; finish safety, clean selector timing and learning validation, plus experimental epoch-boundary resume. SuperSOAP momentum variance transport is now opt-in CompactSOAP (`variance_transport=momentum`); native diagonal default unchanged. Capped native SOAP is the practical reference. Native basis initialization fixes the previously failing ChunkedSOAP CPU comparison (52-pass suite), but general degenerate refresh and CUDA parity are not proven. One offline decision screen before further diffusion tests. Retain native fused AdamW, native AdamW8bit/AdEMAMix8bit/Lion8bit, fixed-rate Adafactor; defer custom variants/CAME and offload. Exact installed R13 CPU/CUDA tests and real training continuation require local evidence. See MATRIX_GEOMETRY_REGISTER.md for commands, commits and explicit limits.
+
+
+### Nov 30 — Matrix/WIP checkpoint alignment
+
+Matrix cecf975 selectively backports WIP 5cb91ad checkpoint publication, state identity and finite checks, shared RNG/private generator and scheduler restoration. Vesper retains its extra sidecar and epoch-only policy. No WIP changes, no wholesale trainer merge. Pre-backport CPU 56 passed/6 exact-source skips; offline four-arm SOAP CPU smoke passed. See matrix register and workflow 46412137584 for backport validation; actual CUDA and exact source still pending.

@@ -501,3 +501,8 @@ Matrix register follow-up: [46407482810](https://github.com/Murf-Code/Fizgig-Adv
 ### Matrix Sol follow-up build (Nov 30)
 
 User continues original local Vesper GPU queue; no interruption or branch switch. Matrix-only follow-up commits eb872ae, da4a11a, 6292216, 9dd12a6 add opt-in momentum-informed CompactSOAP transport (default unchanged), native-basis ChunkedSOAP initialization, exact pinned R13 local CPU/CUDA tests, real-probe clean selector scoring replay, experimental strict epoch-boundary resume and offline SOAP decision screen. Dedicated CPU runs 46410299102 (52 passed) and 46411120860 (54 passed, 6 exact-source skips). Actual installed R13 guard, CUDA, real Krea2 continuation and end-to-end timing remain unverified. See matrix register for full scope. No WIP runtime changes; other optimizer families deferred per Sol.
+
+
+### Nov 30 — Matrix/WIP checkpoint alignment
+
+Matrix cecf975 selectively backports WIP 5cb91ad checkpoint publication, state identity and finite checks, shared RNG/private generator and scheduler restoration. Vesper retains its extra sidecar and epoch-only policy. No WIP changes, no wholesale trainer merge. Pre-backport CPU 56 passed/6 exact-source skips; offline four-arm SOAP CPU smoke passed. See matrix register and workflow 46412137584 for backport validation; actual CUDA and exact source still pending.
