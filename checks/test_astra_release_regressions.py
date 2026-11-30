@@ -171,6 +171,7 @@ def test_process_kill_between_checkpoint_renames(tmp_path):
     dst = state(tmp_path, net, opt, epoch=2)
     child = """
 import os, shutil, sys
+sys.path.insert(0, sys.argv[2])
 from fizgig.training.state_safety import staged_state
 dst = sys.argv[1]
 replace = os.replace
@@ -183,7 +184,8 @@ with staged_state(dst) as stage:
     for name in ('training_state.json', 'lora.safetensors', 'optimizer.pt'):
         shutil.copyfile(os.path.join(dst, name), os.path.join(stage, name))
 """
-    proc = subprocess.run([sys.executable, "-c", child, str(dst)], check=False)
+    src = str(Path(__file__).resolve().parents[1] / "src")
+    proc = subprocess.run([sys.executable, "-c", child, str(dst), src], check=False)
     assert proc.returncode == 86 and not dst.exists()
     prev = Path(str(dst) + ".previous")
     assert (prev / "optimizer.pt").exists()
