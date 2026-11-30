@@ -1,6 +1,9 @@
 name: Historical Replay regression reproduction
 on:
   workflow_dispatch:
+  push:
+    branches: [research/selective-global-replay]
+    paths: ['.github/workflows/selective-historical-cpu.yml']
 jobs:
   historical:
     strategy:
