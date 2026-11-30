@@ -2730,7 +2730,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         for opt_group in optimizer.param_groups:
             opt_group["param_names"] = [names[id(p)] for p in opt_group["params"]]
         optimizer.validate_scratch_budget()
-    if optimizer.__class__.__name__ == "LoRATSD":
+    if optimizer.__class__.__name__ == "LoRATSD" and getattr(optimizer, "_research_r13", None) != "legacy":
         from fizgig.families.lora import TRAINABLE
         scales = {id(w.adapters[TRAINABLE][0].weight): w.scales[TRAINABLE]
                   for w in net.wrapped.values() if TRAINABLE in w.adapters
@@ -2739,8 +2739,11 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     closeout_probe = None
     if closeout:
         from fizgig.training.closeout_probe import CloseoutProbe
-        if expected_quality_optimizer == 'lora_tsd' and (max_grad_norm or not optimizer.clips_internally):
+        mode = getattr(optimizer, '_research_r13', None)
+        if mode in ('reference','compact') and (max_grad_norm or not optimizer.clips_internally):
             raise RuntimeError('Round 13 requires internal tangent clipping only.')
+        if mode == 'legacy' and float(max_grad_norm) != 1.0:
+            raise RuntimeError('Historical TSD requires external factor clipping at 1.0.')
         closeout_probe = CloseoutProbe(optimizer, device)
     _polora = optimizer.__class__.__name__ == "Polora"
     if _polora:

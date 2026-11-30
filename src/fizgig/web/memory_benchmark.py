@@ -57,6 +57,7 @@ _TSD13_ARGS = "magnitude_scale=3 balance=False max_delta_norm=0.1 ball_iters=1 t
 CLOSEOUT_RECIPES = {
     'polora-unchunked': ('polora', '0.02', 'magnitude_scale=3 compile=False chunk_memory_mib=0 research_state_views=False', 'Polora'),
     'polora-bounded': ('polora', '0.02', 'magnitude_scale=3 compile=False chunk_memory_mib=128 research_state_views=False', 'Polora'),
+    'tsd-legacy': ('lora_tsd', '0.005', 'magnitude_scale=3 research_r13=legacy', 'LoRATSD'),
     'tsd-r13-reference': ('lora_tsd', '0.005', _TSD13_ARGS + ' research_r13=reference', 'LoRATSD'),
     'tsd-r13-compact': ('lora_tsd', '0.005', _TSD13_ARGS + ' research_r13=compact', 'LoRATSD'),
 }
@@ -64,11 +65,13 @@ CLOSEOUT_CASES = {
     f'hires-closeout-{recipe}-r{rank}-{arm}26': recipe
     for rank in (16,32) for recipe in CLOSEOUT_RECIPES
     for arm in ('preflight','combined')
+    if recipe != 'tsd-legacy' or rank == 16
 }
 HIGHRES_CASES.update({
     f'hires-closeout-{recipe}-r{rank}-{arm}26': (rank,26,arm)
     for rank in (16,32) for recipe in CLOSEOUT_RECIPES
     for arm in ('preflight','combined')
+    if recipe != 'tsd-legacy' or rank == 16
 })
 
 def quality_combined(case):
@@ -100,7 +103,7 @@ def quality_state_ok(case, inventory):
     # CompactSOAP has one integer diagnostic counter per refreshed factor;
     # its actual floating state (including nested reflectors) remains FP32.
     allowed = {'torch.float32', 'torch.int64'} if ME_HIGHRES_CASES.get(case) == 'soap-compact' else {'torch.float32'}
-    if CLOSEOUT_CASES.get(case, '').startswith('tsd-'):
+    if CLOSEOUT_CASES.get(case, '').startswith('tsd-r13-'):
         # Boundary check restricts FP64 state to named scalar SNR accumulators.
         allowed = {'torch.float32', 'torch.float64'}
     return bool(inventory.get('optimizer_state')) and 'torch.float32' in dtypes and dtypes <= allowed
@@ -498,7 +501,9 @@ def verify_full_quality(case, run, reference=None):
                     or (phase == 'after-clear' and rec['gradient_bytes'] != 0)):
                 return 'Invalid epoch-boundary restoration or memory evidence: '+phase
     if case in CLOSEOUT_CASES:
-        tsd = CLOSEOUT_CASES[case].startswith('tsd-')
+        recipe_name = CLOSEOUT_CASES[case]
+        tsd = recipe_name.startswith('tsd-r13-')
+        legacy = recipe_name == 'tsd-legacy'
         for e in epochs:
             probe = e.get('closeout_probe', {})
             if not probe.get('samples') or not probe.get('counts'):
@@ -506,9 +511,13 @@ def verify_full_quality(case, run, reference=None):
             if tsd and (probe['counts'].get('prepasses') != e['updates']
                         or probe['counts'].get('pairs', 0) <= 0):
                 return 'TSD internal clipping prepass was not exercised.'
-            if not tsd and (probe['counts'].get('whole',0) + probe['counts'].get('indexed',0) <= 0
+            if legacy and probe['counts'].get('legacy_steps') != e['updates']:
+                return 'Legacy TSD optimizer step evidence mismatch.'
+            if not tsd and not legacy and (probe['counts'].get('whole',0) + probe['counts'].get('indexed',0) <= 0
                             or probe['counts'].get('views',0)):
                 return 'PoLoRA execution-path mismatch.'
+        if legacy and cfg.get('research_r13') != 'legacy':
+            return 'Wrong historical TSD source.'
         if tsd and cfg.get('research_r13') != ('compact' if CLOSEOUT_CASES[case].endswith('compact') else 'reference'):
             return 'Wrong Round 13 source.'
     if any(not quality_state_ok(case, e) for e in epochs):

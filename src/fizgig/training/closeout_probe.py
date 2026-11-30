@@ -17,6 +17,14 @@ def check_r13_sources():
             raise ValueError('Install the exact recovered Round 13 files with install_tsd_r13.py before queueing closeout.')
 
 def load_r13(mode):
+    if mode == 'legacy':
+        # Exact historical source from Selective compensation pilot.
+        path = Path(__file__).with_name('lora_tsd_legacy.py')
+        data = path.read_bytes().replace(b'\r\n', b'\n')
+        digest = hashlib.sha1(b'blob ' + str(len(data)).encode() + b'\0' + data).hexdigest()
+        if digest != '481f974d24df96354130683beda7c0e86daa4937':
+            raise ValueError('Historical TSD source hash mismatch.')
+        return importlib.import_module('fizgig.training.lora_tsd_legacy').LoRATSD
     if mode not in _R13:
         raise ValueError('Unknown Round 13 research variant.')
     check_r13_sources()
@@ -36,12 +44,14 @@ class CloseoutProbe:
     def __init__(self, optimizer, device):
         import torch
         self.torch, self.opt, self.device = torch, optimizer, device
-        self.counts = dict(whole=0, indexed=0, views=0, pairs=0, max_batch=0, prepasses=0)
+        self.counts = dict(whole=0, indexed=0, views=0, pairs=0, max_batch=0, prepasses=0, legacy_steps=0)
         self.samples = []
         self.peaks = (0,0)
         self.sampled = False
         self.cache_bytes = 0
-        self.tsd = getattr(optimizer, '_research_r13', None) is not None
+        mode = getattr(optimizer, '_research_r13', None)
+        self.legacy = mode == 'legacy'
+        self.tsd = mode in ('reference','compact')
         if self.tsd:
             if not optimizer.clips_internally:
                 raise ValueError('Round 13 closeout requires internal tangent clipping.')
@@ -54,7 +64,7 @@ class CloseoutProbe:
                     self.cache_bytes = payload(cache)
                 return cache
             optimizer._tangent_clip_prepass = traced
-        else:
+        elif not self.legacy:
             optimizer._closeout_counts = self.counts
 
     def raw_peaks(self):
@@ -81,6 +91,8 @@ class CloseoutProbe:
         self.started = time.perf_counter()
 
     def after(self, update):
+        if self.legacy:
+            self.counts['legacy_steps'] += 1
         if not self.sampled:
             return
         c = self.torch.cuda

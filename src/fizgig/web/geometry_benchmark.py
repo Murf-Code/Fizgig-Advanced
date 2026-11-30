@@ -199,7 +199,7 @@ def closeout_settings(group, output_root):
                      "NETWORK_DIM": str(rank), "NETWORK_ALPHA": str(rank),
                      "MAX_TRAIN_EPOCHS": "2" if phase == "preflight" else "5",
                      "OPTIMIZER_TYPE": opt, "OPTIMIZER_ARGS": args, "LEARNING_RATE": lr,
-                     "MAX_GRAD_NORM": "0" if opt == "lora_tsd" else "1.0"})
+                     "MAX_GRAD_NORM": "0" if recipe.startswith("tsd-r13-") else "1.0"})
     return arms
 
 

@@ -5,8 +5,8 @@ from fizgig.training import closeout_probe as p
 def test_closeout_queue_is_separate(monkeypatch):
     monkeypatch.setattr(p, 'check_r13_sources', lambda: None)
     arms = g.closeout_settings('test', 'out')
-    assert len(arms) == 16
-    assert sum(int(a['MAX_TRAIN_EPOCHS']) for a in arms) == 56
+    assert len(arms) == 18
+    assert sum(int(a['MAX_TRAIN_EPOCHS']) for a in arms) == 63
     assert len(g.full_validation_settings('test', 'out')) == 32
     assert len(g.highres_settings('test', 'out', 26)) == 6
     by = {a['__geometry_compare']: a for a in arms}
@@ -19,7 +19,10 @@ def test_closeout_queue_is_separate(monkeypatch):
         assert pre['NETWORK_DIM'] == a['NETWORK_DIM']
         assert pre['MAX_TRAIN_EPOCHS'] == '2'
         assert a['BLOCKS_SWAP'] == '26' and a['__geometry_park_vae'] is True
-        if recipe.startswith('tsd'):
+        if recipe == 'tsd-legacy':
+            assert a['NETWORK_DIM'] == '16' and a['MAX_GRAD_NORM'] == '1.0'
+            assert a['OPTIMIZER_ARGS'] == 'magnitude_scale=3 research_r13=legacy'
+        elif recipe.startswith('tsd-r13-'):
             assert a['MAX_GRAD_NORM'] == '0' and 'tangent_clip=1.0' in a['OPTIMIZER_ARGS']
         else:
             assert 'research_state_views=False' in a['OPTIMIZER_ARGS']
@@ -46,3 +49,11 @@ def test_source_hash_guard(tmp_path, monkeypatch):
     (tmp_path / 'r.py').write_bytes(b'wrong')
     with pytest.raises(ValueError, match='Install the exact recovered'):
         p.check_r13_sources()
+
+def test_historical_source_exact():
+    import hashlib
+    from pathlib import Path
+    path = Path(p.__file__).with_name('lora_tsd_legacy.py')
+    data = path.read_bytes().replace(b'\r\n', b'\n')
+    assert hashlib.sha1(b'blob ' + str(len(data)).encode() + b'\0' + data).hexdigest() == '481f974d24df96354130683beda7c0e86daa4937'
+    assert p.load_r13('legacy').__module__.endswith('lora_tsd_legacy')
