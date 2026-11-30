@@ -442,3 +442,7 @@ User approved moving directly to Vesper and optimizing it for learning, memory a
 
 
 CPU follow-up at 30f8f71: actual general CI 46397101485 first safety group 58 passed, 6 failed. Resume/epoch safety/new provenance tests passed. Four preexisting shuffle assertions assumed old step-level vs per-image dropout routing or old live writer name; two compact fixtures lacked required encoder stamp. Updated tests to cover both batch routes, use actual Krea2 cache suffix and content fingerprint, preserve lossless checks. Fixed legacy explicit percent parsing (e.g. 5% previously silently disabled). No optimizer changes. Latest CI pending.
+
+## 2026-11-30 — Vesper validation location correction
+
+User clarified Vesper-ME belongs on the matrix branch. Matrix port [be9ee76](https://github.com/Murf-Code/Fizgig-Advanced/commit/be9ee76c08731d280ebf1d87892a657bdc968c8b) adds Test Vesper-ME next to Test ME Closeout on research/polora-kernel-efficiency; matrix trainer, exact legacy/compact R13 loader and existing queue controls retained. Targeted Astra scoring/audit port, no wholesale Selective merge. Four-arm original 15-image, rank32, .25MP, six-epoch diagnostic unchanged; uses existing locally installed R13 source and existing matrix auto-start/held queue behavior. Earlier Selective implementation remains available but is not a second required test. Matrix is the active Vesper validation home. [Matrix CPU run 46398484923](https://github.com/Murf-Code/Fizgig-Advanced/actions/runs/46398484923) started; no new GPU result. No WIP or production runtime changes.
