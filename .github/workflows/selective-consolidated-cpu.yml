@@ -36,3 +36,5 @@ jobs:
         run: |
           PYTHONPATH=src python checks/bench_selective_effective_exact.py --threads 1 --repeats 7
           PYTHONPATH=src python checks/bench_selective_effective_exact.py --threads 2 --repeats 7
+      - name: Bounded historical ambiguity repair
+        run: python -m pytest -q -s checks/test_selective_effective_history.py
