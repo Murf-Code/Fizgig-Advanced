@@ -211,29 +211,82 @@ def check_input(control, index, initial, digest, components, active=None):
     return None if active is None else sorted(set(active) ^ set(row["active_blocks"]))
 
 
-def validate_fast_probe(snapshot, step):
-    """Validate both formulations on the accelerated arm's own state."""
+def validate_fast_probe(snapshot, step, *, prior=None):
+    """Verify same-state evidence, recompute EMA and require exact decision parity.
+
+    The persisted prior is checked against live driver state before the step
+    and against the preceding audited probe when reading history.
+    """
+    def reject(detail):
+        raise RuntimeError(f"Vesper same-state Astra mismatch at update {step}: {detail}; no optimizer update applied")
+    def score(x):
+        return x is None or (type(x) in (int,float) and math.isfinite(x) and -1. <= x <= 1.)
     if not isinstance(snapshot, dict) or snapshot.get("same_state_fast_gate") is not True:
-        raise RuntimeError(f"Vesper missing same-state fast audit at update {step}; no optimizer update applied")
+        reject("missing same-state fast audit")
     report = snapshot.get("speed_shadow", {})
-    if not shadow_gate([{"selective_probe": snapshot}], (step,))["passed"]:
-        raise RuntimeError(f"Vesper same-state Astra mismatch at update {step}; no optimizer update applied")
-    blocks = report["blocks"]
-    if set(map(str,blocks)) != {str(i) for i in range(28)}:
-        raise RuntimeError("Vesper invalid same-state block inventory")
-    expected = {int(i): b["candidate"]["score"] for i,b in blocks.items()
-                if b["candidate"]["score"] is not None}
-    if {int(i):s for i,s in snapshot.get("cosines",{}).items()} != expected:
-        raise RuntimeError("Vesper accelerated selector did not use audited candidate scores")
-    for key in ("reference_ema","candidate_ema"):
-        values = report.get(key)
-        if values is None or len(values)!=28 or any(x is not None and not math.isfinite(x) for x in values):
-            raise RuntimeError("Invalid same-state EMA telemetry")
-        active = [i for i,x in enumerate(values) if x is None or x>0.]
-        if not active:
-            active = [max((x,i) for i,x in enumerate(values) if x is not None)[1]]
-        if active != report[key.replace("_ema","_active")]:
-            raise RuntimeError("Same-state mask inconsistent with audited EMA")
+    try:
+        if not shadow_gate([{"selective_probe": snapshot}], (step,))["passed"]:
+            reject("pair/block/mask parity")
+        if any(type(report[k]) is not int for k in ("step","pairs","fallbacks","invalid_pairs","pair_mismatches","valid_reference_blocks","valid_candidate_blocks")):
+            reject("invalid audit counts")
+        if any(type(report[k]) not in (int,float) or not math.isfinite(report[k]) or report[k]<0
+               for k in ("reference_pair_seconds","candidate_pair_seconds","max_term_relative_error")):
+            reject("invalid timing or error telemetry")
+        blocks = report["blocks"]
+        if len(blocks)!=28 or set(map(str,blocks)) != {str(i) for i in range(28)}:
+            reject("invalid block inventory")
+        old = snapshot["same_state_prior_ema"]
+        if not isinstance(old,list) or len(old)!=28 or not all(score(x) for x in old):
+            reject("invalid shared prior EMA")
+        if prior is not None and old != list(prior):
+            reject("shared prior differs from actual history")
+        if step==8 and old != [None]*28:
+            reject("first probe must start with empty EMA history")
+        decay = snapshot["same_state_decay"]
+        if type(decay) not in (int,float) or decay != .5:
+            reject("unexpected score decay")
+        scores = {"reference":{},"candidate":{}}
+        for i,b in blocks.items():
+            if b.get("matched") is not True or b.get("missing") is not False:
+                reject("invalid block evidence")
+            a,z=b["reference"],b["candidate"]
+            x,y=a["score"],z["score"]
+            if not score(x) or not score(y) or (x is None)!=(y is None):
+                reject("invalid block scores")
+            if x is not None and (abs(x-y)>1e-9 or (x>0)!=(y>0)):
+                reject("block score mismatch")
+            if a["reason"] != z["reason"]:
+                reject("block reason mismatch")
+            u,w=a["observability"],z["observability"]
+            if any(k is not None and (type(k) not in (int,float) or not math.isfinite(k) or k<0) for k in (u,w)):
+                reject("invalid observability")
+            if (u is None)!=(w is None) or (u is not None and abs(u-w)>1e-8):
+                reject("observability mismatch")
+            for key,value in (("reference",x),("candidate",y)):
+                if value is not None: scores[key][int(i)]=value
+        if not scores["reference"] or any(report["valid_"+k+"_blocks"]!=len(s) for k,s in scores.items()):
+            reject("invalid scored block count")
+        cosines=snapshot["cosines"]
+        if len(cosines)!=len(scores["candidate"]) or {int(i):s for i,s in cosines.items()} != scores["candidate"]:
+            reject("applied scores differ from audited candidate")
+        masks=[]
+        for key,s in scores.items():
+            # Independent recomputation of the runtime EMA rule.
+            values=[None if i not in s else s[i] if x is None else decay*x+(1.-decay)*s[i]
+                    for i,x in enumerate(old)]
+            active=[i for i,x in enumerate(values) if x is None or x>0.]
+            if not active:
+                active=[max((x,i) for i,x in enumerate(values) if x is not None)[1]]
+            recorded=report[key+"_ema"]
+            if not isinstance(recorded,list) or len(recorded)!=28 or not all(score(x) for x in recorded) or recorded!=values:
+                reject("EMA does not follow audited scores and shared prior")
+            if report[key+"_active"]!=active:
+                reject("mask does not follow recomputed EMA")
+            masks.append(active)
+        if masks[0]!=masks[1]:
+            reject("near-boundary EMA decision mismatch")
+    except (KeyError,TypeError,ValueError,IndexError,AttributeError) as exc:
+        reject(f"malformed audit ({type(exc).__name__})")
     return report
 
 
@@ -245,19 +298,35 @@ def expected_fast_active(rows, index):
 
 
 def fast_gate_result(rows):
-    summary = shadow_gate(rows,range(8,len(rows)+1,8))
+    summary = {"passed":False,"has_fast_path":False}
     try:
+        summary = shadow_gate(rows,range(8,len(rows)+1,8))
         if not rows or not summary["passed"]:
             raise RuntimeError("Incomplete same-state audits")
-        for i,row in enumerate(rows):
-            if sorted(row["active_blocks"]) != expected_fast_active(rows,i):
-                raise RuntimeError("Applied accelerated mask differs from own probe")
-            if (i+1)%8 == 0:
-                validate_fast_probe(row.get("selective_probe"),i+1)
+        validate_fast_history(rows)
         summary["passed"] = bool(summary["has_fast_path"] and suspension_coverage(rows))
-    except (RuntimeError,KeyError,TypeError,ValueError,IndexError):
+    except (RuntimeError,KeyError,TypeError,ValueError,IndexError,AttributeError):
         summary["passed"] = False
     return summary
+
+
+def validate_fast_history(rows):
+    """Verify every completed update, including a partial epoch audit on resume."""
+    prior=[None]*28
+    active=list(range(28))
+    for i,row in enumerate(rows,1):
+        if (row.get("update")!=i or row.get("inactive_state_unchanged") is not True
+                or sorted(row["active_blocks"])!=active):
+            raise RuntimeError("Vesper invalid accelerated update or applied mask history")
+        if i%8==0:
+            result=validate_fast_probe(row.get("selective_probe"),i,prior=prior)
+            prior=list(result["candidate_ema"])
+            active=list(result["candidate_active"])
+        elif row.get("selective_probe") is not None:
+            raise RuntimeError("Vesper unexpected probe outside scheduled update")
+        elif (i+1)%8==0:
+            active=list(range(28))
+    return prior,active
 
 
 def require_finite_optimizer(optimizer, where):
@@ -271,6 +340,10 @@ def require_finite_optimizer(optimizer, where):
         elif isinstance(value,(tuple,list)):
             for child in value: scalars(child)
     values = list(optimizer.state.values())
+    groups = [{k:v for k,v in g.items() if k!="params"} for g in getattr(optimizer,"param_groups",[])]
     scalars(values)
+    scalars(groups)
     require_finite_tensors(tensor_leaves(values), f"Vesper optimizer state ({where})")
+    require_finite_tensors(((str(i),p) for i,p in enumerate(p for g in getattr(optimizer,"param_groups",[]) for p in g["params"])),
+                           f"Vesper optimizer factors ({where})")
 

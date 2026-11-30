@@ -3947,7 +3947,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         selective_snapshot = driver.selective_snapshot_before_step() if selective_global_replay else None
         if vesper_case == vesper.FAST and not vesper_trace and (len(vesper_rows)+1)%8 == 0:
             try:
-                vesper.validate_fast_probe(selective_snapshot,len(vesper_rows)+1)
+                vesper.validate_fast_probe(selective_snapshot,len(vesper_rows)+1,prior=driver._selective_scores)
             except (RuntimeError, KeyError, TypeError, ValueError):
                 vm.checkpoint(output_dir,vesper_case,failed_same_state_probe=selective_snapshot)
                 raise
@@ -3983,7 +3983,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 row["selective_probe"] = selective_snapshot
             if vesper_case in vesper.COMPACT_CASES:
                 ratio, norm = float(optimizer.last_tangent_clip_ratio), float(optimizer.last_tangent_norm)
-                if not math.isfinite(ratio) or not 0 <= ratio <= 1 or not math.isfinite(norm):
+                if not math.isfinite(ratio) or not 0 <= ratio <= 1 or not math.isfinite(norm) or norm < 0:
                     raise RuntimeError("Invalid Vesper clipping telemetry")
                 row.update(tangent_clip_ratio=ratio, tangent_norm=norm)
             vesper_previous = set(active)

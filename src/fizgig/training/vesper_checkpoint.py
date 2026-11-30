@@ -131,6 +131,12 @@ def restore(state, driver, optimizer, noise, loader, datasets, *, epoch, step, c
     seeds = state["dataset_seeds"]
     if len(seeds) != len(datasets) or any(s is not None and type(s) is not int for s in seeds):
         raise ValueError("Vesper dataset seed layout changed")
+    if getattr(driver,"_vesper_same_state_gate",False):
+        from fizgig.training.vesper import validate_fast_history
+        prior,active=validate_fast_history(state["rows"])
+        meta=state["selector"]["meta"] if state["selector"] else {}
+        if meta.get("scores")!=prior or meta.get("active_blocks")!=active:
+            raise ValueError("Vesper resumed selector disagrees with its audited history")
     restore_selector(driver,state["selector"])
     if counter is not None:
         optimizer._step_count = counter

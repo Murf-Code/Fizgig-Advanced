@@ -335,8 +335,13 @@ def test_fast_own_probe_gate_and_applied_mask():
         if probe:
             probe["same_state_fast_gate"]=True
             for i,b in probe["speed_shadow"]["blocks"].items():
-                b["candidate"]={"score":.1 if i<27 else -.1}
+                b["candidate"]={"score":.1 if i<27 else -.1,"reason":None,"observability":.5}
+                b["reference"]=dict(b["candidate"])
             probe["cosines"]={i:b["candidate"]["score"] for i,b in probe["speed_shadow"]["blocks"].items()}
+            probe["same_state_prior_ema"]=[None]*28 if row["update"]==8 else [.1]*27+[-.1]
+            probe["same_state_decay"]=.5
+            probe["speed_shadow"]["valid_candidate_blocks"]=28
+            probe["speed_shadow"]["max_term_relative_error"]=0.
             probe["speed_shadow"]["reference_ema"]=probe["speed_shadow"]["candidate_ema"]=[.1]*27+[-.1]
     # Cross-run disagreements are explicitly allowed.
     rows[8]["independent_reference_mask_difference"]=[27]
@@ -345,7 +350,7 @@ def test_fast_own_probe_gate_and_applied_mask():
     assert vesper.expected_fast_active(rows,15)==list(range(28))
     # Serialization turns dict keys into strings.
     assert vesper.fast_gate_result(json.loads(json.dumps(rows)))["passed"]
-    for failure in ("missing","mask","score","applied","pairs"):
+    for failure in ("missing","mask","score","applied","pairs","forged_ema","wrong_prior","nan_score","wrong_row","inactive","bad_timing","missing_block","duplicate_key","bad_count","extra_probe"):
         bad=copy.deepcopy(rows)
         p=bad[7]["selective_probe"]
         if failure=="missing": del p["same_state_fast_gate"]
@@ -353,6 +358,17 @@ def test_fast_own_probe_gate_and_applied_mask():
         if failure=="score": p["cosines"][0]=.2
         if failure=="applied": bad[8]["active_blocks"]=list(range(28))
         if failure=="pairs": p["speed_shadow"]["pair_mismatches"]=1
+        if failure=="forged_ema":
+            p["speed_shadow"]["reference_ema"]=p["speed_shadow"]["candidate_ema"]=[.9]*27+[-.9]
+        if failure=="wrong_prior": bad[15]["selective_probe"]["same_state_prior_ema"]=[.2]*28
+        if failure=="nan_score": p["speed_shadow"]["blocks"][0]["candidate"]["score"]=float("nan")
+        if failure=="wrong_row": bad[6]["selective_probe"]=bad[7].pop("selective_probe")
+        if failure=="inactive": bad[8]["inactive_state_unchanged"]=False
+        if failure=="bad_timing": p["speed_shadow"]["candidate_pair_seconds"]=float("inf")
+        if failure=="missing_block": del p["speed_shadow"]["blocks"][0]
+        if failure=="duplicate_key": p["speed_shadow"]["blocks"]["0"]=p["speed_shadow"]["blocks"][0]
+        if failure=="bad_count": p["speed_shadow"]["valid_candidate_blocks"]=27
+        if failure=="extra_probe": bad[6]["selective_probe"]={}
         assert not vesper.fast_gate_result(bad)["passed"]
 
 
@@ -377,7 +393,7 @@ def test_fast_driver_probe_uses_actual_shared_ema_and_candidate(monkeypatch):
     from fizgig.training import selective_effective_shadow as shadow
     d=Krea2Driver()
     d.set_options({"training_method":"selective_global_replay"})
-    d._selective_optimizer_steps=7
+    d._selective_optimizer_steps=15
     d._selective_warmup_updates=8
     d._selective_reactivate_every=8
     d._selective_score_decay=.5
@@ -412,7 +428,7 @@ def test_fast_driver_probe_uses_actual_shared_ema_and_candidate(monkeypatch):
         d._selective_pair_specs[i]=[(j,1.) for j in range(0,16,2)]
         d._selective_anchor[i]=torch.cat(anchors)
     snap=d.selective_snapshot_before_step()
-    result=vesper.validate_fast_probe(snap,8)
+    result=vesper.validate_fast_probe(snap,16,prior=d._selective_scores)
     assert result["reference_active"]==result["candidate_active"]==list(range(27))
     assert result["reference_ema"]==pytest.approx(result["candidate_ema"],abs=1e-9)
     d.finish_selective_optimizer_step(snap)
@@ -423,7 +439,7 @@ def test_fast_driver_probe_uses_actual_shared_ema_and_candidate(monkeypatch):
         r=original(*args,**kwargs)
         return dict(r,dot=-r["dot"]) if r is not None else r
     monkeypatch.setattr(shadow,"candidate",bad)
-    d._selective_optimizer_steps=15
+    d._selective_optimizer_steps=23
     d._selective_active=set(range(28))
     d._set_selective_active_parameters()
     for i,ps in d._selective_params_by_block.items():
@@ -431,4 +447,4 @@ def test_fast_driver_probe_uses_actual_shared_ema_and_candidate(monkeypatch):
         d._selective_anchor[i]=d._selective_flat(ps)+.01
     snap=d.selective_snapshot_before_step()
     with pytest.raises(RuntimeError,match="same-state Astra mismatch"):
-        vesper.validate_fast_probe(snap,16)
+        vesper.validate_fast_probe(snap,24,prior=d._selective_scores)

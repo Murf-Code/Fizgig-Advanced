@@ -414,6 +414,8 @@ class Krea2Driver(FamilyDriver):
             snapshot["speed_shadow"] = result
             if same_state:
                 snapshot["same_state_fast_gate"] = True
+                snapshot["same_state_prior_ema"] = list(self._selective_scores)
+                snapshot["same_state_decay"] = self._selective_score_decay
                 snapshot["cosines"] = {i:b["candidate"]["score"] for i,b in result["blocks"].items()
                                        if b["candidate"] is not None and b["candidate"]["score"] is not None}
                 snapshot["effective_fast_fallbacks"] = result["fallbacks"]
