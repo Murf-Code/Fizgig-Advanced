@@ -5370,7 +5370,9 @@ class Handler(BaseHTTPRequestHandler):
                     ext=captions.caption_ext(b.get("ext")), tags=b.get("tags"),
                     threshold=float(b.get("threshold") or 0.35),
                     leave_out=str(b.get("leave_out") or ""), underscores=bool(b.get("underscores")),
-                    append=bool(b.get("append"))))
+                    append=bool(b.get("append")), output_format=str(b.get("output_format") or ""),
+                    system_prompt=str(b.get("system_prompt") or ""), delimiter=str(b.get("delimiter") or ","),
+                    existing_formats=b.get("existing_formats")))
             if path.startswith("/api/studio/"):
                 try:
                     return self.json(_studio_post(path[len("/api/studio/"):], b))
@@ -5782,6 +5784,13 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as e:                     # the tokenizer couldn't be fetched (offline, first use)
                     r = {"error": f"Couldn't load this model's tokenizer: {e}"}
                 return self.json(r, 400 if r.get("error") else 200)
+            if path == "/api/captions/caption_tokens":
+                from fizgig.families.trigger_check import count_caption_tokens
+                try:
+                    count = count_caption_tokens(str(b.get("family") or ""), b.get("caption"))
+                except Exception as exc:
+                    return self.json({"error": str(exc)}, 400)
+                return self.json({"tokens": count})
             if path == "/api/captions/tag_tokens":
                 from fizgig.families.trigger_check import count_tag_tokens
                 tags = b.get("tags")

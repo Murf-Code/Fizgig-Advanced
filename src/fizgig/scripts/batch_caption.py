@@ -92,7 +92,91 @@ def _load_image_list(list_file: str) -> list[str]:
     return out
 
 
-def _write_caption(path: str, caption: str, ext: str = ".txt", append=False) -> None:
+def _tag_key(tag: str) -> str:
+    return " ".join(tag.casefold().replace("_", " ").split())
+
+
+def _unique_tags(text: str, delimiter=",") -> str:
+    seen, result = set(), []
+    for tag in text.replace("\n", delimiter).split(delimiter):
+        tag = tag.strip()
+        key = _tag_key(tag)
+        if tag and key not in seen:
+            seen.add(key)
+            result.append(tag)
+    return (delimiter + " ").join(result)
+
+
+def _split_caption(text: str, trigger="", delimiter=",", existing_format="") -> tuple[str, str]:
+    """First line is the tag list; subsequent lines are freeform prose.
+    Imported prose-only captions have no tag line. Prefer explicit format
+    information when available, otherwise recognize sentence-like first lines.
+    """
+    import re
+    text = text.strip()
+    first, sep, rest = text.partition("\n")
+    first = first.rstrip("\r")
+    parts = [part.strip() for part in first.split(delimiter) if part.strip()]
+    if existing_format == "prose":
+        return "", text
+    if existing_format == "tags":
+        return first, rest
+    short = sum(len(part.split()) <= 3 for part in parts)
+    if len(parts) >= 3 and short >= (len(parts) * 4 + 4) // 5:
+        return first, rest
+    # One or two ordinary tags followed by prose are also a hybrid caption.
+    sentence = bool(re.search(r"[.!?][\"'”’)]*$", first))
+    long_clause = any(len(part.split()) >= 4 for part in parts)
+    if long_clause or (sentence and len(parts) <= 2 and any(len(part.split()) >= 3 for part in parts)):
+        return "", text
+    return first, rest
+
+
+def merge_caption(old: str, new: str, output_format: str, trigger: str = "",
+                  delimiter=",", existing_format="") -> str:
+    """Keep tags on line one, prose underneath; never mix prose into a tag list."""
+    old, new, trigger = old.strip(), new.strip(), trigger.strip()
+    delimiter = delimiter or ","
+    if not old:
+        return new
+    if not new:
+        return old
+    if output_format not in ("tags", "natural"):
+        return old if new in old.splitlines() else old + "\n" + new
+    tags, prose = _split_caption(old, trigger, delimiter, existing_format)
+    prefix = trigger + ", "
+    has_prefix = bool(trigger and new.casefold().startswith(prefix.casefold()))
+    if output_format == "natural":
+        if has_prefix and (tags or prose):
+            # A trigger already belongs to the existing caption, not every paragraph.
+            new = new[len(prefix):].strip()
+        if not new or new in prose.splitlines() or new == prose:
+            return old
+        return old + "\n" + new
+    if has_prefix:
+        new = new[len(prefix):].strip()
+        if not tags and prose.casefold().startswith(prefix.casefold()):
+            # Move the existing trigger to the new tag line exactly once.
+            prose = prose[len(prefix):]
+        if not any(_tag_key(t) == _tag_key(trigger) for t in tags.split(delimiter)):
+            new = trigger + (", " + new if new else "")
+    generated = _unique_tags(new, ",").split(",")
+    seen = {_tag_key(t) for t in tags.split(delimiter) if t.strip()}
+    added = []
+    for tag in generated:
+        tag = tag.strip()
+        key = _tag_key(tag)
+        if tag and key not in seen:
+            seen.add(key)
+            added.append(tag)
+    if not added:
+        return old
+    tag_line = (tags.rstrip(delimiter + " ") + delimiter + " " if tags else "") + (delimiter + " ").join(added)
+    return tag_line + ("\n" + prose if prose else "")
+
+
+def _write_caption(path: str, caption: str, ext: str = ".txt", append=False,
+                   output_format="", trigger="", delimiter=",", existing_format="") -> None:
     from fizgig.web import caption_review
     from fizgig.web.image_edit import write_atomic
     target = os.path.splitext(path)[0] + (ext or ".txt")
@@ -103,10 +187,7 @@ def _write_caption(path: str, caption: str, ext: str = ".txt", append=False) -> 
         if append and os.path.isfile(target):
             from fizgig.dataset.caption_file import read_caption
             old = read_caption(target).strip()
-            if old and caption.strip() not in old.splitlines():
-                caption = old + "\n" + caption.strip()
-            elif old:
-                caption = old
+            caption = merge_caption(old, caption, output_format, trigger, delimiter, existing_format)
         write_atomic(target, caption.encode("utf-8"))
 
 
@@ -184,7 +265,8 @@ def request_for(desc, job: dict):
         if not instruction:
             return None, "no instruction"
     return CaptionRequest(task=job.get("task") or desc.default_task, instruction=instruction,
-                          max_new_tokens=int(job.get("max_new_tokens") or 120)), ""
+                          max_new_tokens=int(job.get("max_new_tokens") or 120),
+                          system_prompt=str(job.get("system_prompt") or "")), ""
 
 
 def caption_file(state: CaptionState, path: str, request, job: dict) -> str:
@@ -205,6 +287,9 @@ def caption_file(state: CaptionState, path: str, request, job: dict) -> str:
     instr = getattr(request, "instruction", "") or ""
     if job.get("clean") == "e621" or captioners.is_e621_instruction(instr):
         text = captioners.clean_e621_tags(text)
+    elif job.get("output_format") == "tags":
+        # Preserve tag spelling; normalize delimiters and remove repetitions.
+        text = _unique_tags(text)
     return captioners.with_trigger(text, job.get("trigger") or "")
 
 
@@ -238,7 +323,9 @@ def _run_job(state: CaptionState, job: dict) -> bool:
                 print(f"FAIL: {base} (empty caption)", flush=True)
                 continue
             _write_caption(path, caption, job.get("caption_ext") or ".txt",
-                           append=bool(job.get("append")))
+                           append=bool(job.get("append")), output_format=job.get("output_format") or "",
+                           trigger=job.get("trigger") or "", delimiter=job.get("delimiter") or ",",
+                           existing_format=(job.get("existing_formats") or {}).get(path, ""))
             print(f"OK: {base}", flush=True)
         except Exception as exc:
             print(f"FAIL: {base} ({exc})", flush=True)
