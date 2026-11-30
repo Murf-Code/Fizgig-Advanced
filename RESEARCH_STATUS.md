@@ -467,3 +467,8 @@ Astra audited 9ec0def/37e4b2d, reporting 372 ordinary CPU passes, one stale asse
 ### Astra follow-up — sampler and VAE provenance
 
 Prior WIP daff5df general CPU and Windows CI 46403125469 passed. New versioned independent epoch sampler for ordinary non-staged image LoRA runs, with saved initial bucket layout, dataset seeds and strict acknowledged prefix verification; old/staged/slider/helper/FT paths do not claim exact continuation. Changed batch size discards old mid-epoch skip plan. This does not establish full global/Python RNG, scheduler or live dataset parity. Krea2 VAE cache provenance uses SHA256 for stages/preflight/live writes, one-time rebuild of unstamped or legacy-stamped latents. Variant publication uses compact writer's unique sibling temporary. ME Replay plan guard and stale option test narrowed. CPU regression cases added, pending execution; full cache schema, startup latent checks, broader optimizer validation, staged resume and upstream backports remain.
+
+
+### Upstream audit backports
+
+Targeted backports of shootthesound/fizgig #414 (9c62252 float specialization + original CPU test), #413 (6c256a9 repaired-LoRA save-card error + original regression tests), #417 (e0c55f4 LoKR factor summary). Preserve WIP Studio session/primary-swap and UI implementation, credit original upstream contributors. All three corrections are integration fixes; no optimizer math changes. CPU/JS checks pending. Prior 8acbe08 training-safety group passed, complete workflow still underway at check time.

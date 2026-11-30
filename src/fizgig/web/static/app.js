@@ -2913,8 +2913,10 @@ function runSummary() {
   const fam = (S.schema.families.find((f) => f.key === r.family) || {}).display_name || r.family;
   const yes = (k) => v[k] === true || v[k] === "1" || v[k] === "true";
   const first = (x) => String(x == null ? "" : x).split(" (")[0];
-  const net = [String(v.NETWORK_TYPE || "LoRA").split(" ")[0], v.NETWORK_DIM ? `rank ${v.NETWORK_DIM}` : "",
-    v.NETWORK_ALPHA && v.NETWORK_ALPHA !== v.NETWORK_DIM ? `alpha ${v.NETWORK_ALPHA}` : "",
+  // Upstream #417: LoKR uses a factor, not a rank; sliders always train LoRA.
+  const lokr = /^LoKR/.test(String(v.NETWORK_TYPE || "")) && !yes("FAMILY_SLIDER");
+  const net = [lokr ? "LoKR" : "LoRA", lokr ? `factor ${v.LOKR_FACTOR || 8}` : v.NETWORK_DIM ? `rank ${v.NETWORK_DIM}` : "",
+    !lokr && v.NETWORK_ALPHA && v.NETWORK_ALPHA !== v.NETWORK_DIM ? `alpha ${v.NETWORK_ALPHA}` : "",
     yes("MASKED_TRAINING") ? "masked" : "", v.FAMILY_EMA && !/^off/i.test(v.FAMILY_EMA) ? `EMA ${first(v.FAMILY_EMA)}` : "",
     v.CAPTION_DROPOUT && !/^off/i.test(v.CAPTION_DROPOUT) ? `caption dropout ${first(v.CAPTION_DROPOUT)}` : ""];
   const spec = el("button", {class: "rs-spec", text: S.rsSpec ? "Hide full spec" : "{ } Full spec",
@@ -11186,6 +11188,11 @@ async function studioPoll() {
     $("stReport").href = `/api/studio/report?t=${encodeURIComponent(TOKEN)}`;
   }
   if (st.saved && st.saved.out !== S.st.savedShown) { S.st.savedShown = st.saved.out; studioSavedSay(st.saved); }
+  const se = st.save_error; // Upstream #413: failed save belongs in the card as well as status.
+  if (se && se.n !== S.st.saveErrShown) {
+    S.st.saveErrShown = se.n;
+    $("stSaveMsg").replaceChildren(el("div", {class: "problems", text: `Couldn't save: ${se.msg}`}));
+  }
   const active = st.state === "loading" || st.rendering || st.pending;
   if ($("tab-studio").classList.contains("active")) S.st.poll = setTimeout(studioPoll, active ? 400 : 2000);
 }
