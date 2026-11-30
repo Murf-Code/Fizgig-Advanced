@@ -1823,7 +1823,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         torch.cuda.synchronize(device)
         torch.cuda.empty_cache()
         logger.info("[geometry-activation-preflight] %s", json.dumps(activation_preflight))
-    if pair_case or fixed_case or full_quality:
+    if pair_case or fixed_case or full_quality or vesper_case:
         # Dataset blueprint draws its shuffle seed from Python random, not torch.
         import numpy as np
         random.seed(int(seed))
@@ -2106,6 +2106,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                "those off.")
         logger.info(f"[batch] {bsz} pictures a step, each from the same size bucket; a batch whose captions differ "
                     "in shape runs each shape's pictures as their own group")
+    vesper_layout = vesper.canonicalize_dataset(group, seed) if vesper_case else None
     _reg_limit(group, reg_per_epoch, say=True)     # a LoRA's regularisation set: its share an epoch (--reg_per_epoch)
     loader = DataLoader(group, batch_size=1, shuffle=True, num_workers=0,
                         collate_fn=(lambda b: b[0]) if slider_prompts else _Collator(shared_epoch, group),
@@ -2157,7 +2158,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             return next(low_iter[0])
     steps_per_epoch = len(loader)
     if vesper_case:
-        vesper_expected = vm.register_vesper_dataset(output_dir, vesper_case, holdout_list, val_held, steps_per_epoch, bsz, short=vesper_short)
+        vesper_expected = vm.register_vesper_dataset(output_dir, vesper_case, holdout_list, val_held, steps_per_epoch, bsz,
+                                                       short=vesper_short, layout=vesper_layout)
+        vesper_input_control = vesper.require_input_control(output_dir, vesper_case)
         max_train_epochs = vesper_expected // steps_per_epoch
         logger.info(f"[vesper] {vesper_profile}: verified {len(val_held)} held-out images, {steps_per_epoch} actual training batches/epoch, {max_train_epochs} epochs, {vesper_expected} updates")
     if full_quality:
@@ -3917,12 +3920,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             if vesper_initial is None:
                 vesper_initial = vm.fingerprint(before)
             active = driver.selective_active_blocks() if selective_global_replay else list(range(28))
-            if vesper_case == vesper.FAST:
-                expected = vesper_reference["steps"][len(vesper_rows)]
-                if (vesper_initial != vesper_reference["initial_fingerprint"]
-                        or vesper_input_hash != expected["input_hash"]
-                        or sorted(active) != sorted(expected["active_blocks"])):
-                    raise RuntimeError("Vesper accelerated run diverged from reference initialization, input or mask before update")
+            if vesper_input_control is not None:
+                vesper.check_input(vesper_input_control, len(vesper_rows), vesper_initial,
+                                   vesper_input_hash, vesper_input_components,
+                                   active if vesper_case == vesper.FAST else None)
             if selective_global_replay:
                 if any((p.grad is not None) != (b in active) for b, ps in driver._selective_params_by_block.items() for p in ps):
                     raise RuntimeError("Vesper gradient mask mismatch")
@@ -3944,7 +3945,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             unchanged = not selective_global_replay or inactive == vm.selective_audit(optimizer, driver, vesper_case, active)
             if not unchanged:
                 raise RuntimeError("Vesper mutated suspended weights or state")
-            row.update(update=len(vesper_rows)+1, input_hash=vesper_input_hash, active_blocks=active,
+            row.update(update=len(vesper_rows)+1, input_hash=vesper_input_hash,
+                       input_components=vesper_input_components, active_blocks=active,
                        reactivated_blocks=sorted(set(active)-vesper_previous), inactive_state_unchanged=unchanged,
                        optimizer_seconds_including_sync=elapsed, cuda_peak_allocated_bytes=torch.cuda.max_memory_allocated(device),
                        cuda_peak_reserved_bytes=torch.cuda.max_memory_reserved(device))
@@ -4844,6 +4846,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 if not _info.get("input_hash"):
                     raise RuntimeError("Missing Vesper realized input fingerprint")
                 vesper_input_hash = vm.input_hash(batch.get("item_keys"), _info["input_hash"])
+                vesper_input_components = {"items": vm.input_hash(batch.get("item_keys")),
+                                           **_info["input_components"]}
             pending += 1
             if pending >= accum:
                 if pair_trace is not None:

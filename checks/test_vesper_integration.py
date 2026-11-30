@@ -192,3 +192,40 @@ def test_clean_timing_capture_replay(tmp_path):
     assert result["active"]==active and len(result["fast_seconds"])==3 and result["speedup"]>0
     with pytest.raises(FileExistsError):
         write_capture(p,8,pairs,data["ema"],.5,{"reference_active":active,"candidate_active":active})
+
+
+
+def test_canonical_bucket_shuffle_independent_of_enumeration():
+    import random
+    from types import SimpleNamespace
+    from fizgig.dataset.image_dataset import BucketBatchManager
+    def group(reverse):
+        items=[SimpleNamespace(item_key=str(k),latent_cache_path=f"{k}.st",
+                               text_encoder_output_cache_path=f"{k}_te.st") for k in range(7)]
+        entries=[((32,48),items[:3]),((48,32),items[3:])]
+        if reverse:
+            entries=[(r,list(reversed(x))) for r,x in reversed(entries)]
+        ds=SimpleNamespace(seed=random.randint(1,100000), current_epoch=0,
+                           batch_manager=BucketBatchManager(dict(entries),1))
+        return SimpleNamespace(datasets=[ds])
+    a,b=group(False),group(True)
+    assert vesper.canonicalize_dataset(a,42)==vesper.canonicalize_dataset(b,42)
+    for epoch in (1,2,3):
+        for group_ in (a,b):
+            ds=group_.datasets[0]
+            ds.batch_manager.shuffle(random.Random(ds.seed+epoch))
+        aa,bb=a.datasets[0].batch_manager,b.datasets[0].batch_manager
+        assert aa.bucket_batch_indices==bb.bucket_batch_indices
+        assert [[i.item_key for i in x] for x in aa.buckets.values()]==[[i.item_key for i in x] for x in bb.buckets.values()]
+
+
+def test_first_mismatch_names_component_before_step():
+    control={"initial_fingerprint":"init","steps":[{"input_hash":"digest",
+             "input_components":{"items":"a","noise":"b"},"active_blocks":[0,1]}]}
+    vesper.check_input(control,0,"init","digest",{"items":"a","noise":"b"})
+    with pytest.raises(RuntimeError,match="changed components: .*noise"):
+        vesper.check_input(control,0,"init","other",{"items":"a","noise":"x"})
+    with pytest.raises(RuntimeError,match="mask mismatch"):
+        vesper.check_input(control,0,"init","digest",{"items":"a","noise":"b"},[0])
+    with pytest.raises(RuntimeError,match="initialization"):
+        vesper.check_input(control,0,"different","digest",{"items":"a","noise":"b"})

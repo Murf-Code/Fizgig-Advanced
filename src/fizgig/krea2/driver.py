@@ -690,7 +690,11 @@ class Krea2Driver(FamilyDriver):
             info = {"t": float(t.mean()), "block_local": True, "block_local_phase": "global_replay"}
             if getattr(self, "_vesper_input_audit", False):
                 from fizgig.web.optimizer_match import input_hash
-                info["input_hash"] = input_hash(latents, noise, t, cond, loss_mask)
+                # Component hashes identify exactly which realized inputs diverged.
+                # Do not copy large tensors twice for aggregate and component hashes.
+                info["input_components"] = {k:input_hash(value) for k,value in
+                    (("latents",latents),("noise",noise),("timestep",t),("conditioning",cond),("mask",loss_mask))}
+                info["input_hash"] = input_hash(info["input_components"])
             return loss, info
         loss = self.loss_at(dit, latents, noise, t, cond, diff_ref=diff_ref, diff_weight=diff_weight,
                             loss_mask=loss_mask, prior=prior)

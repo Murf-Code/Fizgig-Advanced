@@ -181,6 +181,8 @@ def vesper_settings(group, prompt, short=False):
     group = Path(group)
     template = selective_settings(group, prompt, ["lora_tsd"])[1]
     return [{**template, **({"__vesper_short": True} if short else {}),
+             **({"SAVE_STATE": case == vesper.REFERENCE, "SAMPLE_ENABLED": False,
+                 "SAMPLE_AT_FIRST": False} if short else {}),
              "MAX_TRAIN_EPOCHS": str(vesper.EPOCHS),
              "OPTIMIZER_ARGS": vesper.COMPACT_ARGS if case in vesper.COMPACT_CASES else "magnitude_scale=3 research_r13=legacy",
              "MAX_GRAD_NORM": "0" if case in vesper.COMPACT_CASES else "1.0",
@@ -234,7 +236,7 @@ def initialize(group, dataset, values):
     return refresh(group)
 
 
-def register_vesper_dataset(output, case, holdout_list, val_held, steps_per_epoch, bsz, short=False):
+def register_vesper_dataset(output, case, holdout_list, val_held, steps_per_epoch, bsz, short=False, layout=None):
     """Resolve the comparison size once from real caches; later arms must match exactly."""
     output = Path(output)
     paths = [str(p) for p in (holdout_list or {}).get("paths") or []]
@@ -254,6 +256,8 @@ def register_vesper_dataset(output, case, holdout_list, val_held, steps_per_epoc
     contract = {"steps_per_epoch": steps_per_epoch, "holdout_paths": sorted(paths),
                 "holdout_keys": sorted(map(str, val_held)),
                 "epochs": vesper.resolved_epochs(steps_per_epoch, short), "short": short}
+    if layout is not None:
+        contract.update(input_schema=2, layout=layout)
     count = steps_per_epoch * contract["epochs"]
     prior = manifest.get("dataset_contract")
     if prior is None:

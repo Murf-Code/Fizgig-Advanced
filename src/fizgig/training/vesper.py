@@ -141,3 +141,64 @@ def require_fast_gate(output_dir):
     if not shadow["has_fast_path"]:
         raise RuntimeError("Vesper accelerated arm blocked: all pairs used reference fallback; no acceleration exercised.")
     return a
+
+
+
+def canonicalize_dataset(group, seed):
+    """Stable research-only starting order, independent of cache enumeration.
+
+    The actual epoch shuffle remains the dataset's original implementation.
+    Reconstruct from this same canonical layout on each arm and resume.
+    """
+    layout = []
+    for index, ds in enumerate(group.datasets):
+        bm = ds.batch_manager
+        if bm.live_pools or ds.current_epoch != 0:
+            raise RuntimeError("Vesper requires a fresh fixed dataset pool")
+        ds.seed = int(seed) + 1009*(index+1)
+        def item_identity(item):
+            return (str(item.item_key), str(item.latent_cache_path),
+                    str(item.text_encoder_output_cache_path))
+        bm.buckets = {r: sorted(bm.buckets[r], key=item_identity)
+                      for r in sorted(bm.buckets, key=lambda k:tuple(map(str,k)))}
+        bm.reindex()
+        layout.append({"seed":ds.seed,"buckets":[{"resolution":list(r),
+                      "items":[list(item_identity(item)) for item in items]}
+                      for r,items in bm.buckets.items()]})
+    return layout
+
+
+def require_input_control(output_dir, case):
+    """Every non-first arm must start from an already completed input control."""
+    root = Path(output_dir).parent
+    manifest = json.loads((root/"optimizer-match-manifest.json").read_text(encoding="utf-8"))
+    cases = [r["__optimizer_match"] for r in manifest["settings"]]
+    if case == cases[0]:
+        return None
+    if case not in cases:
+        raise RuntimeError("Vesper case not in queue manifest")
+    reference = REFERENCE if case == FAST else cases[0]
+    path = root/reference/"optimizer-match-audit.json"
+    if not path.is_file():
+        raise RuntimeError("Vesper input control is missing")
+    audit = json.loads(path.read_text(encoding="utf-8"))
+    contract = manifest["dataset_contract"]
+    if not _complete(audit,reference,manifest["expected_updates"],contract):
+        raise RuntimeError("Vesper input control is incomplete")
+    if contract.get("input_schema") != 2 or any(not r.get("input_components") for r in audit["steps"]):
+        raise RuntimeError("Vesper requires the new component-hash input control; requeue the short test")
+    return audit
+
+
+def check_input(control, index, initial, digest, components, active=None):
+    if not 0 <= index < len(control["steps"]):
+        raise RuntimeError("Vesper input control exhausted")
+    row = control["steps"][index]
+    if initial != control["initial_fingerprint"]:
+        raise RuntimeError("Vesper initialization differs from input control")
+    if digest != row["input_hash"] or components != row.get("input_components"):
+        keys = sorted(set(components) | set(row.get("input_components",{})))
+        different = [k for k in keys if components.get(k) != row["input_components"].get(k)]
+        raise RuntimeError(f"Vesper input mismatch at update {index+1}; changed components: {different}; no optimizer update applied")
+    if active is not None and sorted(active) != sorted(row["active_blocks"]):
+        raise RuntimeError(f"Vesper accelerated mask mismatch at update {index+1}; no optimizer update applied")

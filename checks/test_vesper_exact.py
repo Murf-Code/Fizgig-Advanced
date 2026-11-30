@@ -90,10 +90,18 @@ def snapshot(opt):
 def test_exact_guard_preserves_valid_updates_and_rejects_bad_late_pairs(exact_device,mode):
     p,q = pairs(exact_device),pairs(exact_device)
     guarded,plain = make(p,mode),make(q,mode,False)
+    clipped = False
     for i in range(5):
         grads(p,i); grads(q,i)
+        if i in (3,4):
+            for a,b in p+q:
+                if a.grad is not None:
+                    a.grad.mul_(10000)
+                    b.grad.mul_(10000)
         guarded.step(); plain.step()
         equal(snapshot(guarded),snapshot(plain))
+        clipped |= 0 < float(guarded.last_tangent_clip_ratio) < 1
+    assert clipped, "Exact source test must exercise active tangent clipping"
     for failure in ("incomplete","nan","inf","scale","clip"):
         grads(p,6)
         a,b=p[-1]
