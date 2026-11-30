@@ -211,7 +211,9 @@ def _krea_resume(tmp_path, monkeypatch, *, legacy=False, shuffle=False):
     state = tmp_path / "out" / "t-000001-state"
     state.mkdir(parents=True)
     paths = [str(img / n) for n in held]
-    (state / "training_state.json").write_text(json.dumps({"validation_holdout": {"paths": paths, "names": held}}))
+    (state / "training_state.json").write_text(json.dumps({"epoch": 1, "validation_holdout": {"paths": paths, "names": held}}))
+    for name in ("lora.safetensors", "optimizer.pt"):
+        (state / name).write_bytes(b"fixture")
     hfile = holdout.path_for(tmp_path / "dataset.toml")
     holdout.write(hfile, holdout.content(paths, held, "auto"))
     holdout.give_back(hfile)                                            # Save & stop emptied it
