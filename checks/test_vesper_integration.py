@@ -233,7 +233,7 @@ def test_first_mismatch_names_component_before_step():
 def test_input_control_requires_completed_current_schema(tmp_path):
     root=tmp_path/"short"
     settings=match.vesper_settings(root,"prompt",short=True)
-    assert [r["SAVE_STATE"] for r in settings]==[False,True,False]
+    assert [r["SAVE_STATE"] for r in settings]==[False,True,True]
     assert all(not r["SAMPLE_ENABLED"] and not r["SAMPLE_AT_FIRST"] for r in settings)
     match.initialize(root,"dataset",settings)
     layout=[{"seed":1051,"buckets":[{"resolution":[32,48],"items":[["image","cache","te"]]}]}]

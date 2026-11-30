@@ -185,7 +185,7 @@ def vesper_settings(group, prompt, short=False, trace=False, block27=False):
     return [{**template, **({"__vesper_short": True} if short else {}),
              **({"__vesper_trace": True} if trace else {}),
              **({"__vesper_block27": True} if block27 else {}),
-             **({"SAVE_STATE": case == vesper.REFERENCE and not trace, "SAMPLE_ENABLED": False,
+             **({"SAVE_STATE": case in (vesper.REFERENCE, vesper.FAST) and not trace and not block27, "SAMPLE_ENABLED": False,
                  "SAMPLE_AT_FIRST": False} if short else {}),
              "MAX_TRAIN_EPOCHS": str(vesper.EPOCHS),
              "OPTIMIZER_ARGS": vesper.COMPACT_ARGS if case in vesper.COMPACT_CASES else "magnitude_scale=3 research_r13=legacy",

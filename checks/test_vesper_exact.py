@@ -11,7 +11,11 @@ from fizgig.training.optimizers import create_optimizer,parse_optimizer_args
 from fizgig.training.vesper import COMPACT_ARGS
 from fizgig.training.vesper_checkpoint import selector_state,restore_selector,rng_state,restore_rng
 
-DEVICES = ["cpu","cuda"]
+# Strict CPU-only closeout never initializes CUDA, even on a GPU host.
+CPU_ONLY = os.environ.get("FIZGIG_R13_CPU_ONLY") == "1"
+if CPU_ONLY and os.environ.get("FIZGIG_REQUIRE_CUDA") == "1":
+    raise RuntimeError("CPU-only exact source test conflicts with required CUDA")
+DEVICES = ["cpu"] if CPU_ONLY else ["cpu","cuda"]
 
 
 @pytest.fixture(params=DEVICES)
@@ -233,3 +237,31 @@ def test_epoch_payload_weights_only_rng_and_history_roundtrip():
     assert optimizer._step_count==2 and datasets[0].seed==123
     with pytest.raises(ValueError,match="dataset"):
         restore(state,driver,optimizer,noise,loader,datasets,epoch=1,step=2,contract={"steps_per_epoch":2,"epochs":4})
+
+
+def test_exact_compact_rejects_poisoned_optimizer_state_before_update(exact_device):
+    """Exercise the trainer's new finite boundary using the actual pinned optimizer."""
+    from fizgig.training.vesper import require_finite_optimizer
+    from fizgig.training.numerical_safety import tensor_leaves
+    ps=pairs(exact_device)
+    opt=make(ps)
+    grads(ps,0)
+    opt.step()
+    require_finite_optimizer(opt,"after valid step")
+    grads(ps,1)
+    tensors=[t for _,t in tensor_leaves(list(opt.state.values()))
+             if t.is_floating_point() and t.numel()>0]
+    assert tensors, "The exact compact optimizer must expose initialized moments"
+    with torch.no_grad():
+        t=tensors[0]
+        old=t.clone()
+        t.fill_(float("nan"))
+    before=snapshot(opt)
+    with pytest.raises(RuntimeError,match="nonfinite"):
+        require_finite_optimizer(opt,"before poisoned step")
+    equal(snapshot(opt),before)
+    with torch.no_grad():
+        t.copy_(old)
+    require_finite_optimizer(opt,"restored moments")
+    opt.step()
+    require_finite_optimizer(opt,"after restored update")
