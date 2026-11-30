@@ -6,15 +6,15 @@ from fizgig.web import optimizer_match as match
 def test_four_matched_recipes(tmp_path):
     rows = match.vesper_settings(tmp_path/"run", "fixed prompt")
     assert [r["__optimizer_match"] for r in rows] == list(vesper.CASES)
-    assert [match.expected_updates(r["__optimizer_match"]) for r in rows] == [78]*4
+    assert [match.expected_updates(r["__optimizer_match"]) for r in rows] == [None]*4
     assert [r["KREA2_SELECTIVE_BLOCK_CHECK"] for r in rows] == [True,False,True,True]
     assert all(r["MAX_TRAIN_EPOCHS"] == "6" and not r["KREA2_SELECTIVE_COMPENSATION"] for r in rows)
     assert [r["MAX_GRAD_NORM"] for r in rows] == ["1.0","0","0","0"]
     assert all(r["OPTIMIZER_ARGS"] == vesper.COMPACT_ARGS for r in rows[1:])
     assert all(r["OPTIMIZER_TYPE"] == "lora_tsd" and float(r["LEARNING_RATE"]) == .005 for r in rows)
 
-def shadow_rows():
-    rows = [{"inactive_state_unchanged": True} for _ in range(78)]
+def shadow_rows(count=78):
+    rows = [{"update": i+1, "inactive_state_unchanged": True} for i in range(count)]
     for step in (8,16,24):
         rows[step-1]["selective_probe"] = {"speed_shadow": dict(step=step,pairs=224,
             blocks={i:dict(matched=True,missing=False) for i in range(28)},
@@ -29,11 +29,13 @@ def test_gate_requires_complete_match_and_unchanged_state(tmp_path):
     output = tmp_path/vesper.FAST
     with pytest.raises(RuntimeError):
         vesper.require_fast_gate(output)
-    rows = shadow_rows()
+    contract = {"steps_per_epoch": 29, "holdout_paths": ["a","b","c"], "holdout_keys": ["a","b","c"], "epochs": 6}
+    (tmp_path/match.MANIFEST).write_text(json.dumps(dict(dataset_contract=contract, expected_updates=174)))
+    rows = shadow_rows(174)
     assert vesper.shadow_gate(rows)["passed"]
     assert vesper.shadow_gate(rows)["pair_speedup"] == 2
     def save():
-        p.write_text(json.dumps(dict(case=vesper.REFERENCE,status="measured",steps=rows)))
+        p.write_text(json.dumps(dict(case=vesper.REFERENCE,status="measured",steps=rows,dataset_contract=contract)))
     save()
     vesper.require_fast_gate(output)
     rows[7]["selective_probe"]["speed_shadow"]["mask_match"] = False
@@ -50,3 +52,33 @@ def test_missing_compact_fails_closed(monkeypatch,tmp_path):
     monkeypatch.setattr(vesper,"__file__",str(tmp_path/"vesper.py"))
     with pytest.raises(ValueError, match="exact compact"):
         vesper.verify_sources()
+
+@pytest.mark.parametrize("n,held_count", [(13,2),(29,3),(17,1)])
+def test_dataset_contract_resolves_actual_steps(tmp_path,n,held_count):
+    root = tmp_path/"run"
+    match.initialize(root,"dataset",match.vesper_settings(root,"prompt"))
+    paths = [f"image{i}" for i in range(held_count)]
+    held = {p:None for p in paths}
+    for case in vesper.CASES:
+        out = root/case
+        out.mkdir()
+        assert match.register_vesper_dataset(out,case,{"paths":paths},held,n,1) == n*6
+    manifest = json.loads((root/match.MANIFEST).read_text())
+    assert manifest["expected_updates"] == n*6
+    assert manifest["dataset_contract"]["steps_per_epoch"] == n
+    with pytest.raises(RuntimeError,match="changed"):
+        match.register_vesper_dataset(root/vesper.REFERENCE,vesper.REFERENCE,{"paths":paths},held,n+1,1)
+    with pytest.raises(RuntimeError,match="cached"):
+        match.register_vesper_dataset(root/vesper.REFERENCE,vesper.REFERENCE,{"paths":paths},{},n,1)
+    with pytest.raises(RuntimeError,match="changed"):
+        match.register_vesper_dataset(root/vesper.REFERENCE,vesper.REFERENCE,{"paths":paths}, {"different"+p:None for p in paths},n,1)
+
+def test_failed_report(tmp_path):
+    root = tmp_path/"run"
+    match.initialize(root,"dataset",match.vesper_settings(root,"prompt"))
+    out = root/vesper.LEGACY
+    out.mkdir()
+    match.record_terminal(out,vesper.LEGACY,"failed","actual error")
+    report = json.loads((root/match.REPORT).read_text())
+    assert report["runs"][0]["status"] == "failed"
+    assert report["runs"][0]["reason"] == "actual error"

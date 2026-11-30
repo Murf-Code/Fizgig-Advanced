@@ -48,7 +48,7 @@ START.update({case: SELECTIVE_RATES[name] for case, name in SELECTIVE_BASE.items
 
 def expected_updates(case):
     if case in vesper.CASES:
-        return vesper.UPDATES
+        return None  # resolved from actual cached training batches, not a hard-coded dataset
     if case == SPEED_CASE:
         return 26
     if case in EFFECTIVE_SIX or case in PAIR_COMP_CASES:
@@ -220,6 +220,36 @@ def initialize(group, dataset, values):
     _write(group / MANIFEST, {"dataset": str(dataset), "settings": values,
                              "expected_updates": expected_updates(values[0]["__optimizer_match"])})
     return refresh(group)
+
+
+def register_vesper_dataset(output, case, holdout_list, val_held, steps_per_epoch, bsz):
+    """Resolve the comparison size once from real caches; later arms must match exactly."""
+    output = Path(output)
+    paths = [str(p) for p in (holdout_list or {}).get("paths") or []]
+    if not paths or len(set(paths)) != len(paths) or len(val_held) != len(paths):
+        raise RuntimeError(f"Vesper requires all selected held-out images cached: selected={len(paths)}, cached={len(val_held)}")
+    if type(steps_per_epoch) is not int or steps_per_epoch < 4 or bsz != 1:
+        raise RuntimeError("Vesper requires batch 1 and at least four actual training batches per epoch")
+    if output.name != case or case not in vesper.CASES:
+        raise ValueError("Invalid Vesper output or case")
+    path = output.parent / MANIFEST
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    if [r.get("__optimizer_match") for r in manifest.get("settings", [])] != list(vesper.CASES):
+        raise RuntimeError("Invalid Vesper comparison manifest")
+    contract = {"steps_per_epoch": steps_per_epoch, "holdout_paths": sorted(paths),
+                "holdout_keys": sorted(map(str, val_held)), "epochs": vesper.EPOCHS}
+    count = steps_per_epoch * vesper.EPOCHS
+    prior = manifest.get("dataset_contract")
+    if prior is None:
+        if case != vesper.LEGACY:
+            raise RuntimeError("Vesper must establish the dataset contract in the first control")
+        manifest.update(dataset_contract=contract, expected_updates=count)
+        _write(path, manifest)
+    elif prior != contract or manifest.get("expected_updates") != count:
+        raise RuntimeError("Vesper dataset or held-out images changed between arms")
+    checkpoint(output, case, dataset_contract=contract, expected_updates=count)
+    refresh(output.parent)
+    return count
 
 
 def require_recipe(checks):
@@ -417,8 +447,9 @@ def finish(output, name, implementation, lr, rows, validation, initial):
     output = Path(output)
     if output.name != name or name not in START:
         raise ValueError("Invalid optimizer match output")
-    count = expected_updates(name)
-    status = ("measured" if len(rows) == count and [r["update"] for r in rows] == list(range(1, count+1))
+    count = (json.loads((output.parent / MANIFEST).read_text(encoding="utf-8")).get("expected_updates")
+             if name in vesper.CASES else expected_updates(name))
+    status = ("measured" if type(count) is int and count > 0 and len(rows) == count and [r["update"] for r in rows] == list(range(1, count+1))
               and validation and validation[-1]["step"] == count
               and all(math.isfinite(r["norm"]) for r in rows) else "incomplete")
     checkpoint(output, name, implementation=implementation, native_lr=lr,
@@ -458,6 +489,7 @@ def refresh(group):
             rows = r["steps"]
             r["paired_inputs"] = (bool(ref.get("initial_fingerprint")) and ref["status"] == "measured"
                 and r.get("initial_fingerprint") == ref["initial_fingerprint"]
+                and r.get("dataset_contract") == ref.get("dataset_contract") == manifest.get("dataset_contract")
                 and len(rows) == len(ref["steps"])
                 and all(x.get("input_hash") and x["input_hash"] == y.get("input_hash") for x,y in zip(rows,ref["steps"])))
             r["optimizer_seconds"] = sum(x["optimizer_seconds_including_sync"] for x in rows)

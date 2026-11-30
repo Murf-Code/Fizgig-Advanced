@@ -2123,9 +2123,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             return next(low_iter[0])
     steps_per_epoch = len(loader)
     if vesper_case:
-        vm.require_holdout(holdout_list, val_held)
-        if steps_per_epoch != 13 or bsz != 1:
-            raise RuntimeError("Vesper requires original 15 images: 13 training batches and 2 holdouts")
+        vesper_expected = vm.register_vesper_dataset(output_dir, vesper_case, holdout_list, val_held, steps_per_epoch, bsz)
+        logger.info(f"[vesper] verified {len(val_held)} held-out images, {steps_per_epoch} actual training batches/epoch, {vesper_expected} updates")
     if full_quality:
         quality_extra = {}
         if highres:

@@ -18,7 +18,6 @@ FAST = "vesper-fast-effective"
 CASES = (LEGACY, FULL, REFERENCE, FAST)
 COMPACT_CASES = (FULL, REFERENCE, FAST)
 EPOCHS = 6
-UPDATES = 78
 COMPACT_ARGS = ("magnitude_scale=3 balance=False max_delta_norm=0.1 ball_iters=1 "
                 "tangent_lr_scale=2 budget=snr_inv tangent_clip=1.0 research_r13=compact")
 
@@ -61,9 +60,17 @@ def require_fast_gate(output_dir):
     p = Path(output_dir).parent / REFERENCE / "optimizer-match-audit.json"
     if not p.is_file():
         raise RuntimeError("Vesper accelerated arm requires its completed compact/reference Astra control.")
+    manifest = json.loads((p.parent.parent / "optimizer-match-manifest.json").read_text(encoding="utf-8"))
+    count = manifest.get("expected_updates")
+    contract = manifest.get("dataset_contract")
+    if (type(count) is not int or count < 24 or not isinstance(contract, dict)
+            or count != EPOCHS * contract.get("steps_per_epoch", 0)):
+        raise RuntimeError("Vesper accelerated arm requires a verified dataset contract.")
     a = json.loads(p.read_text(encoding="utf-8"))
     rows = a.get("steps", [])
     if (a.get("case") != REFERENCE or a.get("status") != "measured"
-            or len(rows) != UPDATES or not all(r.get("inactive_state_unchanged") is True for r in rows)
+            or len(rows) != count or [r.get("update") for r in rows] != list(range(1, count+1))
+            or a.get("dataset_contract") != contract
+            or not all(r.get("inactive_state_unchanged") is True for r in rows)
             or not shadow_gate(rows)["passed"]):
         raise RuntimeError("Vesper accelerated arm blocked: reference shadow or inactive-state gate failed.")

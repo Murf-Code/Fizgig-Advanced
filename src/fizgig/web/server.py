@@ -2192,6 +2192,15 @@ def _queue_starter(item):
             return False, "wait: a run is training here"
     if captions.status()["state"] in ("loading", "running", "translating"):
         return False, "wait: captions are being made - the next run starts when they finish"
+    vals = item.get("values") or {}
+    if vals.get("__optimizer_match") == "vesper-fast-effective":
+        from fizgig.training.vesper import require_fast_gate
+        from fizgig.web.optimizer_match import record_terminal
+        try:
+            require_fast_gate(vals["LORA_OUTPUT_DIR"])
+        except (RuntimeError, ValueError, OSError) as exc:
+            record_terminal(vals["LORA_OUTPUT_DIR"], vals["__optimizer_match"], "blocked", str(exc))
+            return False, str(exc)
     try:
         cid = (item.get("values") or {}).get("__continue")
         r = (_continue_run(cid, item["values"].get("__more") or "", queue_ok=False, values=item["values"]) if cid else
@@ -2266,8 +2275,29 @@ def _run_stages(stages, out_dir):
     from fizgig.web import geometry_report
     with _lock:
         case = (_run.get("values") or {}).get("__geometry_compare")
+        match_case = (_run.get("values") or {}).get("__optimizer_match")
         log_path = _run_log["path"]
         history_id = _run.get("history_id")
+    if match_case:
+        from fizgig.web import optimizer_match as vm
+        def match_end(result, lora, starter):
+            if result != "finished":
+                reason = f"{result}; log: {log_path}"
+                if log_path:
+                    try:
+                        with open(log_path, encoding="utf-8", errors="replace") as fp:
+                            tail = fp.read().splitlines()[-25:]
+                        reason = "\n".join(tail) or reason
+                    except OSError:
+                        pass
+                vm.record_terminal(out_dir, match_case, result, reason)
+                if result == "failed":
+                    webqueue.hold("Vesper test failed. Inspect the report and log before continuing: " + str(lora))
+                    return
+            else:
+                vm.refresh(os.path.dirname(out_dir))
+            webqueue.on_run_ended(result, lora, starter)
+        return _run_stages_impl(stages, out_dir, match_end)
     if not case:
         return _run_stages_impl(stages, out_dir, webqueue.on_run_ended)
     began = time.monotonic()
@@ -2389,7 +2419,7 @@ def _run_stages_impl(stages, out_dir, on_end):
             with _lock:
                 _run.update(state="failed", proc=None, ended_at=time.time())
             history.end(_run.get("history_id"), "failed", _run.get("progress"))
-            if kind and _oom_recover(kind, stage.name, mem.plan):
+            if kind and not (_run.get("values") or {}).get("__optimizer_match") and _oom_recover(kind, stage.name, mem.plan):
                 return                           # it carries on by itself: the queue waits for that run
             on_end("failed", _run.get("lora"), _queue_starter)
             return
@@ -5092,7 +5122,7 @@ class Handler(BaseHTTPRequestHandler):
                 from fizgig.web import optimizer_match as vm, geometry_benchmark
                 folder = str(b.get("image_folder") or "").strip()
                 if not os.path.isdir(folder):
-                    return self.json({"error": "Select the original 15-image Krea 2 dataset."}, 400)
+                    return self.json({"error": "Select a Krea 2 image dataset."}, 400)
                 verify_sources()
                 if any(h.get("share") for h in (load_prefs().get("helpers") or [])):
                     raise ValueError("Disable shared training helpers before Vesper testing.")
