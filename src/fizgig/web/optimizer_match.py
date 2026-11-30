@@ -239,7 +239,7 @@ def initialize(group, dataset, values):
     group = Path(group)
     group.mkdir(parents=True, exist_ok=False)
     _write(group / MANIFEST, {"dataset": str(dataset), "settings": values,
-                             "expected_updates": expected_updates(values[0]["__optimizer_match"])})
+                             "expected_updates": 0 if values[0].get("__vesper_block27") is True else expected_updates(values[0]["__optimizer_match"])})
     return refresh(group)
 
 

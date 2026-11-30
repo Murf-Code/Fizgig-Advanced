@@ -277,3 +277,52 @@ def test_trajectory_factor_hashes_localize_mutation():
     after=factor_hashes(net,opt,gradients=False)["blocks.0.attn.wq"]
     assert after["weights"]!=before["weights"] and after["state"]!=before["state"]
     assert "gradients" not in after
+
+
+def test_block27_real_tiny_int8_gqa_diagnostic(monkeypatch):
+    # Adapted from Sol's independently validated small actual Krea 2 block.
+    import torch
+    from types import SimpleNamespace
+    from torch import nn
+    from fizgig.krea2.model import SingleStreamBlock,PositionalEncoding
+    from fizgig.krea2.attention import AttentionParams
+    from fizgig.modules.int8_train import int8_train_forward
+    from fizgig.families.lora import LoRALinear,TRAINABLE
+    from fizgig.training.vesper_block27 import diagnose
+    monkeypatch.setenv("FIZGIG_SDPA_BACKEND","default")
+    torch.manual_seed(13)
+    b=SingleStreamBlock(features=64,heads=4,multiplier=2,kvheads=1)
+    b.to(dtype=torch.bfloat16).requires_grad_(False).train()
+    for prefix,names in {"attn":("wq","wk","wv","gate","wo"),"mlp":("up","gate","down")}.items():
+        parent=getattr(b,prefix)
+        for name in names:
+            base=getattr(parent,name)
+            w=base.weight.detach().float()
+            s=w.abs().amax(dim=1,keepdim=True)/127.
+            base.weight=nn.Parameter((w/s).round().to(torch.int8),requires_grad=False)
+            base.register_buffer("_int8_wscale",s.T.contiguous())
+            base._is_int8=True
+            base.forward=int8_train_forward.__get__(base,type(base))
+            proj=LoRALinear(base)
+            proj.add(TRAINABLE,rank=4,alpha=4,trainable=True)
+            setattr(parent,name,proj)
+    x=torch.randn(1,24,64,dtype=torch.bfloat16)
+    dy=torch.randn_like(x)
+    v=torch.randn(1,1,384,dtype=torch.bfloat16)
+    pos=torch.arange(24).reshape(1,24)
+    freqs=PositionalEncoding(16,[4,6,6])(torch.stack((pos*0,pos//6,pos%6),dim=-1))
+    attn=AttentionParams.create_attention_params("torch",False)
+    from torch.nn.attention import sdpa_kernel,SDPBackend
+    with sdpa_kernel(SDPBackend.MATH),torch.autocast("cpu",dtype=torch.bfloat16):
+        orig=b(x,v,freqs,attn).detach()
+    state=dict(device=torch.device("cpu"),block_inputs=[x]*28,final_hidden=orig,tvec=v,freqs=freqs,attn_params=attn)
+    dit=SimpleNamespace(blocks=[b]*28,blocks_to_swap=0)
+    with sdpa_kernel(SDPBackend.MATH):
+        result=diagnose(dit,state,dy,torch.bfloat16)
+    assert result["optimizer_updates"]==0 and len(result["repeats"])==3
+    assert not result["configured_repeats_diverge"]
+    for row in result["repeats"]:
+        assert len([k for k in row["within_backend"] if k.startswith("factor.")])==16
+        assert len(row["int8_fallback"])==8
+        assert all(x["finite"] and x["exact"] for x in row["within_backend"].values())
+    assert all(p.grad is None for p in b.parameters())

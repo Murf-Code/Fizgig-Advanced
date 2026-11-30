@@ -135,7 +135,10 @@ def diagnose(dit,state,dy,dtype):
     x=state["block_inputs"][27].to(device)
     tvec,freqs,attn=state["tvec"],state["freqs"],state["attn_params"]
     rng=capture_global_rng()
-    initial=input_hash(x,dy,tvec,freqs,getattr(attn,"attention_mask",None))
+    initial=input_hash(x,dy,tvec,freqs,getattr(attn,"attention_mask",None),
+                       getattr(attn,"attn_mode",None),getattr(attn,"split_attn",None),
+                       getattr(attn,"uniform_seqlen",None),getattr(attn,"uniform_exact",None),
+                       getattr(attn,"seqlens",None),getattr(attn,"max_seqlen",None))
     baseline=None
     rows=[]
     divergent=False
@@ -160,14 +163,16 @@ def diagnose(dit,state,dy,dtype):
                         divergent=True
                     if weight_hash()!=weights:
                         raise RuntimeError("Block 27 weights or buffers mutated during repeat")
-                    rows.append({"backend":"math" if math else "configured","repeat":i+1,
+                    rows.append({"backend":"math" if math else "configured","repeat":i+1,"profiled":i==0,
                                  "within_backend":same,"versus_configured_first":cross,
                                  "original_forward":compare(state["final_hidden"],values["output"]),**meta})
         return {"block":27,"optimizer_updates":0,"fixed_input_sha256":initial,"weight_sha256":weights,
                 "ring":owner,"resident_mode":"fenced live block; offloader hooks suppressed",
                 "torch":str(torch.__version__),"cuda":torch.version.cuda,
-                "device":str(device),"sdpa_env":os.environ.get("FIZGIG_SDPA_BACKEND","auto"),
+                "device":str(device),"device_name":torch.cuda.get_device_name(device) if device.type=="cuda" else "CPU",
+                "deterministic_algorithms":torch.are_deterministic_algorithms_enabled(),
+                "sdpa_env":os.environ.get("FIZGIG_SDPA_BACKEND","auto"),
                 "configured_repeats_diverge":divergent,"repeats":rows,
-                "note":"CPU profiler ATen dispatch, not CUDA kernel trace. Fenced resident test only; no ordinary overlapped streaming comparison."}
+                "note":"CPU profiler ATen dispatch, not CUDA kernel trace. Relative L2 uses max of both tensor norms. Fenced resident test only; no ordinary overlapped streaming comparison."}
     finally:
         restore_global_rng(rng)

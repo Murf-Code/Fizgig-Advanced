@@ -4846,6 +4846,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     driver.backward_training_loss(float(mult) / (accum if accum > 1 else 1))
                     if vesper_block27:
                         result = driver._vesper_block27_result
+                        vesper_initial = vm.fingerprint(vm.snapshot(net))
+                        if not _info.get("input_hash"):
+                            raise RuntimeError("Missing Block 27 realized input fingerprint")
                         vm.checkpoint(output_dir,vesper_case,status="diagnostic_complete",steps=[],
                                       block27=result, initial_fingerprint=vesper_initial,
                                       input_hash=vm.input_hash(batch.get("item_keys"),_info["input_hash"]),
