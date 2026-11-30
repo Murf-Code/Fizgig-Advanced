@@ -18,3 +18,7 @@ src/fizgig/assets/qwen3vl_tokenizer/** -text
 # files themselves pure ASCII too: a UTF-8 dash in a REM line swallowed the next line there.
 *.bat text eol=crlf
 *.cmd text eol=crlf
+
+# Round 13 reference and compact sources are hash-pinned; preserve bytes on every platform.
+src/fizgig/training/lora_tsd_r13_reference.py -text
+src/fizgig/training/lora_tsd_r13_compact.py -text

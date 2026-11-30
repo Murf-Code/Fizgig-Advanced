@@ -16,6 +16,8 @@ on:
       - 'src/fizgig/web/server.py'
       - 'checks/test_vesper_dialog.cjs'
       - 'src/fizgig/training/r13_preflight.py'
+      - 'src/fizgig/training/lora_tsd_r13_*.py'
+      - '.gitattributes'
       - 'src/fizgig/training/soap_memory.py'
       - 'checks/test_r13_preflight.py'
       - 'checks/test_vesper_exact.py'
@@ -45,6 +47,9 @@ jobs:
     env:
       OMP_NUM_THREADS: '1'
       MKL_NUM_THREADS: '1'
+      CUDA_VISIBLE_DEVICES: '-1'
+      FIZGIG_R13_CPU_ONLY: '1'
+      FIZGIG_REQUIRE_R13: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
