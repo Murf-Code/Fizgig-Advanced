@@ -11,6 +11,8 @@ import native_codec as codec
 import q4_fast as fast
 import qh_overlay_runtime as overlay
 import packed_wide as wide
+import q4_execution as execution
+from q4_execution_prepare import prepare as prepare_execution
 from q4_workspace_bench import interleaved
 from fit_queue import atomic_json
 
@@ -31,6 +33,7 @@ def main():
     ap.add_argument("--warmup",type=int,default=2)
     ap.add_argument("--repeat",type=int,default=5)
     ap.add_argument("--slab-mib",type=int,nargs="+",default=[64,192])
+    ap.add_argument("--execution-q4-dir",type=Path,default=None,help="prepare/reuse lossless nibble archive and benchmark direct GEMM")
     ap.add_argument("--backend",choices=("auto","torch","triton"),default="auto")
     a=ap.parse_args()
     if not torch.cuda.is_available(): ap.error("CUDA required")
@@ -45,6 +48,9 @@ def main():
     archives={"q4-had":prep["q4"],overlay.NAME:prep["hybrid"]}
     for rec in archives.values():
         if codec.sha256(rec["file"])!=rec["sha256"]: raise ValueError("archive SHA mismatch")
+    execution_path=None
+    if a.execution_q4_dir is not None:
+        execution_path=prepare_execution(archives['q4-had']['file'],archives['q4-had']['sha256'],a.execution_q4_dir,prep['raw_sha256'])
     torch.cuda.init()
     free,total=torch.cuda.mem_get_info()
     cap=min(3*2**30,free-512*2**20)
@@ -119,6 +125,17 @@ def main():
                         except Exception as exc:
                             rec["candidates"][backend]={"status":"decode_failed","error":str(exc)}
                             torch.cuda.empty_cache()
+                    if execution_path is not None and name=="q4-had":
+                        with safe_open(str(execution_path),framework="pt",device="cpu") as ar:
+                            ep=ar.get_tensor(key).cuda()
+                        for i in range(0,m,128):
+                            j=min(m,i+128)
+                            if not torch.equal(execution.decode(ep,s,i,j),wide.decode(p,s,i,j,"torch")):
+                                raise ValueError("execution archive decode mismatch")
+                        if "triton" in backends:
+                            arms["execution-direct"]=lambda:replay(lambda:execution.action(x,ep,s),lambda:execution.action(dy,ep,s,back=True))
+                        else:
+                            rec["candidates"]["execution-direct"]={"status":"unavailable","error":"Triton CUDA required"}
                     # Keep unsupported compiler/runtime arms separate; no fallback.
                     for label,fn in arms.items():
                         try:
@@ -139,7 +156,8 @@ def main():
                         finally:
                             torch.cuda.empty_cache()
                             save()
-                    del p,arms,oldf,oldb
+                    del p,arms,oldf,oldb,fn
+                    if execution_path is not None and name=='q4-had': del ep
                     torch.cuda.empty_cache()
                 del x,dy
         for name in archives:
