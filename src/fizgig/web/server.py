@@ -5139,7 +5139,10 @@ class Handler(BaseHTTPRequestHandler):
                     trace = b.get("trace", False)
                     if type(trace) is not bool or (trace and not short):
                         raise ValueError("Trajectory diagnostic requires the short profile")
-                    configs = vm.vesper_settings(group, str(b.get("sample_prompt") or geometry_benchmark.DEFAULT_PREVIEW_PROMPTS), short=short, trace=trace)
+                    block27 = b.get("block27",False)
+                    if type(block27) is not bool or (block27 and (not short or trace)):
+                        raise ValueError("Block 27 requires short profile without trajectory trace")
+                    configs = vm.vesper_settings(group, str(b.get("sample_prompt") or geometry_benchmark.DEFAULT_PREVIEW_PROMPTS), short=short, trace=trace, block27=block27)
                     entries = []
                     for vals in configs:
                         _, inputs, plan = _plan("krea2", vals, folder)

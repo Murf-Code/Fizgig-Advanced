@@ -628,6 +628,12 @@ class Krea2Driver(FamilyDriver):
             if grad is None:
                 raise RuntimeError("Krea 2 final readout did not produce a gradient for its input.")
 
+            if getattr(self,"_vesper_block27_enabled",False):
+                from fizgig.training.vesper_block27 import diagnose
+                if n != 28:
+                    raise RuntimeError("Block 27 diagnostic requires Krea 2 with 28 blocks")
+                self._vesper_block27_result = diagnose(dit,state,grad,DTYPE)
+                return
             trace = getattr(self,"_vesper_trace",None) if getattr(self,"_vesper_trace_enabled",False) else None
             if trace is not None:
                 from fizgig.web.optimizer_match import input_hash
