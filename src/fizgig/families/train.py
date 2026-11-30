@@ -914,14 +914,14 @@ def _dop_path(te_path):
     return root + "_dop" + (ext or ".safetensors")
 
 
-def _load_dop_cond(path):
+def _load_dop_cond(path, *, expected=None):
     """A DOP text encoding from its file, batched as the loader batches the cache."""
     from fizgig.dataset import compact_text
     from fizgig.dataset import cache_validation
     from safetensors import safe_open
     with safe_open(path, framework="pt", device="cpu") as f:
         strict = (f.metadata() or {}).get("architecture") == "krea2drv"
-    sd = cache_validation.read(path, strict=True) if strict else compact_text.load(path)
+    sd = cache_validation.read(path, strict=True, expected=expected) if strict or expected is not None else compact_text.load(path)
     require_finite_tensors(sd.items(), f"auxiliary conditioning {path}")
     return {k[len("cond__"):]: v[None] for k, v in sd.items() if k.startswith("cond__")}
 
@@ -2438,7 +2438,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     driver.unload_text_encoder(te)
                     del te
                     torch.cuda.empty_cache()
-            uncond = _load_dop_cond(up)
+            uncond = _load_dop_cond(up, expected=_stamp)
             logger.info(f"[caption dropout] {caption_dropout:g} of steps train with no caption")
     dop_every = max(1, int(dop_every or 1))
     if dop_cond:
@@ -2449,6 +2449,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         import torch._dynamo as _dyn
         _dyn.config.automatic_dynamic_shapes = False
     dop_sum = [0.0, 0]
+    _dop_encoder_stamp = None
+    if dop_cond and desc.arch_id == "krea2drv":
+        from fizgig.families.cache import encoder_stamp
+        _dop_encoder_stamp = encoder_stamp(te_path, strict=True)
     sample_dir = os.path.join(output_dir, "sample")
 
     def dop_cond_for(batch, cond):
@@ -2460,7 +2464,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 or bool(torch.as_tensor(batch.get("audio_only", False)).any())):
             return None
         dc = dict(cond)
-        for n, v in _load_dop_cond(dop_cond[keys[0]]).items():
+        for n, v in _load_dop_cond(dop_cond[keys[0]], expected=_dop_encoder_stamp).items():
             if n not in dc:      # the cache keeps the text under other names: DOP can't swap it
                 raise RuntimeError(f"[dop] {desc.display_name}'s encoded text has '{n}', which its cached "
                                    f"conditioning doesn't ({', '.join(sorted(cond))})")
@@ -4360,8 +4364,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     if _resume_rng is not None:
         from fizgig.training.state_safety import restore_global_rng
         restore_global_rng(_resume_rng)
-    # An ordinary deterministic dataset may reset Python RNG while acknowledging the saved prefix.
-    # Defer one more restoration until the first unacknowledged batch, but never erase reference sampling.
+    # Replay deterministic skipped batches; restore before FETCHING the first new batch,
+    # so any real epoch transition during that fetch is preserved. Reference reads remain best effort.
     _prefix_rng = (_resume_rng if _strict_prefix and not _prefetch.reads_draw_global_random(group)
                    and (low_group is None or not _prefetch.reads_draw_global_random(low_group)) else None)
     for epoch in (_worker_epochs() if share_worker else range(start_epoch, max_train_epochs)):
@@ -4470,7 +4474,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                    else None)                       # the helper's images this epoch (both sides draw the same)
         epoch_done.clear()
         warm["prev"] = None                  # an epoch's first step isn't timed against the last one's end
-        for i, batch, _only in _epoch_batches(epoch):
+        _batches = _epoch_batches(epoch)
+        if _prefix_rng is not None and epoch == start_epoch:
+            _batches = _epoch_order.restore_before_next_batch(_batches, len(_prefix), _prefix_rng)
+        for i, batch, _only in _batches:
             _cur = None
             if _only is None:
                 _bk = _batch_key(batch, i)
@@ -4485,9 +4492,6 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                         recorder.add(epoch=epoch, step=i, loss=float(_l))
                     epoch_done.append([list(_bk), _l])
                     continue
-                if _prefix_rng is not None and epoch == start_epoch:
-                    restore_global_rng(_prefix_rng)
-                    _prefix_rng = None
                 _cur = [list(_bk), None]
                 epoch_done.append(_cur)
             _warmup_tick(epoch - start_epoch)

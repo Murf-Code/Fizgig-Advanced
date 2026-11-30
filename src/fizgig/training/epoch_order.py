@@ -52,3 +52,21 @@ def has_live_schedule(group):
     """An admitted pool is a fixed-capacity schedule not reconstructed by a fresh blueprint."""
     return any(bool(getattr(getattr(ds, "batch_manager", None), "live_pools", {}))
                for ds in getattr(group, "datasets", ()))
+
+
+def restore_before_next_batch(batches, prefix_count, rng):
+    """Restore after yielding the acknowledged prefix, before fetching any new input."""
+    from fizgig.training.state_safety import restore_global_rng
+    it = iter(batches)
+    try:
+        for _ in range(prefix_count):
+            try:
+                yield next(it)
+            except StopIteration:
+                raise RuntimeError("[resume] saved batch prefix exceeds available batches") from None
+        restore_global_rng(rng)
+        yield from it
+    finally:
+        close = getattr(it, "close", None)
+        if close is not None:
+            close()

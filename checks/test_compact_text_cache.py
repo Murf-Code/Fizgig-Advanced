@@ -83,7 +83,8 @@ def test_compact_cache_is_lossless_for_a_tiny_krea2(tmp_path, monkeypatch):
 
 
 def test_variants_dop_files_and_the_share_read_compact_files(tmp_path, monkeypatch):
-    from fizgig.dataset import compact_text, tag_variants as TV
+    from fizgig.dataset import compact_text, tag_variants as TV, cache_validation
+    monkeypatch.setattr(cache_validation, "TEXT_AXES", (3, 24))  # tiny model fixture
     from fizgig.families import cache, train
     from fizgig.families.registry import get as get_family
     from fizgig.web import helpers

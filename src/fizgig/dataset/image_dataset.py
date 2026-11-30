@@ -682,8 +682,11 @@ class BucketBatchManager:
             from fizgig.dataset import cache_validation as _cv
             _krea = _cv.krea2_path(item_info.text_encoder_output_cache_path)
             if _krea:
+                size = getattr(item_info, "bucket_size", None)
+                expected_spatial = (size[1] // 8, size[0] // 8) if size and len(size) == 2 else None
                 sd_latent = _cv.read(item_info.latent_cache_path, kind="latent",
-                                     expected=getattr(self, "krea2_vae_stamp", None))
+                                     expected=getattr(self, "krea2_vae_stamp", None),
+                                     expected_spatial=expected_spatial)
                 sd_te = _cv.read(item_info.text_encoder_output_cache_path,
                                  expected=getattr(self, "krea2_text_stamp", None))
             else:
