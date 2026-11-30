@@ -337,6 +337,7 @@ def test_fast_own_probe_gate_and_applied_mask():
             for i,b in probe["speed_shadow"]["blocks"].items():
                 b["candidate"]={"score":.1 if i<27 else -.1}
             probe["cosines"]={i:b["candidate"]["score"] for i,b in probe["speed_shadow"]["blocks"].items()}
+            probe["speed_shadow"]["reference_ema"]=probe["speed_shadow"]["candidate_ema"]=[.1]*27+[-.1]
     # Cross-run disagreements are explicitly allowed.
     rows[8]["independent_reference_mask_difference"]=[27]
     assert vesper.fast_gate_result(rows)["passed"]
@@ -368,3 +369,66 @@ def test_finite_optimizer_state_gate():
     opt.state[p]["step"]=float("inf")
     with pytest.raises(RuntimeError,match="Nonfinite"):
         vesper.require_finite_optimizer(opt,"after")
+
+
+def test_fast_driver_probe_uses_actual_shared_ema_and_candidate(monkeypatch):
+    import torch
+    from fizgig.krea2.driver import Krea2Driver
+    from fizgig.training import selective_effective_shadow as shadow
+    d=Krea2Driver()
+    d.set_options({"training_method":"selective_global_replay"})
+    d._selective_optimizer_steps=7
+    d._selective_warmup_updates=8
+    d._selective_reactivate_every=8
+    d._selective_score_decay=.5
+    d._selective_block_count=28
+    d._selective_effective_score=True
+    d._selective_scores=[.2]*28
+    d._effective_shadow_ema=[-.9]*28
+    d._selective_active=set(range(28))
+    d._selective_params_by_block={}
+    d._selective_pair_specs={}
+    d._selective_anchor={}
+    d._vesper_fast=True
+    d._vesper_shadow=True
+    d._vesper_same_state_gate=True
+    d._vesper_shadow_limit=None
+    # Small real factor shapes with controlled effective gradients.
+    gen=torch.Generator().manual_seed(89)
+    for i in range(28):
+        ps=[]
+        anchors=[]
+        for j in range(8):
+            a=torch.nn.Parameter(torch.randn(2,4,generator=gen,dtype=torch.float32))
+            b=torch.nn.Parameter(torch.randn(5,2,generator=gen,dtype=torch.float32))
+            a0=a.detach()+.1
+            b0=b.detach()-.1
+            g=b.detach()@a.detach()-b0@a0
+            if i<27: g=-g
+            a.grad=b.detach().T@g
+            b.grad=g@a.detach().T
+            ps.extend([a,b]); anchors.extend([a0.flatten(),b0.flatten()])
+        d._selective_params_by_block[i]=ps
+        d._selective_pair_specs[i]=[(j,1.) for j in range(0,16,2)]
+        d._selective_anchor[i]=torch.cat(anchors)
+    snap=d.selective_snapshot_before_step()
+    result=vesper.validate_fast_probe(snap,8)
+    assert result["reference_active"]==result["candidate_active"]==list(range(27))
+    assert result["reference_ema"]==pytest.approx(result["candidate_ema"],abs=1e-9)
+    d.finish_selective_optimizer_step(snap)
+    assert d.selective_active_blocks()==list(range(27))
+    # A candidate arithmetic error on identical inputs must be caught.
+    original=shadow.candidate
+    def bad(*args,**kwargs):
+        r=original(*args,**kwargs)
+        return dict(r,dot=-r["dot"]) if r is not None else r
+    monkeypatch.setattr(shadow,"candidate",bad)
+    d._selective_optimizer_steps=15
+    d._selective_active=set(range(28))
+    d._set_selective_active_parameters()
+    for i,ps in d._selective_params_by_block.items():
+        # Fresh nonzero displacement; gradients remain compatible with factors.
+        d._selective_anchor[i]=d._selective_flat(ps)+.01
+    snap=d.selective_snapshot_before_step()
+    with pytest.raises(RuntimeError,match="same-state Astra mismatch"):
+        vesper.validate_fast_probe(snap,16)

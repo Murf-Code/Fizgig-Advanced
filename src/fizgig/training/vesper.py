@@ -225,6 +225,15 @@ def validate_fast_probe(snapshot, step):
                 if b["candidate"]["score"] is not None}
     if {int(i):s for i,s in snapshot.get("cosines",{}).items()} != expected:
         raise RuntimeError("Vesper accelerated selector did not use audited candidate scores")
+    for key in ("reference_ema","candidate_ema"):
+        values = report.get(key)
+        if values is None or len(values)!=28 or any(x is not None and not math.isfinite(x) for x in values):
+            raise RuntimeError("Invalid same-state EMA telemetry")
+        active = [i for i,x in enumerate(values) if x is None or x>0.]
+        if not active:
+            active = [max((x,i) for i,x in enumerate(values) if x is not None)[1]]
+        if active != report[key.replace("_ema","_active")]:
+            raise RuntimeError("Same-state mask inconsistent with audited EMA")
     return report
 
 
