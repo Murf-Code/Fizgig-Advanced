@@ -1,6 +1,7 @@
 """Batch size above 1 (Other Options): a batch of pictures whose captions differ in length gives each picture what the
 one-picture forward gives it alone - tiny MOSS-Image and Qwen Image 2.1 models on the CPU, captions padded with a mask
 - and a batch of one stacks as it always did."""
+import pytest
 import torch
 
 from fizgig.moss_image.model import MOSSImageDiT
