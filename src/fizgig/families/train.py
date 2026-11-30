@@ -249,7 +249,10 @@ def _save_state(output_dir, output_name, net, optimizer, *, epoch, global_step, 
     from fizgig.training.state_safety import staged_state, parameter_identity, capture_global_rng
     identity = parameter_identity(net, optimizer)
     with staged_state(state_dir) as stage:
-        net.save(os.path.join(stage, "lora.safetensors"), dtype=torch.float32)
+        if isinstance(net, FamilyLoRA):
+            net.save_training_state(os.path.join(stage, "lora.safetensors"))
+        else:
+            net.save(os.path.join(stage, "lora.safetensors"), dtype=torch.float32)
         if calibration_path:
             if not os.path.isfile(calibration_path):
                 raise RuntimeError(f"[calibration] accepted calibration missing at state save: {calibration_path}")
@@ -264,7 +267,9 @@ def _save_state(output_dir, output_name, net, optimizer, *, epoch, global_step, 
         with open(os.path.join(stage, "training_state.json"), "w", encoding="utf-8") as f:
             json.dump({"epoch": epoch, "global_step": global_step, "architecture": arch_id,
                        "optimizer": optimizer.__class__.__name__,
-                       "calibration_active": bool(calibration_path), **(extra or {}),
+                       **(extra or {}), "calibration_active": bool(calibration_path),
+                       "ema_active": ema is not None, "integrity_version": 1,
+                       "adapter_format": "native-split-v1" if isinstance(net, FamilyLoRA) else "native",
                        "parameter_identity": identity}, f)
     logger.info(f"[state] saved -> {state_dir}")
     return state_dir
@@ -321,7 +326,11 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
     folder name, adaptive_lr_state.json beside it) goes on the same way; its global step is None (the caller counts
     it from the epoch)."""
     from fizgig.training.state_safety import (parameter_identity, validate_optimizer_scalars,
-                                              validate_optimizer_layout, restore_global_rng)
+                                              validate_optimizer_layout, restore_global_rng, resolve_state)
+    resolved = resolve_state(state_dir)
+    if resolved is None:
+        raise RuntimeError(f"[resume] checkpoint integrity or required files invalid: {state_dir}")
+    state_dir = resolved
     legacy = os.path.join(state_dir, "model.safetensors")
     if not os.path.isfile(os.path.join(state_dir, "training_state.json")) and os.path.isfile(legacy):
         m = re.search(r"-(\d{6})-state$", os.path.basename(os.path.normpath(state_dir)))
@@ -354,14 +363,11 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
             raise RuntimeError("[resume] adapter parameter layout differs; start a new run from LoRA weights instead")
     elif meta["own_state"]:
         logger.warning("[resume] legacy state lacks ordered parameter identity; exact compatibility cannot be verified")
-    if saved_identity is not None and meta["own_state"] and isinstance(net, FamilyLoRA):
-        loaded = net.load_trainable(os.path.join(state_dir, "lora.safetensors"), strict=True)
-    else:
-        loaded = net.load_trainable(os.path.join(state_dir, "lora.safetensors"))
-    if loaded == 0:
-        raise RuntimeError(f"[resume] {state_dir} matched none of this LoRA's modules - different rank or "
-                           f"target modules?")
-    require_finite_tensors(enumerate(net.parameters()), "loaded resume adapter")
+    if (meta["own_state"] and isinstance(net, FamilyLoRA) and net.desc.lora.save_fused
+            and meta.get("adapter_format") != "native-split-v1"):
+        raise RuntimeError("[resume] historical fused Fibo 2 factors cannot safely reuse optimizer moments; "
+                           "start a new run from the exported LoRA weights instead")
+    restore_optimizer = False
     if meta["own_state"]:
         sd = torch.load(os.path.join(state_dir, "optimizer.pt"), map_location="cpu")
         require_finite_tensors(tensor_leaves(sd), "loaded resume optimizer")
@@ -388,12 +394,22 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
                         f"optimizer (it settles within a few steps). To carry the optimizer on too, resume with "
                         f"{was or 'the run' + chr(39) + 's own'} Optimizer Type.")
         else:
-            if saved_identity is not None:
+            if saved_identity is not None or perm is not None:
                 validate_optimizer_layout(optimizer, sd)
-            optimizer.load_state_dict(sd)
+            restore_optimizer = True
     else:
         logger.info("[resume] this state was saved by another trainer: continuing from its LoRA weights, with a "
                     "fresh optimizer and weight average (they settle within a few steps)")
+    if saved_identity is not None and meta["own_state"] and isinstance(net, FamilyLoRA):
+        loaded = net.load_trainable(os.path.join(state_dir, "lora.safetensors"), strict=True, native_split=meta.get("adapter_format") == "native-split-v1")
+    else:
+        loaded = net.load_trainable(os.path.join(state_dir, "lora.safetensors"))
+    if loaded == 0:
+        raise RuntimeError(f"[resume] {state_dir} matched none of this LoRA's modules - different rank or "
+                           f"target modules?")
+    require_finite_tensors(enumerate(net.parameters()), "loaded resume adapter")
+    if restore_optimizer:
+        optimizer.load_state_dict(sd)
     rng_path = os.path.join(state_dir, "rng.pt")
     if os.path.exists(rng_path):
         rng = torch.load(rng_path, map_location="cpu")
@@ -898,14 +914,14 @@ def _dop_path(te_path):
     return root + "_dop" + (ext or ".safetensors")
 
 
-def _load_dop_cond(path):
+def _load_dop_cond(path, *, expected=None):
     """A DOP text encoding from its file, batched as the loader batches the cache."""
     from fizgig.dataset import compact_text
     from fizgig.dataset import cache_validation
     from safetensors import safe_open
     with safe_open(path, framework="pt", device="cpu") as f:
         strict = (f.metadata() or {}).get("architecture") == "krea2drv"
-    sd = cache_validation.read(path, strict=True) if strict else compact_text.load(path)
+    sd = cache_validation.read(path, strict=True, expected=expected) if strict or expected is not None else compact_text.load(path)
     require_finite_tensors(sd.items(), f"auxiliary conditioning {path}")
     return {k[len("cond__"):]: v[None] for k, v in sd.items() if k.startswith("cond__")}
 
@@ -1616,6 +1632,12 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     if context_lora_path and finetune:
         raise RuntimeError("A Context LoRA trains a LoRA on top of another one; a fine-tune trains the base model "
                            "itself, so the two don't combine. Drop --context_lora_path.")
+    if resume_state_dir and not finetune:
+        from fizgig.training.state_safety import resolve_state
+        resolved = resolve_state(resume_state_dir)
+        if resolved is None:
+            raise RuntimeError(f"[resume] checkpoint integrity or required files invalid: {resume_state_dir}")
+        resume_state_dir = resolved
     driver = desc.load_driver()
     driver.set_options(dict(family_options or {}))      # before the data: an option may shape the dataset
     _method = str((family_options or {}).get("training_method", "") or "").strip()
@@ -2474,7 +2496,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     driver.unload_text_encoder(te)
                     del te
                     torch.cuda.empty_cache()
-            uncond = _load_dop_cond(up)
+            uncond = _load_dop_cond(up, expected=_stamp)
             logger.info(f"[caption dropout] {caption_dropout:g} of steps train with no caption")
     dop_every = max(1, int(dop_every or 1))
     if dop_cond:
@@ -2485,6 +2507,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         import torch._dynamo as _dyn
         _dyn.config.automatic_dynamic_shapes = False
     dop_sum = [0.0, 0]
+    _dop_encoder_stamp = None
+    if dop_cond and desc.arch_id == "krea2drv":
+        from fizgig.families.cache import encoder_stamp
+        _dop_encoder_stamp = encoder_stamp(te_path, strict=True)
     sample_dir = os.path.join(output_dir, "sample")
 
     def dop_cond_for(batch, cond):
@@ -2496,7 +2522,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 or bool(torch.as_tensor(batch.get("audio_only", False)).any())):
             return None
         dc = dict(cond)
-        for n, v in _load_dop_cond(dop_cond[keys[0]]).items():
+        for n, v in _load_dop_cond(dop_cond[keys[0]], expected=_dop_encoder_stamp).items():
             if n not in dc:      # the cache keeps the text under other names: DOP can't swap it
                 raise RuntimeError(f"[dop] {desc.display_name}'s encoded text has '{n}', which its cached "
                                    f"conditioning doesn't ({', '.join(sorted(cond))})")
@@ -2933,6 +2959,12 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             if len(_esd["shadow"]) != len(ema.shadow) or any(a.shape != b.shape for a, b in zip(_esd["shadow"], ema.shadow)):
                 raise NumericalError("[resume] EMA shadow layout mismatch")
             ema.load_state_dict(_esd)
+            del _esd
+        elif ema is not None:
+            if meta.get("own_state") and meta.get("ema_active"):
+                raise NumericalError("[resume] promised EMA shadow is missing")
+            ema.reset_from_raw()
+            logger.info("[resume] initialized new EMA shadow from restored raw adapter")
         logger.info(f"[resume] from {resume_state_dir}: continuing at epoch {start_epoch + 1}/{max_train_epochs}"
                     + (f", after the {len(resume_mid.get('batches') or [])} of its steps trained before Save & stop"
                        if resume_mid else ""))
@@ -4521,8 +4553,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     if _resume_rng is not None:
         from fizgig.training.state_safety import restore_global_rng
         restore_global_rng(_resume_rng)
-    # An ordinary deterministic dataset may reset Python RNG while acknowledging the saved prefix.
-    # Defer one more restoration until the first unacknowledged batch, but never erase reference sampling.
+    # Replay deterministic skipped batches; restore before FETCHING the first new batch,
+    # so any real epoch transition during that fetch is preserved. Reference reads remain best effort.
     _prefix_rng = (_resume_rng if _strict_prefix and not _prefetch.reads_draw_global_random(group)
                    and (low_group is None or not _prefetch.reads_draw_global_random(low_group)) else None)
     for epoch in (_worker_epochs() if share_worker else range(start_epoch, max_train_epochs)):
@@ -4631,7 +4663,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                    else None)                       # the helper's images this epoch (both sides draw the same)
         epoch_done.clear()
         warm["prev"] = None                  # an epoch's first step isn't timed against the last one's end
-        for i, batch, _only in _epoch_batches(epoch):
+        _batches = _epoch_batches(epoch)
+        if _prefix_rng is not None and epoch == start_epoch:
+            _batches = _epoch_order.restore_before_next_batch(_batches, len(_prefix), _prefix_rng)
+        for i, batch, _only in _batches:
             _cur = None
             if _only is None:
                 _bk = _batch_key(batch, i)
@@ -4646,9 +4681,6 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                         recorder.add(epoch=epoch, step=i, loss=float(_l))
                     epoch_done.append([list(_bk), _l])
                     continue
-                if _prefix_rng is not None and epoch == start_epoch:
-                    restore_global_rng(_prefix_rng)
-                    _prefix_rng = None
                 _cur = [list(_bk), None]
                 epoch_done.append(_cur)
             _warmup_tick(epoch - start_epoch)

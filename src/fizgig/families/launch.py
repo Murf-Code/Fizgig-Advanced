@@ -2612,6 +2612,12 @@ def plan(desc, inputs):
     """The whole launch: problems first (a plan with problems must not start), then the stages in order."""
     from fizgig.families.checks import tidy_name
     inputs = dict(inputs)
+    requested = _s(inputs.get("RESUME_TRAINING"))
+    if requested and not os.path.isfile(requested):
+        from fizgig.training.state_safety import resolve_state
+        resolved = resolve_state(requested)
+        if resolved is not None:
+            inputs["RESUME_TRAINING"] = resolved
     if desc.key == "krea2":
         _family_values = inputs.get("FAMILY_OPTIONS") or {}
         _calibration_on = (_family_values.get("KREA2_DIRECTION_EDIT")

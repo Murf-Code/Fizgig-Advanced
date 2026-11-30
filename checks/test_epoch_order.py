@@ -111,3 +111,41 @@ def test_stage_contract_detects_low_layout_and_schedule_changes():
     assert saved == staged_contract(high, group("low"), 42, until=.4, blend=.2, epochs=8)
     assert saved != staged_contract(high, group("other"), 42, until=.4, blend=.2, epochs=8)
     assert saved != staged_contract(high, group("low"), 42, until=.4, blend=.2, epochs=9)
+
+
+def test_sol_staged_rng_restored_before_first_new_low_batch():
+    import random
+    from types import SimpleNamespace
+    from fizgig.dataset import image_dataset
+    from fizgig.training.state_safety import capture_global_rng, restore_global_rng
+    from fizgig.training.epoch_order import restore_before_next_batch
+    original = capture_global_rng()
+    try:
+        class Manager:
+            def shuffle(self, rng):
+                a = list(range(5))
+                rng.shuffle(a)
+            def __getitem__(self, i):
+                return {"item_keys": [f"same-image-{i}"]}
+        def ds(seed):
+            value = image_dataset.ImageDataset.__new__(image_dataset.ImageDataset)
+            value.shared_epoch, value.seed, value.current_epoch = SimpleNamespace(value=1), seed, 0
+            value.batch_manager = Manager()
+            return value
+        main, low = ds(101), ds(709)
+        main[0]
+        random.random()
+        saved = capture_global_rng()
+        low[0]
+        expected = random.random()
+        main, low = ds(101), ds(709)
+        def batches():
+            yield main[0]
+            yield low[0]
+        it = restore_before_next_batch(batches(), 1, saved)
+        next(it)
+        next(it)
+        assert random.random() == expected
+        it.close()
+    finally:
+        restore_global_rng(original)

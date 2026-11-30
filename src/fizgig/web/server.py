@@ -1769,6 +1769,9 @@ def _restore_pause():
     if not isinstance(side, dict):
         return
     path, mode = str(side.get("state_path") or ""), str(side.get("mode") or "state")
+    if mode != "ft" and path:
+        from fizgig.training.state_safety import resolve_state
+        path = resolve_state(path) or ""
     if (side.get("output_name") != name or not lr.get("family")
             or not (os.path.isfile(path) if mode == "ft" else os.path.isdir(path))):
         return
@@ -1802,7 +1805,7 @@ def _continue_point(rec):
         return {"kind": "ft", "path": path, "done": done, "of": done + left, "key": "FAMILY_FT_ROTATIONS",
                 "unit": "rotation"}
     path = launch.latest_state(out, name, rec.get("started_at") or 0)     # not an earlier run's, same name and folder
-    m = re.search(r"-(\d{6})-state$", path)
+    m = re.search(r"-(\d{6})-state$", path.removesuffix(".previous"))
     if not m:
         return None
     try:

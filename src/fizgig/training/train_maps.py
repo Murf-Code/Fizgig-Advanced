@@ -242,7 +242,7 @@ class TrainingMaps:
                     + (f"; the trigger word's attention on {len(self.trig)} of them" if self.trig else ""))
 
     def capture(self, epoch, driver, dit, net, device, *, swapped=False, ema=None):
-        """The maps for this epoch (0 = before training), appended to maps.jsonl. Never fatal."""
+        """Capture maps; only processing errors with successful restoration are recoverable."""
         if self.failed or not self.keys:
             return
         t0 = time.time()
@@ -309,11 +309,12 @@ class TrainingMaps:
                                 maps["attn_by"] = {w: _grid(to_map(a[None, :, None], latents))
                                                    for w, a in attn.items() if w}
                         if epoch > 0 and hasattr(net, "set_trainable_multiplier"):
-                            net.set_trainable_multiplier(0.0)
+                            from fizgig.training.epoch_safety import restore_all
                             try:
+                                net.set_trainable_multiplier(0.0)
                                 base = driver.predict(dit, state, cond).float()
                             finally:
-                                net.set_trainable_multiplier(1.0)
+                                restore_all([("map adapter multiplier", lambda: net.set_trainable_multiplier(1.0))])
                             maps["effect"] = _grid(to_map((pred - base).abs(), latents))
                         per[f"{t:g}"] = maps
                         del state, target, pred

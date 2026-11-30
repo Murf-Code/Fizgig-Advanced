@@ -12,9 +12,10 @@ from fizgig.training.epoch_safety import StateRestorationError
 def write_state(path, value):
     with open(os.path.join(path, "training_state.json"), "w") as f:
         json.dump({"value": value, "epoch": 1}, f)
-    for name in ("lora.safetensors", "optimizer.pt"):
-        with open(os.path.join(path, name), "wb") as f:
-            f.write(b"test payload")
+    from safetensors.torch import save_file
+    save_file({"weight": torch.tensor([float(value)])}, os.path.join(path, "lora.safetensors"))
+    torch.save({"state": {}, "param_groups": []}, os.path.join(path, "optimizer.pt"))
+    torch.save({"torch": torch.get_rng_state()}, os.path.join(path, "rng.pt"))
 
 
 def test_staging_write_failure_preserves_previous(tmp_path):
@@ -139,7 +140,7 @@ def test_bnb_schema_cpu(name, dtype):
     # Layout fixtures from the pinned backend, not CUDA optimizer execution.
     from fizgig.training.state_safety import _validate_bnb_layout
     p = torch.nn.Parameter(torch.zeros(32, 129))
-    entry = {}
+    entry = {"step": 0}
     for j in range(1, 2 if name == "Lion8bit" else 3):
         prefix = (2,) if "AdEMAMix" in name and j == 1 else ()
         entry[f"state{j}"] = torch.zeros((*prefix, *p.shape), dtype=dtype)

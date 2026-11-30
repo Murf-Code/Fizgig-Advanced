@@ -37,6 +37,8 @@ def test_missing_adapter_rejected(tmp_path):
     path = dst / "lora.safetensors"
     sd = {k: v for k, v in load_file(path).items() if not k.startswith("right.")}
     save_file(sd, path)
+    from fizgig.training.state_safety import seal_state
+    seal_state(dst)
     with pytest.raises(RuntimeError, match="payload keys"):
         train._load_state(dst, net, opt, "cpu", "test")
 
@@ -59,6 +61,8 @@ def test_invalid_optimizer_rejected(tmp_path, problem):
     else:
         sd["state"][0] = {"momentum_buffer": torch.zeros(1, 1)}
     torch.save(sd, path)
+    from fizgig.training.state_safety import seal_state
+    seal_state(dst)
     with pytest.raises(RuntimeError, match="scalar|momentum shape"):
         train._load_state(dst, net, opt, "cpu", "test")
 
@@ -162,7 +166,8 @@ def test_maps_restore_error_propagates(tmp_path, monkeypatch):
     assert calls == [True, False]
 
 
-def test_process_kill_between_checkpoint_renames(tmp_path):
+@pytest.mark.parametrize("after_install", [False, True])
+def test_process_kill_between_checkpoint_renames(tmp_path, after_install):
     import subprocess
     import sys
     net = adapter()
@@ -175,18 +180,260 @@ sys.path.insert(0, sys.argv[2])
 from fizgig.training.state_safety import staged_state
 dst = sys.argv[1]
 replace = os.replace
-def stop_before_install(src, target):
+def stop_at_install(src, target):
     if target == dst and os.path.basename(src).startswith('.fizgig-state-'):
+        if sys.argv[3] == "after":
+            replace(src, target)
         os._exit(86)
     return replace(src, target)
-os.replace = stop_before_install
+os.replace = stop_at_install
 with staged_state(dst) as stage:
-    for name in ('training_state.json', 'lora.safetensors', 'optimizer.pt'):
+    for name in ('training_state.json', 'lora.safetensors', 'optimizer.pt', 'rng.pt'):
         shutil.copyfile(os.path.join(dst, name), os.path.join(stage, name))
 """
     src = str(Path(__file__).resolve().parents[1] / "src")
-    proc = subprocess.run([sys.executable, "-c", child, str(dst), src], check=False)
-    assert proc.returncode == 86 and not dst.exists()
+    proc = subprocess.run([sys.executable, "-c", child, str(dst), src,
+                           "after" if after_install else "before"], check=False)
+    assert proc.returncode == 86 and dst.exists() == after_install
     prev = Path(str(dst) + ".previous")
     assert (prev / "optimizer.pt").exists()
-    assert Path(launch.latest_state(str(tmp_path), "test")) == prev
+    resolved = dst if after_install else prev
+    assert Path(launch.latest_state(str(tmp_path), "test")) == resolved
+    train._load_state(resolved, net, opt, "cpu", "test")
+    prune_state_dirs(str(tmp_path), "test", 1)
+    assert resolved.exists()
+
+
+def test_sol_corrupt_newest_does_not_prune_last_good(tmp_path):
+    net = adapter()
+    opt = torch.optim.AdamW(net.parameters())
+    previous = state(tmp_path, net, opt)
+    newest = state(tmp_path, net, opt, epoch=2)
+    path = newest / "optimizer.pt"
+    path.write_bytes(path.read_bytes()[:24])
+    assert Path(launch.latest_state(str(tmp_path), "test")) == previous
+    prune_state_dirs(str(tmp_path), "test", 1)
+    assert previous.exists() and newest.exists()
+    train._load_state(previous, net, opt, "cpu", "test")
+
+
+def test_sol_corrupt_canonical_preserves_backup_on_disk_full(tmp_path):
+    import shutil
+    net = adapter()
+    opt = torch.optim.AdamW(net.parameters())
+    current = state(tmp_path, net, opt)
+    backup = Path(str(current) + ".previous")
+    shutil.copytree(current, backup)
+    (current / "lora.safetensors").write_bytes(b"truncated")
+    assert Path(launch.latest_state(str(tmp_path), "test")) == backup
+    with pytest.raises(OSError):
+        with staged_state(str(current)):
+            raise OSError(errno.ENOSPC, "injected disk full")
+    train._load_state(current, net, opt, "cpu", "test")
+
+
+def test_sol_history_continue_backup(tmp_path):
+    from fizgig.web.server import _continue_point
+    net = adapter()
+    path = state(tmp_path, net, torch.optim.AdamW(net.parameters()))
+    backup = Path(str(path) + ".previous")
+    path.rename(backup)
+    rec = {"source": "web", "result": "stopped", "family": "krea2", "lora": "test",
+           "output_dir": str(tmp_path), "values": {"MAX_TRAIN_EPOCHS": "3"}}
+    assert Path(_continue_point(rec)["path"]) == backup
+
+
+@pytest.mark.parametrize("class_name", ["AdamW8bit", "PagedAdamW8bit", "AdEMAMix8bit",
+                                       "PagedAdEMAMix8bit", "Lion8bit"])
+def test_sol_native_bnb_serialization_roundtrip(tmp_path, class_name):
+    bnb = pytest.importorskip("bitsandbytes")
+    assert bnb.__version__ == "0.50.2"
+    net = adapter()
+    params = net.parameters()
+    cls = getattr(bnb.optim, class_name)
+    opt = cls(params)
+    opt.mng.override_config(params[1], "min_8bit_size", 0)
+    opt.check_overrides()
+    for i, p in enumerate(params):
+        opt.init_state(opt.param_groups[0], p, 0, i)
+    sd = opt.state_dict()
+    key = "__bnb_optimizer_quant_state__"
+    assert sd["state"][0][key]["state1"].dtype == torch.float32
+    assert sd["state"][1][key]["state1"].dtype == torch.uint8
+    path = state(tmp_path, net, opt)
+    twin = adapter()
+    restored = cls(twin.parameters())
+    train._load_state(path, twin, restored, "cpu", "test")
+    assert restored.state[twin.parameters()[1]]["state1"].dtype == torch.uint8
+    assert restored.state[twin.parameters()[0]]["state1"].dtype == torch.float32
+
+
+@pytest.mark.parametrize("alpha,update", [(1, True), (2, False)])
+def test_sol_fibo_native_split_checkpoint(tmp_path, alpha, update):
+    from fizgig.families.fibo2 import _FIBO2
+    from fizgig.fibo2.driver import DIM
+    driver = _FIBO2.load_driver()
+    attention = torch.nn.ModuleDict({f"to_{part}": torch.nn.Linear(4, DIM) for part in "qkv"})
+    model = torch.nn.ModuleDict({"layers": torch.nn.ModuleList([torch.nn.ModuleDict({"attention": attention})])})
+    model.requires_grad_(False)
+    net = FamilyLoRA(model, driver)
+    net.add_trainable(2, alpha)
+    opt = torch.optim.AdamW(net.parameters())
+    if update:
+        for p in net.parameters():
+            p.grad = torch.ones_like(p)
+        opt.step()
+    path = state(tmp_path, net, opt)
+    original = [p.detach().clone() for p in net.parameters()]
+    with torch.no_grad():
+        for p in net.parameters():
+            p.zero_()
+    train._load_state(path, net, opt, "cpu", "test")
+    assert all(torch.equal(a, b) for a, b in zip(original, net.parameters()))
+
+
+@pytest.mark.parametrize("kind", ["missing_step", "negative_variance"])
+@pytest.mark.parametrize("optimizer", ["adamw", "adafactor"])
+def test_sol_semantic_optimizer_rejects_before_weights_change(tmp_path, optimizer, kind):
+    from fizgig.training.state_safety import seal_state
+    if optimizer == "adafactor":
+        from transformers.optimization import Adafactor
+        make = lambda net: Adafactor(net.parameters(), lr=.001, relative_step=False, scale_parameter=False)
+        variance = "exp_avg_sq_col"
+    else:
+        make = lambda net: torch.optim.AdamW(net.parameters(), lr=.001)
+        variance = "exp_avg_sq"
+    net = adapter()
+    opt = make(net)
+    for p in net.parameters():
+        p.grad = torch.ones_like(p)
+    opt.step()
+    path = state(tmp_path, net, opt)
+    sd = torch.load(path / "optimizer.pt", weights_only=True)
+    entry = next(iter(sd["state"].values()))
+    if kind == "missing_step":
+        if optimizer == "adafactor":
+            entry["step"] = -3
+        else:
+            del entry["step"]
+    else:
+        entry[variance].fill_(-100)
+    torch.save(sd, path / "optimizer.pt")
+    seal_state(path)
+    twin = adapter()
+    restored = make(twin)
+    before = [p.detach().clone() for p in twin.parameters()]
+    with pytest.raises(RuntimeError, match="scalar|counter|variance"):
+        train._load_state(path, twin, restored, "cpu", "test")
+    assert all(torch.equal(a, b) for a, b in zip(before, twin.parameters()))
+    assert not restored.state
+
+
+def test_sol_map_multiplier_restore_is_fatal(tmp_path):
+    from fizgig.training.train_maps import TrainingMaps
+    class Net:
+        multiplier = 1.0
+        def set_trainable_multiplier(self, m):
+            if m == 1.0:
+                raise RuntimeError("injected failed multiplier restoration")
+            self.multiplier = m
+    maps = TrainingMaps(tmp_path, "audit", [])
+    maps.keys = ["picture"]
+    maps.batches = {"picture": {"latents": torch.ones(1, 1, 4, 4)}}
+    maps.ts = (.5,)
+    maps.trig = {}
+    maps.dir = tmp_path
+    driver = SimpleNamespace(batch_cond=lambda *a: {}, noise_latents=lambda lat, *a, **k: lat,
+                             map_target=lambda lat, s: lat, predict=lambda dit, s, cond: s)
+    net = Net()
+    with pytest.raises(StateRestorationError, match="multiplier"):
+        maps.capture(1, driver, torch.nn.Identity(), net, "cpu")
+    assert net.multiplier == 0.0
+
+
+def test_sol_live_caption_unpark_is_fatal(tmp_path, monkeypatch):
+    from fizgig.families import loss_watch, quant
+    placement = {"device": "cuda"}
+    def move(_model, device):
+        if device == "cuda":
+            raise OSError("injected unpark failure")
+        placement["device"] = device
+    def load_encoder(*_):
+        raise ValueError("injected recoverable encoder failure")
+    watcher = loss_watch.Watch.__new__(loss_watch.Watch)
+    watcher.output_dir, watcher.watch = tmp_path, None
+    item = SimpleNamespace(item_key="image")
+    watcher.group = SimpleNamespace(datasets=[SimpleNamespace(
+        batch_manager=SimpleNamespace(buckets={(512, 512): [item]}))])
+    watcher.driver = SimpleNamespace(description=SimpleNamespace(), load_text_encoder=load_encoder)
+    watcher.auto_recaption, watcher.te_path = False, "unused"
+    monkeypatch.setattr(quant, "move", move)
+    monkeypatch.setattr(watcher, "_scan_sources", lambda: ({}, {"image": "edited caption"}))
+    monkeypatch.setattr(watcher, "_images", lambda *a: None)
+    monkeypatch.setattr(watcher, "_admit_new_images", lambda *a: None)
+    monkeypatch.setattr(watcher, "_refresh_masks", lambda *a: None)
+    monkeypatch.setattr(watcher, "_report_unscheduled_inputs", lambda: None)
+    monkeypatch.setattr(watcher, "_owner_dataset", lambda key: None)
+    monkeypatch.setattr(loss_watch, "_tag_settings", lambda group: {})
+    with pytest.raises(StateRestorationError, match="unpark"):
+        watcher.boundary(1, object(), "cuda", parkable=True)
+    assert placement["device"] == "cpu"
+
+
+def test_sol_new_ema_shadow_uses_loaded_raw_factors(tmp_path):
+    from fizgig.training.epoch_safety import TransactionalEMA
+    original = adapter()
+    with torch.no_grad():
+        for p in original.parameters():
+            p.fill_(3)
+    path = state(tmp_path, original, torch.optim.AdamW(original.parameters()))
+    net = adapter()
+    ema = TransactionalEMA(net, .98)
+    train._load_state(path, net, torch.optim.AdamW(net.parameters()), "cpu", "test")
+    ema.reset_from_raw()
+    ema.swap_in()
+    assert all(torch.all(p == 3) for p in net.parameters())
+    ema.swap_out()
+    assert all(torch.all(p == 3) for p in net.parameters())
+
+
+def test_sol_manifest_missing_required_file_is_not_legacy(tmp_path):
+    from fizgig.training.state_safety import complete_state
+    net = adapter()
+    path = state(tmp_path, net, torch.optim.AdamW(net.parameters()))
+    (path / "state_integrity.json").unlink()
+    assert not complete_state(path)
+
+
+def test_sol_manual_resume_resolves_recovered_backup(tmp_path):
+    from fizgig.training.state_safety import resolve_state
+    from fizgig.families import checks
+    net = adapter()
+    path = state(tmp_path, net, torch.optim.AdamW(net.parameters()))
+    backup = Path(str(path) + ".previous")
+    path.rename(backup)
+    assert Path(resolve_state(path)) == backup
+    problems = checks.run({"RESUME_TRAINING": str(path), "LORA_OUTPUT_DIR": str(tmp_path)},
+                          blocks_swap=0, swap_max=10, arch_label="test", name_error=None)
+    assert not any("Resume" in p for p in problems)
+
+
+def test_sol_same_length_payload_corruption_rejected(tmp_path):
+    from fizgig.training.state_safety import complete_state
+    net = adapter()
+    path = state(tmp_path, net, torch.optim.AdamW(net.parameters()))
+    data = path / "optimizer.pt"
+    raw = bytearray(data.read_bytes())
+    raw[len(raw)//2] ^= 1
+    data.write_bytes(raw)
+    assert not complete_state(path)
+
+
+def test_sol_missing_declared_ema_rejected(tmp_path):
+    from fizgig.training.epoch_safety import TransactionalEMA
+    from fizgig.training.state_safety import complete_state
+    net = adapter()
+    path = Path(train._save_state(str(tmp_path), "test", net, torch.optim.AdamW(net.parameters()),
+                                  epoch=1, global_step=1, arch_id="test", ema=TransactionalEMA(net,.98)))
+    (path / "ema.pt").unlink()
+    assert not complete_state(path)

@@ -104,7 +104,12 @@ def prune_state_dirs(output_dir: str, output_name: str, keep_n) -> None:
         keep_n = max(1, int(keep_n))
     except (TypeError, ValueError):
         keep_n = 1
-    for _epoch_no, path in list_state_dirs(output_dir, output_name)[keep_n:]:
+    from fizgig.training.state_safety import verified_state
+    states = list_state_dirs(output_dir, output_name)
+    # Only a verified newer generation may authorize deletion. Legacy candidates
+    # can be resumed but are retained until explicitly managed by the user.
+    verified = [(n, p) for n, p in states if verified_state(p, fresh=True)]
+    for _epoch_no, path in verified[keep_n:]:
         try:
             # Retain a surviving backup for recovery; prune only complete canonical directories.
             if path.endswith(".previous") or os.path.exists(path + ".previous"):
