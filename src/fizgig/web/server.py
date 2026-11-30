@@ -2267,6 +2267,12 @@ def _progress_dict(upd):
 def _test_terminal(result, reason=""):
     values = _run.get("values") or {}
     case = values.get("__optimizer_match")
+    if values.get("__selective_optimizer_smoke"):
+        try:
+            from fizgig.web.selective_optimizer_smoke import record_terminal
+            record_terminal(_run.get("output_dir"), values["__selective_optimizer_smoke"], result, reason)
+        except Exception as e:
+            append_log(f"\\n[optimizer-smoke] Could not record terminal result: {e}\\n")
     if case:
         try:
             from fizgig.web.optimizer_match import record_terminal

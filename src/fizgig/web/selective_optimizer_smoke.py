@@ -1,4 +1,4 @@
-"""One-epoch compatibility tests; intentionally separate from production presets."""
+"""Fresh compatibility qualification; historical 13-update constant retained for pinned comparisons."""
 import json
 import math
 import os
@@ -31,9 +31,13 @@ COMMON = {
 }
 
 
+SMOKE_EPOCHS = 2
+SMOKE_COMMON = {**COMMON, "MAX_TRAIN_EPOCHS": str(SMOKE_EPOCHS)}
+
+
 def settings(group_dir):
     group = Path(group_dir)
-    return [{**COMMON, "OPTIMIZER_TYPE": case, "__selective_optimizer_smoke": case,
+    return [{**SMOKE_COMMON, "OPTIMIZER_TYPE": case, "__selective_optimizer_smoke": case,
              "LORA_NAME": f"{group.name}-{case}", "LORA_OUTPUT_DIR": str(group / case)}
             for case in CASES]
 
@@ -44,7 +48,7 @@ def attach(plan, values, family, resume=""):
         return plan
     if family != "krea2" or resume or values.get("RESUME_TRAINING") or case not in CASES:
         raise ValueError("Selective optimizer test requires a fresh Krea 2 run")
-    if values.get("OPTIMIZER_TYPE") != case or any(values.get(k) != v for k,v in COMMON.items()):
+    if values.get("OPTIMIZER_TYPE") != case or any(values.get(k) != v for k,v in SMOKE_COMMON.items()):
         raise ValueError("Selective optimizer test settings changed; requeue the fixed recipe")
     if Path(values["LORA_OUTPUT_DIR"]).name != case:
         raise ValueError("Selective optimizer test output folder differs from its case")
@@ -68,32 +72,36 @@ def initialize(group_dir, dataset, values):
     group = Path(group_dir)
     group.mkdir(parents=True, exist_ok=False)
     _write(group / "selective-optimizer-manifest.json",
-           {"dataset": dataset, "expected_updates": EXPECTED_UPDATES, "settings": values})
+           {"dataset": dataset, "recipe_version": 2, "epochs": SMOKE_EPOCHS,
+            "expected_updates": "derived from actual post-holdout loader", "settings": values})
     return refresh(group)
 
 
-def assess(case, rows, validation, state_dtypes):
-    if len(rows) != EXPECTED_UPDATES or [r["update"] for r in rows] != list(range(1,14)):
+def assess(case, rows, validation, state_dtypes, expected_updates):
+    if expected_updates < 16 or len(rows) != expected_updates or [r["update"] for r in rows] != list(range(1,expected_updates+1)):
         return "incomplete"
     for r in rows:
         count = len(r["active_blocks"])
         if (not 1 <= count <= 28 or len(set(r["active_blocks"])) != count
                 or any(b not in range(28) for b in r["active_blocks"])
                 or r["multiplier"] != min(1.5, math.sqrt(28/count))
-                or not r["groups_restored"]):
+                or not r["groups_restored"] or r.get("inactive_state_unchanged") is not True
+                or not r.get("input_hash")):
             return "failed_audit"
-        if r["update"] <= 8 and count != 28:
+        if (r["update"] <= 8 or (r["update"]-8)%8 == 0) and count != 28:
             return "failed_audit"
     if case != "adamw" and not state_dtypes.get("torch.uint8", 0):
         return "8bit_state_not_exercised"
     if not any(r["multiplier"] > 1. for r in rows):
         return "compensation_not_exercised"
-    if not validation or not math.isfinite(validation[-1]["loss"]) or validation[-1]["step"] != 13:
+    if not any(r["update"] >= 16 and r.get("reactivated_blocks") for r in rows):
+        return "reactivation_not_exercised"
+    if not validation or not math.isfinite(validation[-1]["loss"]) or validation[-1]["step"] != expected_updates:
         return "validation_missing"
     return "passed"
 
 
-def finish(output_dir, case, implementation, rows, validation, state_dtypes, global_step):
+def finish(output_dir, case, implementation, rows, validation, state_dtypes, global_step, *, expected_updates, initial, sampler, holdouts):
     out = Path(output_dir)
     if out.name != case or case not in CASES:
         raise ValueError("Unexpected Selective optimizer smoke output folder")
@@ -101,12 +109,21 @@ def finish(output_dir, case, implementation, rows, validation, state_dtypes, glo
              "compensated_updates": sum(r["multiplier"] > 1. for r in rows),
              "max_multiplier": max((r["multiplier"] for r in rows), default=1.),
              "state1_dtypes": state_dtypes, "steps": rows, "validation": validation,
-             "status": assess(case, rows, validation, state_dtypes)}
-    if global_step != EXPECTED_UPDATES:
+             "initial_fingerprint": initial, "sampler": sampler, "holdouts": holdouts,
+             "expected_updates": expected_updates,
+             "status": assess(case, rows, validation, state_dtypes, expected_updates)}
+    if global_step != expected_updates or not initial or not sampler:
         audit["status"] = "incomplete"
     _write(out / AUDIT, audit)
     refresh(out.parent)
     return audit
+
+
+def record_terminal(output, case, status, reason):
+    out=Path(output)
+    if case in CASES and out.name==case and (out.parent/"selective-optimizer-manifest.json").is_file():
+        _write(out/AUDIT,{"case":case,"status":status,"reason":reason})
+        refresh(out.parent)
 
 
 def refresh(group):
@@ -118,8 +135,14 @@ def refresh(group):
         runs.append(json.loads(p.read_text(encoding="utf-8")) if p.is_file()
                     else {"case": case, "status": "not_completed"})
     statuses = [r["status"] for r in runs]
-    report = {**manifest, "runs": runs,
-              "status": ("passed" if all(s == "passed" for s in statuses)
+    paired = False
+    if all(s=="passed" for s in statuses):
+        base=runs[0]
+        paired=all(r.get("initial_fingerprint")==base.get("initial_fingerprint") and r.get("sampler")==base.get("sampler")
+                   and r.get("holdouts")==base.get("holdouts") and len(r["steps"])==len(base["steps"])
+                   and all(a.get("input_hash")==b.get("input_hash") for a,b in zip(r["steps"],base["steps"])) for r in runs)
+    report = {**manifest, "runs": runs, "paired_inputs": paired,
+              "status": ("passed" if paired
                          else "incomplete" if "not_completed" in statuses
                          else "review_required")}
     _write(group / REPORT, report)

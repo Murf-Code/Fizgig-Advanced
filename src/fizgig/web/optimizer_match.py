@@ -329,7 +329,7 @@ def selective_audit(optimizer, driver, case, active):
     Shared native controller values intentionally evolve with active parameters.
     PoLoRA's stacked pair state is not in torch Optimizer.state.
     """
-    name = SELECTIVE_BASE[case]
+    name = SELECTIVE_BASE.get(case, case)
     by_block = driver._selective_params_by_block
     active = set(active)
     inactive = {id(p): (b,p) for b,ps in by_block.items() if b not in active for p in ps}

@@ -1671,6 +1671,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     compensation_optimizer = str(optimizer_type).strip().lower()
     optimizer_smoke = (family_options or {}).get("selective_optimizer_smoke")
     smoke_rows, smoke_validation = [], []
+    smoke_previous_active = set(range(28))
     optimizer_match = (family_options or {}).get("optimizer_match")
     match_rows, match_initial = [], None
     match_previous_active = set(range(28))
@@ -1682,13 +1683,6 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         raise RuntimeError("Compact R13 is restricted to the Vesper research queue")
     if optimizer_match in vesper.CASES:
         raise RuntimeError("Vesper-ME validation moved to research/polora-kernel-efficiency; historical recipes remain pinned.")
-        vesper.verify_sources()
-        expected_args = vesper.COMPACT_ARGS if optimizer_match in vesper.COMPACT_CASES else "magnitude_scale=3"
-        if (_vesper_parse_args(optimizer_args or "") != _vesper_parse_args(expected_args)
-                or float(max_grad_norm) != (0. if optimizer_match in vesper.COMPACT_CASES else 1.)):
-            raise RuntimeError("Vesper optimizer or clipping recipe changed")
-        if optimizer_match == vesper.FAST:
-            raise RuntimeError("Accelerated Astra is shadow-only pending Sol parity validation; Vesper belongs on the matrix branch.")
     if optimizer_match:
         from fizgig.web.optimizer_match import START, optimizer_name, expected_updates, SOAP_SWEEP, SELECTIVE_BASE, PAIR_COMP_CASES, SPEED_CASE, selective_arm
         from fizgig.web.optimizer_match import require_recipe
@@ -1713,14 +1707,14 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         # Actual holdout is validated below, after loading the dataset TOML.
         # The obsolete CLI --validation_holdout flag is no longer passed by Start.
     if optimizer_smoke:
-        from fizgig.web.selective_optimizer_smoke import CASES
+        from fizgig.web.selective_optimizer_smoke import CASES, SMOKE_EPOCHS
         if (optimizer_smoke not in CASES or optimizer_smoke != compensation_optimizer
                 or not selective_compensation or not selective_global_replay or resume_state_dir
-                or finetune or adaptive_lr or per_image_lr or max_train_epochs != 1
+                or finetune or adaptive_lr or per_image_lr or max_train_epochs != SMOKE_EPOCHS
                 or int(seed) != 42 or int(network_dim) != 32 or float(network_alpha) != 32
                 or float(learning_rate) != .00025 or lr_scheduler != "constant"
                 or validation_early_stop or not validation_loss):
-            raise RuntimeError("Optimizer smoke test requires the fixed one-epoch recipe")
+            raise RuntimeError("Optimizer smoke test requires the fixed two-epoch qualification recipe")
     if selective_compensation:
         from fizgig.training.selective_compensation import SUPPORTED
         if not selective_global_replay or compensation_optimizer not in SUPPORTED:
@@ -1980,10 +1974,14 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if len(val_held) < len(names):
             logger.warning(f"[validation] hold-out: {len(names) - len(val_held)} set-aside picture(s) have no "
                            "validation cache, so they are left out of training and validation alike")
-    if optimizer_smoke or optimizer_match:
+    if optimizer_match:
         from fizgig.web.optimizer_match import require_holdout
         require_holdout(holdout_list, val_held)
         logger.info("[optimizer-research] verified two held-out validation images from dataset TOML")
+    if optimizer_smoke:
+        smoke_holdouts = sorted((holdout_list or {}).get("paths") or [])
+        if not smoke_holdouts or len(set(smoke_holdouts)) != len(smoke_holdouts) or len(val_held) != len(smoke_holdouts):
+            raise RuntimeError("Optimizer qualification needs distinct actual cached holdout images")
     masked_images = 0
     if masked_training and slider_prompts:
         logger.info("[masks] a prompt-pair slider trains on pictures it makes itself: masked training is off")
@@ -2163,7 +2161,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     # Background loading (training/prefetch.py): the next batches are read from the cache while the GPU trains -
     # the same batches in the same order. Its timing feeds the CPU / GPU / disk readout either way.
     from fizgig.training import prefetch as _prefetch
-    _bg = _prefetch.wanted(background_loading) and not slider_prompts and not optimizer_match
+    _bg = _prefetch.wanted(background_loading) and not slider_prompts and not optimizer_match and not optimizer_smoke
     if _bg and _prefetch.reads_draw_global_random(group):
         logger.info("[data] background loading: off for this run - its reference distillation picks a reference "
                     "as each picture is read, which has to happen in step with training")
@@ -2854,6 +2852,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             optimizer.log_every = 1  # every-step cap telemetry, equally for all TSD comparison arms
         if selective_arm(optimizer_match):
             driver.validate_selective_compensation_optimizer(optimizer)
+    if optimizer_smoke:
+        driver._optimizer_match_audit = True
     if selective_compensation:
         from fizgig.training.selective_compensation import validate_optimizer
         validate_optimizer(optimizer, compensation_optimizer)
@@ -3008,8 +3008,14 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     # ceil(steps / N) and the schedule runs in those updates. Sliders already backpropagate two poles per step: 1.
     accum = 1 if slider else max(1, int(gradient_accumulation_steps or 1))
     updates_per_epoch = math.ceil(steps_per_epoch / accum)
-    if (optimizer_smoke or optimizer_match) and (updates_per_epoch != 13 or accum != 1 or bsz != 1):
+    if optimizer_match and (updates_per_epoch != 13 or accum != 1 or bsz != 1):
         raise RuntimeError("Optimizer smoke test requires 13 training batches after the two-image holdout. Select the original 15-image dataset.")
+    if optimizer_smoke:
+        smoke_expected_updates = updates_per_epoch * max_train_epochs
+        if smoke_expected_updates < 16 or accum != 1 or bsz != 1 or _order_contract is None:
+            raise RuntimeError("Optimizer qualification needs batch/accum 1 and at least 16 actual updates; choose a dataset with at least 8 training batches.")
+        logger.info("[optimizer-smoke] expected %d updates from %d actual batches/epoch; sampler v%d",
+                    smoke_expected_updates, updates_per_epoch, _order_contract["version"])
     if accum > 1:
         logger.info(f"[grad_accum] {accum} micro-batches per optimizer step (effective batch {accum}); "
                     f"{updates_per_epoch} updates/epoch")
@@ -3920,7 +3926,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             adaptive.record_clip(gn, max_grad_norm)
 
     def _update():
-        nonlocal pending, match_initial, match_previous_active
+        nonlocal pending, match_initial, match_previous_active, smoke_previous_active
         if ftr is not None and ftr.fused is not None:
             pending = 0                    # every parameter already stepped from its own gradient hook
             lr_acc.clear()
@@ -3944,7 +3950,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 match_initial = fingerprint(match_before)
             from fizgig.web.optimizer_match import checkpoint
             checkpoint(output_dir, optimizer_match, initial_fingerprint=match_initial,
-                       phase="optimizer_step", pending_update=len(match_rows)+1,
+                       sampler=_order_contract, phase="optimizer_step", pending_update=len(match_rows)+1,
                        pending_input_hash=match_input_hash)
             _match_step_started = time.perf_counter()
         if selective_global_replay:
@@ -3973,12 +3979,22 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             if optimizer_smoke:
                 before_groups = [(g["lr"], g["weight_decay"]) for g in optimizer.param_groups]
                 active = driver.selective_active_blocks()
+                from fizgig.web.optimizer_match import snapshot, fingerprint, selective_audit
+                if match_initial is None:
+                    match_initial = fingerprint(snapshot(net))
+                smoke_inactive = selective_audit(optimizer, driver, optimizer_smoke, active)
             compensated_step(optimizer, compensation_optimizer, scale)
             if optimizer_smoke:
                 restored = before_groups == [(g["lr"], g["weight_decay"]) for g in optimizer.param_groups]
+                unchanged = smoke_inactive == selective_audit(optimizer, driver, optimizer_smoke, active)
                 smoke_rows.append({"update": len(smoke_rows)+1, "active_blocks": active,
                                    "multiplier": scale, "groups_restored": restored,
-                                   "group_lr_decay": before_groups})
+                                   "group_lr_decay": before_groups, "input_hash": match_input_hash,
+                                   "inactive_state_unchanged": unchanged,
+                                   "reactivated_blocks": sorted(set(active)-smoke_previous_active)})
+                smoke_previous_active = set(active)
+                if not unchanged:
+                    raise RuntimeError("Optimizer qualification: suspended raw weights or local state mutated")
                 logger.info("[optimizer-smoke] %s update %d: %d/28 active, multiplier %.6f, groups restored=%s",
                             optimizer_smoke, len(smoke_rows), len(active), scale, restored)
                 if not restored:
@@ -4846,7 +4862,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     dop_sum[1] += 1
                 for _p in _frozen_now:
                     _p.requires_grad_(True)
-            if optimizer_match:
+            if optimizer_match or optimizer_smoke:
                 from fizgig.web.optimizer_match import input_hash, checkpoint
                 match_input_hash = input_hash(batch.get("item_keys"), _info.get("input_hash"))
                 if not _info.get("input_hash"):
@@ -5116,7 +5132,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 key = str(t.dtype)
                 state_dtypes[key] = state_dtypes.get(key, 0) + 1
         audit = finish(output_dir, optimizer_smoke, type(optimizer).__name__,
-                       smoke_rows, smoke_validation, state_dtypes, global_step)
+                       smoke_rows, smoke_validation, state_dtypes, global_step,
+                       expected_updates=smoke_expected_updates, initial=match_initial,
+                       sampler=_order_contract, holdouts=smoke_holdouts)
         logger.info("[optimizer-smoke] %s: %s; %d/%d compensated updates",
                     optimizer_smoke, audit["status"], audit["compensated_updates"], audit["updates"])
     logger.info(f"Training complete -> {final}")

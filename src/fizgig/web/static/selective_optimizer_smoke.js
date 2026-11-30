@@ -260,7 +260,7 @@
   });
   button.addEventListener("click", async () => {
     const folder = document.getElementById("imageFolder")?.value.trim();
-    if (!folder) { note.textContent = "Select the small 15-image Krea 2 dataset first."; return; }
+    if (!folder) { note.textContent = "Select a small Krea 2 dataset with at least 8 post-holdout training batches."; return; }
     button.disabled = true;
     try {
       const res = await fetch("/api/queue/selective_optimizer_smoke", {
@@ -269,7 +269,7 @@
         body: JSON.stringify({image_folder: folder})});
       const data = await res.json();
       if (!res.ok || !data.ok) throw Error(data.error || (data.problems || []).join("; ") || "Could not queue tests");
-      note.textContent = data.count + " one-epoch tests queued. Press Start queue. Report: " + data.output_dir;
+      note.textContent = data.count + " two-epoch qualification tests queued. Press Start queue. Report: " + data.output_dir;
     } catch (e) { note.textContent = e.message; }
     finally { button.disabled = false; }
   });
