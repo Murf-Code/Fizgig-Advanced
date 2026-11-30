@@ -28,7 +28,7 @@ jobs:
           node --check src/fizgig/web/static/selective_optimizer_smoke.js
       - name: Replay, compensation, selector parity and queue contracts
         run: |
-          python -m pytest -q checks/test_krea2_global_replay.py checks/test_selective_compensation.py checks/test_selective_optimizer_support.py checks/test_pair_compensation.py checks/test_optimizer_match.py checks/test_selective_optimizer_smoke.py checks/test_selective_effective_score.py checks/test_selective_effective_fast.py checks/test_selective_effective_shadow.py checks/test_vesper_integration.py checks/test_selective_sol_tsd.py checks/test_selective_checkpoint_continuation.py checks/test_selective_effective_exact.py checks/test_selective_effective_parallel.py
+          python -m pytest -q checks/test_krea2_global_replay.py checks/test_selective_compensation.py checks/test_selective_optimizer_support.py checks/test_pair_compensation.py checks/test_optimizer_match.py checks/test_selective_optimizer_smoke.py checks/test_selective_effective_score.py checks/test_selective_effective_fast.py checks/test_selective_effective_shadow.py checks/test_vesper_integration.py checks/test_selective_sol_tsd.py checks/test_selective_checkpoint_continuation.py checks/test_selective_effective_exact.py checks/test_selective_effective_parallel.py checks/test_selective_resume_compare.py
       - name: WIP safety and optimizer integration
         run: |
           python -m pytest -q checks/test_epoch_safety.py checks/test_state_safety.py checks/test_cache_payload.py checks/test_muon_me_integration.py checks/test_polaris_me_integration.py checks/test_astra_release_regressions.py
