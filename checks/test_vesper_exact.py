@@ -127,6 +127,22 @@ def test_exact_guard_preserves_valid_updates_and_rejects_bad_late_pairs(exact_de
             else: guarded.param_groups[-1]["tangent_clip"]=old_clip
 
 
+
+@pytest.mark.parametrize("mode",["compact","reference"])
+@pytest.mark.parametrize("failure",["lr","max_delta_norm"])
+def test_exact_guard_rejects_invalid_late_pair_configuration(exact_device,mode,failure):
+    ps = pairs(exact_device)
+    opt = make(ps,mode)
+    grads(ps,0)
+    opt.step()
+    grads(ps,1)
+    opt.param_groups[-1][failure] = float("nan")
+    before = snapshot(opt)
+    with pytest.raises((ValueError,FloatingPointError)):
+        opt.step()
+    equal(snapshot(opt),before)
+
+
 def fixture(dev,fast=False):
     from fizgig.krea2.driver import Krea2Driver
     from fizgig.families.lora import TRAINABLE
