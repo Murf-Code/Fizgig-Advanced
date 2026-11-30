@@ -2,6 +2,8 @@
 
 Last reconciled: 2026-11-29 (local). Canonical ledger: [WIP/RESEARCH_STATUS.md](https://github.com/Murf-Code/Fizgig-Advanced/blob/WIP/RESEARCH_STATUS.md). Branch copies are snapshots; consult the canonical ledger and branch-specific records before planning experiments.
 
+**2026-11-30 — Selective branch consolidation:** New active home: [research/selective-global-replay](https://github.com/Murf-Code/Fizgig-Advanced/tree/research/selective-global-replay). See [consolidation register](https://github.com/Murf-Code/Fizgig-Advanced/blob/research/selective-global-replay/docs/experiments/SELECTIVE_CONSOLIDATION.md). It inherits the latest optimizer-support implementation and contains all 16 historical replay/Selective experiment documents. Original test branch refs are retained as historical source snapshots; new Selective work belongs on the new branch. Historical ownership/revision references below identify original evidence, not active branch assignments. Runtime reconciliation with WIP and selective porting of any still-needed legacy harness are pending; do not describe this as a completed code merge. Matrix/optimizer-ME and LittleBit work remain separate.
+
 ## How to use this ledger
 
 - This is a cross-chat index, not a substitute for protocols, raw results or source inspection.
