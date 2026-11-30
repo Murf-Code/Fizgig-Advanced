@@ -3727,7 +3727,7 @@ class Handler(BaseHTTPRequestHandler):
                     "/caption_studio_selection.js", "/caption_studio_training_picks.js",
                     "/caption_theme.js", "/caption_image_perf.js", "/caption_thumb_rail.js", "/caption_remove_bridge.js", "/mask_stroke_worker.js",
                     "/caption_studio_graph_worker.js", "/caption_studio_index_worker.js",
-                    "/style.css", "/qrcode.js"):
+                    "/style.css", "/caption_tagbench_theme.css", "/qrcode.js"):
             return self._file(os.path.join(STATIC_DIR, path[1:]),
                               "application/javascript; charset=utf-8" if path.endswith(".js") else "text/css")
         if path == "/icon.png":
@@ -5532,6 +5532,14 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json({"error": f"Too short: {len(pwd)} of at least 8 characters."}, 400)
                 update_prefs({"web_password": pwd})
                 return self.json({"ok": True, "saved": bool(pwd)})
+            if path == "/api/captions/reveal_file":
+                if on_pod() or not self._local_viewer():
+                    return self.json({"error": "Open File Location is available only on the local computer running Fizgig."}, 403)
+                from fizgig.web.file_location import reveal_file
+                try:
+                    return self.json(reveal_file(b.get("path"), b.get("folder"), b.get("name")))
+                except ValueError as exc:
+                    return self.json({"error": str(exc)}, 400)
             if path == "/api/gizmo/open":           # Gizmo, the clip / voice / music prep app, on this computer
                 if on_pod() or not self._local_viewer():
                     return self.json({"error": "Gizmo opens on the computer running Fizgig - use it there."}, 400)
@@ -5728,13 +5736,12 @@ class Handler(BaseHTTPRequestHandler):
                         "/api/masks/edit/remove_watermark", "/api/masks/edit/restore_original"):
                 # the picture editor's Crop and Remove change the picture file (web/image_edit.py); each request runs
                 # in its own server thread, so a slow Remove doesn't hold up the page. Undo/redo: an image step's id
-                from fizgig.web import image_edit
+                from fizgig.web import image_edit, caption_review
                 folder, name = str(b.get("folder") or ""), str(b.get("name") or "")
                 if path != "/api/masks/edit/image_step" and (not folder or not os.path.isdir(folder)):
                     return self.json({"error": "Choose the training folder on the Start tab first."}, 400)
                 try:
                     if path != "/api/masks/edit/image_step":
-                        from fizgig.web import caption_review
                         if caption_review.is_locked(folder, name):
                             raise ValueError("This picture is reviewed and locked. Unlock it in Caption Studio first.")
                     if path == "/api/masks/edit/crop":

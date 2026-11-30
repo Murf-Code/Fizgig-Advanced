@@ -81,3 +81,38 @@ def test_batch_reads_keep_order_deduplicate_and_reuse_cache(tmp_path):
         cancel.set()
         with pytest.raises(InterruptedError):
             index.read_many(requests, cancel)
+
+
+def test_index_same_scan_reads_atomic_replacement(tmp_path):
+    folder = tmp_path / "dataset"
+    folder.mkdir()
+    path = folder / "a.txt"
+    path.write_text("old", encoding="utf-8")
+    reader = lambda p: Path(p).read_text(encoding="utf-8")
+    with FolderIndex(tmp_path / "index.sqlite3", folder) as index:
+        assert index.read("a.txt", "caption", reader) == "old"
+        other = folder / "replacement"
+        other.write_text("new", encoding="utf-8")
+        os.replace(other, path)
+        assert index.read("a.txt", "caption", reader) == "new"
+
+
+def test_index_retries_read_when_caption_is_replaced_mid_read(tmp_path):
+    folder = tmp_path / "dataset"
+    folder.mkdir()
+    path = folder / "a.txt"
+    path.write_text("old", encoding="utf-8")
+    seen = []
+    def reader(p):
+        text = Path(p).read_text(encoding="utf-8")
+        seen.append(text)
+        if len(seen) == 1:
+            replacement = folder / "replacement"
+            replacement.write_text("new", encoding="utf-8")
+            os.replace(replacement, path)
+        return text
+    with FolderIndex(tmp_path / "index.sqlite3", folder) as index:
+        assert index.read("a.txt", "caption", reader) == "new"
+        assert seen == ["old", "new"]
+    with FolderIndex(tmp_path / "index.sqlite3", folder) as index:
+        assert index.read("a.txt", "caption", lambda _: (_ for _ in ()).throw(AssertionError("cache miss"))) == "new"

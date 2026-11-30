@@ -75,3 +75,32 @@ def test_progressive_scan_matches_complete_listing(tmp_path, monkeypatch):
     assert by_name["resized/old.png"]["sub"] == "resized"
     assert by_name["crop.png"]["crop"] == "detail"
     assert "old.png" not in by_name and "clip.wav" not in by_name
+
+
+def test_next_scan_detects_caption_and_mask_edits(tmp_path, monkeypatch):
+    from fizgig.web import server
+    from fizgig.dataset import detail_crops
+    root = tmp_path / "dataset"
+    root.mkdir()
+    (root / "a.png").write_bytes(b"picture")
+    caption = root / "a.txt"
+    caption.write_text("before", encoding="utf-8")
+    monkeypatch.setattr(server, "user_file", lambda n: str(tmp_path / n))
+    monkeypatch.setattr(server, "_media_size", lambda _: [512, 512])
+    monkeypatch.setattr(detail_crops, "largest", lambda _: None)
+    handler = object.__new__(server.Handler)
+    handler.json = lambda value, *args: value
+    def scan():
+        return [item for event in handler._caption_scan_events(str(root), ".txt", "", Event())
+                if event["type"] == "batch" for item in event["items"]][0]
+    first = scan()
+    assert first["caption"] == "before" and "mask" not in first
+    caption.write_text("after edit", encoding="utf-8")
+    masks = root / "masks"
+    masks.mkdir()
+    mask = masks / "a-masklabel.png"
+    mask.write_bytes(b"mask")
+    second = scan()
+    assert second["caption"] == "after edit" and second["mask"] == mask.name
+    mask.unlink()
+    assert "mask" not in scan()
