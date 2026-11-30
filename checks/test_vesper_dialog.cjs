@@ -3,6 +3,16 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
 const html = fs.readFileSync("src/fizgig/web/static/index.html","utf8");
+ // Check the shipped page, not just the dialog extracted below. A missing
+ // script or syntax error must fail CI before the desktop can load it.
+ for (const [i, match] of [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)].entries()) {
+   const src = match[1].match(/\bsrc="\/([^"?]+)"/);
+   const code = src ? fs.readFileSync("src/fizgig/web/static/" + src[1], "utf8") : match[2];
+   assert(code.trim().length, "empty page script: " + (src?.[1] || i));
+   new vm.Script(code, {filename: src?.[1] || "index.html:inline:" + i});
+ }
+ console.log("All shipped page scripts exist and parse");
+
 const source = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m=>m[1]).find(s=>s.includes("const queueBackwardSuite"));
 assert(source, "matrix dialog script exists");
 const els = new Map(), requests = [];
