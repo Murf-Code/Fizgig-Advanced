@@ -35,8 +35,16 @@ def prepare(source, target):
     prompt = manifest["settings"][-1]["SAMPLE_PROMPT"]
     rows = match.vesper_settings(target, prompt, short=True)
     for old, new in zip(manifest["settings"], rows):
-        if any(old.get(k) != v for k, v in new.items() if k not in ("LORA_NAME", "LORA_OUTPUT_DIR")):
-            raise ValueError("Original control recipe differs from the current recipe")
+        differences = {k for k in old.keys() | new.keys()
+                       if k not in ("LORA_NAME", "LORA_OUTPUT_DIR") and old.get(k) != new.get(k)}
+        # Older short queues only saved the reference arm by default.
+        # Enabling state saves for the new accelerated arm does not alter
+        # either reused control or its training/input recipe.
+        if (new["__optimizer_match"] == vesper.FAST and old.get("SAVE_STATE") is False
+                and new.get("SAVE_STATE") is True):
+            differences.discard("SAVE_STATE")
+        if differences:
+            raise ValueError(f"Original recipe differs for {new['__optimizer_match']}: {sorted(differences)}")
     target.mkdir(parents=False, exist_ok=False)
     for case in (vesper.FULL, vesper.REFERENCE):
         (target / case).mkdir()
