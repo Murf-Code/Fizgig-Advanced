@@ -575,3 +575,58 @@ def test_fast_resume_serialized_history_rejects_corruption_before_restore():
         with pytest.raises((RuntimeError,ValueError)):
             restore(bad,fresh,opt,n,l,ds,epoch=1,step=13,contract=contract)
         assert fresh.selective_state_dict()==old
+
+
+def test_adversarial_rank_sweep_dense_oracle():
+    """Independent dense projection oracle; deliberately adversarial, not a speed benchmark."""
+    import math
+    import torch
+    from fizgig.training.selective_effective_score import pair_terms as reference
+    from fizgig.training.selective_effective_fast import pair_terms as candidate
+    rng=torch.Generator().manual_seed(71239)
+    def rand(*shape): return torch.randn(*shape,generator=rng,dtype=torch.float64)
+    def basis(x):
+        # Direct full-input SVD, independent of the scorers' QR/SVD basis.
+        u,s,_=torch.linalg.svd(x,full_matrices=False)
+        return u[:,s>s.max()*1e-12]
+    def project(x,u,v):
+        return u@(u.T@x)+(x@v)@v.T-u@((u.T@x)@v)@v.T
+    metrics={}
+    tested=0
+    for r in (1,2,4,8,16,32,64):
+        m,n=r+9,r+13
+        for mode in ("normal","rank_deficient","gauge","tiny","zero_grad","orthogonal"):
+            for rep in range(24):
+                a,b=rand(r,n),rand(m,r)
+                if mode=="rank_deficient":
+                    a[r//2:]=0
+                    b[:,r//2:]=0
+                a0,b0=a+rand(r,n)*.03,b+rand(m,r)*.03
+                if mode=="gauge":
+                    gauge=torch.exp(rand(r).clamp(-2,2))
+                    a0,b0=a/gauge[:,None],b*gauge[None,:]
+                if mode=="tiny":
+                    a0,b0=a+rand(r,n)*1e-8,b+rand(m,r)*1e-8
+                g=rand(m,n)
+                scale=(.125,.5,1.,2.)[rep%4]
+                if mode=="zero_grad": g.zero_()
+                u,v=basis(b),basis(a.T)
+                delta=scale*((b-b0)@a0+b@(a-a0))
+                if mode=="orthogonal":
+                    pd=project(delta,u,v)
+                    g=g-(g*pd).sum()/pd.square().sum()*pd
+                ga,gb=scale*(b.T@g),scale*(g@a.T)
+                args=(a,b,a0,b0,ga,gb,scale)
+                x,y=reference(*args),candidate(*args,metrics=metrics)
+                assert x is not None and y is not None and x["compatible"]==y["compatible"]
+                z,pd=project(g,u,v),project(delta,u,v)
+                dense=dict(dot=float((z*delta).sum()),d2=float(delta.square().sum()),
+                           z2=float(z.square().sum()),p2=float(pd.square().sum()))
+                if mode=="gauge":
+                    dense.update(dot=0.,d2=0.,p2=0.) # documented unresolved-displacement floor
+                for key in ("dot","d2","z2","p2","consistency_error"):
+                    assert math.isclose(x[key],y[key],rel_tol=1e-7,abs_tol=1e-12), (r,mode,key,x[key],y[key])
+                for key,value in dense.items():
+                    assert math.isclose(x[key],value,rel_tol=1e-7,abs_tol=1e-9), (r,mode,key,x[key],value)
+                tested+=1
+    assert tested==1008 and 0<metrics.get("fallbacks",0)<tested
