@@ -506,3 +506,6 @@ User continues original local Vesper GPU queue; no interruption or branch switch
 ### Nov 30 — Matrix/WIP checkpoint alignment
 
 Matrix cecf975 selectively backports WIP 5cb91ad checkpoint publication, state identity and finite checks, shared RNG/private generator and scheduler restoration. Vesper retains its extra sidecar and epoch-only policy. No WIP changes, no wholesale trainer merge. Pre-backport CPU 56 passed/6 exact-source skips; offline four-arm SOAP CPU smoke passed. See matrix register and workflow 46412137584 for backport validation; actual CUDA and exact source still pending.
+
+
+Verified WIP backport CPU workflow [46412137584](https://github.com/Murf-Code/Fizgig-Advanced/actions/runs/46412137584): **99 passed, 6 skipped, zero failed**, CPU job 141825497162; all four small SOAP offline decision arms completed and dialog job passed. Exact R13 cases skipped due to absent installed sources; no new CUDA/full-training validation claimed.
