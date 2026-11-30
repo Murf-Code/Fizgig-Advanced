@@ -248,6 +248,14 @@ def _save_state(output_dir, output_name, net, optimizer, *, epoch, global_step, 
     require_finite_tensors(tensor_leaves(ema_state), "resume EMA")
     from fizgig.training.state_safety import staged_state, parameter_identity, capture_global_rng
     identity = parameter_identity(net, optimizer)
+    extra = dict(extra or {})
+    selective = extra.get("selective_global_replay")
+    anchors = None
+    if selective is not None and selective.get("version") == 2:
+        selective = dict(selective)
+        anchors = selective.pop("anchors")
+        require_finite_tensors(tensor_leaves(anchors), "resume Selective anchors")
+        extra["selective_global_replay"] = selective
     with staged_state(state_dir) as stage:
         if isinstance(net, FamilyLoRA):
             net.save_training_state(os.path.join(stage, "lora.safetensors"))
@@ -263,6 +271,8 @@ def _save_state(output_dir, output_name, net, optimizer, *, epoch, global_step, 
         rng = capture_global_rng()
         if training_generator is not None:
             rng["training_generator"] = training_generator.get_state()
+        if anchors is not None:
+            rng["selective_anchors"] = anchors
         torch.save(rng, os.path.join(stage, "rng.pt"))
         with open(os.path.join(stage, "training_state.json"), "w", encoding="utf-8") as f:
             json.dump({"epoch": epoch, "global_step": global_step, "architecture": arch_id,
@@ -418,6 +428,12 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
         restore_global_rng(rng)
         if meta["own_state"]:
             meta["_global_rng_state"] = rng
+    selective = meta.get("selective_global_replay")
+    if meta["own_state"] and isinstance(selective, dict) and selective.get("version") == 2:
+        payload = meta.get("_global_rng_state", {}).get("selective_anchors")
+        if not isinstance(payload, dict):
+            raise RuntimeError("[resume] Selective anchor payload missing")
+        selective["anchors"] = payload
     saved_step = meta.get("global_step")
     return int(meta.get("epoch", 0)), int(saved_step) if saved_step is not None else None, meta
 
@@ -3930,6 +3946,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                        phase="optimizer_step", pending_update=len(match_rows)+1,
                        pending_input_hash=match_input_hash)
             _match_step_started = time.perf_counter()
+        if selective_global_replay:
+            driver.validate_selective_gradients()
         selective_snapshot = driver.selective_snapshot_before_step() if selective_global_replay else None
         if optimizer_match and selective_arm(optimizer_match):
             from fizgig.web.optimizer_match import selective_audit
@@ -4018,7 +4036,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                         logger.info("[selective-compensation] selected %d/%d blocks; nominal learning multiplier %.6f between probes",
                                     selective_status["active"], selective_status["total"],
                                     active_count_multiplier(selective_status["active"], selective_status["total"]))
-                    logger.info(f"[selective-replay] probe {driver.selective_state_dict()['optimizer_steps']}: "
+                    logger.info(f"[selective-replay] probe {driver.selective_state_dict(include_anchors=False)['optimizer_steps']}: "
                                 f"{selective_status['active']}/{selective_status['total']} blocks active; "
                                 f"{skipped} uphill/neutral blocks skip adapter-gradient computation until rechecked.")
                 else:

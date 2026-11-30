@@ -270,7 +270,7 @@ def test_selective_global_replay_state_round_trips():
     driver.configure_selective_global_replay(dit, net, warmup_updates=1, reactivate_every=3, score_decay=0.5)
     driver._selective_scores = [0.2, -0.1]
     driver._selective_active = {0}
-    driver._selective_optimizer_steps = 9
+    driver._selective_optimizer_steps = 8
     driver._set_selective_active_parameters()
     state = driver.selective_state_dict()
 
@@ -281,7 +281,9 @@ def test_selective_global_replay_state_round_trips():
                                                score_decay=0.5)
     restored.load_selective_state_dict(state)
 
-    assert restored.selective_state_dict() == state
+    assert restored.selective_state_dict(include_anchors=False) == driver.selective_state_dict(include_anchors=False)
+    for i, anchor in driver._selective_anchor.items():
+        assert torch.equal(restored._selective_anchor[i], anchor)
     assert all(p.requires_grad for p in restored._selective_params_by_block[0])
     assert all(not p.requires_grad for p in restored._selective_params_by_block[1])
 

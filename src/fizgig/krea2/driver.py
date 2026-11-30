@@ -251,6 +251,7 @@ class Krea2Driver(FamilyDriver):
         n = len(dit.blocks)
         by_block = {i: [] for i in range(n)}
         pair_specs = {i: [] for i in range(n)}
+        identities = {i: [] for i in range(n)}
         for full, wrapped in net.wrapped.items():
             if TRAINABLE not in wrapped.adapters:
                 continue
@@ -269,12 +270,14 @@ class Krea2Driver(FamilyDriver):
                         raise RuntimeError("Effective Selective research requires ordered linear A/B pairs")
                     pair_specs[index].append((len(by_block[index]), float(wrapped.scales[TRAINABLE])))
                 by_block[index].extend(ps)
+                identities[index].extend([[name, j, list(p.shape), str(p.dtype)] for j, p in enumerate(ps)])
         missing = [i for i, values in by_block.items() if not values]
         if missing:
             raise RuntimeError("Selective global replay could not find trainable LoRA parameters in transformer "
                                f"blocks: {missing}.")
 
         self._selective_params_by_block = by_block
+        self._selective_identity = [identities[i] for i in range(n)]
         self._selective_effective_score = bool(effective_score)
         self._selective_pair_specs = pair_specs
         self._selective_block_count = n
@@ -310,6 +313,15 @@ class Krea2Driver(FamilyDriver):
             return False
         return upcoming == warmup or (upcoming > warmup
                                       and (upcoming - warmup) % self._selective_reactivate_every == 0)
+
+    def validate_selective_gradients(self):
+        """Fail before scoring or optimizer mutation if the realized mask differs."""
+        if self.selective_probe_due and len(self._selective_active) != self._selective_block_count:
+            raise RuntimeError("Selective full probe requires every block active")
+        for index, params in self._selective_params_by_block.items():
+            expected = index in self._selective_active
+            if any(p.requires_grad != expected or (p.grad is not None) != expected for p in params):
+                raise RuntimeError(f"Selective gradient coverage mismatch in block {index}")
 
     def selective_snapshot_before_step(self):
         """At a probe, score each block's displacement since its last probe against this probe's fresh gradient
@@ -427,7 +439,8 @@ class Krea2Driver(FamilyDriver):
             if not active and self._selective_scores:
                 known = [(score, i) for i, score in enumerate(self._selective_scores) if score is not None]
                 active = {max(known)[1]} if known else set(range(self._selective_block_count))
-            self._selective_active = active or set(range(self._selective_block_count))
+            self._selective_active = (set(range(self._selective_block_count)) if self.selective_probe_due
+                                      else active or set(range(self._selective_block_count)))
             self._set_selective_active_parameters()
             return {"kind": "probe", "active": len(self._selective_active), "total": self._selective_block_count,
                     "scores": list(self._selective_scores)}
@@ -443,36 +456,63 @@ class Krea2Driver(FamilyDriver):
                     "total": self._selective_block_count, "scores": list(self._selective_scores)}
         return None
 
-    def selective_state_dict(self):
+    def selective_state_dict(self, *, include_anchors=True):
         if not self.selective_global_replay or not hasattr(self, "_selective_optimizer_steps"):
             return None
-        return {"version": 1, "effective_score": getattr(self, "_selective_effective_score", False),
-                "optimizer_steps": self._selective_optimizer_steps,
-                "warmup_updates": self._selective_warmup_updates,
-                "reactivate_every": self._selective_reactivate_every,
-                "score_decay": self._selective_score_decay,
-                "scores": list(self._selective_scores), "active_blocks": sorted(self._selective_active)}
+        state = {"version": 2, "effective_score": getattr(self, "_selective_effective_score", False),
+                 "optimizer_steps": self._selective_optimizer_steps,
+                 "warmup_updates": self._selective_warmup_updates,
+                 "reactivate_every": self._selective_reactivate_every,
+                 "score_decay": self._selective_score_decay,
+                 "scores": list(self._selective_scores), "active_blocks": sorted(self._selective_active),
+                 "identity": self._selective_identity, "probe_due": self.selective_probe_due}
+        if include_anchors:
+            state["anchors"] = {str(i): a.clone() for i, a in self._selective_anchor.items() if a is not None}
+        return state
 
     def load_selective_state_dict(self, state):
-        if not self.selective_global_replay or not isinstance(state, dict) or state.get("version") != 1:
+        import warnings
+        if not self.selective_global_replay or not isinstance(state, dict) or state.get("version") not in (1, 2):
             raise RuntimeError("The saved Selective global replay state is missing or unsupported.")
         if bool(state.get("effective_score", False)) != getattr(self, "_selective_effective_score", False):
             raise RuntimeError("Selective score mode differs from saved run state.")
-        if (int(state.get("warmup_updates", -1)) != self._selective_warmup_updates
-                or int(state.get("reactivate_every", -1)) != self._selective_reactivate_every
-                or float(state.get("score_decay", -1)) != self._selective_score_decay):
+        if (state.get("warmup_updates") != self._selective_warmup_updates
+                or state.get("reactivate_every") != self._selective_reactivate_every
+                or state.get("score_decay") != self._selective_score_decay):
             raise RuntimeError("Selective global replay settings differ from the saved run state.")
-        scores = state.get("scores")
-        if not isinstance(scores, list) or len(scores) != self._selective_block_count:
-            raise RuntimeError("The saved Selective global replay scores do not match the Krea 2 block count.")
-        active = {int(i) for i in state.get("active_blocks", []) if 0 <= int(i) < self._selective_block_count}
-        if not active:
-            raise RuntimeError("The saved Selective global replay state has no active blocks.")
+        n = self._selective_block_count
+        scores, active, step = state.get("scores"), state.get("active_blocks"), state.get("optimizer_steps")
+        if (not isinstance(scores, list) or len(scores) != n or
+                any(v is not None and (type(v) not in (float, int) or not np.isfinite(v) or abs(v) > 1.) for v in scores)):
+            raise RuntimeError("Invalid saved Selective scores")
+        if (not isinstance(active, list) or not active or any(type(i) is not int or not 0 <= i < n for i in active)
+                or len(set(active)) != len(active) or type(step) is not int or step < 0):
+            raise RuntimeError("Invalid saved Selective active mask or update count")
+        warmup, period = self._selective_warmup_updates, self._selective_reactivate_every
+        probe = step + 1 >= warmup and (step + 1 - warmup) % period == 0
+        if (step < warmup or probe) and set(active) != set(range(n)):
+            raise RuntimeError("Saved Selective mask is partial at a required full probe/warmup")
+        if state["version"] == 2:
+            if state.get("identity") != self._selective_identity or state.get("probe_due") is not probe:
+                raise RuntimeError("Saved Selective anchor identity or probe phase differs")
+            payload = state.get("anchors")
+            if not isinstance(payload, dict) or set(payload) != {str(i) for i in range(n)}:
+                raise RuntimeError("Saved Selective anchors are missing")
+            anchors = {}
+            for i, ps in self._selective_params_by_block.items():
+                a = payload[str(i)]
+                if (not torch.is_tensor(a) or a.dtype != torch.float32 or a.ndim != 1
+                        or a.numel() != sum(p.numel() for p in ps) or not bool(torch.isfinite(a).all())):
+                    raise RuntimeError(f"Invalid saved Selective anchor for block {i}")
+                anchors[i] = a.detach().cpu().clone()
+        else:
+            warnings.warn("Legacy Selective state lacks anchors; re-anchoring at loaded weights is best effort, not exact continuation.",
+                          RuntimeWarning, stacklevel=2)
+            anchors = {i: self._selective_flat(ps) for i, ps in self._selective_params_by_block.items()}
         self._selective_scores = [None if v is None else float(v) for v in scores]
-        self._selective_active = active
-        self._selective_optimizer_steps = max(0, int(state.get("optimizer_steps", 0)))
-        # the anchors were taken before the resumed weights loaded: the first probe after a resume re-anchors only
-        self._selective_anchor = {i: None for i in range(self._selective_block_count)}
+        self._selective_active = set(active)
+        self._selective_optimizer_steps = step
+        self._selective_anchor = anchors
         self._set_selective_active_parameters()
 
     def selective_active_blocks(self):
