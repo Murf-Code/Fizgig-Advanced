@@ -19,40 +19,71 @@ def advance(old, scores, decay):
     return values, active
 
 
-def guarded_decision(old, reference_blocks, candidate_blocks, decay, *, tolerance=1e-9):
-    """Shadow-only policy comparison using the authoritative reference EMA history.
+def guarded_candidate_decision(old, candidate_blocks, recompute_reference, decay, *, tolerance=1e-9):
+    """Candidate-only ambiguity guard; calls the reference lazily by block.
 
-    Reference terms are already available in shadow mode. Substitute them for
-    ambiguous score/observability decisions, including an all-uphill tie.
-    This tolerance is a diagnostic, not a proven bound on arbitrary inputs.
+    Shadow validation supplies cached reference blocks via the callback. In a
+    future accelerated path the callback could recompute those blocks. Neither
+    the reference values nor the reference decision are consulted to decide
+    whether a block is ambiguous. The margin is empirical, not an error bound.
     """
-    refs = {i: b["score"] for i, b in reference_blocks.items() if b["score"] is not None}
-    candidates = {i: b["score"] for i, b in candidate_blocks.items() if b["score"] is not None}
+    candidates = {}
     fallback = set()
+    def use_reference(i):
+        if i in fallback:
+            return
+        fallback.add(i)
+        value = recompute_reference(i)
+        score = None if value is None else value.get("score")
+        if score is None:
+            candidates.pop(i, None)
+        elif not math.isfinite(score) or abs(score) > 1.:
+            raise ValueError("Nonfinite or out-of-range reference block score")
+        else:
+            candidates[i] = score
+
     for i in range(len(old)):
-        r, c = reference_blocks.get(i, {}), candidate_blocks.get(i, {})
-        rv, cv = r.get("score"), c.get("score")
-        obs = c.get("observability")
-        ema = cv if old[i] is None or cv is None else decay*old[i]+(1.-decay)*cv
-        if ((rv is None) != (cv is None) or r.get("reason") != c.get("reason")
-                or (obs is not None and abs(obs-1e-12) <= tolerance)
-                or (cv is not None and (abs(cv) <= tolerance or abs(ema) <= tolerance))):
-            fallback.add(i)
-    def substitute():
-        for i in fallback:
-            if i in refs:
-                candidates[i] = refs[i]
-            else:
-                candidates.pop(i, None)
-    substitute()
+        c = candidate_blocks.get(i)
+        if c is None:
+            # Missing input (as opposed to an evaluated unknown) has no usable
+            # reference either; keep it active under advance().
+            continue
+        score, obs = c.get("score"), c.get("observability")
+        if score is None or not math.isfinite(score) or abs(score) > 1.:
+            use_reference(i)
+            continue
+        candidates[i] = score
+        ema = score if old[i] is None else decay*old[i]+(1.-decay)*score
+        dn, zn = c.get("displacement_norm"), c.get("projected_gradient_norm")
+        # A near-threshold aggregate may flip known/unknown even when each pair
+        # appears well-conditioned. The reference's signal norm cutoff is 1e-20.
+        near_signal = any(x is not None and (not math.isfinite(x) or x <= 2e-20)
+                          for x in (dn, zn))
+        if (obs is None or not math.isfinite(obs) or obs <= 1e-12+tolerance
+                or near_signal or abs(score) <= tolerance or abs(ema) <= tolerance):
+            use_reference(i)
+
     values, active = advance(old, candidates, decay)
     if values and all(v is not None and v <= 0. for v in values):
         ranked = sorted(((v, i) for i,v in enumerate(values)), reverse=True)
-        if len(ranked) > 1 and ranked[0][0] - ranked[1][0] <= 2*tolerance:
-            fallback.update(i for _,i in ranked)
-            substitute()
+        # In the all-uphill case, only the maximum EMA remains active. Resolve
+        # all contenders in the margin (and repeat after recomputation).
+        while len(ranked)>1 and ranked[0][0]-ranked[1][0] <= 2*tolerance:
+            ambiguous = [i for v,i in ranked if ranked[0][0]-v <= 2*tolerance and i not in fallback]
+            if not ambiguous:
+                break
+            for i in ambiguous:
+                use_reference(i)
             values, active = advance(old, candidates, decay)
+            if any(v is None or v > 0. for v in values):
+                break
+            ranked = sorted(((v,i) for i,v in enumerate(values)), reverse=True)
     return values, active, sorted(fallback)
+
+
+def guarded_decision(old, reference_blocks, candidate_blocks, decay, *, tolerance=1e-9):
+    """Audit wrapper: cached reference is exposed only through a lazy callback."""
+    return guarded_candidate_decision(old,candidate_blocks,reference_blocks.get,decay,tolerance=tolerance)
 
 
 class ProbeAudit:
@@ -60,6 +91,7 @@ class ProbeAudit:
         self.step=step
         self.metrics={}
         self.seconds=[0.,0.]
+        self._block_seconds=[0.,0.]
         self.pairs=0
         self.pair_mismatches=0
         self.invalid_pairs=0
@@ -77,7 +109,9 @@ class ProbeAudit:
             except torch.linalg.LinAlgError:
                 pass
             finally:
-                self.seconds[j]+=time.perf_counter()-start
+                dt=time.perf_counter()-start
+                self.seconds[j]+=dt
+                self._block_seconds[j]+=dt
         self.pairs+=1
         a,b=out
         if a is None or b is None:
@@ -94,7 +128,8 @@ class ProbeAudit:
         return tuple(out)
 
     def missing(self,index):
-        self.blocks[index]={"reference":None,"candidate":None,"matched":True,"missing":True}
+        self.blocks[index]={"reference":None,"candidate":None,"matched":True,"missing":True,
+                            "reference_pair_seconds":0.,"candidate_pair_seconds":0.}
 
     def block(self,index,original,terms):
         fast=block_score(terms)
@@ -108,9 +143,12 @@ class ProbeAudit:
         match=match and (u is None)==(v is None)
         if u is not None and v is not None:
             match=match and abs(u-v)<=1e-8
-        self.blocks[index]={"reference":original,"candidate":fast,"matched":match,"missing":False}
+        self.blocks[index]={"reference":original,"candidate":fast,"matched":match,"missing":False,
+                            "reference_pair_seconds":self._block_seconds[0],
+                            "candidate_pair_seconds":self._block_seconds[1]}
+        self._block_seconds=[0.,0.]
 
-    def finish(self,original_ema,shadow_ema,decay,elapsed):
+    def finish(self,original_ema,shadow_ema,decay,elapsed,*,guarded_history=None):
         refs={i:b["reference"]["score"] for i,b in self.blocks.items()
               if b["reference"] is not None and b["reference"]["score"] is not None}
         fast={i:b["candidate"]["score"] for i,b in self.blocks.items()
@@ -120,6 +158,9 @@ class ProbeAudit:
         rb={i:b["reference"] for i,b in self.blocks.items() if b["reference"] is not None}
         cb={i:b["candidate"] for i,b in self.blocks.items() if b["candidate"] is not None}
         guarded_ema, guarded_active, block_fallbacks = guarded_decision(original_ema,rb,cb,decay)
+        history_ema, history_active, history_fallbacks = guarded_decision(
+            [None]*len(original_ema) if guarded_history is None else guarded_history,rb,cb,decay)
+        fallback_seconds=sum(self.blocks[i]["reference_pair_seconds"] for i in history_fallbacks)
         shared=max(0.,elapsed-sum(self.seconds))
         return {"step":self.step,"pairs":self.pairs,"fallbacks":self.metrics.get("fallbacks",0),
                 "invalid_pairs":self.invalid_pairs,"pair_mismatches":self.pair_mismatches,
@@ -130,6 +171,10 @@ class ProbeAudit:
                 "mask_match":ra==fa,"guarded_mask_match":ra==guarded_active,
                 "guarded_ema":guarded_ema,"guarded_active":guarded_active,
                 "block_reference_fallbacks":block_fallbacks,
+                "guarded_history_ema":history_ema,"guarded_history_active":history_active,
+                "guarded_history_mask_match":ra==history_active,
+                "guarded_history_reference_fallbacks":history_fallbacks,
+                "estimated_block_reference_seconds":fallback_seconds,
                 "valid_reference_blocks":len(refs),"valid_candidate_blocks":len(fast),
                 "blocks":self.blocks},fe
 
@@ -145,7 +190,29 @@ def summarize(rows,status):
         and p["valid_reference_blocks"]>0 and not p["invalid_pairs"] and not p["pair_mismatches"]
         and p["mask_match"] and all(b["matched"] and not b["missing"] for b in p["blocks"].values())
         for p in probes)
-    return {"status":("passed" if parity else "review_required") if complete else "incomplete",
+    guarded_parity=bool(probes) and all(
+        p.get("guarded_mask_match") is True and p.get("guarded_history_mask_match") is True
+        for p in probes)
+    evaluated_blocks=sum(len(p["blocks"]) for p in probes)
+    guarded_fallbacks=sum(len(p.get("guarded_history_reference_fallbacks",[])) for p in probes)
+    guard_metrics_present=bool(probes) and all("guarded_history_reference_fallbacks" in p for p in probes)
+    extra=sum(p.get("estimated_block_reference_seconds",0.) for p in probes)
+    nonfallback_pairs=sum(p["pairs"]-p["fallbacks"] for p in probes)
+    inactive=bool(rows) and all(r.get("inactive_state_unchanged") is True for r in rows)
+    exercised=any(len(r.get("active_blocks",[]))<28 and r.get("active_blocks") for r in rows) and any(
+        r.get("reactivated_blocks") for r in rows)
+    # Raw parity remains a separate conservative result. A corrected mask is
+    # not evidence of useful acceleration if everything falls back.
+    return {"status":("passed" if parity and guarded_parity and inactive and exercised
+                                  and nonfallback_pairs>0 and guarded_fallbacks<evaluated_blocks
+                         else "review_required") if complete else "incomplete",
+            "raw_parity":parity,"guarded_parity":guarded_parity,
+            "suspension_reactivation_exercised":bool(exercised),
+            "pair_nonfallback_count":nonfallback_pairs,
+            "guarded_block_fallbacks":guarded_fallbacks if guard_metrics_present else None,
+            "guarded_block_nonfallback_count":evaluated_blocks-guarded_fallbacks if guard_metrics_present else None,
+            "estimated_guarded_probe_seconds":fast+shared+extra if guard_metrics_present else None,
+            "estimated_guarded_probe_speedup":(ref+shared)/(fast+shared+extra) if guard_metrics_present and fast+shared+extra>0 else None,
             "probe_count":len(probes),"pairs":sum(p["pairs"] for p in probes),
             "fallbacks":sum(p["fallbacks"] for p in probes),
             "reference_pair_seconds":ref,"candidate_pair_seconds":fast,

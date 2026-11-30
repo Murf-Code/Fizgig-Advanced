@@ -413,7 +413,9 @@ class Krea2Driver(FamilyDriver):
         if shadow:
             result, self._effective_shadow_ema = audit.finish(
                 self._selective_scores, getattr(self, "_effective_shadow_ema", None),
-                self._selective_score_decay, snapshot["effective_probe_seconds"])
+                self._selective_score_decay, snapshot["effective_probe_seconds"],
+                guarded_history=getattr(self, "_effective_guarded_shadow_ema", None))
+            self._effective_guarded_shadow_ema = result["guarded_history_ema"]
             snapshot["speed_shadow"] = result
         return snapshot
 
