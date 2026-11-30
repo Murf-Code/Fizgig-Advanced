@@ -288,3 +288,35 @@ def test_a_small_bucket_still_trains_its_share():
     a, _ = run({(512, 512): 1, (448, 576): 1, (576, 448): 1}, 1, 1, 10)
     b, _ = run({(512, 512): 1, (448, 576): 1, (576, 448): 1}, 1, 1, 10)
     assert a == b                                                  # seeded per epoch: a resume picks the same
+
+
+def test_exact_regularisation_count_upstream_nov30_cases():
+    """Upstream f8b8012 regression cases, adapted to Advanced's versioned fractional-v2.
+    Keep old step counts and checkpoint ordering; v2 falls back to its fixed quota when
+    a draw would change the number of steps. Do not claim the upstream split algorithm.
+    """
+    import random
+    from types import SimpleNamespace
+    from fizgig.dataset.image_dataset import BucketBatchManager
+    for sizes, cap, bs in (((5, 3), 4, 2), ((7, 5, 3), 6, 2),
+                           ((9, 6, 4, 2), 7, 3), ((40, 3, 3), 9, 4)):
+        def manager():
+            buckets = {(512 + 64 * j, 512): [SimpleNamespace(item_key=f"{j}_{i}") for i in range(n)]
+                       for j, n in enumerate(sizes)}
+            bm = BucketBatchManager(buckets, bs)
+            bm.limit(cap, quota_mode="fractional-v2")
+            return bm
+        first, restarted = manager(), manager()
+        steps = len(first)
+        for epoch in range(60):
+            for bm in (first, restarted):
+                bm.shuffle(random.Random(42 + epoch))
+                assert len(bm) == steps
+            def keys(bm):
+                return [tuple(it.item_key for it in bm.buckets[reso][i * bm.bucket_batch(reso):
+                           min((i+1) * bm.bucket_batch(reso), bm.quota[reso])])
+                        for reso, i in bm.bucket_batch_indices]
+            a, b = keys(first), keys(restarted)
+            flat = [key for batch in a for key in batch]
+            assert a == b and len(flat) == len(set(flat)) == cap
+            assert all(0 < len(batch) <= bs for batch in a)

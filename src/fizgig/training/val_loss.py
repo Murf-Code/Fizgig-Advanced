@@ -249,13 +249,14 @@ class FixedValidation:
                         per_img.setdefault(k, []).append(float(loss))
                     del latents, cond, refs
         finally:
-            for m, was in modes:
-                m.train(was)
-            if streaming:                     # back to the training layout (every block where training expects it)
-                driver.block_swap_mode(dit, inference=False)
-            torch.set_rng_state(cpu_rng)
+            from fizgig.training.epoch_safety import restore_all
+            actions = [("validation model mode", lambda m=m, was=was: m.train(was)) for m, was in modes]
+            if streaming:
+                actions.append(("validation block swap mode", lambda: driver.block_swap_mode(dit, inference=False)))
+            actions.append(("validation CPU RNG", lambda: torch.set_rng_state(cpu_rng)))
             if cuda_rng is not None:
-                torch.cuda.set_rng_state_all(cuda_rng)
+                actions.append(("validation CUDA RNG", lambda: torch.cuda.set_rng_state_all(cuda_rng)))
+            restore_all(actions)
         means = [sum(v) / len(v) for v in per_t if v]
         if not means:
             return None
@@ -275,8 +276,11 @@ def run_or_skip(validator, driver, dit, device, net=None, swapped=False):
     """validator.run, never fatal to the run: -> (result, failed). On an error, one short line on the console, the
     details in the log at debug level, and failed=True (the trainer then turns the check off for the run); run's
     own clean-up has put the model back in its training layout by then."""
+    from fizgig.training.numerical_safety import NumericalError
     try:
         return validator.run(driver, dit, device, net, swapped=swapped), False
+    except NumericalError:
+        raise
     except Exception:
         from fizgig.training.console_notes import say
         say(logger, FAILED_NOTE, logging.WARNING)

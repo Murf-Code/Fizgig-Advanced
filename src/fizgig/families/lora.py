@@ -357,6 +357,12 @@ class FamilyLoRA:
     def parameters(self):
         return [p for m in self.trainable_modules() for p in m.parameters()]
 
+    def named_parameters(self):
+        for full, w in self.wrapped.items():
+            if TRAINABLE in w.adapters:
+                for name, p in w.adapters[TRAINABLE].named_parameters():
+                    yield f"{full}.{name}", p
+
     # ---- reading LoRA files in any common layout ------------------------------------------------
     def _module_for(self, stem):
         """A file's module stem (dotted, prefixed, or kohya-flattened) -> a Linear name in this model, or None."""
@@ -676,12 +682,25 @@ class FamilyLoRA:
         save_finite_safetensors(sd, path, metadata={k: str(v) for k, v in (metadata or {}).items()})
 
     @torch.no_grad()
-    def load_trainable(self, path):
+    def load_trainable(self, path, *, strict=False):
         """Restore the trainable adapter from a file saved by save(). Returns modules matched."""
         from safetensors.torch import load_file
         sd = load_file(path)
+        from fizgig.training.numerical_safety import require_finite_tensors
+        require_finite_tensors(sd.items(), "loaded adapter")
         if self.desc.lora.save_fused:                # saved in the checkpoint's layout: back onto the split Linears
             sd = self.driver.convert_lora_state_dict(sd)
+        if strict:
+            expected = self.state_dict(torch.float32)
+            if set(sd) != set(expected):
+                raise RuntimeError("[resume] adapter payload keys do not match all trainable targets")
+            for k, want in expected.items():
+                got = sd[k]
+                if got.shape != want.shape or got.dtype != want.dtype:
+                    raise RuntimeError(f"[resume] adapter payload shape/dtype mismatch: {k}")
+                if want.ndim == 0 and not torch.equal(got, want):
+                    raise RuntimeError(f"[resume] adapter alpha mismatch: {k}")
+            del expected
         n = 0
         for full, w in self.wrapped.items():
             if TRAINABLE not in w.adapters:

@@ -1,0 +1,38 @@
+name: Historical Replay regression reproduction
+on:
+  workflow_dispatch:
+jobs:
+  historical:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - study: original-comparison
+            revision: a23844c4e73c0d18fbf5c7789cbe4f076d2a9767
+          - study: movement-forks-7g1
+            revision: 165ccabcd5343453197f6f70a50189aee450f0ab
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      OMP_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.revision }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install historical CPU dependencies
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r checks/requirements.txt
+      - name: Reproduce pinned historical regression tests
+        run: |
+          git rev-parse HEAD
+          python -m pytest -q checks/test_krea2_global_replay.py checks/test_selective_policy.py checks/test_replay_*.py
+          node checks/test_replay_queue_button.cjs
+          node checks/test_replay_step_progress.cjs

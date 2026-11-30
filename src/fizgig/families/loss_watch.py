@@ -371,7 +371,8 @@ class Watch:
                             pixels = resize_image_to_bucket(image, tuple(item.bucket_size))
                             target = self.driver.encode_images(vae, [pixels])[0]
                             controls = [self.driver.encode_images(vae, [ref])[0] for ref in refs]
-                            cache.save_latents(self.driver.description, scratch, target, controls)
+                            cache.save_latents(self.driver.description, scratch, target, controls,
+                                               vae_encoder=cache.vae_stamp(self.vae_path, strict=self.driver.description.arch_id == "krea2drv"))
                             latent_prepared.append(row)
                         except Exception:
                             _remove(scratch.latent_cache_path)
@@ -410,7 +411,8 @@ class Watch:
                 text_tmp.text_encoder_output_cache_path += ".live-update"
                 try:
                     _save_live_text(self.driver.description, text_tmp, condition,
-                                    refs=refs_text, encoder=cache.encoder_stamp(self.te_path))
+                                    refs=refs_text, encoder=cache.encoder_stamp(
+                                        self.te_path, strict=self.driver.description.arch_id == "krea2drv"))
                     if _refs and (not all(os.path.isfile(p) for p in self._reference_paths(key, source))):
                         raise ValueError("Reference removed during new-image encoding")
                     os.replace(item.latent_cache_path + ".live-update", item.latent_cache_path)
@@ -1114,7 +1116,8 @@ class Watch:
                             old_cache = item.latent_cache_path
                             try:
                                 cache.save_latents(self.driver.description, scratch, encoded,
-                                                   encoded_controls)
+                                                   encoded_controls,
+                                                   vae_encoder=cache.vae_stamp(self.vae_path, strict=self.driver.description.arch_id == "krea2drv"))
                                 if signature(inputs) != fingerprint:
                                     raise ValueError("Source or reference changed during live VAE encoding")
                                 os.replace(scratch.latent_cache_path, new_cache)
@@ -1254,7 +1257,7 @@ class Watch:
                 scratch.text_encoder_output_cache_path = item.text_encoder_output_cache_path + ".live-update"
                 try:
                     _save_live_text(desc, scratch, cond, refs=refs,
-                                    encoder=cache.encoder_stamp(self.te_path))
+                                    encoder=cache.encoder_stamp(self.te_path, strict=desc.arch_id == "krea2drv"))
                     os.replace(scratch.text_encoder_output_cache_path,
                                item.text_encoder_output_cache_path)
                 finally:

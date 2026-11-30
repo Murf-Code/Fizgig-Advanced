@@ -1,0 +1,51 @@
+name: ME optimizer CPU checks
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [WIP]
+    paths:
+      - '.github/workflows/optimizer-me-cpu.yml'
+      - 'src/fizgig/training/muon*.py'
+      - 'src/fizgig/training/memory_budget.py'
+      - 'src/fizgig/training/optimizers.py'
+      - 'src/fizgig/training/polora/**'
+      - 'src/fizgig/families/form.py'
+      - 'src/fizgig/families/launch.py'
+      - 'src/fizgig/families/train.py'
+      - 'checks/test_*muon*.py'
+      - 'checks/test_*polora*.py'
+      - 'checks/test_*polaris*.py'
+      - 'checks/test_memory_budget.py'
+      - 'checks/test_optimizers*.py'
+  pull_request:
+    branches: [WIP]
+    paths:
+      - '.github/workflows/optimizer-me-cpu.yml'
+      - 'src/fizgig/training/**'
+      - 'src/fizgig/families/**'
+      - 'checks/**'
+
+jobs:
+  optimizer-cpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      OMP_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install CPU test dependencies
+        run: |
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -r checks/requirements.txt
+      - name: ME optimizer factory, parity, state continuation and memory policy
+        run: |
+          python -c "import torch; print(torch.__version__); assert not torch.cuda.is_available()"
+          python -m pytest -v checks/test_muon_me_integration.py checks/test_polaris_me_integration.py checks/test_memory_budget.py
+      - name: Existing optimizer regression checks
+        run: |
+          python -m pytest -q checks/test_muon_batched_lerp.py checks/test_polora_skip.py checks/test_polora_stacked.py checks/test_polora_adaptive.py checks/test_optimizers.py checks/test_optimizers_upstream.py checks/test_polora_boxes.py checks/test_optimizer_tooltips.py

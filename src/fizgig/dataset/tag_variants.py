@@ -181,6 +181,22 @@ def te_caption(te_path) -> Optional[str]:
     return None if md is None else md.get("caption1")
 
 
+def _base_encoder(te_path):
+    md, _ = _header(te_path)
+    return (md or {}).get("text_encoder", "")
+
+
+def _strict_encoder(te_path, arch=""):
+    return arch == "krea2drv" or str(te_path).endswith("_krea2drv_te.safetensors")
+
+
+def _encoder_matches(te_path, md, arch=""):
+    if not _strict_encoder(te_path, arch):
+        return True
+    enc = _base_encoder(te_path)
+    return enc.startswith("sha256:") and md.get("text_encoder") == enc
+
+
 def write_variants(encode: Callable[[list], list], te_path: str, caption: str, s: TagSettings, *, arch: str = "",
                    seed: int = 0, clean: Callable = None, compact: bool = False) -> int:
     """Write (or bring up to date) one item's variants file. encode(captions) -> conditioning dicts (CPU tensors).
@@ -195,7 +211,7 @@ def write_variants(encode: Callable[[list], list], te_path: str, caption: str, s
         return 0
     have = {}                                   # caption text -> {key: tensor}
     md, keys = _header(path) if os.path.exists(path) else (None, [])
-    if md is not None and md.get("fizgig_tags") == "1":
+    if md is not None and md.get("fizgig_tags") == "1" and _encoder_matches(te_path, md):
         old = compact_text.load(path)
         try:
             texts = json.loads(md.get("captions") or "[]")
@@ -208,6 +224,8 @@ def write_variants(encode: Callable[[list], list], te_path: str, caption: str, s
         e = {k[3:]: v for k, v in old.items() if k.startswith("e__")}
         if e:
             have.setdefault("", e)
+    if _strict_encoder(te_path, arch) and not _base_encoder(te_path).startswith("sha256:"):
+        raise ValueError("Krea 2 variant cache requires a freshly fingerprinted base cache.")
     same = [i for i, t in enumerate(wanted) if t == caption]     # reads as the caption: its own cache, not a copy
     need = [t for t in dict.fromkeys(wanted + ([""] if s.caption_dropout else []))
             if t not in have and t != caption]
@@ -233,9 +251,15 @@ def write_variants(encode: Callable[[list], list], te_path: str, caption: str, s
     meta = {"fizgig_tags": "1", "architecture": arch, "source": caption, "recipe": s.recipe(),
             "captions": json.dumps(wanted, ensure_ascii=False), "empty": "1" if s.caption_dropout else "0",
             "orig": json.dumps(same)}
-    tmp = path + ".tmp"
-    compact_text.save(sd, tmp, meta, compact)     # compact: only each variant's real tokens (Krea 2)
-    os.replace(tmp, path)
+    if _strict_encoder(te_path, arch):
+        meta["text_encoder"] = _base_encoder(te_path)
+        # Also reject corrupt values reused from existing variant caches.
+        import torch
+        for key, value in sd.items():
+            if value.is_floating_point() and not torch.isfinite(value).all():
+                raise ValueError(f"Nonfinite Krea 2 caption variant {key}; cache not written.")
+    # compact_text.save now uses a unique sibling temporary and atomic replacement.
+    compact_text.save(sd, path, meta, compact)
     return len(need)
 
 
@@ -295,7 +319,7 @@ def _needed(te_path, caption, s: TagSettings) -> list:
     have = set()
     path = variants_path(te_path)
     md, _ = _header(path) if os.path.exists(path) else (None, [])
-    if md is not None and md.get("fizgig_tags") == "1":
+    if md is not None and md.get("fizgig_tags") == "1" and _encoder_matches(te_path, md):
         try:
             have |= set(json.loads(md.get("captions") or "[]"))
         except ValueError:
@@ -362,7 +386,7 @@ class VariantPicker:
         md, _ = _header(path)
         n, empty = 0, False
         self._orig[path] = set()
-        if md is not None and md.get("fizgig_tags") == "1":
+        if md is not None and md.get("fizgig_tags") == "1" and _encoder_matches(te_path, md):
             empty = md.get("empty") == "1"
             if self.s.varies and md.get("recipe") == self.s.recipe() and md.get("source") == te_caption(te_path):
                 try:
@@ -390,7 +414,12 @@ class VariantPicker:
         """The chosen variant's tensors under the text cache's own key names (cond__...)."""
         from fizgig.dataset import compact_text
         pre = "e__" if choice == EMPTY else f"v{int(choice)}__"
-        return {"cond__" + k[len(pre):]: v for k, v in compact_text.load(variants_path(te_path), [pre]).items()}
+        if _strict_encoder(te_path):
+            from fizgig.dataset import cache_validation
+            data = cache_validation.read(variants_path(te_path), prefix=pre, expected=_base_encoder(te_path))
+        else:
+            data = compact_text.load(variants_path(te_path), [pre])
+        return {"cond__" + k[len(pre):]: v for k, v in data.items()}
 
 
 def summary(datasets) -> list:

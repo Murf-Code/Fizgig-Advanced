@@ -249,6 +249,9 @@ class TrainingMaps:
         try:
             out = self._run(driver, dit, net, device, swapped=swapped, ema=ema, epoch=epoch)
         except Exception as e:
+            from fizgig.training.numerical_safety import NumericalError
+            if isinstance(e, NumericalError):
+                raise
             self.failed = True
             logger.warning("[maps] the training maps failed this epoch, so they're off for the rest of this run. "
                            f"Training carries on. ({type(e).__name__}: {str(e)[:200]})")
@@ -317,13 +320,14 @@ class TrainingMaps:
                     out[k] = per
                     del latents, cond
         finally:
-            for m, was in modes:
-                m.train(was)
+            from fizgig.training.epoch_safety import restore_all
+            actions = [("map mode", lambda m=m, was=was: m.train(was)) for m, was in modes]
             if swapped_ema:
-                ema.swap_out()
+                actions.append(("map raw EMA", ema.swap_out))
             if streaming:
-                driver.block_swap_mode(dit, inference=False)
-            torch.set_rng_state(cpu_rng)
+                actions.append(("map training swap", lambda: driver.block_swap_mode(dit, inference=False)))
+            actions.append(("map CPU RNG", lambda: torch.set_rng_state(cpu_rng)))
             if cuda_rng is not None:
-                torch.cuda.set_rng_state_all(cuda_rng)
+                actions.append(("map CUDA RNG", lambda: torch.cuda.set_rng_state_all(cuda_rng)))
+            restore_all(actions)
         return out

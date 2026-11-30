@@ -15,7 +15,10 @@ def paused(tmp_path, monkeypatch):
     out = str(tmp_path / "out")
     state = os.path.join(out, "mine-000006-state")
     os.makedirs(state)
-    open(os.path.join(state, "training_state.json"), "w").close()
+    from pathlib import Path
+    Path(state, "training_state.json").write_text('{"epoch": 6}')
+    for name in ("lora.safetensors", "optimizer.pt"):
+        Path(state, name).write_bytes(b"fixture")
     rid = history.start("web", "krea2", "mine", out, str(tmp_path / "data"),
                         {"LORA_NAME": "mine", "LORA_OUTPUT_DIR": out, "MAX_TRAIN_EPOCHS": "100"})
     history.end(rid, "paused")

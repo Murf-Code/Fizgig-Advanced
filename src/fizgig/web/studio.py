@@ -193,7 +193,8 @@ def _event(ev):
         elif kind == "error":
             where = ev.get("where")
             _S.update(error=ev.get("msg", ""), progress=None,
-                      status=("Preview error: " if where == "render" else "Couldn't load: " if where == "load" else "")
+                      status=("Preview error: " if where == "render" else "Couldn't load: " if where == "load"
+                              else "Couldn't save: " if where == "save" else "")
                       + ev.get("msg", ""))
             if where == "primary":
                 _S.update(primary_busy=False, primary_seq=int(_S.get("primary_seq") or 0) + 1,
@@ -201,6 +202,8 @@ def _event(ev):
                           + ev.get("msg", ""))
             if where == "frank_export":
                 _S.update(frank_saving=None, frank_error=ev.get("msg", ""))
+            elif where == "save":
+                _S["save_error"] = {"msg": ev.get("msg", ""), "n": _S.get("save_n", 0)}
             if where == "render":
                 _S["rendering"] = False
                 nxt, _S["pending"] = _S["pending"], None
@@ -571,7 +574,8 @@ def keep_tweaked():
 
 def save(out, state, include_donor):
     with _lock:
-        _S["saved"] = None
+        _S["saved"] = _S["save_error"] = None
+        _S["save_n"] = _S.get("save_n", 0) + 1
     _send({"cmd": "save", "out": out, "state": state, "include_donor": bool(include_donor)})
 
 
@@ -866,6 +870,7 @@ def status():
         d["frank_saving"] = _S.get("frank_saving")
         d["frank_exported"] = _S.get("frank_exported")
         d["frank_error"] = _S.get("frank_error") or ""
+        d["save_error"] = _S.get("save_error")
         d["notes"] = _S.get("notes")
         d["same"] = bool(_S.get("same"))           # the Tweaked render on screen is the Baseline
         d["eq"] = _S.get("eq") or {}

@@ -38,10 +38,10 @@ def cached_still(tmp_path):
         save_file({"latent_8x8": torch.zeros(2, 8, 8)}, str(latent),
                   metadata={"architecture": "krea2drv", "source": source_stamp(str(picture)),
                             "source_mtime_ns": str(os.stat(picture).st_mtime_ns),
-                            "vae_encoder": vae_stamp(str(vae))})
+                            "vae_encoder": vae_stamp(str(vae), strict=True)})
         save_file({"cond__hidden_states": torch.ones(1, 1)}, str(txtcache),
                   metadata={"architecture": "krea2drv", "caption1": caption.read_text(),
-                            "text_encoder": encoder_stamp(str(text))})
+                            "text_encoder": encoder_stamp(str(text), strict=True)})
 
     save()
 
@@ -129,3 +129,45 @@ def test_removed_picture_caches_are_flagged_for_cleanup(cached_still):
 def test_missing_model_file_never_skips_expensive_stage(cached_still):
     cached_still.vae.unlink()
     assert cached_still.inspect() is None
+
+
+def test_strict_encoder_fingerprint_rejects_same_size_replacement(tmp_path):
+    from fizgig.families.cache import _cached_matches
+    from safetensors.torch import save_file
+    import torch
+    model = tmp_path / "encoder.safetensors"
+    model.write_bytes(b"aaaa")
+    old = encoder_stamp(str(model), strict=True)
+    path = str(tmp_path / "caption.safetensors")
+    save_file({"cond__test": torch.ones(1)}, path, metadata={"caption1": "caption", "text_encoder": old})
+    assert _cached_matches(path, "caption", "", old)
+    model.write_bytes(b"bbbb")
+    new = encoder_stamp(str(model), strict=True)
+    assert old != new
+    assert not _cached_matches(path, "caption", "", new)
+    save_file({"cond__test": torch.ones(1)}, path, metadata={"caption1": "caption"})
+    assert not _cached_matches(path, "caption", "", new)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -float("inf")])
+def test_nonfinite_krea2_cache_preserves_existing_file(tmp_path, bad):
+    from types import SimpleNamespace
+    from fizgig.families.cache import save_cond
+    model = tmp_path / "encoder.safetensors"
+    model.write_bytes(b"encoder")
+    stamp = encoder_stamp(str(model), strict=True)
+    desc = SimpleNamespace(arch_id="krea2drv", text_cache_trim=False)
+    path = tmp_path / "item_krea2drv_te.safetensors"
+    item = SimpleNamespace(text_encoder_output_cache_path=str(path), caption="caption", item_key="item")
+    save_cond(desc, item, {"hidden_states": torch.ones(2, 3)}, encoder=stamp)
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="Nonfinite"):
+        save_cond(desc, item, {"hidden_states": torch.full((2, 3), bad)}, encoder=stamp)
+    assert path.read_bytes() == before
+
+
+def test_vae_same_size_and_mtime_replacement(cached_still):
+    st = cached_still.vae.stat()
+    cached_still.vae.write_bytes(b"vae version 2")
+    os.utime(cached_still.vae, ns=(st.st_atime_ns, st.st_mtime_ns))
+    assert cached_still.inspect() == {"checked": 1, "latents": 1, "text": 0}

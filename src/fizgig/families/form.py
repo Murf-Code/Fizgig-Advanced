@@ -93,6 +93,8 @@ OPTIMIZER_TYPE_TIPS = {
     "polora": "Trains each LoRA down/up pair together and sets its own step size. Usual starting point: LR 2e-2 and Magnitude 3.",
     "automagic3": "Sets its own learning rate from the update signs. The Learning Rate box is only the start; 1e-6 is recommended.",
     "prodigy": "Estimates its own learning rate. The Learning Rate box is locked to 1.0 (a multiplier).",
+    "muon_me": "Memory-efficient FP32 Muon, bounded workspace; use your Muon learning rate.",
+    "polaris_me": "Memory-efficient PoLoRA, bounded workspace; start at LR 2e-2 and Magnitude 3.",
     "muon": "Orthogonalized momentum, with step size matched to AdamW, so the usual AdamW learning rates apply.",
     "soap": "Adam run in Shampoo's eigenbasis. Uses more memory and is slower than AdamW; AdamW learning rates apply.",
     "lora_tsd": "Trains each LoRA down/up pair together by spectral descent. Starts at LR 5e-3 with magnitude_scale=3 "
@@ -828,7 +830,7 @@ def form(desc):
     ])
     add("optimizer", "Optimizer", "training", [
         _row("OPTIMIZER_TYPE", "Optimizer Type", "choice", tip=OPTIMIZER_TYPE_TIP, choices=_optimizers(),
-             choice_labels={"polora": POLORA_CHOICE_LABEL}, choice_tips=OPTIMIZER_TYPE_TIPS),
+             choice_labels={"polora": POLORA_CHOICE_LABEL, "muon_me": "Muon-ME", "polaris_me": "Polaris-ME"}, choice_tips=OPTIMIZER_TYPE_TIPS),
         _row("OPTIMIZER_ARGS", "Optimizer Args", tip=OPTIMIZER_ARGS_TIP),
         # PoLoRA's own settings as boxes (shown with PoLoRA only): each one IS its Optimizer Args word, kept in step
         # both ways (app.js POLORA_BOXES; state() reads the args back), so the args stay the one record
@@ -1142,12 +1144,14 @@ def _compile_on(word):
 def _polora_boxes(values, hidden, force):
     """PoLoRA's Magnitude / Curl / Compile boxes: hidden unless PoLoRA is the optimizer, and drawn from Optimizer
     Args (forced where they differ, so a typed arg, a preset or Last Train shows in them)."""
-    if str(values.get("OPTIMIZER_TYPE", "")).strip().lower() != "polora":
+    if str(values.get("OPTIMIZER_TYPE", "")).strip().lower() not in ("polora", "polaris_me"):
         hidden.update(POLORA_BOXES)
         return
     words = _arg_words(values.get("OPTIMIZER_ARGS"))
     for key, arg in POLORA_BOXES.items():
-        want = (_compile_on(words.get(arg)) if key == "POLORA_COMPILE" else words.get(arg, ""))
+        is_me = str(values.get("OPTIMIZER_TYPE", "")).strip().lower() == "polaris_me"
+        want = (_compile_on(words.get(arg, "False" if is_me else None)) if key == "POLORA_COMPILE"
+                else words.get(arg, "3" if is_me and arg == "magnitude_scale" else ""))
         have = values.get(key, DEFAULTS[key])
         if (bool(have) if key == "POLORA_COMPILE" else str(have or "")) != want:
             force[key] = want
@@ -1218,9 +1222,9 @@ def apply_preset(desc, values, preset, whole=False):
         _oa = str(out.get("OPTIMIZER_ARGS") or "")
         if _opt_p != "prodigy":
             _oa = strip_prodigy_args(_oa)
-        if _opt_p != "muon":
+        if _opt_p not in ("muon", "muon_me"):
             _oa = strip_muon_args(_oa)
-        if _opt_p != "polora":
+        if _opt_p not in ("polora", "polaris_me"):
             _oa = strip_polora_args(_oa, _opt_p)        # LoRA-TSD keeps magnitude_scale
         from fizgig.training.optimizers import LORA_TSD_ONLY_KEYS, SOAP_ONLY_KEYS, _strip_keys
         for _own, _keys in (("soap", SOAP_ONLY_KEYS), ("lora_tsd", LORA_TSD_ONLY_KEYS)):
@@ -1526,7 +1530,7 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
         opt = ""
         raw_args = cleaned_args = ""
     else:
-        if str(values.get("OPTIMIZER_TYPE", "")).strip().lower() == "polora" and kind not in ("slider", "finetune"):
+        if str(values.get("OPTIMIZER_TYPE", "")).strip().lower() in ("polora", "polaris_me") and kind not in ("slider", "finetune"):
             notes["ADAPTIVE_LR"] = "PoLoRA adapts its real learning rate from the starting rate; magnitude_scale stays as set."
         if str(values.get("OPTIMIZER_TYPE", "")).strip().lower() == "lora_tsd" and kind not in ("slider", "finetune"):
             notes["ADAPTIVE_LR"] = "LoRA-TSD adapts its real learning rate; magnitude_scale stays as set, and each step's change stays " \
@@ -1539,7 +1543,7 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
         cleaned_args = raw_args
         if opt != "prodigy":
             cleaned_args = strip_prodigy_args(cleaned_args)
-        if opt != "muon":
+        if opt not in ("muon", "muon_me"):
             cleaned_args = strip_muon_args(cleaned_args)
     if opt in ("automagic3", "automagic4"):
         disabled |= {"ADAPTIVE_LR", "KREA2_PER_IMAGE_LR", "KREA2_WARMUP_LOOK"}
@@ -1565,7 +1569,7 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
         notes["OPTIMIZER_ARGS"] = ("Prodigy defaults: decouple=True weight_decay=0.01 d_coef=1.0 "
                                    "use_bias_correction=True safeguard_warmup=True (also accepts betas=0.9,0.99, "
                                    "d0=1e-6, slice_p=11).")
-    elif opt == "muon":
+    elif opt in ("muon", "muon_me"):
         want_args = cleaned_args or MUON_DEFAULT_ARGS
         if want_args != raw_args:
             force["OPTIMIZER_ARGS"] = want_args
@@ -1574,7 +1578,7 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
                                    "rates (1e-4 to 2e-4) and schedulers apply.")
         notes["OPTIMIZER_ARGS"] = ("Muon defaults: adjust_lr_fn=match_rms_adamw weight_decay=0.01 "
                                    "momentum=0.95 nesterov=True ns_steps=5.")
-    if opt not in ("prodigy", "muon") and cleaned_args != raw_args:
+    if opt not in ("prodigy", "muon", "muon_me") and cleaned_args != raw_args:
         force["OPTIMIZER_ARGS"] = cleaned_args
     if opt != "prodigy":
         try:
@@ -2065,7 +2069,7 @@ def _default_lr(desc) -> str:
         except (TypeError, ValueError):
             return str(lr)
     for _name, pr in getattr(desc, "presets", None) or ():
-        if (str(pr.get("OPTIMIZER_TYPE") or "").lower() not in ("automagic3", "automagic4", "prodigy", "polora",
+        if (str(pr.get("OPTIMIZER_TYPE") or "").lower() not in ("automagic3", "automagic4", "prodigy", "polora", "polaris_me",
                                                                 "lora_tsd")
                 and not pr.get("FAMILY_SLIDER") and not pr.get("FAMILY_FT") and pr.get("LEARNING_RATE")):
             v = float(pr["LEARNING_RATE"])
@@ -2081,7 +2085,7 @@ def _lr_hint(desc, values, kind, image_folder):
     hint = getattr(desc, "lr_hint", (2e-4, 125))
     if not hint or kind != "standard" or not image_folder:
         return None
-    if str(values.get("OPTIMIZER_TYPE") or "").strip().lower() in ("prodigy", "automagic3", "automagic4", "polora",
+    if str(values.get("OPTIMIZER_TYPE") or "").strip().lower() in ("prodigy", "automagic3", "automagic4", "polora", "polaris_me",
                                                                     "lora_tsd"):
         return None                              # their own rate scales (PoLoRA ~2e-2, LoRA-TSD ~5e-3)
     adaptive = bool(values.get("ADAPTIVE_LR"))
