@@ -27,7 +27,7 @@ jobs:
       - name: Caption Studio CPU optimization, lazy explorer and thumbnail cache
         run: |
           node checks/test_caption_cpu_perf.cjs
-          python -m pytest checks/test_caption_thumbnail_cache.py -q
+          python -m pytest checks/test_caption_thumbnail_cache.py checks/test_caption_dataset_index.py -q
       - name: Caption Studio removal confirmation regression
         run: node checks/test_caption_remove_confirmation.cjs
       - name: Krea 2 direct auto discovery and manual concept probe regressions

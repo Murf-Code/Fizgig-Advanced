@@ -275,8 +275,9 @@ assert.match(css,/\.studio-tag-context-menu \.studio-tag-color-category>summary\
 // Tags can remove any number of selected tags, including the entire tag list.
 assert.match(app,/const picked=onlyTag\?new Set\(\[onlyTag\.toLowerCase\(\)\]\):new Set\(imageTagPicked\)/);
 assert.match(app,/captionTagRemovalConfirmation\(removing,\[ta\.value\]\)/);
-assert.match(app,/const deletePickedTags=async\(contextTag=null\)=>/);
-assert.match(app,/const chosen=imageTargets\(\);/);
+assert.match(app,/const deletePickedTags=async\(contextTag=null,graphTags=null\)=>/);
+assert.match(app,/const chosen=graphTags\?S\.cap\.items\.filter/);
+assert.match(app,/\):imageTargets\(\);/);
 assert.match(app,/Delete .*selected tag/);
 assert.doesNotMatch(app,/Delete .*selected tag\(s\) from all unlocked dataset captions/);
 assert.match(app,/if\(!imageTagPicked\.has\(tag\.toLowerCase\(\)\)\)imageTagPicked\.clear\(\)/);
