@@ -39,7 +39,7 @@ def _structural_state(path, *, own_only=False):
 
 _MANIFEST = "state_integrity.json"
 _REQUIRED = {"training_state.json", "lora.safetensors", "optimizer.pt", "rng.pt"}
-_OPTIONAL = {"ema.pt", "calibration.safetensors"}
+_OPTIONAL = {"ema.pt", "calibration.safetensors", "vesper-wip.pt"}
 _hash_cache = {}
 
 
@@ -70,6 +70,8 @@ def _manifest_names(meta):
         names.add("ema.pt")
     if meta.get("calibration_active"):
         names.add("calibration.safetensors")
+    if meta.get("vesper_wip") is True:
+        names.add("vesper-wip.pt")
     return names
 
 
@@ -137,7 +139,7 @@ def complete_state(path, *, own_only=False):
     try:
         if os.path.isfile(os.path.join(path, "training_state.json")):
             meta = _read_meta(path)
-            if meta.get("integrity_version"):
+            if meta.get("integrity_version") or meta.get("vesper_wip") or meta.get("vesper_checkpoint"):
                 return False  # a sealed state with its manifest missing is damaged
             if meta.get("parameter_identity") is not None:
                 names = {"lora.safetensors", "optimizer.pt"}

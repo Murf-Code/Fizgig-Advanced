@@ -236,7 +236,7 @@ def _batch_key(batch, i):
 
 
 def _save_state(output_dir, output_name, net, optimizer, *, epoch, global_step, arch_id, extra=None, ema=None,
-                folder_epoch=None, calibration_path=None, training_generator=None):
+                folder_epoch=None, calibration_path=None, training_generator=None, vesper_payload=None):
     """folder_epoch: the number in the folder's name when it isn't `epoch` - a Save & stop restore point mid-epoch is
     named after the epoch in progress (so it is the newest), while its training_state.json says the epochs done."""
     state_dir = os.path.join(output_dir, f"{output_name}-{epoch if folder_epoch is None else folder_epoch:06d}-state")
@@ -264,13 +264,16 @@ def _save_state(output_dir, output_name, net, optimizer, *, epoch, global_step, 
         if training_generator is not None:
             rng["training_generator"] = training_generator.get_state()
         torch.save(rng, os.path.join(stage, "rng.pt"))
+        if vesper_payload is not None:
+            torch.save(vesper_payload, os.path.join(stage, "vesper-wip.pt"))
         with open(os.path.join(stage, "training_state.json"), "w", encoding="utf-8") as f:
             json.dump({"epoch": epoch, "global_step": global_step, "architecture": arch_id,
                        "optimizer": optimizer.__class__.__name__,
                        **(extra or {}), "calibration_active": bool(calibration_path),
                        "ema_active": ema is not None, "integrity_version": 1,
                        "adapter_format": "native-split-v1" if isinstance(net, FamilyLoRA) else "native",
-                       "parameter_identity": identity}, f)
+                       "parameter_identity": identity,
+                       **({"vesper_wip": True} if vesper_payload is not None else {})}, f)
     logger.info(f"[state] saved -> {state_dir}")
     return state_dir
 
@@ -317,7 +320,7 @@ def _legacy_perm(driver, net):
     return {k: here[key] for k, key in enumerate(old)}
 
 
-def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, driver=None):
+def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, driver=None, *, already_resolved=False):
     """(epoch, global step, training_state.json) of a saved state, its LoRA weights and RNG restored. The optimizer
     (and, by the caller, the EMA) is restored only from a state this family wrote: another trainer's (the original
     Krea 2's) orders its parameters differently, so its moments would land on the wrong tensors - that state goes on
@@ -327,12 +330,15 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
     it from the epoch)."""
     from fizgig.training.state_safety import (parameter_identity, validate_optimizer_scalars,
                                               validate_optimizer_layout, restore_global_rng, resolve_state)
-    resolved = resolve_state(state_dir)
+    resolved = state_dir if already_resolved else resolve_state(state_dir)
     if resolved is None:
         raise RuntimeError(f"[resume] checkpoint integrity or required files invalid: {state_dir}")
     state_dir = resolved
+    vesper_candidate = type(optimizer).__module__ == "fizgig.training.lora_tsd_r13_compact"
     legacy = os.path.join(state_dir, "model.safetensors")
     if not os.path.isfile(os.path.join(state_dir, "training_state.json")) and os.path.isfile(legacy):
+        if vesper_candidate:
+            raise RuntimeError("Vesper requires its own sealed WIP checkpoint")
         m = re.search(r"-(\d{6})-state$", os.path.basename(os.path.normpath(state_dir)))
         if not m:
             raise RuntimeError(f"[resume] {state_dir}: no epoch in the folder name ('<lora name>-000012-state')")
@@ -356,6 +362,15 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
     with open(os.path.join(state_dir, "training_state.json"), encoding="utf-8") as f:
         meta = json.load(f)
     meta["own_state"] = meta.get("architecture") == arch or (untagged_own and "architecture" not in meta)
+    if meta.get("vesper_checkpoint") or bool(meta.get("vesper_wip")) != vesper_candidate:
+        raise RuntimeError("Vesper checkpoint implementation differs; use exported LoRA weights to start fresh")
+    if vesper_candidate:
+        if not meta["own_state"] or meta.get("mid_epoch") or not meta.get("ema_active"):
+            raise RuntimeError("Vesper requires its own sealed epoch-boundary checkpoint with EMA")
+        meta["_vesper_wip"] = torch.load(os.path.join(state_dir, "vesper-wip.pt"), map_location="cpu", weights_only=True)
+        if (meta["_vesper_wip"].get("version") != 1
+                or meta["_vesper_wip"].get("step") != meta.get("global_step")):
+            raise RuntimeError("Invalid Vesper WIP continuation metadata")
     saved_identity = meta.get("parameter_identity")
     current_identity = parameter_identity(net, optimizer) if optimizer is not None else None
     if saved_identity is not None and current_identity is not None and meta["own_state"]:
@@ -389,6 +404,8 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
         else:
             why = ""
         if why:
+            if vesper_candidate:
+                raise RuntimeError("Vesper cannot resume with a fresh optimizer: " + why)
             meta["fresh_optimizer"] = True
             logger.info(f"[resume] {why}: continuing from the state's LoRA weights and epoch, with a fresh "
                         f"optimizer (it settles within a few steps). To carry the optimizer on too, resume with "
@@ -1650,6 +1667,21 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     selective_global_replay = bool(global_replay and getattr(driver, "selective_global_replay", False))
     selective_compensation = str((family_options or {}).get("selective_compensation", "")).strip().lower() in (
         "1", "true", "on", "yes")
+    from fizgig.training.optimizers import parse_optimizer_args
+    vesper_candidate = (str(optimizer_type).lower() == "lora_tsd"
+                        and parse_optimizer_args(optimizer_args or "").get("research_r13") == "compact")
+    if vesper_candidate:
+        from fizgig.training import vesper
+        if (parse_optimizer_args(optimizer_args or "") != parse_optimizer_args(vesper.COMPACT_ARGS)
+                or not selective_global_replay or selective_compensation or finetune
+                or int(gradient_accumulation_steps) != 1 or float(learning_rate) != .005
+                or float(ema_decay) != .98 or adaptive_lr or per_image_lr
+                or auto_recaption or validation_early_stop or stage_dataset_config):
+            raise RuntimeError("Vesper-ME WIP requires the validated compact recipe, Krea 2 Selective Global Replay, "
+                               "LR .005, EMA .98, accumulation 1, no compensation/adaptive LR or staged training")
+        vesper.verify_sources()
+        max_grad_norm = 0.0  # Round 13 performs gauge-invariant tangent clipping internally.
+        logger.info("[vesper] WIP candidate: compact Round 13, guarded same-state accelerated selector")
     if global_replay and str(optimizer_type).strip().lower() in ("muon_me", "polaris_me"):
         raise RuntimeError("Muon-ME and Polaris-ME are WIP Standard-training candidates; Global Replay support is validated separately.")
     if selective_compensation and (not selective_global_replay or str(optimizer_type).strip().lower() != "muon"):
@@ -2647,7 +2679,13 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             logger.info(f"[blocks] the LoRA trains {len(blocks)} of {len(known)} blocks only: {', '.join(train_blocks)}")
         net.add_trainable(network_dim, network_alpha, blocks=blocks, kind=network_type, factor=lokr_factor)
         if selective_global_replay:
-            driver.configure_selective_global_replay(dit, net, warmup_updates=8, reactivate_every=8, score_decay=0.5)
+            driver.configure_selective_global_replay(dit, net, warmup_updates=8, reactivate_every=8, score_decay=0.5,
+                                                     effective_score=vesper_candidate)
+            if vesper_candidate:
+                driver._vesper_fast = True
+                driver._vesper_same_state_gate = True
+                driver._vesper_shadow = True
+                driver._vesper_shadow_limit = None
             logger.info("[selective-replay] all blocks train for the first 8 optimizer updates; then each block's "
                         "displacement since its last probe is scored against the fresh global-loss gradient. Uphill "
                         "blocks skip LoRA-factor gradients; all blocks are reactivated for one probe update every 8 "
@@ -2743,6 +2781,14 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             _oargs = (_oargs + f" weight_decay={desc.optimizer_weight_decay:g}").strip()
         optimizer, opt_label = create_optimizer(optimizer_type, opt_params, learning_rate, _oargs,
                                                 eps_floor_8bit=desc.optimizer_eps_floor_8bit)
+    if vesper_candidate:
+        from fizgig.families.lora import TRAINABLE
+        scales = {id(w.adapters[TRAINABLE][0].weight): w.scales[TRAINABLE]
+                  for w in net.wrapped.values() if TRAINABLE in w.adapters
+                  and isinstance(w.adapters[TRAINABLE], torch.nn.Sequential)}
+        optimizer.set_adapter_scales([scales[id(g["params"][0])] for g in optimizer.param_groups])
+        if not optimizer.clips_internally:
+            raise RuntimeError("Vesper requires internal tangent clipping")
     if selective_compensation:
         from fizgig.training.muon import Muon, BatchedMuon
         if not isinstance(optimizer, (Muon, BatchedMuon)) or any(
@@ -2817,7 +2863,13 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     if resume_state_dir:
         _fresh_lrs = [g["lr"] for g in optimizer.param_groups] if optimizer is not None else []
         start_epoch, global_step, meta = _load_state(resume_state_dir, net, optimizer, device, state_arch,
-                                                     untagged_own=desc.resumes_untagged_states, driver=driver)
+                                                     untagged_own=desc.resumes_untagged_states, driver=driver,
+                                                     already_resolved=True)
+        if vesper_candidate and (meta.get("epoch_order") != _order_contract
+                                 or meta.get("learning_rate") != box_learning_rate
+                                 or meta.get("batch_size", 1) != bsz
+                                 or meta.get("gradient_accumulation_steps") != accum):
+            raise RuntimeError("Vesper WIP resume requires unchanged training order, rate and batching")
         if bool(meta.get("selective_compensation", False)) != selective_compensation:
             raise RuntimeError("Resume requires the same Selective LR compensation setting as the saved state.")
         if selective_compensation and (not meta.get("own_state") or meta.get("selective_global_replay") is None):
@@ -2875,7 +2927,15 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             logger.info("[selective-replay] the resume state has no block-check scores (the check was off): "
                         "starting the checks fresh.")
         elif selective_global_replay:
-            driver.load_selective_state_dict(meta.get("selective_global_replay"))
+            if vesper_candidate:
+                from fizgig.training.vesper_checkpoint import restore_selector
+                payload = meta["_vesper_wip"]
+                restore_selector(driver, payload["selector"])
+                if payload.get("counter") != global_step or driver._selective_optimizer_steps != global_step:
+                    raise RuntimeError("Vesper checkpoint step counters disagree")
+                optimizer._step_count = payload["counter"]
+            else:
+                driver.load_selective_state_dict(meta.get("selective_global_replay"))
             logger.info("[selective-replay] restored block activity and descent scores from the resume state: "
                         f"{len(driver.selective_active_blocks())}/{len(dit.blocks)} blocks active.")
     from fizgig.families.loss_watch import Watch
@@ -3545,6 +3605,13 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         A pause needs it (required=True), so there the second failure stops the run.
         mid: a Save & stop restore point inside epoch `epoch` + 1 (the batches it already trained, see
         _save_and_stop), saved as that epoch's folder."""
+        vesper_payload = None
+        if vesper_candidate:
+            if mid is not None:
+                raise RuntimeError("Vesper WIP supports epoch-boundary restore points only")
+            from fizgig.training.vesper_checkpoint import selector_state
+            vesper_payload = {"version": 1, "step": global_step, "counter": optimizer._step_count,
+                              "selector": selector_state(driver)}
         _live_schedule = _epoch_order.has_live_schedule(group) or _epoch_order.has_live_schedule(low_group)
         if mid is not None and (_live_schedule or (_reg_staged and not _staged_order)):
             # Do not publish a new checkpoint whose stage/pool sequence cannot be reconstructed.
@@ -3557,7 +3624,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             try:
                 _save_state(output_dir, output_name, net, optimizer, epoch=epoch, global_step=global_step,
                             arch_id=state_arch, ema=ema, folder_epoch=None if mid is None else epoch + 1,
-                            calibration_path=calibration_file, training_generator=gen,
+                            calibration_path=calibration_file, training_generator=gen, vesper_payload=vesper_payload,
                             extra={"learning_rate": box_learning_rate,
                                    "gradient_accumulation_steps": accum,
                                    "scheduler_steps": None if scheduler is None else int(scheduler.last_epoch),
@@ -3819,6 +3886,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             for g in optimizer.param_groups:
                 g["lr"] = g["lr"] * m
         selective_snapshot = driver.selective_snapshot_before_step() if selective_global_replay else None
+        if vesper_candidate and driver.selective_probe_due:
+            vesper.validate_fast_probe(selective_snapshot, driver._selective_optimizer_steps + 1,
+                                       prior=driver._selective_scores)
         if selective_compensation:
             scale = driver.selective_learning_multiplier()
             optimizer.step(learning_multiplier=scale)
@@ -3894,6 +3964,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             why = (f"a helper is training its share of epoch {share_now[0]['epoch'] if share_now[0] else epoch + 1}"
                    + (f"-{share_now[0]['last']}" if share_now[0] and share_now[0]['last'] > share_now[0]['epoch']
                       else "") + ", so the run pauses when that round ends instead")
+        elif vesper_candidate:
+            why = "Vesper WIP requires an epoch-boundary restore point"
         elif optimizer is None:
             why = "this run has no optimizer state to save mid-epoch"
         elif _epoch_order.has_live_schedule(group) or _epoch_order.has_live_schedule(low_group):
@@ -4821,7 +4893,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if cadence:
             save_lora(os.path.join(output_dir, f"{output_name}-{done:06d}.safetensors"), done)
         state_saved = False
-        if save_state and cadence:
+        if save_state and cadence and not vesper_candidate:
             state_saved = state(done)
             if state_saved:
                 prune_state_dirs(output_dir, output_name, keep_last_n_states)
@@ -4836,6 +4908,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     refresh_checkpoint_thumbnail(os.path.join(output_dir, f"{output_name}-{done:06d}.safetensors"), own)
         if maps is not None:           # epoch-end work: already left out of the bar's s/it (between)
             maps.capture(done, driver, dit, net, device, swapped=bool(swapped), ema=ema)
+        if vesper_candidate and save_state and cadence:
+            state_saved = state(done)
+            if state_saved:
+                prune_state_dirs(output_dir, output_name, keep_last_n_states)
         if (os.path.exists(pause_flag) and done < max_train_epochs and not stop_now[0]
                 and not (share_now[0] is not None and done < share_now[0]["last"])):   # a share round ends first
             if state_saved:
