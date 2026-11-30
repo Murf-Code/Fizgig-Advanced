@@ -1611,6 +1611,26 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     if context_lora_path and finetune:
         raise RuntimeError("A Context LoRA trains a LoRA on top of another one; a fine-tune trains the base model "
                            "itself, so the two don't combine. Drop --context_lora_path.")
+    vesper_case = (family_options or {}).get("vesper_case")
+    vesper_initial, vesper_previous = None, set(range(28))
+    if vesper_case:
+        from fizgig.training import vesper
+        from fizgig.web import optimizer_match as vm
+        from fizgig.training.optimizers import parse_optimizer_args
+        vesper.verify_sources()
+        expected = vesper.COMPACT_ARGS if vesper_case in vesper.COMPACT_CASES else "magnitude_scale=3 research_r13=legacy"
+        if (vesper_case not in vesper.CASES or desc.key != "krea2" or finetune or resume_state_dir
+                or int(network_dim) != 32 or int(network_alpha) != 32 or int(seed) != 42
+                or int(max_train_epochs) != 6 or float(learning_rate) != .005 or float(ema_decay) != .98
+                or int(gradient_accumulation_steps) != 1 or adaptive_lr or per_image_lr or validation_early_stop
+                or not validation_loss or lr_scheduler != "constant" or str(optimizer_type).lower() != "lora_tsd"
+                or parse_optimizer_args(optimizer_args or "") != parse_optimizer_args(expected)
+                or float(max_grad_norm) != (0. if vesper_case in vesper.COMPACT_CASES else 1.)):
+            raise RuntimeError("Vesper requires the exact fresh research recipe")
+        if vesper_case == vesper.FAST:
+            vesper.require_fast_gate(output_dir)
+        vesper_rows, vesper_val = [], []
+        vesper_initial, vesper_previous = None, set(range(28))
     geometry_fit_steps = int((family_options or {}).get("geometry_feasibility_steps", 0) or 0)
     geometry_timing = str((family_options or {}).get("geometry_optimizer_timing", "")) == "1"
     geometry_updates = 0
@@ -1684,7 +1704,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         suite_features = choose(fixed_case, output_dir)
         logger.info("[geometry-suite] %s selected=%s", fixed_case, list(suite_features))
     driver = desc.load_driver()
-    driver.set_options({k:v for k,v in (family_options or {}).items() if k not in ("geometry_feasibility_steps", "geometry_optimizer_timing", "geometry_memory_phase", "geometry_activation_mib", "geometry_host_floor_mib", "geometry_memory_require_h2d", "geometry_memory_pair", "geometry_activation_mode", "geometry_fixed_probe", "geometry_full_quality", "geometry_park_vae")})      # before the data: an option may shape the dataset
+    driver.set_options({k:v for k,v in (family_options or {}).items() if k not in ("geometry_feasibility_steps", "geometry_optimizer_timing", "geometry_memory_phase", "geometry_activation_mib", "geometry_host_floor_mib", "geometry_memory_require_h2d", "geometry_memory_pair", "geometry_activation_mode", "geometry_fixed_probe", "geometry_full_quality", "geometry_park_vae", "vesper_case")})      # before the data: an option may shape the dataset
     _method = str((family_options or {}).get("training_method", "") or "").strip()
     if desc.key == "krea2" and _method and not getattr(driver, "global_replay", False):
         # a method from the test build that was not kept (Blockwise flow, Residual-path hybrid): train Standard
@@ -1693,6 +1713,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         driver.options.pop("training_method", None)
     global_replay = bool(desc.key == "krea2" and getattr(driver, "global_replay", False))
     selective_global_replay = bool(global_replay and getattr(driver, "selective_global_replay", False))
+    if vesper_case:
+        if not global_replay or selective_global_replay != vm.selective_arm(vesper_case):
+            raise RuntimeError("Vesper requires the scheduled Global Replay mode")
+        driver._vesper_input_audit = True
     if (memory_research or full_quality) and (desc.key != "krea2" or global_replay or finetune or slider_pairs or slider_prompts or dop or share_worker is not None or str(network_type).lower() != "lora" or train_blocks or int(gradient_accumulation_steps) != 1):
         raise ValueError("memory research requires standard unrestricted Krea 2 LoRA, accumulation 1, no DOP or helper")
     if global_replay:
@@ -2050,11 +2074,12 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     "in shape runs each shape's pictures as their own group")
     _reg_limit(group, reg_per_epoch, say=True)     # a LoRA's regularisation set: its share an epoch (--reg_per_epoch)
     loader = DataLoader(group, batch_size=1, shuffle=True, num_workers=0,
-                        collate_fn=(lambda b: b[0]) if slider_prompts else _Collator(shared_epoch, group))
+                        collate_fn=(lambda b: b[0]) if slider_prompts else _Collator(shared_epoch, group),
+                        generator=torch.Generator().manual_seed(int(seed)+137) if vesper_case else None)
     # Background loading (training/prefetch.py): the next batches are read from the cache while the GPU trains -
     # the same batches in the same order. Its timing feeds the CPU / GPU / disk readout either way.
     from fizgig.training import prefetch as _prefetch
-    _bg = _prefetch.wanted(background_loading) and not slider_prompts
+    _bg = _prefetch.wanted(background_loading) and not slider_prompts and not vesper_case
     if _bg and _prefetch.reads_draw_global_random(group):
         logger.info("[data] background loading: off for this run - its reference distillation picks a reference "
                     "as each picture is read, which has to happen in step with training")
@@ -2097,6 +2122,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             low_iter[0] = iter(low_loader)
             return next(low_iter[0])
     steps_per_epoch = len(loader)
+    if vesper_case:
+        vm.require_holdout(holdout_list, val_held)
+        if steps_per_epoch != 13 or bsz != 1:
+            raise RuntimeError("Vesper requires original 15 images: 13 training batches and 2 holdouts")
     if full_quality:
         quality_extra = {}
         if highres:
@@ -2620,7 +2649,11 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             logger.info(f"[blocks] the LoRA trains {len(blocks)} of {len(known)} blocks only: {', '.join(train_blocks)}")
         net.add_trainable(network_dim, network_alpha, blocks=blocks, kind=network_type, factor=lokr_factor)
         if selective_global_replay:
-            driver.configure_selective_global_replay(dit, net, warmup_updates=8, reactivate_every=8, score_decay=0.5)
+            driver.configure_selective_global_replay(dit, net, warmup_updates=8, reactivate_every=8, score_decay=0.5,
+                                                     effective_score=bool(vesper_case))
+            if vesper_case:
+                driver._vesper_shadow = vesper_case == vesper.REFERENCE
+                driver._vesper_fast = vesper_case == vesper.FAST
             logger.info("[selective-replay] all blocks train for the first 8 optimizer updates; then each block's "
                         "displacement since its last probe is scored against the fresh global-loss gradient. Uphill "
                         "blocks skip LoRA-factor gradients; all blocks are reactivated for one probe update every 8 "
@@ -2736,6 +2769,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                   for w in net.wrapped.values() if TRAINABLE in w.adapters
                   and isinstance(w.adapters[TRAINABLE], torch.nn.Sequential)}
         optimizer.set_adapter_scales([scales[id(g["params"][0])] for g in optimizer.param_groups])
+    if vesper_case:
+        vm.checkpoint(output_dir, vesper_case, status="running", resolved_optimizer=vm.optimizer_manifest(optimizer, vesper_case), steps=[])
+        if vesper_case in vesper.COMPACT_CASES and not optimizer.clips_internally:
+            raise RuntimeError("Vesper requires internal tangent clipping")
     closeout_probe = None
     if closeout:
         from fizgig.training.closeout_probe import CloseoutProbe
@@ -3788,7 +3825,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             adaptive.record_clip(gn, max_grad_norm)
 
     def _update():
-        nonlocal pending, geometry_updates
+        nonlocal pending, geometry_updates, vesper_initial, vesper_previous
         if ftr is not None and ftr.fused is not None:
             pending = 0                    # every parameter already stepped from its own gradient hook
             lr_acc.clear()
@@ -3804,13 +3841,46 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             held = [g["lr"] for g in optimizer.param_groups]        # Adam is invariant to a constant on the gradient)
             for g in optimizer.param_groups:
                 g["lr"] = g["lr"] * m
+        if vesper_case:
+            before = vm.snapshot(net)
+            if vesper_initial is None:
+                vesper_initial = vm.fingerprint(before)
+            active = driver.selective_active_blocks() if selective_global_replay else list(range(28))
+            if selective_global_replay:
+                if any((p.grad is not None) != (b in active) for b, ps in driver._selective_params_by_block.items() for p in ps):
+                    raise RuntimeError("Vesper gradient mask mismatch")
+                inactive = vm.selective_audit(optimizer, driver, vesper_case, active)
         selective_snapshot = driver.selective_snapshot_before_step() if selective_global_replay else None
         if geometry_timing:
             torch.cuda.synchronize(device)
             _geo_t0 = time.perf_counter()
         if closeout_probe is not None:
             closeout_probe.before(geometry_updates + 1)
+        if vesper_case:
+            torch.cuda.synchronize(device)
+            vesper_t0 = time.perf_counter()
         optimizer.step()
+        if vesper_case:
+            torch.cuda.synchronize(device)
+            elapsed = time.perf_counter() - vesper_t0
+            row = vm.movement(before, net)
+            unchanged = not selective_global_replay or inactive == vm.selective_audit(optimizer, driver, vesper_case, active)
+            if not unchanged:
+                raise RuntimeError("Vesper mutated suspended weights or state")
+            row.update(update=len(vesper_rows)+1, input_hash=vesper_input_hash, active_blocks=active,
+                       reactivated_blocks=sorted(set(active)-vesper_previous), inactive_state_unchanged=unchanged,
+                       optimizer_seconds_including_sync=elapsed, cuda_peak_allocated_bytes=torch.cuda.max_memory_allocated(device),
+                       cuda_peak_reserved_bytes=torch.cuda.max_memory_reserved(device))
+            if selective_snapshot is not None:
+                row["selective_probe"] = selective_snapshot
+            if vesper_case in vesper.COMPACT_CASES:
+                ratio, norm = float(optimizer.last_tangent_clip_ratio), float(optimizer.last_tangent_norm)
+                if not math.isfinite(ratio) or not 0 <= ratio <= 1 or not math.isfinite(norm):
+                    raise RuntimeError("Invalid Vesper clipping telemetry")
+                row.update(tangent_clip_ratio=ratio, tangent_norm=norm)
+            vesper_previous = set(active)
+            vesper_rows.append(row)
+            vm.checkpoint(output_dir, vesper_case, steps=vesper_rows, initial_fingerprint=vesper_initial)
         if closeout_probe is not None:
             closeout_probe.after(geometry_updates + 1)
         if geometry_fit_steps or geometry_timing or full_quality:
@@ -4182,6 +4252,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if r is None:
             return
         v, per_t, sec = r
+        if vesper_case:
+            vesper_val.append({"epoch": epoch_no, "step": global_step, "loss": float(v)})
+            vm.checkpoint(output_dir, vesper_case, validation=vesper_val)
         last_val[0] = v                   # adaptive LR judges on it at this epoch's end
         if _meta_best[0] is None or v < _meta_best[0]:
             _meta_best[0], _meta_best[1] = v, epoch_no
@@ -4671,6 +4744,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     dop_sum[1] += 1
                 for _p in _frozen_now:
                     _p.requires_grad_(True)
+            if vesper_case:
+                if not _info.get("input_hash"):
+                    raise RuntimeError("Missing Vesper realized input fingerprint")
+                vesper_input_hash = vm.input_hash(batch.get("item_keys"), _info["input_hash"])
             pending += 1
             if pending >= accum:
                 if pair_trace is not None:
@@ -4976,6 +5053,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     shutil.copyfile(final, os.path.join(output_dir, f"{output_name}-{max_train_epochs:06d}.safetensors"))
     if save_state_on_train_end:
         state(max_train_epochs)
+    if vesper_case:
+        vm.finish(output_dir, vesper_case, type(optimizer).__name__, float(learning_rate), vesper_rows, vesper_val, vesper_initial)
     logger.info(f"Training complete -> {final}")
     return final
 

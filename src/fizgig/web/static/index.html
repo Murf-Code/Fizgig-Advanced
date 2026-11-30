@@ -1020,6 +1020,7 @@
                  <button class="btn" id="btnGeometrySwap15" title="Four passing optimizations, matched 16 and conditional 15 swaps">Test 15-block swap</button>
                  <button class="btn" id="btnGeometryUpdates" title="Round 9A: actual Muon-ME updates with three backward optimizations and BF16 momentum">Test combined training</button>
                  <button class="btn" id="btnGeometryHighres" title="1 MP FP32 EMA rank 16 and 32, matched preflights and quality runs">Test 1 MP FP32</button>
+                 <button class="btn" id="btnGeometryVesper" title="Four matched Vesper-ME validation arms">Test Vesper-ME</button>
                  <button class="btn" id="btnGeometryCloseout" title="Actual PoLoRA chunking and recovered Round 13 TSD compact cache">Test ME Closeout</button>
                   <button class="btn" id="btnGeometryFullValidation" title="CUDA/VAE correctness and 26-swap matched Muon-ME, PoLoRA and SOAP training">Test 1 MP — Full Validation</button>
                   <button class="btn" id="btnGeometryQualityMemory" title="Round 9B: matched FP32 momentum and early gradient clearing">Test FP32 memory savings</button>
@@ -2619,6 +2620,19 @@
     memoryArchitecture.addEventListener("click", () => queueTest("memory-architecture"));
     swap15Button.addEventListener("click", () => queueBackwardSuite(document.getElementById("imageFolder").value.trim(), swap15Button, true));
     updateButton.addEventListener("click", () => queueBackwardSuite(document.getElementById("imageFolder").value.trim(), updateButton, false, true));
+    const vesperButton = document.getElementById("btnGeometryVesper");
+    vesperButton.addEventListener("click", async () => {
+      const folder = document.getElementById("imageFolder").value.trim();
+      if (!folder) { alert("Select the original 15-image Krea 2 dataset first."); return; }
+      if (!confirm("Queue four Vesper-ME runs, six epochs each, using the original 15-image dataset?")) return;
+      vesperButton.disabled = true;
+      try {
+        const res = await fetch("/api/queue/geometry-vesper", {method:"POST", headers:{"Content-Type":"application/json","X-Fizgig-Token":document.querySelector('meta[name="fizgig-token"]').content}, body:JSON.stringify({image_folder:folder})});
+        const result = await res.json();
+        if (!res.ok || !result.ok) throw Error(result.error || (result.problems || []).join("\n") || "Could not queue Vesper");
+        alert("Vesper tests queued. Report: " + result.output_dir);
+      } catch (err) { alert(err.message); } finally { vesperButton.disabled = false; }
+    });
     const closeoutButton = document.getElementById("btnGeometryCloseout");
     closeoutButton.addEventListener("click", () => queueBackwardSuite(document.getElementById("imageFolder").value.trim(), closeoutButton, false, false, false, true, false, true));
     fullValidationButton.addEventListener("click", () => queueBackwardSuite(document.getElementById("imageFolder").value.trim(), fullValidationButton, false, false, false, true, true));

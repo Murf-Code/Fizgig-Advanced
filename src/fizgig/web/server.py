@@ -1275,6 +1275,16 @@ def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=
     if values.get("__geometry_compare"):
         from fizgig.web import geometry_benchmark
         geometry_benchmark.adjust_plan(desc, values, plan)
+    if values.get("__optimizer_match"):
+        from fizgig.training.vesper import CASES
+        from fizgig.web.optimizer_match import attach
+        if values["__optimizer_match"] not in CASES:
+            raise ValueError("Only Vesper cases are supported on the matrix branch")
+        attach(plan, values, family_key, resume=resume)
+        if not plan.problems:
+            stage = next(s for s in plan.stages if s.name == "Training")
+            flag = "optimizer_match=" + values["__optimizer_match"]
+            stage.cmd[stage.cmd.index(flag)] = "vesper_case=" + values["__optimizer_match"]
     return desc, inputs, plan
 
 
@@ -5077,6 +5087,37 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json({"error": f"{name} is already there."}, 400)
                 os.makedirs(new)
                 return self.json({"ok": True, "path": new})
+            if path == "/api/queue/geometry-vesper":
+                from fizgig.training.vesper import verify_sources
+                from fizgig.web import optimizer_match as vm, geometry_benchmark
+                folder = str(b.get("image_folder") or "").strip()
+                if not os.path.isdir(folder):
+                    return self.json({"error": "Select the original 15-image Krea 2 dataset."}, 400)
+                verify_sources()
+                if any(h.get("share") for h in (load_prefs().get("helpers") or [])):
+                    raise ValueError("Disable shared training helpers before Vesper testing.")
+                with _claim:
+                    with _lock:
+                        if _run.get("state") in ("starting", "running", "paused") or (_run.get("proc") is not None and _run["proc"].poll() is None):
+                            raise ValueError("Finish the current run before Vesper testing.")
+                    if webqueue.status()["items"]:
+                        raise ValueError("Empty the queue before Vesper testing.")
+                    group = os.path.join(default_output_dir(), "matrix_geometry_comparisons", "vesper-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(3))
+                    configs = vm.vesper_settings(group, str(b.get("sample_prompt") or geometry_benchmark.DEFAULT_PREVIEW_PROMPTS))
+                    entries = []
+                    for vals in configs:
+                        _, inputs, plan = _plan("krea2", vals, folder)
+                        if plan.problems:
+                            return self.json({"problems": plan.problems}, 400)
+                        out, name = inputs["LORA_OUTPUT_DIR"], inputs["LORA_NAME"]
+                        if os.path.exists(out) or name_taken(vals, inputs) or webqueue.clashes(out, name):
+                            raise ValueError("Vesper comparison output already exists")
+                        entries.append(("krea2", vals, folder, name, out))
+                    vm.initialize(group, folder, configs)
+                    items = webqueue.add_many(entries)
+                if not webqueue.status()["held"]:
+                    webqueue.start_next(_queue_starter)
+                return self.json({"ok": True, "count": len(items), "output_dir": group})
             if path in ("/api/queue/geometry-compare", "/api/queue/geometry-feasibility", "/api/queue/geometry-resolution", "/api/queue/geometry-tsd-fit", "/api/queue/geometry-quality", "/api/queue/geometry-round10", "/api/queue/geometry-muon-me", "/api/queue/geometry-memory", "/api/queue/geometry-memory-paired", "/api/queue/geometry-activation-async", "/api/queue/geometry-fixed-backward", "/api/queue/geometry-backward-profile", "/api/queue/geometry-backward-suite", "/api/queue/geometry-backward-swap15", "/api/queue/geometry-backward-updates", "/api/queue/geometry-quality-memory", "/api/queue/geometry-highres", "/api/queue/geometry-full-validation", "/api/queue/geometry-me-closeout"):
                 from fizgig.web import geometry_benchmark, geometry_report
                 folder = str(b.get("image_folder") or "").strip()
