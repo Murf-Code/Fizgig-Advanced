@@ -182,12 +182,14 @@ def encoder_stamp(model, *, strict=False):
         return os.path.basename(str(model or ""))
 
 
-def vae_stamp(model):
+def vae_stamp(model, *, strict=False):
     """Provenance for *new* latent caches: a replaced VAE invalidates its old latents.
 
     Old latent caches predate this field and remain usable (their image-stamp and bucket
     validation are unchanged). This avoids forcibly recaching a whole legacy dataset.
     """
+    if strict:
+        return encoder_stamp(model, strict=True)
     try:
         st = os.stat(model)
         return f"{os.path.basename(str(model))}:{st.st_size}:{st.st_mtime_ns}"
@@ -201,7 +203,7 @@ def _vae_changed(path, stamp):
         from safetensors import safe_open
         with safe_open(path, framework="pt") as f:
             was = (f.metadata() or {}).get("vae_encoder")
-        return bool(was and stamp and was != stamp)
+        return (was != stamp if str(stamp or "").startswith("sha256:") else bool(was and stamp and was != stamp))
     except Exception:
         return True
 
@@ -327,7 +329,7 @@ def _stage(args, desc, driver, datasets, device, aux, pairs, variants=True):
         from fizgig.scripts.cache_latents import encode_datasets
         vae = _Lazy(lambda: driver.load_vae(args.model, device))
         # a cache from before the pairs were added (or after they were removed) no longer fits: re-encode it
-        enc = vae_stamp(args.model)
+        enc = vae_stamp(args.model, strict=desc.arch_id == "krea2drv")
         args.needs_reencode = lambda path: _has_controls(path) != pairs or _vae_changed(path, enc)
         args.keep_alpha = desc.rgba
 

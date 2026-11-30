@@ -2649,6 +2649,9 @@ def plan(desc, inputs):
     else:
         inputs["OPTIMIZER_ARGS"] = raw_oargs
     p = LaunchPlan(problems=start_problems(desc, inputs))
+    if desc.key == "krea2" and _s(inputs.get("OPTIMIZER_TYPE")).lower() in ("muon_me", "polaris_me"):
+        if "training_method=global_replay" in option_tokens(desc, inputs)[0]:
+            p.problems.append("Muon-ME and Polaris-ME require Standard training; Global Replay support is validated separately.")
     _cp = detail_crops_problem(desc, inputs) if not p.problems else ""
     if _cp:
         p.problems.append(_cp)

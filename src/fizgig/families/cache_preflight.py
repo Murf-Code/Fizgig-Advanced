@@ -64,7 +64,7 @@ def _latent_ok(path, source, stamp, bucket, arch, vae_stamp):
         return False
     if md.get("architecture") != arch:
         return False
-    if md.get("vae_encoder") and md["vae_encoder"] != vae_stamp:
+    if (arch == "krea2drv" or md.get("vae_encoder")) and md.get("vae_encoder") != vae_stamp:
         return False
     if md.get("source_mtime_ns"):
         try:
@@ -124,7 +124,7 @@ def scan(desc, toml_text, *, held_paths=None, vae_model="", text_model=""):
         selector = BucketSelector(resolution, enabled, no_upscale, desc.bucket_step)
         from fizgig.families.cache import encoder_stamp, vae_stamp
         txt_stamp = encoder_stamp(text_model, strict=desc.arch_id == "krea2drv")
-        latent_stamp = vae_stamp(vae_model)
+        latent_stamp = vae_stamp(vae_model, strict=desc.arch_id == "krea2drv")
         count = stale_lat = stale_text = 0
         accepted = {e.lower() for e in IMAGE_EXTENSIONS}
         for ds in sets:

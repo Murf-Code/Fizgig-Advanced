@@ -2025,7 +2025,21 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     _reg_mode = _reg_resume.prepare(group, reg_per_epoch, _reg_meta, bsz, staged=_reg_staged, log=logger.info)
     _reg_capped = bool(_reg_resume.capped(group, reg_per_epoch))
     _reg_limit(group, reg_per_epoch, say=True, quota_mode=_reg_mode)
-    loader = DataLoader(group, batch_size=1, shuffle=True, num_workers=0,
+    from fizgig.training import epoch_order as _epoch_order
+    _saved_order = _reg_meta.get("epoch_order") or {}
+    _saved_mid = _reg_meta.get("mid_epoch") or {}
+    # Keep the ordinary non-staged image sampler independent of preview/model RNG.
+    _ordered = not (slider_prompts or _reg_staged or share_worker is not None or finetune)
+    _order_gen = torch.Generator() if _ordered else None
+    _order_contract = None
+    if _ordered:
+        if _saved_order:
+            _reg_resume.restore_seeds(group, _saved_order.get("dataset_seeds"))
+        _order_contract = _epoch_order.contract(group, seed)
+        if _saved_mid and _saved_order and int(_reg_meta.get("batch_size", 1)) == bsz:
+            if _saved_order != _order_contract:
+                raise RuntimeError("[resume] epoch sampler contract changed; restore original dataset/settings or choose an epoch-boundary state")
+    loader = DataLoader(group, batch_size=1, shuffle=True, num_workers=0, generator=_order_gen,
                         collate_fn=(lambda b: b[0]) if slider_prompts else _Collator(shared_epoch, group))
     # Background loading (training/prefetch.py): the next batches are read from the cache while the GPU trains -
     # the same batches in the same order. Its timing feeds the CPU / GPU / disk readout either way.
@@ -2762,9 +2776,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             logger.info(f"[resume] it trained {saved_batch_size} picture(s) a step and goes on at {bsz}: "
                         f"step {global_step} -> {start_epoch * steps_per_epoch}")
             global_step = start_epoch * steps_per_epoch
-        if _reg_capped and resume_mid and saved_batch_size != bsz:
+        if resume_mid and saved_batch_size != bsz:
             # New batching cannot safely skip the old epoch's batch identities.
-            logger.info("[resume] capped regularisation batch size changed: retraining the in-progress epoch")
+            logger.warning("[resume] batch size changed: retraining the in-progress epoch, not exact continuation")
             resume_mid = None
         resume_es = meta.get("early_stop")
         if adaptive:
@@ -3460,6 +3474,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                             extra={"learning_rate": box_learning_rate,
                                    **({"adaptive_lr_state": adaptive.state_dict()} if adaptive else {}),
                                    **({"mid_epoch": mid} if mid is not None else {}),
+                                   **({"epoch_order": _order_contract} if _order_contract is not None else {}),
                                    **({"regularisation_schedule": _reg_resume.snapshot(group, _reg_mode, reg_per_epoch,
                                                                                        low_group if low_loader is not None else None)}
                                       if _reg_capped else {}),
@@ -3512,10 +3527,14 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         take_request(output_dir, _w)
     # Save & stop (Pause pressed again): the batches this epoch has trained so far, [keys, loss or None] each, so a
     # resume from the restore point trains only the rest of the epoch. The epoch's batches are the same on a resume
-    # (buckets shuffle by seed + epoch); only their order is drawn afresh, hence the keys.
+    # (buckets shuffle by seed + epoch). Versioned ordinary runs also reproduce sampler order.
     epoch_done = []
     best_train_candidate = [None]  # score from _flush; only saved at an optimizer boundary
     resume_left = {}                 # the restore point's batches still to pass over: key -> [losses]
+    _strict_prefix = bool(resume_mid and _ordered and _saved_order and _saved_order == _order_contract)
+    _prefix = (resume_mid.get("batches") or []) if _strict_prefix else []
+    if resume_mid and not _strict_prefix:
+        logger.warning("[resume] legacy/staged sampler: matching completed batch keys, not exact batch-order continuation")
     if resume_mid:
         for _k, _l in resume_mid.get("batches") or []:
             resume_left.setdefault(tuple(_k), []).append(_l)
@@ -4119,6 +4138,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             logger.info("[stages] training at the smaller size")
         elif low_loader is not None and epoch > 0 and _low_share(epoch - 1) > 0 and low == 0:
             logger.info(f"[stages] epoch {epoch + 1}: the full size from here")
+        if _order_gen is not None:
+            _epoch_order.generator_for_epoch(_order_gen, seed, epoch)
         for i, batch in enumerate(loader):
             # the step's size from the epoch and the step, so a resumed run draws the same
             if low and random.Random((epoch + 1) * 100003 + i).random() < low:
@@ -4347,7 +4368,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             _cur = None
             if _only is None:
                 _bk = _batch_key(batch, i)
-                if resume_left and epoch == start_epoch and resume_left.get(_bk):
+                if _strict_prefix and epoch == start_epoch and i < len(_prefix):
+                    _epoch_order.check_prefix(_bk, i, _prefix)
+                if resume_left and epoch == start_epoch and resume_left.get(_bk) and (
+                        not _strict_prefix or i < len(_prefix)):
                     _l = resume_left[_bk].pop(0)       # trained before Save & stop: counted in global_step already
                     if _l is None:
                         recorder.drop(step=i)
@@ -4607,6 +4631,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             _update()
         if resume_left and epoch == start_epoch:
             _miss = sum(len(v) for v in resume_left.values())
+            if _strict_prefix and _miss:
+                raise RuntimeError("[resume] saved batch prefix was not completely acknowledged")
             if _miss:
                 logger.warning(f"[resume] {_miss} of the restore point's steps matched none of this epoch's batches "
                                "(the training images changed?) - the rest of the epoch trained as usual")

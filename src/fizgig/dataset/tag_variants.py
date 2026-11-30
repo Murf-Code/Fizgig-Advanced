@@ -258,9 +258,8 @@ def write_variants(encode: Callable[[list], list], te_path: str, caption: str, s
         for key, value in sd.items():
             if value.is_floating_point() and not torch.isfinite(value).all():
                 raise ValueError(f"Nonfinite Krea 2 caption variant {key}; cache not written.")
-    tmp = path + ".tmp"
-    compact_text.save(sd, tmp, meta, compact)     # compact: only each variant's real tokens (Krea 2)
-    os.replace(tmp, path)
+    # compact_text.save now uses a unique sibling temporary and atomic replacement.
+    compact_text.save(sd, path, meta, compact)
     return len(need)
 
 

@@ -194,7 +194,9 @@ def _krea_resume(tmp_path, monkeypatch, *, legacy=False, shuffle=False):
     from PIL import Image
     from safetensors.torch import save_file
     from fizgig.dataset.image_dataset import source_stamp
-    from fizgig.families.cache import encoder_stamp
+    from fizgig.families.cache import encoder_stamp, vae_stamp
+    vae_model = next(models[m.pref_key] for m in krea.model_files if m.role == "vae")
+    vae_md = {"vae_encoder": vae_stamp(vae_model, strict=True)}
     encoder_md = {} if legacy else {"text_encoder": encoder_stamp(models["krea2_text_encoder"], strict=True)}
     for i in range(10):
         d = os.path.join(cdir, holdout.HOLDOUT_CACHE) if f"p{i}.png" in held else cdir
@@ -205,7 +207,7 @@ def _krea_resume(tmp_path, monkeypatch, *, legacy=False, shuffle=False):
         caption = os.path.join(d, f"p{i}_{krea.arch_id}_te.safetensors")
         save_file({f"latent_{h // krea.spatial_factor}x{w // krea.spatial_factor}":
                    torch.zeros(2, h // krea.spatial_factor, w // krea.spatial_factor)},
-                  latent, metadata={"architecture": krea.arch_id, "source": source_stamp(str(picture))})
+                  latent, metadata={"architecture": krea.arch_id, "source": source_stamp(str(picture)), **vae_md})
         save_file({"cond__hidden_states": torch.ones(1, 1)}, caption,
                   metadata={"architecture": krea.arch_id, "caption1": (img / f"p{i}.txt").read_text(), **encoder_md})
     state = tmp_path / "out" / "t-000001-state"

@@ -38,7 +38,7 @@ def cached_still(tmp_path):
         save_file({"latent_8x8": torch.zeros(2, 8, 8)}, str(latent),
                   metadata={"architecture": "krea2drv", "source": source_stamp(str(picture)),
                             "source_mtime_ns": str(os.stat(picture).st_mtime_ns),
-                            "vae_encoder": vae_stamp(str(vae))})
+                            "vae_encoder": vae_stamp(str(vae), strict=True)})
         save_file({"cond__hidden_states": torch.ones(1, 1)}, str(txtcache),
                   metadata={"architecture": "krea2drv", "caption1": caption.read_text(),
                             "text_encoder": encoder_stamp(str(text), strict=True)})
@@ -164,3 +164,10 @@ def test_nonfinite_krea2_cache_preserves_existing_file(tmp_path, bad):
     with pytest.raises(ValueError, match="Nonfinite"):
         save_cond(desc, item, {"hidden_states": torch.full((2, 3), bad)}, encoder=stamp)
     assert path.read_bytes() == before
+
+
+def test_vae_same_size_and_mtime_replacement(cached_still):
+    st = cached_still.vae.stat()
+    cached_still.vae.write_bytes(b"vae version 2")
+    os.utime(cached_still.vae, ns=(st.st_atime_ns, st.st_mtime_ns))
+    assert cached_still.inspect() == {"checked": 1, "latents": 1, "text": 0}
