@@ -11,7 +11,8 @@ from fizgig.training.optimizers import create_optimizer,parse_optimizer_args
 from fizgig.training.vesper import COMPACT_ARGS
 from fizgig.training.vesper_checkpoint import selector_state,restore_selector,rng_state,restore_rng
 
-# Strict CPU-only closeout never initializes CUDA, even on a GPU host.
+# CPU-only closeout selects CPU fixtures; hide CUDA devices in the process
+# as well to isolate global RNG capture/restore on a GPU host.
 CPU_ONLY = os.environ.get("FIZGIG_R13_CPU_ONLY") == "1"
 if CPU_ONLY and os.environ.get("FIZGIG_REQUIRE_CUDA") == "1":
     raise RuntimeError("CPU-only exact source test conflicts with required CUDA")
