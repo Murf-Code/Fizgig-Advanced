@@ -1583,6 +1583,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     selective_global_replay = bool(global_replay and getattr(driver, "selective_global_replay", False))
     selective_compensation = str((family_options or {}).get("selective_compensation", "")).strip().lower() in (
         "1", "true", "on", "yes")
+    if global_replay and str(optimizer_type).strip().lower() in ("muon_me", "polaris_me"):
+        raise RuntimeError("Muon-ME and Polaris-ME are WIP Standard-training candidates; Global Replay support is validated separately.")
     if selective_compensation and (not selective_global_replay or str(optimizer_type).strip().lower() != "muon"):
         raise RuntimeError("Selective LR compensation requires Krea 2 Global replay, "
                            "Selective block check and the built-in Muon optimizer.")
@@ -2574,10 +2576,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             except (OSError, ValueError):
                 pass
         opt_params = params
-        if str(optimizer_type or "").lower() in ("polora", "lora_tsd"):   # each LoRA's down/up pair together
+        if str(optimizer_type or "").lower() in ("polora", "polaris_me", "lora_tsd"):   # each LoRA's down/up pair together
             from fizgig.training.optimizers import polora_pairs
             opt_params = polora_pairs(net)
-            logger.info(f"[optimizer] {'PoLoRA' if str(optimizer_type).lower() == 'polora' else 'LoRA-TSD'}: "
+            logger.info(f"[optimizer] { {'polora': 'PoLoRA', 'polaris_me': 'Polaris-ME', 'lora_tsd': 'LoRA-TSD'}[str(optimizer_type).lower()] }: "
                         f"{len(opt_params)} down/up pairs")
         if str(optimizer_type or "").lower() in ("automagic3", "automagic4"):
             groups = _optimizer_family_groups(desc, net, learning_rate)

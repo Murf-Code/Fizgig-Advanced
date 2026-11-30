@@ -967,7 +967,7 @@ const POLORA_DEFAULT_ARGS = {magnitude_scale: "3", compile: "True"};
 const POLORA_ADAPTIVE = {ADAPTIVE_LR_MIN: "1e-2", ADAPTIVE_LR_MAX: "4e-2"};   // Adaptive LR's real range for PoLoRA
 const ADAPTIVE_USUAL = {ADAPTIVE_LR_MIN: "1e-5", ADAPTIVE_LR_MAX: "4e-4"};   // the form's defaults (form.py)
 // to: the optimizer it switches to - LoRA-TSD reads PoLoRA's magnitude_scale too (optimizers.py SHARED_POLORA_KEYS)
-const SHARED_POLORA_KEYS = {lora_tsd: ["magnitude_scale"]};
+const SHARED_POLORA_KEYS = {lora_tsd: ["magnitude_scale"], polaris_me: [...POLORA_ONLY_KEYS]};
 function stripPoloraArgs(raw, to) {
   const keep = SHARED_POLORA_KEYS[to] || [];
   return _stripOptKeys(raw, "", new Set([...POLORA_ONLY_KEYS].filter((k) => !keep.includes(k))));
@@ -992,7 +992,7 @@ function familyDefaultLr() {
   for (const p of (S.fam && S.fam.form && S.fam.form.presets) || []) {
     const v = p.values || {};
     const opt = String(v.OPTIMIZER_TYPE || "").toLowerCase();
-    if (!["automagic3", "automagic4", "prodigy", "polora", "lora_tsd"].includes(opt) && !v.FAMILY_SLIDER && !v.FAMILY_FT && v.LEARNING_RATE) {
+    if (!["automagic3", "automagic4", "prodigy", "polora", "polaris_me", "lora_tsd"].includes(opt) && !v.FAMILY_SLIDER && !v.FAMILY_FT && v.LEARNING_RATE) {
       const n = Number(v.LEARNING_RATE);
       if (isFinite(n) && n > 0) return n.toExponential().replace("e-0", "e-").replace("e+0", "e+");
     }
@@ -1031,11 +1031,13 @@ function onValue(r, val) {
   if (r.key === "OPTIMIZER_TYPE") {
     const opt = String(val || "").trim().toLowerCase();
     const prevOpt = String(prev || "").trim().toLowerCase();
-    const wasProdigy = prevOpt === "prodigy", wasMuon = prevOpt === "muon";
+    const wasProdigy = prevOpt === "prodigy", wasMuon = ["muon", "muon_me"].includes(prevOpt);
     let curArgs = String(S.values.OPTIMIZER_ARGS || "").trim();
     if (opt !== "prodigy") curArgs = stripProdigyArgs(curArgs);
-    if (opt !== "muon") curArgs = stripMuonArgs(curArgs);
-    if (opt !== "polora") curArgs = stripPoloraArgs(curArgs, opt);
+    if (!["muon", "muon_me"].includes(opt)) curArgs = stripMuonArgs(curArgs);
+    if (!["muon_me", "polaris_me"].includes(opt)) curArgs = _stripOptKeys(curArgs, "", new Set(["chunk_memory_mib"]));
+    if (opt !== "muon_me") curArgs = _stripOptKeys(curArgs, "", new Set(["auto_memory_budget", "memory_reserve_mib", "memory_growth_steps"]));
+    if (!["polora", "polaris_me"].includes(opt)) curArgs = stripPoloraArgs(curArgs, opt);
     if (opt !== "soap") curArgs = _stripOptKeys(curArgs, "", SOAP_ONLY_KEYS);
     if (opt !== "lora_tsd") curArgs = _stripOptKeys(curArgs, "", TSD_ONLY_KEYS);
     if (opt === "prodigy") {
@@ -1044,7 +1046,7 @@ function onValue(r, val) {
       S.values.KREA2_WARMUP_LOOK = false;               // per-image LR stays as it was: a loss weight with Prodigy
       S.values.OPTIMIZER_ARGS = curArgs || PRODIGY_DEFAULT_ARGS;
       syncInputs(["LEARNING_RATE", "ADAPTIVE_LR", "KREA2_WARMUP_LOOK", "OPTIMIZER_ARGS"]);
-    } else if (opt === "muon") {
+    } else if (["muon", "muon_me"].includes(opt)) {
       const touched = ["OPTIMIZER_ARGS"];
       if (wasProdigy || parseFloat(S.values.LEARNING_RATE) >= 0.1) {
         S.values.LEARNING_RATE = familyDefaultLr();
@@ -1052,17 +1054,17 @@ function onValue(r, val) {
       }
       S.values.OPTIMIZER_ARGS = curArgs || MUON_DEFAULT_ARGS;
       syncInputs(touched);
-    } else if (opt === "polora") {
+    } else if (["polora", "polaris_me"].includes(opt)) {
       // PoLoRA: magnitude_scale=3 (2.5-3 works well at LR 2e-2) and compile=True pre-filled, each unless the args
       // already say. Adaptive LR moves its real rate, as with
       // Muon: Min/Max start around it (1e-2 to 4e-2, midpoint 2e-2)
       const touched = ["OPTIMIZER_ARGS"];
-      if (wasProdigy || prevOpt !== "polora") { S.values.LEARNING_RATE = "2e-2"; touched.push("LEARNING_RATE"); }
-      if (prevOpt === "lora_tsd" || (prevOpt !== "polora" && !(parseFloat(S.values.ADAPTIVE_LR_MAX) >= 1e-3))) {
+      if (wasProdigy || !["polora", "polaris_me"].includes(prevOpt)) { S.values.LEARNING_RATE = "2e-2"; touched.push("LEARNING_RATE"); }
+      if (prevOpt === "lora_tsd" || (!["polora", "polaris_me"].includes(prevOpt) && !(parseFloat(S.values.ADAPTIVE_LR_MAX) >= 1e-3))) {
         Object.assign(S.values, POLORA_ADAPTIVE); touched.push(...Object.keys(POLORA_ADAPTIVE));
       }
       let a = (wasProdigy || wasMuon) ? "" : curArgs;
-      for (const [k, v] of Object.entries(POLORA_DEFAULT_ARGS)) {
+      for (const [k, v] of Object.entries(opt === "polaris_me" ? {...POLORA_DEFAULT_ARGS, compile: "False"} : POLORA_DEFAULT_ARGS)) {
         if (!new RegExp(`(^|[\\s,])${k}\\s*=`).test(a)) a = (a ? a + " " : "") + `${k}=${v}`;
       }
       S.values.OPTIMIZER_ARGS = a;
@@ -1072,7 +1074,7 @@ function onValue(r, val) {
       // Adaptive LR moves its real rate, 2e-3 to 1e-2
       const touched = ["OPTIMIZER_ARGS"];
       if (prevOpt !== "lora_tsd") { S.values.LEARNING_RATE = "5e-3"; touched.push("LEARNING_RATE"); }
-      if (prevOpt === "polora" || (prevOpt !== "lora_tsd" && !(parseFloat(S.values.ADAPTIVE_LR_MAX) >= 1e-3))) {
+      if (["polora", "polaris_me"].includes(prevOpt) || (prevOpt !== "lora_tsd" && !(parseFloat(S.values.ADAPTIVE_LR_MAX) >= 1e-3))) {
         Object.assign(S.values, TSD_ADAPTIVE); touched.push(...Object.keys(TSD_ADAPTIVE));
       }
       let a = (wasProdigy || wasMuon) ? "" : curArgs;
@@ -1088,7 +1090,7 @@ function onValue(r, val) {
         S.values.LEARNING_RATE = (opt === "automagic3" || opt === "automagic4") ? "1e-6" : familyDefaultLr();
         touched.push("LEARNING_RATE");
       }
-      if ((prevOpt === "polora" || prevOpt === "lora_tsd") && parseFloat(S.values.ADAPTIVE_LR_MAX) >= 1e-3) {   // their range: back to the usual
+      if ((["polora", "polaris_me", "lora_tsd"].includes(prevOpt)) && parseFloat(S.values.ADAPTIVE_LR_MAX) >= 1e-3) {   // their range: back to the usual
         Object.assign(S.values, ADAPTIVE_USUAL); touched.push(...Object.keys(ADAPTIVE_USUAL));
       }
       const nextArgs = (wasProdigy || wasMuon) ? "" : curArgs;
