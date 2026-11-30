@@ -17172,7 +17172,7 @@ async function capRemove(it, card, status) {
   })))return false;
   const folder = capItemFolder(it);
   try {
-    const r = await api("/api/captions/remove", {folder, name: it.name, ext: $("captionExt").value.trim() || ".txt"});
+    const r = await api("/api/captions/remove", {folder, name: capItemName(it), ext: $("captionExt").value.trim() || ".txt"});
     S.cap.items = S.cap.items.filter((x) => x !== it);
     const undo = el("button", {class: "btn btn-sm", text: "Undo", onclick: async () => {
       try {
