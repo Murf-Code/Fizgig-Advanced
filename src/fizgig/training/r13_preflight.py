@@ -36,6 +36,11 @@ def validate_r13_step(opt):
             raise ValueError(f"R13 pair {i} has incomplete gradients")
         if a.grad is None:
             continue
+        if scale != 0:
+            lr = group["lr"] * opt.magnitude_scale
+            cap = group["max_delta_norm"] * opt.magnitude_scale / scale
+            if not math.isfinite(lr) or lr < 0 or not math.isfinite(cap) or cap <= 0:
+                raise ValueError(f"R13 pair {i} has invalid learning rate or effective cap")
         for p in (a,b):
             g = p.grad
             if (g.shape != p.shape or g.device != p.device or g.dtype != p.dtype
