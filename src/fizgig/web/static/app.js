@@ -11581,7 +11581,14 @@ function capFolder() {
   return S.imageFolder;
 }
 // the folder one listed file is in: the training folder, or its largest detail crop folder
-const capItemFolder = (it) => it.path.slice(0, it.path.length - it.name.length - 1);
+// The listing name may include a display-only relative subfolder. Filesystem
+// operations must use the actual file's parent and basename.
+const capItemName = it => String(it.name).split("/").at(-1);
+const capItemFolder = it => {
+  const p=String(it.path),name=capItemName(it),end=p.length-name.length-1;
+  const folder=p.slice(0,end);
+  return end===0||/^[A-Za-z]:$/.test(folder)?p.slice(0,end+1):folder;
+};
 
 function capSettings() {
   return {trigger: $("capTrigger").value, model: $("capModel").value, task: $("capTask").value,
@@ -12256,7 +12263,7 @@ async function loadCaptions() {
     }catch(e){throw new Error("Could not check reviewed images in "+folder+": "+e.message);}
   }));
   if(!valid())return;
-  const reviewed=new Set(items.filter(it=>reviewLookup.get(capItemFolder(it))?.has(it.name)).map(it=>it.path));
+  const reviewed=new Set(items.filter(it=>reviewLookup.get(capItemFolder(it))?.has(capItemName(it))).map(it=>it.path));
   stage("Indexing dataset tags ("+items.length.toLocaleString()+" images)…");
   const delimiter=S.cap.studioDelimiter||(typeof localStorage!=="undefined"&&localStorage.getItem("fizgig_caption_separator"))||",";
   S.cap.studioDelimiter=delimiter;
@@ -12476,7 +12483,7 @@ function renderCaptions() {
     it._ta = ta;                                 // for the live refresh while captioning runs
     const status = el("span", {class: "field-hint"});
     const saveCap = async () => {
-      await api("/api/captions/save", {folder: capItemFolder(it), name: it.name, text: ta.value, ext});
+      await api("/api/captions/save", {folder: capItemFolder(it), name: capItemName(it), text: ta.value, ext});
       it.caption = ta.value;
       status.textContent = it.crop ? "Saved, at every crop size" : "Saved";
     };
@@ -12495,7 +12502,7 @@ function renderCaptions() {
     const speechRun = kind === "mp4" && !/_mute$/i.test(it.name.replace(/\.[^.]+$/, "")) ? async (say = (t) => { status.textContent = t; }) => {
       say("Transcribing… (the first time downloads Whisper, ~300 MB)");
       try {
-        const r = await api("/api/captions/transcribe", {family: S.family, folder: capItemFolder(it), name: it.name});
+        const r = await api("/api/captions/transcribe", {family: S.family, folder: capItemFolder(it), name: capItemName(it)});
         if (!r.text) { say("Whisper heard no words in this clip."); return; }
         const cap = ta.value.trim().replace(/\.$/, "");
         ta.value = (cap ? cap + " " : "") + `saying "${r.text}"`;
@@ -12614,7 +12621,7 @@ async function captionImageOpen(it,tool="remove"){
     if(sequence!==S.cap.inlineOpenSequence)return;
     const preview=document.querySelector("#captionsGrid .studio-image-stage .studio-preview");
     if(!preview||S.cap.studioPath!==it.path)return;
-    S.cap.imageEditing={folder,name:it.name,path:it.path,inline:true};
+    S.cap.imageEditing={folder,name:capItemName(it),path:it.path,inline:true};
     const m=meState();
     if(!current?.inline){
       S.cap.inlinePreviousView=m.view;
@@ -12627,17 +12634,17 @@ async function captionImageOpen(it,tool="remove"){
     $("meFilter").value="all";
     captionInlineStageMount(preview);
     editor.open=true;
-    const cached=m.folder===folder&&m.list.some(p=>p.name===it.name);
+    const cached=m.folder===folder&&m.list.some(p=>p.name===capItemName(it));
     if(!cached){
-      await meOpen(it.name);
-    }else if(m.name!==it.name||!m.pic){
-      const index=meShown().findIndex(p=>p.name===it.name);
+      await meOpen(capItemName(it));
+    }else if(m.name!==capItemName(it)||!m.pic){
+      const index=meShown().findIndex(p=>p.name===capItemName(it));
       if(index>=0)await meGo(index,true);
-      else await meOpen(it.name);
+      else await meOpen(capItemName(it));
     }
     if(sequence!==S.cap.inlineOpenSequence)return;
-    if(m.name!==it.name){
-      const index=meShown().findIndex(p=>p.name===it.name);
+    if(m.name!==capItemName(it)){
+      const index=meShown().findIndex(p=>p.name===capItemName(it));
       if(index<0)throw new Error("The selected picture isn't in the image editor.");
       await meGo(index,true);
     }
@@ -13074,7 +13081,7 @@ function captionDuplicatePanel(ext){
         for(const pic of donors){
           const it=items.get(pic.path);
           try{
-            await api("/api/captions/remove",{folder:capItemFolder(it),name:it.name,ext});
+            await api("/api/captions/remove",{folder:capItemFolder(it),name:capItemName(it),ext});
             completed++;
           }catch(e){failures.push(pic.name+": "+e.message);}
         }
@@ -13728,7 +13735,7 @@ function captionBulkTagChanges(affected,mode,old,newTag,drafts,reviewed){
       mode==="rename"?source.map(t=>t.toLowerCase()===key?newTag.trim():t):[...source,old.trim()];
     if(mode==="rename"&&target.every((t,i)=>t===source[i]))continue;
     const after=studioCompose(it.caption,studioUnique(target),"tags");
-    if(after!==it.caption)changes.push({folder:capItemFolder(it),name:it.name,path:it.path,before:it.caption,after});
+    if(after!==it.caption)changes.push({folder:capItemFolder(it),name:capItemName(it),path:it.path,before:it.caption,after});
   }
   return {changes,blockedDraft,locked};
 }
@@ -14169,8 +14176,8 @@ function renderCaptionStudio(host,items,ext){
     for(const it of chosen){
       try{
         const folder=capItemFolder(it);
-        const result=await api("/api/captions/remove",{folder,name:it.name,ext});
-        studioRecord("Remove image",{kind:"remove",folder,name:it.name,ext,moved:result.moved});
+        const result=await api("/api/captions/remove",{folder,name:capItemName(it),ext});
+        studioRecord("Remove image",{kind:"remove",folder,name:capItemName(it),ext,moved:result.moved});
         selection.delete(it.path);
         completed++;
       }catch(e){failures.push(it.name+": "+e.message);}
@@ -14220,7 +14227,7 @@ function renderCaptionStudio(host,items,ext){
     if(targets.some(it=>drafts?.has(it.path)&&drafts.get(it.path)!==(it.caption??"")))
       return say("Save caption drafts before pasting tags.");
     const changes=targets.map(it=>({
-      folder:capItemFolder(it),name:it.name,path:it.path,before:it.caption,
+      folder:capItemFolder(it),name:capItemName(it),path:it.path,before:it.caption,
       after:studioCompose(it.caption||"",pasted,"tags")
     })).filter(row=>row.after!==row.before);
     if(!changes.length)return say("The selected images already contain those tags.");
@@ -14251,7 +14258,7 @@ function renderCaptionStudio(host,items,ext){
     for(const it of chosen){
       if(reviewed.has(it.path)===mark)continue;
       try{
-        await api("/api/captions/review",{folder:capItemFolder(it),name:it.name,reviewed:mark});
+        await api("/api/captions/review",{folder:capItemFolder(it),name:capItemName(it),reviewed:mark});
         if(mark)reviewed.add(it.path);else reviewed.delete(it.path);
       }catch(e){failures.push(it.name+": "+e.message);}
     }
@@ -14271,7 +14278,7 @@ function renderCaptionStudio(host,items,ext){
     if(!it?.path)return say("Select an image first.");
     try{
       await api("/api/captions/reveal_file",{
-        path:it.path,folder:capItemFolder(it),name:it.name
+        path:it.path,folder:capItemFolder(it),name:capItemName(it)
       });
     }catch(error){say("Open File Location: "+error.message);}
   };
@@ -14621,7 +14628,7 @@ function renderCaptionStudio(host,items,ext){
   }
   let autoTask=autoTasks.get(autoKey);
   if(!autoTask){
-    const target={folder:capItemFolder(current),name:current.name,path:current.path,ext};
+    const target={folder:capItemFolder(current),name:capItemName(current),path:current.path,ext};
     autoTask={...target,pending:false,busy:false,timer:null,notify:null,
       urgent:false,retryMs:0,lastSaved:current.caption??"",lastError:null};
     autoTask.flush=async()=>{
@@ -15688,7 +15695,7 @@ function renderCaptionStudio(host,items,ext){
       for(const it of affected){
         if(S.cap.studioReviewed?.has(it.path)||studioCaptionMode(it)==="prose")continue;
         const after=await sortTagList(it.caption||"","tags");
-        if(after!==(it.caption||""))changes.push({folder:capItemFolder(it),name:it.name,
+        if(after!==(it.caption||""))changes.push({folder:capItemFolder(it),name:capItemName(it),
           path:it.path,before:it.caption,after});
       }
       if(!changes.length){say("No tag ordering changes were needed.");return false;}
@@ -16036,7 +16043,7 @@ function renderCaptionStudio(host,items,ext){
       if(problem)return {rows:[],skipped:0,error:
         "Save or discard the unsaved caption draft for "+problem.name+" first."};
       const changed=editable.filter(it=>(it.caption||"").includes(needle)).map(it=>({
-        folder:capItemFolder(it),name:it.name,path:it.path,
+        folder:capItemFolder(it),name:capItemName(it),path:it.path,
         before:it.caption,after:(it.caption||"").split(needle).join(replaceInput.value)
       })).filter(row=>row.before!==row.after);
       const lockedCount=items.filter(it=>S.cap.studioReviewed?.has(it.path)&&
@@ -16861,7 +16868,7 @@ function renderCaptionStudio(host,items,ext){
       for(const tag of tags){const key=tag.toLocaleLowerCase();if(seen.has(key))duplicates.push(tag);else seen.add(key);}
       const removed=kind==="duplicate"?duplicates.length:(line.trim()?fields.length-tags.length:0);
       const cleaned=kind==="duplicate"?studioUnique(tags):tags;
-      return {folder:capItemFolder(it),name:it.name,path:it.path,before:it.caption,
+      return {folder:capItemFolder(it),name:capItemName(it),path:it.path,before:it.caption,
         removed,duplicates,after:removed?studioCompose(original,cleaned,"tags"):original};
     }).filter(r=>r.removed>0&&r.after!==r.before);
     if(!changes.length)return report("0 "+label+" tags found.");
@@ -16910,7 +16917,7 @@ function renderCaptionStudio(host,items,ext){
       say("Save caption drafts before removing selected tags.");return true;
     }
     const changes=chosen.map(it=>({
-      folder:capItemFolder(it),name:it.name,path:it.path,before:it.caption,
+      folder:capItemFolder(it),name:capItemName(it),path:it.path,before:it.caption,
       after:studioCompose(it.caption||"",
         studioTokens(it.caption,"tags").filter(tag=>!wanted.has(tag.toLowerCase())),"tags")
     })).filter(row=>row.after!==(row.before||""));
@@ -17106,7 +17113,7 @@ function captionsTable(items, ext) {
     const words = el("td", {class: "cap-num", text: String(capWords(it))});
     ta.addEventListener("change", async () => {  // saved when you leave the box, as typed
       try {
-        await api("/api/captions/save", {folder: capItemFolder(it), name: it.name, text: ta.value, ext});
+        await api("/api/captions/save", {folder: capItemFolder(it), name: capItemName(it), text: ta.value, ext});
         it.caption = ta.value; words.textContent = String(capWords(it));
       } catch (e) { ta.title = e.message; }
     });
@@ -17125,7 +17132,7 @@ function captionsTable(items, ext) {
 // history can reverse those complete writes, including large multiline captions.
 function studioCaptionSnapshot(){
   return new Map((S.cap.items||[]).map(item=>[item.path,{
-    folder:capItemFolder(item),name:item.name,path:item.path,text:item.caption
+    folder:capItemFolder(item),name:capItemName(item),path:item.path,text:item.caption
   }]));
 }
 function studioRecordLegacyBatch(previous,label,ext){

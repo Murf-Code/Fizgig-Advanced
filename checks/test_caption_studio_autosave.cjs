@@ -14,7 +14,7 @@ function between(start,end){
 const autosave=between(
   "  const autoTasks=S.cap.studioAutosaves",
   "  const ta=el(\"textarea\",{class:\"studio-caption\"");
-const build=new Function("S","current","ext","capItemFolder","drafts","histories",
+const build=new Function("S","current","ext","capItemFolder","capItemName","drafts","histories",
   "note","studioRecord","api","localStorage","setTimeout","clearTimeout","locked",
   autosave+"\nreturn {autoTask,queueAutosave,cacheKey};");
 const historyBody=between(
@@ -42,7 +42,7 @@ function setup(api,caption=null,extra={}){
   const S={cap:{items:[current],studioAutosaves:new Map(),studioReviewed:new Set(),
     studioPath:current.path,studioRevision:0}};
   const drafts=new Map(),histories=new Map(),saved=[];
-  const env=build(S,current,".txt",()=>"/dataset",drafts,histories,
+  const env=build(S,current,".txt",()=>"/dataset",it=>String(it.name).split("/").at(-1),drafts,histories,
     {isConnected:true,textContent:""},(...args)=>saved.push(args),
     api,localStorage,schedule,()=>{},false);
   return {...env,current,S,drafts,histories,saved};

@@ -48,7 +48,7 @@ const opener=new Element("button");opener.isConnected=true;opener.focus();
 const context={el,document,Promise,studioTokens:caption=>String(caption||"").split("\n")[0].split(",").map(s=>s.trim()).filter(Boolean),
   studioCaptionMode:it=>it.mode||"tags",studioUnique:tags=>[...new Map(tags.map(t=>[t.toLowerCase(),t])).values()],
   studioCompose:(caption,tags)=>tags.join(", ")+(String(caption||"").match(/\n[\s\S]*$/)?.[0]||""),
-  capItemFolder:it=>"dataset"};
+  capItemFolder:it=>"dataset",capItemName:it=>String(it.name).split("/").at(-1)};
 vm.runInNewContext(source+"\nthis.confirmRemoval=captionConfirmRemoval;this.tagConfirmation=captionTagRemovalConfirmation;",context);
 const confirmRemoval=context.confirmRemoval;
 const event=(key,target=null)=>({key,target,preventDefault(){this.prevented=true;},stopPropagation(){this.stopped=true;}});
@@ -205,7 +205,7 @@ const buttons=()=>{
       studioCaptionMode:it=>it.mode||"tags",
       studioTokens:caption=>String(caption||"").split(",").map(s=>s.trim()).filter(Boolean),
       studioCompose:(caption,tags)=>tags.join(", "),
-      capItemFolder:()=>"dataset",say:msg=>messages.push(msg),
+      capItemFolder:()=>"dataset",capItemName:it=>String(it.name).split("/").at(-1),say:msg=>messages.push(msg),
       captionConfirmRemoval:async options=>{prompts.push(options);return allow;},
       captionTagRemovalConfirmation:context.tagConfirmation,
       captionTagRemovalTitle:(_tags,n)=>"Remove tags from "+n+" images?",
