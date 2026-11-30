@@ -32,10 +32,14 @@ jobs:
       - name: WIP safety and optimizer integration
         run: |
           python -m pytest -q checks/test_epoch_safety.py checks/test_state_safety.py checks/test_cache_payload.py checks/test_muon_me_integration.py checks/test_polaris_me_integration.py checks/test_astra_release_regressions.py
-      - name: CPU reference-order and Gram speed screen
+      - name: Integrated reference scorer isolated RSS and timing
         run: |
-          PYTHONPATH=src python checks/bench_selective_effective_exact.py --threads 1 --repeats 7
-          PYTHONPATH=src python checks/bench_selective_effective_exact.py --threads 2 --repeats 7
-          PYTHONPATH=src python checks/bench_selective_effective_exact.py --threads 4 --repeats 5
+          for rank in 32 64; do
+            PYTHONPATH=src python checks/bench_selective_effective_parallel.py --rank "$rank" --threads 1 --workers 1
+            PYTHONPATH=src python checks/bench_selective_effective_parallel.py --rank "$rank" --threads 2 --workers 1
+            PYTHONPATH=src python checks/bench_selective_effective_parallel.py --rank "$rank" --threads 4 --workers 1
+            PYTHONPATH=src python checks/bench_selective_effective_parallel.py --rank "$rank" --threads 1 --workers 2
+            PYTHONPATH=src python checks/bench_selective_effective_parallel.py --rank "$rank" --threads 1 --workers 4
+          done
       - name: Bounded historical ambiguity repair
         run: python -m pytest -q -s checks/test_selective_effective_history.py
