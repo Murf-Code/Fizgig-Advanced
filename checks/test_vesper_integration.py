@@ -651,6 +651,14 @@ def test_vesper_history_recipe_keeps_arm_and_actual_target(tmp_path):
     saved = rows[-1]
     resumed, target = match.vesper_continue_recipe(saved, path, {**saved, "__continue": "id"})
     assert resumed == saved and target == 2
+    from fizgig.web.server import _resume_values
+    # Live Resume receives ordinary Training form values even if the user did not edit them.
+    request = {"DATASET_MEGAPIXELS": "1.0", "CLIP_MEGAPIXELS": "1.0",
+               "samples": {"LEARNING_RATE": "0.00025", "BLOCKS_SWAP": "16",
+                           "SAMPLE_PROMPT": "other", "SAVE_EVERY_N_EPOCHS": "5"}}
+    assert _resume_values(saved, request, path) == saved
+    assert _resume_values({"LEARNING_RATE": ".005"}, request, path)["LEARNING_RATE"] == "0.00025"
+    assert _resume_values({"LEARNING_RATE": ".005"}, request, path)["DATASET_MEGAPIXELS"] == "1.0"
     with pytest.raises(ValueError, match="edit"):
         match.vesper_continue_recipe(saved, path, {**saved, "LEARNING_RATE": ".01"})
     with pytest.raises(ValueError, match="epoch target"):

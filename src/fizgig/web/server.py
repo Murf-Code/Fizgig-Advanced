@@ -1300,6 +1300,23 @@ _RESUME_SAMPLE_KEYS = ("SAMPLE_PROMPT", "SAMPLE_PAIRS", "SAMPLE_PAIRED", "SAMPLE
                        "LEARNING_RATE", "ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX")
 
 
+def _resume_values(saved, request, path):
+    """Normal runs accept form overrides; Vesper must resume the saved fixed recipe."""
+    values = dict(saved or {})
+    if str(values.get("__optimizer_match", "")).startswith("vesper-"):
+        from fizgig.web.optimizer_match import vesper_continue_recipe
+        return vesper_continue_recipe(values, path)[0]
+    for k in _SIZE_KEYS:
+        if str(request.get(k) or "").strip():
+            values[k] = str(request[k]).strip()
+    samples = request.get("samples")
+    samples = samples if isinstance(samples, dict) else {}
+    for k in _RESUME_SAMPLE_KEYS:
+        if k in samples and samples[k] is not None and str(samples[k]).strip() != "":
+            values[k] = samples[k]
+    return values
+
+
 # a prompt slider's live prompts: the request the web UI writes, and what the trainer took (fizgig.families.train's
 # SLIDER_LIVE / SLIDER_LIVE_APPLIED - named here so the server never imports torch)
 SLIDER_LIVE, SLIDER_LIVE_APPLIED = ".slider_prompts.json", ".slider_prompts_applied.json"
@@ -5391,14 +5408,10 @@ class Handler(BaseHTTPRequestHandler):
                                                      "resume_mode")}
                 if last["state"] != "paused" or not last["resume"]:
                     return self.json({"error": "No paused run to resume."}, 400)
-                last["values"] = dict(last["values"] or {})
-                for k in _SIZE_KEYS:                     # Resume at the size the form has now: caches again first
-                    if str(b.get(k) or "").strip():
-                        last["values"][k] = str(b[k]).strip()
-                samples = b.get("samples") if isinstance(b.get("samples"), dict) else {}
-                for k in _RESUME_SAMPLE_KEYS:            # the previews as the Samples tab has them now
-                    if k in samples and samples[k] is not None and str(samples[k]).strip() != "":
-                        last["values"][k] = samples[k]
+                try:
+                    last["values"] = _resume_values(last["values"], b, last["resume"])
+                except (ValueError, OSError, KeyError, TypeError) as exc:
+                    return self.json({"error": str(exc)}, 400)
                 if last["resume_mode"] == "ft":
                     if not os.path.isfile(last["resume"]):
                         return self.json({"error": "The paused fine-tune's checkpoint isn't there any more: "
