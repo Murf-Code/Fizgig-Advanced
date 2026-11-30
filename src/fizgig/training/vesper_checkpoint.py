@@ -6,10 +6,9 @@ does not enable old or mid-epoch checkpoints.
 """
 import json
 import math
-import random
 from pathlib import Path
-import numpy as np
 import torch
+from fizgig.training.state_safety import capture_global_rng, restore_global_rng
 
 NAME = "vesper-resume.pt"
 VERSION = 1
@@ -67,29 +66,17 @@ def restore_selector(driver, state):
 def rng_state(noise, loader):
     if noise is None or loader is None:
         raise ValueError("Vesper requires both private generators")
-    npstate = np.random.get_state()
-    return {"noise": noise.get_state(), "loader": loader.get_state(),
-            "torch": torch.get_rng_state(),
-            "cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else [],
-            "python": random.getstate(),
-            "numpy": (npstate[0],npstate[1].tolist(),npstate[2],npstate[3],npstate[4])}
+    return {**capture_global_rng(), "noise": noise.get_state(), "loader": loader.get_state()}
 
 
 def restore_rng(state, noise, loader):
     if noise is None or loader is None:
         raise ValueError("Vesper requires both private generators")
-    if len(state["cuda"]) != (torch.cuda.device_count() if torch.cuda.is_available() else 0):
+    if len(state.get("cuda",[])) != (torch.cuda.device_count() if torch.cuda.is_available() else 0):
         raise ValueError("Vesper CUDA RNG device count changed")
-    # Private generators must be restored at the actual training-loop entry,
-    # after model construction and any validation/preview initialization.
     noise.set_state(state["noise"])
     loader.set_state(state["loader"])
-    torch.set_rng_state(state["torch"])
-    if state["cuda"]:
-        torch.cuda.set_rng_state_all(state["cuda"])
-    random.setstate(state["python"])
-    name,keys,pos,gauss,cached = state["numpy"]
-    np.random.set_state((name,np.asarray(keys,dtype=np.uint32),pos,gauss,cached))
+    restore_global_rng(state)
 
 
 def pack(driver, optimizer, noise, loader, datasets, *, case, profile, epoch, step,
