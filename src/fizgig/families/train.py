@@ -234,7 +234,7 @@ def _batch_key(batch, i):
 
 
 def _save_state(output_dir, output_name, net, optimizer, *, epoch, global_step, arch_id, extra=None, ema=None,
-                folder_epoch=None, calibration_path=None):
+                folder_epoch=None, calibration_path=None, training_generator=None):
     """folder_epoch: the number in the folder's name when it isn't `epoch` - a Save & stop restore point mid-epoch is
     named after the epoch in progress (so it is the newest), while its training_state.json says the epochs done."""
     state_dir = os.path.join(output_dir, f"{output_name}-{epoch if folder_epoch is None else folder_epoch:06d}-state")
@@ -244,32 +244,28 @@ def _save_state(output_dir, output_name, net, optimizer, *, epoch, global_step, 
     require_finite_tensors(tensor_leaves(opt_state), "resume optimizer")
     ema_state = ema.state_dict() if ema is not None else None
     require_finite_tensors(tensor_leaves(ema_state), "resume EMA")
-    os.makedirs(state_dir, exist_ok=True)
-    try:                     # rewriting a folder (an epoch's end over its Save & stop point): not complete until the end
-        os.remove(os.path.join(state_dir, "training_state.json"))
-    except OSError:
-        pass
-    net.save(os.path.join(state_dir, "lora.safetensors"), dtype=torch.float32)
-    # The trainable LoRA alone is insufficient to reproduce an accepted calibration.
-    saved_calibration = os.path.join(state_dir, "calibration.safetensors")
-    if calibration_path:
-        if not os.path.isfile(calibration_path):
-            raise RuntimeError(f"[calibration] accepted calibration missing at state save: {calibration_path}")
-        if os.path.abspath(calibration_path) != os.path.abspath(saved_calibration):
-            shutil.copyfile(calibration_path, saved_calibration)
-    elif os.path.isfile(saved_calibration):
-        os.remove(saved_calibration)
-    torch.save(opt_state, os.path.join(state_dir, "optimizer.pt"))
-    if ema is not None:
-        torch.save(ema_state, os.path.join(state_dir, "ema.pt"))
-    rng = {"torch": torch.get_rng_state()}
-    if torch.cuda.is_available():
-        rng["cuda"] = torch.cuda.get_rng_state_all()
-    torch.save(rng, os.path.join(state_dir, "rng.pt"))
-    with open(os.path.join(state_dir, "training_state.json"), "w", encoding="utf-8") as f:   # commit marker, last
-        json.dump({"epoch": epoch, "global_step": global_step, "architecture": arch_id,
-                   "optimizer": optimizer.__class__.__name__,
-                   "calibration_active": bool(calibration_path), **(extra or {})}, f)
+    from fizgig.training.state_safety import staged_state, parameter_identity
+    identity = parameter_identity(net, optimizer)
+    with staged_state(state_dir) as stage:
+        net.save(os.path.join(stage, "lora.safetensors"), dtype=torch.float32)
+        if calibration_path:
+            if not os.path.isfile(calibration_path):
+                raise RuntimeError(f"[calibration] accepted calibration missing at state save: {calibration_path}")
+            shutil.copyfile(calibration_path, os.path.join(stage, "calibration.safetensors"))
+        torch.save(opt_state, os.path.join(stage, "optimizer.pt"))
+        if ema is not None:
+            torch.save(ema_state, os.path.join(stage, "ema.pt"))
+        rng = {"torch": torch.get_rng_state()}
+        if torch.cuda.is_available():
+            rng["cuda"] = torch.cuda.get_rng_state_all()
+        if training_generator is not None:
+            rng["training_generator"] = training_generator.get_state()
+        torch.save(rng, os.path.join(stage, "rng.pt"))
+        with open(os.path.join(stage, "training_state.json"), "w", encoding="utf-8") as f:
+            json.dump({"epoch": epoch, "global_step": global_step, "architecture": arch_id,
+                       "optimizer": optimizer.__class__.__name__,
+                       "calibration_active": bool(calibration_path), **(extra or {}),
+                       "parameter_identity": identity}, f)
     logger.info(f"[state] saved -> {state_dir}")
     return state_dir
 
@@ -324,6 +320,7 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
     A pause saved by an accelerate trainer (the old Klein trainer: model.safetensors holding the LoRA, the epoch in the
     folder name, adaptive_lr_state.json beside it) goes on the same way; its global step is None (the caller counts
     it from the epoch)."""
+    from fizgig.training.state_safety import parameter_identity
     legacy = os.path.join(state_dir, "model.safetensors")
     if not os.path.isfile(os.path.join(state_dir, "training_state.json")) and os.path.isfile(legacy):
         m = re.search(r"-(\d{6})-state$", os.path.basename(os.path.normpath(state_dir)))
@@ -332,6 +329,7 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
         if net.load_trainable(legacy) == 0:
             raise RuntimeError(f"[resume] {state_dir} matched none of this LoRA's modules - different rank or "
                                f"target modules?")
+        require_finite_tensors(enumerate(net.parameters()), "loaded legacy adapter")
         meta = {"epoch": int(m.group(1)), "own_state": False}
         side = os.path.join(state_dir, "adaptive_lr_state.json")
         if os.path.isfile(side):
@@ -345,14 +343,23 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
         if not os.path.isfile(os.path.join(state_dir, need)):
             raise RuntimeError(f"[resume] {state_dir} is not a saved training state (missing {need}). Pick the "
                                f"folder named like '<lora name>-000012-state'.")
-    if net.load_trainable(os.path.join(state_dir, "lora.safetensors")) == 0:
-        raise RuntimeError(f"[resume] {state_dir} matched none of this LoRA's modules - different rank or "
-                           f"target modules?")
     with open(os.path.join(state_dir, "training_state.json"), encoding="utf-8") as f:
         meta = json.load(f)
     meta["own_state"] = meta.get("architecture") == arch or (untagged_own and "architecture" not in meta)
+    saved_identity = meta.get("parameter_identity")
+    current_identity = parameter_identity(net, optimizer) if optimizer is not None else None
+    if saved_identity is not None and current_identity is not None and meta["own_state"]:
+        if saved_identity["adapter"] != current_identity["adapter"]:
+            raise RuntimeError("[resume] adapter parameter layout differs; start a new run from LoRA weights instead")
+    elif meta["own_state"]:
+        logger.warning("[resume] legacy state lacks ordered parameter identity; exact compatibility cannot be verified")
+    if net.load_trainable(os.path.join(state_dir, "lora.safetensors")) == 0:
+        raise RuntimeError(f"[resume] {state_dir} matched none of this LoRA's modules - different rank or "
+                           f"target modules?")
+    require_finite_tensors(enumerate(net.parameters()), "loaded resume adapter")
     if meta["own_state"]:
-        sd = torch.load(os.path.join(state_dir, "optimizer.pt"), map_location=device)
+        sd = torch.load(os.path.join(state_dir, "optimizer.pt"), map_location="cpu")
+        require_finite_tensors(tensor_leaves(sd), "loaded resume optimizer")
         perm = _legacy_perm(driver, net) if (driver is not None and "architecture" not in meta) else None
         if perm is not None:            # an older trainer's order: each moment back onto its own tensor
             sd["state"] = {perm[int(k)]: v for k, v in sd["state"].items()}
@@ -363,6 +370,8 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
         was, now = meta.get("optimizer"), optimizer.__class__.__name__
         if was and was != now:
             why = f"it trained with {was}, and this resume uses {now}"
+        elif saved_identity is not None and current_identity is not None and saved_identity["groups"] != current_identity["groups"]:
+            why = "saved optimizer parameter order differs"
         elif len(sd.get("param_groups") or []) != len(optimizer.param_groups):
             why = "it trained with another Optimizer Type than this resume uses"
         else:
@@ -379,7 +388,9 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
                     "fresh optimizer and weight average (they settle within a few steps)")
     rng_path = os.path.join(state_dir, "rng.pt")
     if os.path.exists(rng_path):
-        rng = torch.load(rng_path)
+        rng = torch.load(rng_path, map_location="cpu")
+        if meta["own_state"] and "training_generator" in rng:
+            meta["_training_generator_state"] = rng["training_generator"]
         torch.set_rng_state(rng["torch"])
         if "cuda" in rng and torch.cuda.is_available():
             torch.cuda.set_rng_state_all(rng["cuda"])
@@ -1079,7 +1090,11 @@ def _render_previews(driver, dit, net, vae, encoded, out_dir, epoch, *, output_n
                 else:
                     lats.append(driver.generate(dit, cond, width, height, steps=steps, seed=seed + i, cfg=cfg,
                                                 neg_cond=neg, **ref_kw))
-        tok = driver.park_for(dit, device, None, "decode")   # None = the shared rule below
+        from fizgig.training.epoch_safety import StateRestorationError
+        try:
+            tok = driver.park_for(dit, device, None, "decode")   # None = the shared rule below
+        except Exception as exc:
+            raise StateRestorationError("Preview decode parking failed; training placement uncertain") from exc
         if tok is not None:
             done.add("decode_park")
         park = lowmem and not swapped and tok is None   # a swapped DiT is already mostly on CPU
@@ -1175,7 +1190,12 @@ class _CheckpointPreviews:
                 ema.swap_out()
         rng = torch.get_rng_state()
         cuda_rng = torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None
-        token = self.driver.park_for_preview(dit, self.device)
+        from fizgig.training.epoch_safety import StateRestorationError
+        try:
+            token = self.driver.park_for_preview(dit, self.device)
+        except Exception as exc:
+            # No token means we cannot safely infer how much placement changed.
+            raise StateRestorationError("Preview model parking failed; training placement uncertain") from exc
         m = fl = None
         swapped = 0
         try:
@@ -2278,7 +2298,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             caps = _dop_captions(group)
             todo = {k: c2 for k, (c, _p) in caps.items() if (c2 := _dop_caption(c, pairs)) is not None}
             from fizgig.families import cache as _cache
-            new = [k for k in sorted(todo) if not _cache.cond_file_matches(_dop_path(caps[k][1]), todo[k])]
+            _stamp = _cache.encoder_stamp(te_path, strict=desc.arch_id == "krea2drv") if desc.arch_id == "krea2drv" else None
+            new = [k for k in sorted(todo) if not _cache.cond_file_matches(_dop_path(caps[k][1]), todo[k], encoder=_stamp)]
             shown = ", ".join(f"'{t}' -> '{c}'" if c else f"'{t}' dropped" for t, c in pairs)
             if not todo:
                 logger.warning(f"[dop] off: no caption contains {'any of ' if len(pairs) > 1 else ''}{shown}")
@@ -2290,7 +2311,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                         for i in tqdm(range(0, len(new), 4), desc="[dop] trigger-free captions"):
                             chunk = new[i:i + 4]
                             for k, c in zip(chunk, driver.encode_text(te, [todo[k] for k in chunk])):
-                                _cache.save_cond_file(desc, _dop_path(caps[k][1]), todo[k], c, k)
+                                _cache.save_cond_file(desc, _dop_path(caps[k][1]), todo[k], c, k, encoder=_stamp)
                     finally:
                         driver.unload_text_encoder(te)
                         del te
@@ -2321,10 +2342,11 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         else:
             from fizgig.families import cache as _cache
             up = os.path.join(cache_dirs[0], f"uncond_{desc.arch_id}_te.safetensors")
-            if not _cache.cond_file_matches(up, ""):
+            _stamp = _cache.encoder_stamp(te_path, strict=True) if desc.arch_id == "krea2drv" else None
+            if not _cache.cond_file_matches(up, "", encoder=_stamp):
                 te = driver.load_text_encoder(te_path, device)
                 try:
-                    _cache.save_cond_file(desc, up, "", driver.encode_text(te, [""])[0], "uncond")
+                    _cache.save_cond_file(desc, up, "", driver.encode_text(te, [""])[0], "uncond", encoder=_stamp)
                 finally:
                     driver.unload_text_encoder(te)
                     del te
@@ -2745,6 +2767,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 for _i, _t in enumerate(_esd["shadow"]):
                     _sh[meta["legacy_perm"][_i]] = _t
                 _esd["shadow"] = _sh
+            require_finite_tensors(tensor_leaves(_esd), "loaded resume EMA")
+            if len(_esd["shadow"]) != len(ema.shadow) or any(a.shape != b.shape for a, b in zip(_esd["shadow"], ema.shadow)):
+                raise NumericalError("[resume] EMA shadow layout mismatch")
             ema.load_state_dict(_esd)
         logger.info(f"[resume] from {resume_state_dir}: continuing at epoch {start_epoch + 1}/{max_train_epochs}"
                     + (f", after the {len(resume_mid.get('batches') or [])} of its steps trained before Save & stop"
@@ -3413,7 +3438,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             try:
                 _save_state(output_dir, output_name, net, optimizer, epoch=epoch, global_step=global_step,
                             arch_id=state_arch, ema=ema, folder_epoch=None if mid is None else epoch + 1,
-                            calibration_path=calibration_file,
+                            calibration_path=calibration_file, training_generator=gen,
                             extra={"learning_rate": box_learning_rate,
                                    **({"adaptive_lr_state": adaptive.state_dict()} if adaptive else {}),
                                    **({"mid_epoch": mid} if mid is not None else {}),
@@ -3433,9 +3458,6 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             except NumericalError:
                 raise  # numerical failure is not an intermittent disk error
             except (OSError, RuntimeError) as e:
-                if attempt == 2 and mid is not None:
-                    shutil.rmtree(os.path.join(output_dir, f"{output_name}-{epoch + 1:06d}-state"),
-                                  ignore_errors=True)
                 if attempt == 2 and required:
                     raise
                 if attempt == 1:
@@ -3443,8 +3465,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     logger.warning(f"[state] saving the {what} failed ({e}) - trying again")
                     time.sleep(5)
                 else:
-                    # a half-written state must not count as the newest when states are pruned
-                    shutil.rmtree(os.path.join(output_dir, f"{output_name}-{epoch:06d}-state"), ignore_errors=True)
+                    # Staged publication preserves the previous valid restore point on write failure.
                     logger.warning(f"[state] the epoch {epoch} resume state could not be saved ({e}). Training "
                                    f"carries on and the epoch's LoRA is saved; only resuming from this epoch is "
                                    f"lost. Check free disk space, and keep the output folder out of OneDrive / "
@@ -3456,6 +3477,13 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
 
     # ---- train ----------------------------------------------------------------------------------
     gen = torch.Generator().manual_seed(seed + start_epoch)
+    if resume_state_dir:
+        saved_gen = meta.get("_training_generator_state")
+        if saved_gen is not None and int(meta.get("batch_size", 1)) == bsz:
+            gen.set_state(saved_gen)
+            logger.info("[resume] restored private training noise/timestep generator")
+        else:
+            logger.warning("[resume] private generator continuation unavailable (legacy state or changed batch size)")
     pause_flag = os.path.join(output_dir, ".pause_requested")
     recorder = LossRecorder()
     # the web UI's loss graph: each step's loss, numbered across a resume / a fine-tune's continuation

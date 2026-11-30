@@ -357,6 +357,12 @@ class FamilyLoRA:
     def parameters(self):
         return [p for m in self.trainable_modules() for p in m.parameters()]
 
+    def named_parameters(self):
+        for full, w in self.wrapped.items():
+            if TRAINABLE in w.adapters:
+                for name, p in w.adapters[TRAINABLE].named_parameters():
+                    yield f"{full}.{name}", p
+
     # ---- reading LoRA files in any common layout ------------------------------------------------
     def _module_for(self, stem):
         """A file's module stem (dotted, prefixed, or kohya-flattened) -> a Linear name in this model, or None."""
@@ -680,6 +686,8 @@ class FamilyLoRA:
         """Restore the trainable adapter from a file saved by save(). Returns modules matched."""
         from safetensors.torch import load_file
         sd = load_file(path)
+        from fizgig.training.numerical_safety import require_finite_tensors
+        require_finite_tensors(sd.items(), "loaded adapter")
         if self.desc.lora.save_fused:                # saved in the checkpoint's layout: back onto the split Linears
             sd = self.driver.convert_lora_state_dict(sd)
         n = 0

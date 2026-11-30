@@ -109,19 +109,23 @@ def save_cond(desc, item, cond, refs="", encoder=""):
                       item.text_encoder_output_cache_path, md, getattr(desc, "text_cache_trim", False))
 
 
-def save_cond_file(desc, path, caption, cond, key=""):
+def save_cond_file(desc, path, caption, cond, key="", *, encoder=None):
     """A text encoding at a path of its own, in the text cache's format (DOP's trigger-free captions sit beside each
     item's own cache)."""
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     md = {"architecture": desc.arch_id, "caption1": caption, "format_version": FORMAT_VERSION}
+    if desc.arch_id == "krea2drv" and not str(encoder or "").startswith("sha256:"):
+        raise ValueError("Krea 2 auxiliary text cache requires a content fingerprint.")
+    if encoder:
+        md["text_encoder"] = encoder
     from fizgig.dataset import compact_text
     compact_text.save({f"cond__{k}": _clean(v, k, key, strict=desc.arch_id == "krea2drv") for k, v in cond.items()}, path, md,
                       getattr(desc, "text_cache_trim", False))
 
 
-def cond_file_matches(path, caption):
+def cond_file_matches(path, caption, *, encoder=None):
     """An existing text encoding written from this caption."""
-    return _cached_matches(path, caption, "")
+    return _cached_matches(path, caption, "", encoder)
 
 
 def _cached_matches(path, caption, refs, encoder=None):

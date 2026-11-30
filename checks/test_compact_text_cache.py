@@ -103,7 +103,7 @@ def test_variants_dop_files_and_the_share_read_compact_files(tmp_path, monkeypat
     assert torch.equal(got["cond__hidden_states"][m], want["hidden_states"][m])
     # a DOP / uncond file in the same format
     up = str(tmp_path / "uncond_krea2drv_te.safetensors")
-    cache.save_cond_file(desc, up, "", _cond(2))
+    cache.save_cond_file(desc, up, "", _cond(2), encoder=stamp)
     assert train._load_dop_cond(up)["hidden_states"].shape == (1, 64, 3, 24)
     # a training share: a compact file goes as it is and comes back as it is
     dst = str(tmp_path / "share" / "img_krea2drv_te.safetensors")
