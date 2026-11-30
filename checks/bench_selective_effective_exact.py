@@ -1,5 +1,7 @@
 """Reproducible CPU comparison; no performance assertions in noisy CI."""
 import argparse
+import os
+from concurrent.futures import ThreadPoolExecutor
 import json
 import statistics
 import time
@@ -16,7 +18,8 @@ def main():
     args=p.parse_args()
     torch.set_num_threads(args.threads)
     gen=torch.Generator().manual_seed(392)
-    print(json.dumps({"torch":torch.__version__,"threads":args.threads,"repeats":args.repeats}),flush=True)
+    print(json.dumps({"torch":torch.__version__,"threads":args.threads,"repeats":args.repeats,
+                      "available_cpus":len(os.sched_getaffinity(0)) if hasattr(os,"sched_getaffinity") else os.cpu_count()}),flush=True)
     for m,n,r in [(6144,6144,16),(6144,6144,32),(6144,16384,32),(6144,6144,64)]:
         pair=fixture(gen,m,n,r,0,torch.float32)
         ref=reference(*pair); out=exact(*pair)
@@ -36,4 +39,34 @@ def main():
               exact_ms=med[1]*1000,fast_ms=med[2]*1000,exact_speedup=med[0]/med[1],
               fast_speedup=med[0]/med[2],fast_fallbacks=metrics.get("fallbacks",0),
               samples_ms=[[x*1000 for x in t] for t in rows])),flush=True)
+
+    # A synthetic 8-pair block: bounded pair-level parallelism, with the same
+    # fixed Torch intra-op setting for every arm. Pool creation is included.
+    # No trainer-wide thread setting is modified by library code.
+    pairs=[fixture(gen,6144,n,32,0,torch.float32)
+           for n in (6144,6144,6144,6144,16384,16384,16384,16384)]
+    def evaluate(fn,workers):
+        if workers==1: return [fn(*a) for a in pairs]
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            return list(pool.map(lambda a:fn(*a),pairs))
+    baseline=evaluate(reference,1)
+    arms=[("reference_serial",reference,1),("exact_serial",exact,1)]
+    if args.threads==1:
+        arms.extend([("reference_pool2",reference,2),("exact_pool2",exact,2),
+                     ("reference_pool4",reference,4),("exact_pool4",exact,4)])
+    times={label:[] for label,_,_ in arms}
+    for label,fn,w in arms:
+        out=evaluate(fn,w)
+        assert [bits(v) for v in out]==[bits(v) for v in baseline],label
+    for i in range(min(args.repeats,3)):
+        for label,fn,w in arms[i%len(arms):]+arms[:i%len(arms)]:
+            start=time.perf_counter()
+            out=evaluate(fn,w)
+            times[label].append(time.perf_counter()-start)
+            assert [bits(v) for v in out]==[bits(v) for v in baseline],label
+    med={k:statistics.median(v) for k,v in times.items()}
+    print("ASTRA_BLOCK_BENCH "+json.dumps(dict(threads=args.threads,pairs=len(pairs),
+          medians_ms={k:v*1000 for k,v in med.items()},
+          speedups={k:med["reference_serial"]/v for k,v in med.items()},
+          samples_ms={k:[x*1000 for x in v] for k,v in times.items()})),flush=True)
 if __name__=="__main__": main()
