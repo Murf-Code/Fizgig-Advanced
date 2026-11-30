@@ -236,6 +236,7 @@ def validate_optimizer_layout(optimizer, sd):
         raise RuntimeError("[resume] optimizer state has unknown parameter owners")
     # Only algorithms whose named moments have parameter shape. Factored/quantized optimizers have distinct layouts.
     name = optimizer.__class__.__name__
+    _validate_semantics(name, saved, sd.get("state", {}))
     if name in ("Adam", "AdamW", "SGD", "MuonME", "BatchedMuon", "SOAP", "LoRATSD"):
         for i, entry in sd.get("state", {}).items():
             for k in ("momentum_buffer", "exp_avg", "exp_avg_sq", "max_exp_avg_sq"):
@@ -290,6 +291,8 @@ def _validate_bnb_layout(name, owners, states, block_size):
     for i, entry in states.items():
         if not entry:
             continue
+        entry = _bnb_view(entry)
+        _counter(entry.get("step"), f"{i}/step")
         p = owners[i]
         first = entry.get("state1")
         if not torch.is_tensor(first) or first.dtype not in (torch.uint8, torch.float32):
@@ -301,6 +304,8 @@ def _validate_bnb_layout(name, owners, states, block_size):
             if not torch.is_tensor(t) or tuple(t.shape) != dims or t.dtype != first.dtype:
                 raise RuntimeError(f"[resume] bitsandbytes state shape/dtype mismatch: {i}/{key}")
             if first.dtype != torch.uint8:
+                if j == 2:
+                    _nonnegative(t, f"{i}/{key}")
                 continue  # small parameters legitimately use FP32 state
             qmap = entry.get(f"qmap{j}")
             if not torch.is_tensor(qmap) or qmap.shape != (256,) or qmap.dtype != torch.float32:
@@ -311,6 +316,9 @@ def _validate_bnb_layout(name, owners, states, block_size):
                     or tuple(scales.shape[:-1]) != prefix or scales.ndim != len(prefix) + 1
                     or scales.shape[-1] < 1):
                 raise RuntimeError(f"[resume] bitsandbytes block scales mismatch: {i}/{key}")
+            _nonnegative(scales, f"{i}/absmax{j}")
+            if j == 2:
+                _nonnegative(qmap, f"{i}/qmap{j}")
             if block_size is not None and scales.shape[-1] != (p.numel() + block_size - 1) // block_size:
                 raise RuntimeError(f"[resume] bitsandbytes block count mismatch: {i}/{key}")
 
@@ -357,3 +365,90 @@ def resume_scheduler_steps(meta, *, start_epoch, global_step, updates_per_epoch,
     # Changed batching/accumulation is an explicit new schedule, not exact continuation.
     done = int(mid.get("steps", 0)) if mid else 0
     return start_epoch * updates_per_epoch + math.ceil(done / accum)
+
+
+def _bnb_view(entry):
+    """bnb 0.50.2 wraps quantized and FP32 moment tensors alike. Never mutate serialization."""
+    key = "__bnb_optimizer_quant_state__"
+    if key not in entry:
+        return entry
+    wrapped = entry[key]
+    flat = {k: v for k, v in entry.items() if k != key}
+    if not isinstance(wrapped, dict) or set(flat) & set(wrapped):
+        raise RuntimeError("[resume] conflicting bitsandbytes wrapped state")
+    return {**flat, **wrapped}
+
+
+def _number(value, label):
+    import torch
+    if torch.is_tensor(value):
+        if value.ndim != 0 or value.dtype == torch.bool or value.is_complex():
+            raise RuntimeError(f"[resume] invalid scalar {label}")
+        value = value.item()
+    if type(value) not in (int, float) or not math.isfinite(value):
+        raise RuntimeError(f"[resume] invalid scalar {label}")
+    return value
+
+
+def _counter(value, label):
+    n = _number(value, label)
+    if n < 0 or n != int(n):
+        raise RuntimeError(f"[resume] invalid step counter {label}")
+
+
+def _nonnegative(value, label):
+    import torch
+    if not torch.is_tensor(value) or not value.is_floating_point() or not bool(torch.isfinite(value).all()) or bool((value < 0).any()):
+        raise RuntimeError(f"[resume] invalid nonnegative variance/scale {label}")
+
+
+def _validate_semantics(name, groups, states):
+    """Domain checks for known native optimizers. Empty entries are legitimate lazy state."""
+    native = name in ("Adam", "AdamW", "Adafactor", "AdamW8bit", "PagedAdamW8bit",
+                      "AdEMAMix8bit", "PagedAdEMAMix8bit", "Lion8bit")
+    for group in groups:
+        if not native:
+            continue
+        for k in ("lr", "weight_decay"):
+            if k in group and _number(group[k], k) < 0:
+                raise RuntimeError(f"[resume] negative optimizer setting {k}")
+        if "betas" in group:
+            betas = group["betas"]
+            if not isinstance(betas, (tuple, list)) or len(betas) != (3 if "AdEMAMix" in name else 2):
+                raise RuntimeError("[resume] invalid optimizer betas")
+            if any(not 0 <= _number(b, "beta") < 1 for b in betas):
+                raise RuntimeError("[resume] invalid optimizer beta range")
+        if group.get("beta1") is not None and not 0 <= _number(group["beta1"], "beta1") < 1:
+            raise RuntimeError("[resume] invalid optimizer beta1")
+        if "eps" in group:
+            eps = group["eps"]
+            values = eps if isinstance(eps, (tuple, list)) else [eps]
+            if any(_number(v, "eps") < 0 for v in values):
+                raise RuntimeError("[resume] invalid optimizer epsilon")
+        if name == "Adafactor":
+            if group.get("relative_step"):
+                raise RuntimeError("[resume] Adafactor relative_step is incompatible with fixed-rate training")
+            if _number(group.get("clip_threshold"), "clip_threshold") <= 0:
+                raise RuntimeError("[resume] invalid Adafactor clip threshold")
+            if _number(group.get("decay_rate"), "decay_rate") > 0:
+                raise RuntimeError("[resume] invalid Adafactor decay rate")
+        for i in group["params"]:
+            entry = states.get(i, {})
+            if not entry:
+                continue
+            if name in ("Adam", "AdamW", "Adafactor"):
+                _counter(entry.get("step"), f"{i}/step")
+            if name in ("Adam", "AdamW"):
+                keys = {"step", "exp_avg", "exp_avg_sq"}
+                if group.get("amsgrad"):
+                    keys.add("max_exp_avg_sq")
+                if not keys <= set(entry):
+                    raise RuntimeError(f"[resume] missing initialized Adam state keys: {i}")
+                import torch
+                if not torch.is_tensor(entry["exp_avg"]) or not entry["exp_avg"].is_floating_point():
+                    raise RuntimeError(f"[resume] invalid first moment: {i}")
+            if name == "Adafactor" and _number(entry.get("RMS"), "RMS") < 0:
+                raise RuntimeError("[resume] invalid Adafactor RMS")
+            for key in ("exp_avg_sq", "max_exp_avg_sq", "exp_avg_sq_row", "exp_avg_sq_col"):
+                if key in entry:
+                    _nonnegative(entry[key], f"{i}/{key}")

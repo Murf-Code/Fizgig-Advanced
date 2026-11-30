@@ -233,3 +233,28 @@ def test_sol_history_continue_backup(tmp_path):
     rec = {"source": "web", "result": "stopped", "family": "krea2", "lora": "test",
            "output_dir": str(tmp_path), "values": {"MAX_TRAIN_EPOCHS": "3"}}
     assert Path(_continue_point(rec)["path"]) == backup
+
+
+@pytest.mark.parametrize("class_name", ["AdamW8bit", "PagedAdamW8bit", "AdEMAMix8bit",
+                                       "PagedAdEMAMix8bit", "Lion8bit"])
+def test_sol_native_bnb_serialization_roundtrip(tmp_path, class_name):
+    bnb = pytest.importorskip("bitsandbytes")
+    assert bnb.__version__ == "0.50.2"
+    net = adapter()
+    params = net.parameters()
+    cls = getattr(bnb.optim, class_name)
+    opt = cls(params)
+    opt.mng.override_config(params[1], "min_8bit_size", 0)
+    opt.check_overrides()
+    for i, p in enumerate(params):
+        opt.init_state(opt.param_groups[0], p, 0, i)
+    sd = opt.state_dict()
+    key = "__bnb_optimizer_quant_state__"
+    assert sd["state"][0][key]["state1"].dtype == torch.float32
+    assert sd["state"][1][key]["state1"].dtype == torch.uint8
+    path = state(tmp_path, net, opt)
+    twin = adapter()
+    restored = cls(twin.parameters())
+    train._load_state(path, twin, restored, "cpu", "test")
+    assert restored.state[twin.parameters()[1]]["state1"].dtype == torch.uint8
+    assert restored.state[twin.parameters()[0]]["state1"].dtype == torch.float32

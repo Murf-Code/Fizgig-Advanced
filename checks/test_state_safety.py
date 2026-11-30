@@ -140,7 +140,7 @@ def test_bnb_schema_cpu(name, dtype):
     # Layout fixtures from the pinned backend, not CUDA optimizer execution.
     from fizgig.training.state_safety import _validate_bnb_layout
     p = torch.nn.Parameter(torch.zeros(32, 129))
-    entry = {}
+    entry = {"step": 0}
     for j in range(1, 2 if name == "Lion8bit" else 3):
         prefix = (2,) if "AdEMAMix" in name and j == 1 else ()
         entry[f"state{j}"] = torch.zeros((*prefix, *p.shape), dtype=dtype)

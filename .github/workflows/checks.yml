@@ -22,6 +22,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -r checks/requirements.txt
+          pip install bitsandbytes==0.50.2
       - name: WIP training safety CPU regressions
         run: |
           python -m pytest -q checks/test_cache_preflight.py checks/test_resume_cache_skip.py checks/test_epoch_safety.py checks/test_state_safety.py checks/test_astra_release_regressions.py checks/test_epoch_order.py checks/test_cache_payload.py checks/test_compile_float_inputs.py checks/test_studio_save_error.py checks/test_numerical_safety.py checks/test_tag_shuffle.py checks/test_tag_variant_dedupe.py checks/test_compact_text_cache.py
