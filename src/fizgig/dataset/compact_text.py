@@ -75,10 +75,10 @@ def load(path: str, keys=None) -> dict:
 
 
 def save(sd: dict, path: str, metadata: dict | None = None, compact_it: bool = True) -> None:
-    from safetensors.torch import save_file
+    from fizgig.training.numerical_safety import save_finite_safetensors
     if compact_it and enabled():
         sd, metadata = compact(sd, metadata)
-    save_file(sd, path, metadata=metadata)
+    save_finite_safetensors(sd, path, metadata=metadata)
 
 
 def is_compact(path: str) -> bool:

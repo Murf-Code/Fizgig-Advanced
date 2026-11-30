@@ -219,11 +219,17 @@ def latest_state(out_dir, name, since=0.0):
         return max(times) if times else None
 
     try:
-        found = [d for d in os.listdir(out_dir) if re.fullmatch(re.escape(name) + r"-\d{6}-state", d)]
+        found = {d.removesuffix(".previous") for d in os.listdir(out_dir)
+                 if re.fullmatch(re.escape(name) + r"-\d{6}-state(?:\.previous)?", d)}
     except OSError:
         return ""
-    found = [d for d in found if (saved(d) or -1.0) >= (float(since or 0) - 2 if since else 0)]
-    return os.path.join(out_dir, max(found)) if found else ""
+    from fizgig.training.state_safety import available_state
+    valid = []
+    for d in found:
+        path = available_state(os.path.join(out_dir, d))
+        if path and (saved(os.path.basename(path)) or -1.0) >= (float(since or 0) - 2 if since else 0):
+            valid.append((d, path))
+    return max(valid)[1] if valid else ""
 
 
 def latest_ft_checkpoint(out_dir, name):

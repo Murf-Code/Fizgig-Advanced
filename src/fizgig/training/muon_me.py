@@ -96,6 +96,11 @@ class MuonME(torch.optim.Optimizer):
     def load_state_dict(self,state_dict):
         if any(g.get('momentum_storage', 'fp32') != 'fp32' for g in state_dict['param_groups']):
             raise ValueError('compressed Muon-ME checkpoint requires its original momentum storage mode')
+        for saved, current in zip(state_dict["param_groups"], self.param_groups):
+            for idx, p in zip(saved["params"], current["params"]):
+                buf = state_dict["state"].get(idx, {}).get("momentum_buffer")
+                if buf is not None and (buf.shape != p.shape or buf.dtype != torch.float32):
+                    raise RuntimeError("Muon-ME resume momentum shape/dtype mismatch")
         super().load_state_dict(state_dict)
         for g in self.param_groups: g.setdefault('chunk_memory_mib',self.defaults['chunk_memory_mib'])
     @torch.no_grad()

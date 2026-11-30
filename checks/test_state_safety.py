@@ -11,7 +11,10 @@ from fizgig.training.epoch_safety import StateRestorationError
 
 def write_state(path, value):
     with open(os.path.join(path, "training_state.json"), "w") as f:
-        json.dump({"value": value}, f)
+        json.dump({"value": value, "epoch": 1}, f)
+    for name in ("lora.safetensors", "optimizer.pt"):
+        with open(os.path.join(path, name), "wb") as f:
+            f.write(b"test payload")
 
 
 def test_staging_write_failure_preserves_previous(tmp_path):
@@ -22,10 +25,10 @@ def test_staging_write_failure_preserves_previous(tmp_path):
         with staged_state(dst) as stage:
             write_state(stage, 2)
             raise OSError("disk full")
-    assert json.load(open(os.path.join(dst, "training_state.json"))) == {"value": 1}
+    assert json.load(open(os.path.join(dst, "training_state.json"))) == {"value": 1, "epoch": 1}
     with staged_state(dst) as stage:
         write_state(stage, 3)
-    assert json.load(open(os.path.join(dst, "training_state.json"))) == {"value": 3}
+    assert json.load(open(os.path.join(dst, "training_state.json"))) == {"value": 3, "epoch": 1}
 
 
 def test_publication_rename_failure_restores_previous(tmp_path):
@@ -40,7 +43,7 @@ def test_publication_rename_failure_restores_previous(tmp_path):
     with patch("os.replace", fail), pytest.raises(OSError):
         with staged_state(dst) as stage:
             write_state(stage, 2)
-    assert json.load(open(os.path.join(dst, "training_state.json"))) == {"value": 1}
+    assert json.load(open(os.path.join(dst, "training_state.json"))) == {"value": 1, "epoch": 1}
 
 
 def test_identity_distinguishes_same_shape_parameter_order():

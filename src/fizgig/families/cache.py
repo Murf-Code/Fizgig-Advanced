@@ -82,7 +82,8 @@ def save_latents(desc, item, latent, controls=(), extra=None, vae_encoder=""):
     for i, c in enumerate(controls):
         sd[f"latent_control_{i}_{c.shape[-2]}x{c.shape[-1]}"] = _clean(c, "control latent", item.item_key, strict=desc.arch_id == "krea2drv")
     ns = _source_mtime_ns(item.item_key)
-    save_file(sd, item.latent_cache_path, metadata={
+    from fizgig.training.numerical_safety import save_finite_safetensors
+    save_finite_safetensors(sd, item.latent_cache_path, metadata={
         "architecture": desc.arch_id, "width": str(item.original_size[0]), "height": str(item.original_size[1]),
         "dtype": dtype_to_str(latent.dtype), "format_version": FORMAT_VERSION, "source": source_stamp(item.item_key),
         **({"alpha": item.alpha} if getattr(item, "alpha", "") else {}),
@@ -125,7 +126,19 @@ def save_cond_file(desc, path, caption, cond, key="", *, encoder=None):
 
 def cond_file_matches(path, caption, *, encoder=None):
     """An existing text encoding written from this caption."""
-    return _cached_matches(path, caption, "", encoder)
+    if not _cached_matches(path, caption, "", encoder):
+        return False
+    if str(encoder or "").startswith("sha256:"):
+        from fizgig.dataset import compact_text
+        from fizgig.training.numerical_safety import require_finite_tensors
+        try:
+            sd = compact_text.load(path)
+            require_finite_tensors(sd.items(), f"auxiliary cache {path}")
+            if not sd or not any(k.startswith("cond__") for k in sd):
+                return False
+        except Exception:
+            return False
+    return True
 
 
 def _cached_matches(path, caption, refs, encoder=None):

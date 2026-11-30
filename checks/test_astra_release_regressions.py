@@ -1,0 +1,162 @@
+"""Corrected expectations adapted from Astra's independent 9ec0def reproductions."""
+import errno
+import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
+import pytest
+import torch
+from safetensors.torch import load_file, save_file
+from fizgig.families import cache, launch, train
+from fizgig.families.lora import FamilyLoRA, TRAINABLE
+from fizgig.training.epoch_safety import StateRestorationError
+from fizgig.training.muon_me import MuonME
+from fizgig.training.numerical_safety import NumericalError
+from fizgig.training.state_safety import staged_state
+from fizgig.training.train_utils import prune_state_dirs
+
+def adapter(alpha=2):
+    model = torch.nn.ModuleDict({name: torch.nn.Linear(4, 4) for name in ("left", "right")})
+    model.requires_grad_(False)
+    fmt = SimpleNamespace(file_prefix="", kohya=False, down="down", up="up",
+                          alpha_key="{prefix}.alpha", save_fused=False)
+    driver = SimpleNamespace(description=SimpleNamespace(lora=fmt),
+                             lora_target_names=lambda _: ("left", "right"))
+    result = FamilyLoRA(model, driver)
+    result.add_trainable(2, alpha)
+    return result
+
+def state(root, net, opt, epoch=1):
+    return Path(train._save_state(os.fspath(root), "test", net, opt, epoch=epoch,
+                                 global_step=epoch, arch_id="test"))
+
+def test_missing_adapter_rejected(tmp_path):
+    net = adapter()
+    opt = MuonME(net.parameters())
+    dst = state(tmp_path, net, opt)
+    path = dst / "lora.safetensors"
+    sd = {k: v for k, v in load_file(path).items() if not k.startswith("right.")}
+    save_file(sd, path)
+    with pytest.raises(RuntimeError, match="payload keys"):
+        train._load_state(dst, net, opt, "cpu", "test")
+
+def test_alpha_change_rejected(tmp_path):
+    original = adapter()
+    dst = state(tmp_path, original, MuonME(original.parameters()))
+    net = adapter(alpha=6)
+    with pytest.raises(RuntimeError, match="alpha mismatch"):
+        train._load_state(dst, net, MuonME(net.parameters()), "cpu", "test")
+
+@pytest.mark.parametrize("problem", ["scalar", "shape"])
+def test_invalid_optimizer_rejected(tmp_path, problem):
+    net = adapter()
+    opt = MuonME(net.parameters())
+    dst = state(tmp_path, net, opt)
+    path = dst / "optimizer.pt"
+    sd = torch.load(path, map_location="cpu", weights_only=True)
+    if problem == "scalar":
+        sd["param_groups"][0]["momentum"] = float("nan")
+    else:
+        sd["state"][0] = {"momentum_buffer": torch.zeros(1, 1)}
+    torch.save(sd, path)
+    with pytest.raises(RuntimeError, match="scalar|momentum shape"):
+        train._load_state(dst, net, opt, "cpu", "test")
+
+def test_previous_discovered_and_incomplete_not_pruned(tmp_path):
+    net = adapter()
+    opt = MuonME(net.parameters())
+    old = state(tmp_path, net, opt)
+    dst = state(tmp_path, net, opt, epoch=2)
+    prev = Path(str(dst) + ".previous")
+    dst.rename(prev)
+    assert Path(launch.latest_state(str(tmp_path), "test")) == prev
+    dst.mkdir()
+    (dst / "training_state.json").write_text("{}")
+    with pytest.raises(OSError):
+        with staged_state(str(dst)):
+            raise OSError(errno.ENOSPC, "disk full")
+    assert (dst / "optimizer.pt").exists()
+    incomplete = tmp_path / "test-000003-state"
+    incomplete.mkdir()
+    prune_state_dirs(str(tmp_path), "test", 1)
+    assert dst.exists() and incomplete.exists()
+
+def test_incomplete_newer_never_displaces_healthy(tmp_path):
+    net = adapter()
+    dst = state(tmp_path, net, MuonME(net.parameters()))
+    (tmp_path / "test-000002-state").mkdir()
+    prune_state_dirs(str(tmp_path), "test", 1)
+    assert dst.exists()
+
+def test_nonfinite_aux_rejected(tmp_path):
+    model = tmp_path / "encoder"
+    model.write_bytes(b"encoder")
+    stamp = cache.encoder_stamp(model, strict=True)
+    path = tmp_path / "uncond.safetensors"
+    save_file({"cond__hidden_states": torch.full((3, 4), float("nan"))}, path,
+              metadata={"caption1": "", "architecture": "krea2drv", "text_encoder": stamp})
+    assert not cache.cond_file_matches(path, "", encoder=stamp)
+    with pytest.raises(NumericalError):
+        train._load_dop_cond(path)
+
+def test_atomic_cache_write_preserves_payload(tmp_path, monkeypatch):
+    from fizgig.dataset import compact_text
+    import safetensors.torch
+    path = tmp_path / "image_krea2drv_te.safetensors"
+    expected = {"cond__hidden_states": torch.ones(3, 4)}
+    compact_text.save(expected, path, compact_it=False)
+    before = path.read_bytes()
+    def interrupted(_tensors, dest, metadata):
+        Path(dest).write_bytes(b"partial")
+        raise OSError(errno.ENOSPC, "disk full")
+    monkeypatch.setattr(safetensors.torch, "save_file", interrupted)
+    with pytest.raises(OSError):
+        compact_text.save(expected, path, compact_it=False)
+    assert path.read_bytes() == before
+
+def test_live_prompt_partial_park_is_fatal():
+    def park(*_):
+        raise OSError("partial park")
+    driver = SimpleNamespace(park_for=park)
+    with pytest.raises(StateRestorationError):
+        train._encode_override(driver, None, ["prompt"], object(), "cpu")
+
+def test_preview_cleanup_still_unparks(tmp_path, monkeypatch):
+    events = []
+    def empty_cache():
+        events.append("cache")
+        if events.count("cache") == 2:
+            raise RuntimeError("cleanup failed")
+    def load(*_, **_kw):
+        raise ValueError("render setup failed")
+    driver = SimpleNamespace(park_for_preview=lambda *_: "token",
+                             load_preview_checkpoint=load,
+                             unpark_after_preview=lambda *_: events.append("unpark"))
+    preview = train._CheckpointPreviews(driver, "checkpoint", "cpu", cache_mode="off")
+    preview._lora_file = str(tmp_path / "preview.safetensors")
+    monkeypatch.setattr(torch.cuda, "empty_cache", empty_cache)
+    with pytest.raises(StateRestorationError):
+        preview.render(object(), SimpleNamespace(save=lambda *a, **kw: None), None, None)
+    assert "unpark" in events
+
+def test_maps_restore_error_propagates(tmp_path, monkeypatch):
+    from fizgig.training.epoch_safety import TransactionalEMA
+    from fizgig.training.train_maps import TrainingMaps
+    model = torch.nn.Linear(2, 2)
+    ema = TransactionalEMA(model, .98)
+    def failed_restore():
+        raise StateRestorationError("EMA restore failed")
+    def fail_body(*_):
+        raise OSError("map body")
+    calls = []
+    monkeypatch.setattr(ema, "swap_out", failed_restore)
+    driver = SimpleNamespace(block_swap_mode=lambda _d, inference: calls.append(inference),
+                             batch_cond=fail_body)
+    maps = object.__new__(TrainingMaps)
+    maps.failed = False
+    maps.keys = ["item"]
+    maps.batches = {"item": {"latents": torch.ones((1, 1))}}
+    maps.dir = tmp_path
+    with pytest.raises(StateRestorationError):
+        maps.capture(1, driver, model, None, "cpu", swapped=True, ema=ema)
+    assert calls == [True, False]

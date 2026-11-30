@@ -202,9 +202,8 @@ def _run_rest(v, *, blocks_swap, swap_max, arch_label, name_error):
 def _is_state(path):
     """A saved training state folder: Fizgig's (training_state.json) or the old trainer's (model.safetensors, the
     epoch in the folder name)."""
-    return os.path.isdir(path) and (os.path.isfile(os.path.join(path, "training_state.json")) or (
-        os.path.isfile(os.path.join(path, "model.safetensors"))
-        and re.search(r"-\d{6}-state$", os.path.basename(os.path.normpath(path))) is not None))
+    from fizgig.training.state_safety import complete_state
+    return complete_state(path)
 
 
 def state_folder_problems(path):

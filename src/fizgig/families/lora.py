@@ -682,7 +682,7 @@ class FamilyLoRA:
         save_finite_safetensors(sd, path, metadata={k: str(v) for k, v in (metadata or {}).items()})
 
     @torch.no_grad()
-    def load_trainable(self, path):
+    def load_trainable(self, path, *, strict=False):
         """Restore the trainable adapter from a file saved by save(). Returns modules matched."""
         from safetensors.torch import load_file
         sd = load_file(path)
@@ -690,6 +690,17 @@ class FamilyLoRA:
         require_finite_tensors(sd.items(), "loaded adapter")
         if self.desc.lora.save_fused:                # saved in the checkpoint's layout: back onto the split Linears
             sd = self.driver.convert_lora_state_dict(sd)
+        if strict:
+            expected = self.state_dict(torch.float32)
+            if set(sd) != set(expected):
+                raise RuntimeError("[resume] adapter payload keys do not match all trainable targets")
+            for k, want in expected.items():
+                got = sd[k]
+                if got.shape != want.shape or got.dtype != want.dtype:
+                    raise RuntimeError(f"[resume] adapter payload shape/dtype mismatch: {k}")
+                if want.ndim == 0 and not torch.equal(got, want):
+                    raise RuntimeError(f"[resume] adapter alpha mismatch: {k}")
+            del expected
         n = 0
         for full, w in self.wrapped.items():
             if TRAINABLE not in w.adapters:

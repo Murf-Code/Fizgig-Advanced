@@ -320,7 +320,7 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
     A pause saved by an accelerate trainer (the old Klein trainer: model.safetensors holding the LoRA, the epoch in the
     folder name, adaptive_lr_state.json beside it) goes on the same way; its global step is None (the caller counts
     it from the epoch)."""
-    from fizgig.training.state_safety import parameter_identity
+    from fizgig.training.state_safety import parameter_identity, validate_optimizer_scalars
     legacy = os.path.join(state_dir, "model.safetensors")
     if not os.path.isfile(os.path.join(state_dir, "training_state.json")) and os.path.isfile(legacy):
         m = re.search(r"-(\d{6})-state$", os.path.basename(os.path.normpath(state_dir)))
@@ -353,13 +353,18 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
             raise RuntimeError("[resume] adapter parameter layout differs; start a new run from LoRA weights instead")
     elif meta["own_state"]:
         logger.warning("[resume] legacy state lacks ordered parameter identity; exact compatibility cannot be verified")
-    if net.load_trainable(os.path.join(state_dir, "lora.safetensors")) == 0:
+    if saved_identity is not None and meta["own_state"] and isinstance(net, FamilyLoRA):
+        loaded = net.load_trainable(os.path.join(state_dir, "lora.safetensors"), strict=True)
+    else:
+        loaded = net.load_trainable(os.path.join(state_dir, "lora.safetensors"))
+    if loaded == 0:
         raise RuntimeError(f"[resume] {state_dir} matched none of this LoRA's modules - different rank or "
                            f"target modules?")
     require_finite_tensors(enumerate(net.parameters()), "loaded resume adapter")
     if meta["own_state"]:
         sd = torch.load(os.path.join(state_dir, "optimizer.pt"), map_location="cpu")
         require_finite_tensors(tensor_leaves(sd), "loaded resume optimizer")
+        validate_optimizer_scalars(sd)
         perm = _legacy_perm(driver, net) if (driver is not None and "architecture" not in meta) else None
         if perm is not None:            # an older trainer's order: each moment back onto its own tensor
             sd["state"] = {perm[int(k)]: v for k, v in sd["state"].items()}
@@ -641,12 +646,17 @@ def _encode_override(driver, te_path, prompts, dit, device, parkable=True, refer
     encoder when VRAM is short)."""
     from fizgig.families import quant
     te_gb = os.path.getsize(te_path) / 1024 ** 3 if te_path and os.path.exists(te_path) else 0.0
-    tok = driver.park_for(dit, device, te_gb + 2.0, "the override prompt's text encoder")
-    park = tok is None and parkable and quant.free_vram_gb() < te_gb + 2.0
-    if park:
-        quant.move(dit, "cpu")
-        torch.cuda.empty_cache()
+    from fizgig.training.epoch_safety import StateRestorationError, restore_all
     try:
+        tok = driver.park_for(dit, device, te_gb + 2.0, "the override prompt's text encoder")
+        park = tok is None and parkable and quant.free_vram_gb() < te_gb + 2.0
+        if park:
+            quant.move(dit, "cpu")
+    except Exception as exc:
+        raise StateRestorationError("Override prompt parking failed; training placement uncertain") from exc
+    try:
+        if park:
+            torch.cuda.empty_cache()
         if references:
             te = driver.load_reference_text_encoder(te_path, device)
         else:
@@ -662,10 +672,12 @@ def _encode_override(driver, te_path, prompts, dit, device, parkable=True, refer
             del te
             torch.cuda.empty_cache()
     finally:
+        actions = []
         if tok is not None:
-            driver.unpark(dit, device, tok)
+            actions.append(("override model placement", lambda: driver.unpark(dit, device, tok)))
         if park:
-            quant.move(dit, device)
+            actions.append(("override model device", lambda: quant.move(dit, device)))
+        restore_all(actions)
 
 
 def _cap_canvas(width, height, cap=768):
@@ -886,7 +898,9 @@ def _dop_path(te_path):
 def _load_dop_cond(path):
     """A DOP text encoding from its file, batched as the loader batches the cache."""
     from fizgig.dataset import compact_text
-    return {k[len("cond__"):]: v[None] for k, v in compact_text.load(path).items() if k.startswith("cond__")}
+    sd = compact_text.load(path)
+    require_finite_tensors(sd.items(), f"auxiliary conditioning {path}")
+    return {k[len("cond__"):]: v[None] for k, v in sd.items() if k.startswith("cond__")}
 
 
 POLORA_FACTOR_EVERY = 25           # PoLoRA: its factor sizes go to the graph and the log every this many steps
@@ -1232,9 +1246,9 @@ class _CheckpointPreviews:
             del m, fl
             gc.collect()
             gc.collect()
-            torch.cuda.empty_cache()
             from fizgig.training.epoch_safety import restore_all
-            actions = [("preview model placement", lambda: self.driver.unpark_after_preview(dit, self.device, token)),
+            actions = [("preview allocator cache", torch.cuda.empty_cache),
+                       ("preview model placement", lambda: self.driver.unpark_after_preview(dit, self.device, token)),
                        ("preview CPU RNG", lambda: torch.set_rng_state(rng))]
             if cuda_rng is not None:
                 actions.append(("preview CUDA RNG", lambda: torch.cuda.set_rng_state_all(cuda_rng)))
@@ -2857,6 +2871,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 sample_prompts = [prompts[0]] + new["anchors"][:1]
                 if encoded is not None and not sample_reference and not (sample_image and desc.preview_image):
                     encoded = [enc[0]] + enc[3:4]           # text-only previews: the new prompts' own encodings
+        except NumericalError:
+            raise
         except Exception as exc:
             logger.warning(f"[slider] could not take the new prompts ({type(exc).__name__}: {str(exc)[:200]}) - "
                            "training goes on with the ones it had", exc_info=True)
@@ -3170,6 +3186,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     w, h = ov["width"], ov["height"]
                     if canvas_cap and max(w, h) > canvas_cap:
                         w, h = _cap_canvas(w, h, canvas_cap)
+            except NumericalError:
+                raise
             except Exception:
                 logger.exception("[sample override] could not encode the override prompt - using the configured ones")
                 conds = encoded
