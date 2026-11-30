@@ -105,6 +105,7 @@ jobs:
         run: |
           node checks/test_caption_progressive_scan.cjs
           node checks/test_caption_workbench_loading.cjs
+          node checks/test_caption_file_identity.cjs
       - name: Caption Studio constellation and waterfall regression checks
         run: node checks/test_caption_studio_viz.cjs
       - name: Caption Studio cross-view selection regression checks
