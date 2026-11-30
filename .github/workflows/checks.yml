@@ -22,6 +22,10 @@ jobs:
           python -m pip install --upgrade pip
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -r checks/requirements.txt
+      - name: WIP training safety CPU regressions
+        run: |
+          python -m pytest -q checks/test_cache_preflight.py checks/test_resume_cache_skip.py checks/test_epoch_safety.py checks/test_numerical_safety.py checks/test_tag_shuffle.py checks/test_tag_variant_dedupe.py checks/test_compact_text_cache.py
+          python -m pytest -q checks/test_batch_training.py -k krea2_batch_matches_one_at_a_time
       - name: Upstream integration regression checks
         run: python -m pytest checks/test_likeness_per_run.py checks/test_royale_sheet_epochs.py checks/test_cache_rocm_release.py checks/test_lora_regularisation.py checks/test_regularisation_resume.py checks/test_app_window.py checks/test_app_browser_fallback.py checks/test_isolation_masks.py -q
       - name: WebView2 browser-parity performance and hook regression checks
@@ -73,7 +77,7 @@ jobs:
       - name: Rolling best checkpoint scores and CLI
         run: python -m pytest checks/test_best_checkpoint.py -q
       - name: Cache preflight and resume cache integrity
-        run: python -m pytest checks/test_cache_preflight.py checks/test_resume_cache_skip.py checks/test_epoch_safety.py -q
+        run: python -m pytest checks/test_cache_stages.py -q
       - name: Compile Caption Studio changed Python modules
         run: |
           python -m py_compile src/fizgig/families/loss_watch.py src/fizgig/families/train.py src/fizgig/dataset/image_dataset.py

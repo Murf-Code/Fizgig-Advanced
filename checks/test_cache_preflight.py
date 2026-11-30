@@ -147,3 +147,20 @@ def test_strict_encoder_fingerprint_rejects_same_size_replacement(tmp_path):
     assert not _cached_matches(path, "caption", "", new)
     save_file({"cond__test": torch.ones(1)}, path, metadata={"caption1": "caption"})
     assert not _cached_matches(path, "caption", "", new)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -float("inf")])
+def test_nonfinite_krea2_cache_preserves_existing_file(tmp_path, bad):
+    from types import SimpleNamespace
+    from fizgig.families.cache import save_cond
+    model = tmp_path / "encoder.safetensors"
+    model.write_bytes(b"encoder")
+    stamp = encoder_stamp(str(model), strict=True)
+    desc = SimpleNamespace(arch_id="krea2drv", text_cache_trim=False)
+    path = tmp_path / "item_krea2drv_te.safetensors"
+    item = SimpleNamespace(text_encoder_output_cache_path=str(path), caption="caption", item_key="item")
+    save_cond(desc, item, {"hidden_states": torch.ones(2, 3)}, encoder=stamp)
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="Nonfinite"):
+        save_cond(desc, item, {"hidden_states": torch.full((2, 3), bad)}, encoder=stamp)
+    assert path.read_bytes() == before

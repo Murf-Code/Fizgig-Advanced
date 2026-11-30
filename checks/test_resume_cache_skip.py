@@ -171,7 +171,7 @@ def test_cache_commands_skip_existing_for_both_stages():
         assert "--skip_existing" in launch.cache_command(krea, inp, stage)
 
 
-def _krea_resume(tmp_path, monkeypatch):
+def _krea_resume(tmp_path, monkeypatch, *, legacy=False, shuffle=False):
     """A Krea 2 resume whose cache is all there: training pictures in the dataset's cache folder, the hold-out's in
     its _fizgig_holdout/, the restore point naming the hold-out, and the hold-out file on disk emptied by the pause."""
     from fizgig.families import form, launch
@@ -194,6 +194,8 @@ def _krea_resume(tmp_path, monkeypatch):
     from PIL import Image
     from safetensors.torch import save_file
     from fizgig.dataset.image_dataset import source_stamp
+    from fizgig.families.cache import encoder_stamp
+    encoder_md = {} if legacy else {"text_encoder": encoder_stamp(models["krea2_text_encoder"], strict=True)}
     for i in range(10):
         d = os.path.join(cdir, holdout.HOLDOUT_CACHE) if f"p{i}.png" in held else cdir
         picture = img / f"p{i}.png"
@@ -205,7 +207,7 @@ def _krea_resume(tmp_path, monkeypatch):
                    torch.zeros(2, h // krea.spatial_factor, w // krea.spatial_factor)},
                   latent, metadata={"architecture": krea.arch_id, "source": source_stamp(str(picture))})
         save_file({"cond__hidden_states": torch.ones(1, 1)}, caption,
-                  metadata={"architecture": krea.arch_id, "caption1": (img / f"p{i}.txt").read_text()})
+                  metadata={"architecture": krea.arch_id, "caption1": (img / f"p{i}.txt").read_text(), **encoder_md})
     state = tmp_path / "out" / "t-000001-state"
     state.mkdir(parents=True)
     paths = [str(img / n) for n in held]
@@ -217,7 +219,8 @@ def _krea_resume(tmp_path, monkeypatch):
 
     def plan():
         inp = form.inputs(krea, {**form.DEFAULTS, "LORA_NAME": "t", "LORA_OUTPUT_DIR": str(tmp_path / "out"),
-                                 "DATASET_CONFIG": str(tmp_path / "dataset.toml"), "RESUME_TRAINING": str(state)},
+                                 "DATASET_CONFIG": str(tmp_path / "dataset.toml"), "RESUME_TRAINING": str(state),
+                                 "TAG_SHUFFLE": shuffle},
                           models=models, python=sys.executable, repo_dir=str(tmp_path), image_folder=str(img),
                           cache_root=str(tmp_path / "cache"), samples_dir=str(tmp_path / "out" / "sample"))
         p = launch.plan(krea, inp)
@@ -258,3 +261,19 @@ def test_resume_after_image_edit_only_runs_latent_cache(tmp_path, monkeypatch):
     assert any("[cache] Checked" in ln and "1 image cache(s)" in ln for ln in p.console)
     assert any(s.name == "Cache Preparation" for s in p.stages)
     assert not any(s.name == "Text Encoder Caching" for s in p.stages)
+
+
+def test_resume_legacy_krea2_recaches_only_text(tmp_path, monkeypatch):
+    plan, _ = _krea_resume(tmp_path, monkeypatch, legacy=True)
+    p = plan()
+    assert any("[cache] Checked" in ln and "10 caption cache(s)" in ln for ln in p.console)
+    assert any(s.name == "Text Encoder Caching" for s in p.stages)
+    assert not any(s.name == "Cache Preparation" for s in p.stages)
+
+
+def test_resume_shuffled_legacy_krea2_schedules_incremental_checks(tmp_path, monkeypatch):
+    plan, _ = _krea_resume(tmp_path, monkeypatch, legacy=True, shuffle=True)
+    p = plan()
+    text = next(s for s in p.stages if s.name == "Text Encoder Caching")
+    assert "--skip_existing" in text.cmd
+    assert any("Checking Krea 2 cache provenance before resume" in ln for ln in p.console)

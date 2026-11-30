@@ -349,3 +349,32 @@ def test_form_card_and_cost_note():
     st = form.state(get("sdxl"), {**form.DEFAULTS, "FAMILY_KIND": "Edit (original + edited photo pairs)"})
     if get("sdxl").edit_training:
         assert "captions" in st["hidden"]
+
+
+def test_krea2_variants_rebuild_after_encoder_change(tmp_path):
+    from fizgig.families.cache import encoder_stamp
+    from safetensors import safe_open
+    model = tmp_path / "encoder.safetensors"
+    model.write_bytes(b"aaaa")
+    te = str(tmp_path / "item_krea2drv_te.safetensors")
+    cap = "trigger, lion, mane, blue, portrait, forest"
+    settings = tv.TagSettings.from_params(shuffle=True, keep_first=1, variants=4, caption_dropout=.1)
+    def base():
+        stamp = encoder_stamp(str(model), strict=True)
+        save_file({"cond__hidden_states": torch.ones(1, 4)}, te,
+                  metadata={"caption1": cap, "architecture": "krea2drv", "text_encoder": stamp})
+        return stamp
+    old = base()
+    enc = _Encoder()
+    n = tv.write_variants(enc, te, cap, settings, arch="krea2drv")
+    assert n > 0 and tv.VariantPicker(settings).info(te)[1]
+    assert tv.write_variants(enc, te, cap, settings, arch="krea2drv") == 0
+    model.write_bytes(b"bbbb")
+    new = base()
+    assert new != old
+    assert tv.VariantPicker(settings).info(te) == (0, False)
+    assert len(tv._needed(te, cap, settings)) == n
+    assert tv.write_variants(enc, te, cap, settings, arch="krea2drv") == n
+    with safe_open(tv.variants_path(te), framework="pt") as f:
+        assert f.metadata()["text_encoder"] == new
+    assert tv.VariantPicker(settings).info(te)[1]

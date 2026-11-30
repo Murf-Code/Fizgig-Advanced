@@ -265,7 +265,8 @@ def test_h3_reference_distillation_trains_one_picture_a_step():
     assert not any("distill" in str(a) for a in st), st
 
 
-def test_krea2_batch_matches_one_at_a_time(monkeypatch):
+@pytest.mark.parametrize("spread", ["default", "detail", "composition", "balanced"])
+def test_krea2_batch_matches_one_at_a_time(monkeypatch, spread):
     from fizgig.families.registry import get as get_family
     from fizgig.krea2 import driver as KD
     from fizgig.krea2.model import SingleMMDiTConfig, SingleStreamDiT
@@ -274,6 +275,7 @@ def test_krea2_batch_matches_one_at_a_time(monkeypatch):
     dit = SingleStreamDiT(SingleMMDiTConfig(features=64, tdim=32, txtdim=24, heads=4, multiplier=2, layers=2, patch=2,
                                             channels=16, txtlayers=3, txtheads=4, txtkvheads=4)).float().eval()
     drv = get_family("krea2").load_driver()
+    drv.set_options({"timestep_spread": spread})
     g = torch.Generator().manual_seed(1)
     conds = []
     for n in (5, 11, 3):                                # the encoder's layout: prompt, padding, template suffix
