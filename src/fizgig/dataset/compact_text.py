@@ -53,6 +53,8 @@ def expand(sd: dict, metadata: dict | None) -> dict:
         if k not in sd or mk not in sd:
             continue
         v, m = sd[k], sd[mk].bool()
+        if m.ndim != 1 or int(n) != m.numel() or v.ndim < 1 or v.shape[0] != int(m.sum()):
+            raise ValueError(f"Invalid compact text metadata for {k}")
         full = v.new_zeros((int(n), *v.shape[1:]))
         full[m] = v
         out[k] = full

@@ -472,3 +472,8 @@ Prior WIP daff5df general CPU and Windows CI 46403125469 passed. New versioned i
 ### Upstream audit backports
 
 Targeted backports of shootthesound/fizgig #414 (9c62252 float specialization + original CPU test), #413 (6c256a9 repaired-LoRA save-card error + original regression tests), #417 (e0c55f4 LoKR factor summary). Preserve WIP Studio session/primary-swap and UI implementation, credit original upstream contributors. All three corrections are integration fixes; no optimizer math changes. CPU/JS checks pending. Prior 8acbe08 training-safety group passed, complete workflow still underway at check time.
+
+
+### Cache read admission and identified optimizer state layout
+
+8acbe08 passed all general/ME CPU and Windows jobs (87 safety tests + 4 batched parity tests); 11051af upstream backport safety group and Windows smoke passed, full run pending at check. New Krea2 cache payload guard reads text/latent metadata and tensors from one opened file, validates stable file identity, shape/mask/finite payload at first use per generation; verifies expected encoder/VAE stamp in batch managers and selected variant metadata. Startup checks VAE as well as text provenance. Auxiliary cache reads reject malformed conditioning. Compact metadata allocation guards. Identified own-state optimizer validation covers group ownership, known full-shaped momentum tensors and complete PoLoRA pair state layout; factored and quantized state shapes remain optimizer-specific. Added corrected Astra next-image/noise and child-process rename fault-injection regressions. Tests pending. No claim of staged/live exact training trajectory, power-loss durability, model-specific hidden width/channel matching, or real GPU performance.

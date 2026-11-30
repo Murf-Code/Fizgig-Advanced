@@ -320,7 +320,7 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
     A pause saved by an accelerate trainer (the old Klein trainer: model.safetensors holding the LoRA, the epoch in the
     folder name, adaptive_lr_state.json beside it) goes on the same way; its global step is None (the caller counts
     it from the epoch)."""
-    from fizgig.training.state_safety import parameter_identity, validate_optimizer_scalars
+    from fizgig.training.state_safety import parameter_identity, validate_optimizer_scalars, validate_optimizer_layout
     legacy = os.path.join(state_dir, "model.safetensors")
     if not os.path.isfile(os.path.join(state_dir, "training_state.json")) and os.path.isfile(legacy):
         m = re.search(r"-(\d{6})-state$", os.path.basename(os.path.normpath(state_dir)))
@@ -387,6 +387,8 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
                         f"optimizer (it settles within a few steps). To carry the optimizer on too, resume with "
                         f"{was or 'the run' + chr(39) + 's own'} Optimizer Type.")
         else:
+            if saved_identity is not None:
+                validate_optimizer_layout(optimizer, sd)
             optimizer.load_state_dict(sd)
     else:
         logger.info("[resume] this state was saved by another trainer: continuing from its LoRA weights, with a "
@@ -898,7 +900,11 @@ def _dop_path(te_path):
 def _load_dop_cond(path):
     """A DOP text encoding from its file, batched as the loader batches the cache."""
     from fizgig.dataset import compact_text
-    sd = compact_text.load(path)
+    from fizgig.dataset import cache_validation
+    from safetensors import safe_open
+    with safe_open(path, framework="pt", device="cpu") as f:
+        strict = (f.metadata() or {}).get("architecture") == "krea2drv"
+    sd = cache_validation.read(path, strict=True) if strict else compact_text.load(path)
     require_finite_tensors(sd.items(), f"auxiliary conditioning {path}")
     return {k[len("cond__"):]: v[None] for k, v in sd.items() if k.startswith("cond__")}
 
@@ -1817,26 +1823,32 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     def _validate_krea2_cache(group):
         if desc.key != "krea2":
             return
-        from fizgig.families.cache import encoder_stamp
+        from fizgig.families.cache import encoder_stamp, vae_stamp
         from safetensors import safe_open
-        expected = encoder_stamp(te_path, strict=True) if te_path else None
+        text_stamp = encoder_stamp(te_path, strict=True) if te_path else None
+        latent_stamp = vae_stamp(vae_path, strict=True) if vae_path else None
         seen = set()
         for ds in group.datasets:
             bm = ds.batch_manager
             for bucket in bm.buckets.values():
                 for item in bucket:
-                    path = item.text_encoder_output_cache_path
-                    if path in seen:
-                        continue
-                    seen.add(path)
-                    with safe_open(path, framework="pt", device="cpu") as f:
-                        stamp = (f.metadata() or {}).get("text_encoder", "")
-                    if not stamp.startswith("sha256:") or (expected is not None and stamp != expected):
-                        raise RuntimeError(f"Krea 2 text cache is outdated: {path}. Enable Prepare the cache and retry.")
-                    if expected is None:
-                        expected = stamp
+                    for path, field in ((item.text_encoder_output_cache_path, "text_encoder"),
+                                        (item.latent_cache_path, "vae_encoder")):
+                        if path in seen:
+                            continue
+                        seen.add(path)
+                        with safe_open(path, framework="pt", device="cpu") as f:
+                            stamp = (f.metadata() or {}).get(field, "")
+                        expected = text_stamp if field == "text_encoder" else latent_stamp
+                        if not stamp.startswith("sha256:") or (expected is not None and stamp != expected):
+                            raise RuntimeError(f"Krea 2 cache is outdated ({field}): {path}. Enable Prepare the cache and retry.")
+                        if field == "text_encoder":
+                            text_stamp = stamp
+                        else:
+                            latent_stamp = stamp
+            bm.krea2_text_stamp, bm.krea2_vae_stamp = text_stamp, latent_stamp
         if seen:
-            logger.info("[cache] Krea 2 encoder provenance verified for %d text caches", len(seen))
+            logger.info("[cache] Krea 2 encoder and VAE provenance verified for %d caches", len(seen))
 
     if not slider_prompts:
         _validate_krea2_cache(group)

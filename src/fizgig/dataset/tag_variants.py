@@ -414,7 +414,12 @@ class VariantPicker:
         """The chosen variant's tensors under the text cache's own key names (cond__...)."""
         from fizgig.dataset import compact_text
         pre = "e__" if choice == EMPTY else f"v{int(choice)}__"
-        return {"cond__" + k[len(pre):]: v for k, v in compact_text.load(variants_path(te_path), [pre]).items()}
+        if _strict_encoder(te_path):
+            from fizgig.dataset import cache_validation
+            data = cache_validation.read(variants_path(te_path), prefix=pre, expected=_base_encoder(te_path))
+        else:
+            data = compact_text.load(variants_path(te_path), [pre])
+        return {"cond__" + k[len(pre):]: v for k, v in data.items()}
 
 
 def summary(datasets) -> list:

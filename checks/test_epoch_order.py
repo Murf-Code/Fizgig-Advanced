@@ -20,3 +20,35 @@ def test_sampler_order_independent_of_checkpoint_time_rng(background, epoch):
     assert expected[7:] == actual[7:]
     with pytest.raises(RuntimeError, match="prefix differs"):
         check_prefix(("unexpected",), 0, saved)
+
+
+def test_checkpoint_next_noise_and_item_match(tmp_path):
+    from test_astra_release_regressions import adapter
+    from fizgig.training.muon_me import MuonME
+    from fizgig.families import train
+    from fizgig.training.epoch_order import generator_for_epoch, check_prefix
+    g = torch.Generator().manual_seed(42)
+    net = adapter()
+    opt = MuonME(net.parameters())
+    def batches():
+        sampler = torch.Generator()
+        generator_for_epoch(sampler, 23, 3)
+        ds = [{"item_keys": [str(i)]} for i in range(17)]
+        return Prefetch(DataLoader(ds, batch_size=1, shuffle=True, generator=sampler,
+                                   collate_fn=lambda xs: xs[0]), enabled=True)
+    it = iter(batches())
+    prefix = [[list(train._batch_key(next(it), i)), .1] for i in range(5)]
+    torch.rand(9, generator=g)
+    saved = train._save_state(str(tmp_path), "run", net, opt,
+        epoch=3, global_step=5, arch_id="test", training_generator=g)
+    expected_random = torch.rand(9, generator=g)
+    expected_item = train._batch_key(next(it), 5)
+    it.close()
+    _, _, meta = train._load_state(saved, net, opt, "cpu", "test")
+    resumed = torch.Generator().set_state(meta["_training_generator_state"])
+    assert torch.equal(torch.rand(9, generator=resumed), expected_random)
+    it = iter(batches())
+    for i in range(5):
+        assert check_prefix(train._batch_key(next(it), i), i, prefix)
+    assert train._batch_key(next(it), 5) == expected_item
+    it.close()

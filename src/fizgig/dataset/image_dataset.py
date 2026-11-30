@@ -679,8 +679,16 @@ class BucketBatchManager:
         picks = []
 
         for pos, item_info in enumerate(bucket[start:end], start=start):
-            sd_latent = load_file(item_info.latent_cache_path)
-            sd_te = compact_text.load(item_info.text_encoder_output_cache_path)   # compact or full (Krea 2)
+            from fizgig.dataset import cache_validation as _cv
+            _krea = _cv.krea2_path(item_info.text_encoder_output_cache_path)
+            if _krea:
+                sd_latent = _cv.read(item_info.latent_cache_path, kind="latent",
+                                     expected=getattr(self, "krea2_vae_stamp", None))
+                sd_te = _cv.read(item_info.text_encoder_output_cache_path,
+                                 expected=getattr(self, "krea2_text_stamp", None))
+            else:
+                sd_latent = load_file(item_info.latent_cache_path)
+                sd_te = compact_text.load(item_info.text_encoder_output_cache_path)
             if self.variants is not None:
                 # this image's caption this step: its own, a shuffled / tag-dropped variant, or the empty caption -
                 # by (seed, epoch, image, which repeat of it this is), so a resume picks the same
@@ -692,6 +700,8 @@ class BucketBatchManager:
                         sd_te = {**{k: v for k, v in sd_te.items() if not k.startswith("cond__")},
                                  **self.variants.load(item_info.text_encoder_output_cache_path, ch)}
                     except Exception:
+                        if _krea:
+                            raise  # corrupt or replaced Krea 2 variants must not silently alter training
                         logger.warning(f"[tags] could not read the caption variants of {item_info.item_key} - "
                                        "it trains on its own caption", exc_info=True)
                         ch = "orig"

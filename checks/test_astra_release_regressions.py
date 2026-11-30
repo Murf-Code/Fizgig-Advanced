@@ -160,3 +160,31 @@ def test_maps_restore_error_propagates(tmp_path, monkeypatch):
     with pytest.raises(StateRestorationError):
         maps.capture(1, driver, model, None, "cpu", swapped=True, ema=ema)
     assert calls == [True, False]
+
+
+def test_process_kill_between_checkpoint_renames(tmp_path):
+    import subprocess
+    import sys
+    net = adapter()
+    opt = MuonME(net.parameters())
+    state(tmp_path, net, opt)
+    dst = state(tmp_path, net, opt, epoch=2)
+    child = """
+import os, shutil, sys
+from fizgig.training.state_safety import staged_state
+dst = sys.argv[1]
+replace = os.replace
+def stop_before_install(src, target):
+    if target == dst and os.path.basename(src).startswith('.fizgig-state-'):
+        os._exit(86)
+    return replace(src, target)
+os.replace = stop_before_install
+with staged_state(dst) as stage:
+    for name in ('training_state.json', 'lora.safetensors', 'optimizer.pt'):
+        shutil.copyfile(os.path.join(dst, name), os.path.join(stage, name))
+"""
+    proc = subprocess.run([sys.executable, "-c", child, str(dst)], check=False)
+    assert proc.returncode == 86 and not dst.exists()
+    prev = Path(str(dst) + ".previous")
+    assert (prev / "optimizer.pt").exists()
+    assert Path(launch.latest_state(str(tmp_path), "test")) == prev

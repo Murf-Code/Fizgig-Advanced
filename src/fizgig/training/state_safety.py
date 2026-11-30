@@ -94,3 +94,41 @@ def staged_state(destination):
     finally:
         if os.path.exists(stage):
             shutil.rmtree(stage, ignore_errors=True)
+
+
+def validate_optimizer_layout(optimizer, sd):
+    """For identified own-state checkpoints, reject incompatible state ownership before load."""
+    import torch
+    current = optimizer.param_groups
+    saved = sd.get("param_groups", [])
+    if len(saved) != len(current):
+        raise RuntimeError("[resume] optimizer group count mismatch")
+    owners = {}
+    for old, new in zip(saved, current):
+        if len(old["params"]) != len(new["params"]):
+            raise RuntimeError("[resume] optimizer group parameter count mismatch")
+        for i, p in zip(old["params"], new["params"]):
+            if i in owners:
+                raise RuntimeError("[resume] duplicate optimizer state owner")
+            owners[i] = p
+    if set(sd.get("state", {})) - set(owners):
+        raise RuntimeError("[resume] optimizer state has unknown parameter owners")
+    # Only algorithms whose named moments have parameter shape. Factored/quantized optimizers have distinct layouts.
+    name = optimizer.__class__.__name__
+    if name in ("Adam", "AdamW", "SGD", "MuonME", "BatchedMuon"):
+        for i, entry in sd.get("state", {}).items():
+            for k in ("momentum_buffer", "exp_avg", "exp_avg_sq", "max_exp_avg_sq"):
+                if k in entry and (not torch.is_tensor(entry[k]) or entry[k].shape != owners[i].shape):
+                    raise RuntimeError(f"[resume] optimizer momentum shape mismatch: {i}/{k}")
+    if name == "Polora":
+        actual = getattr(optimizer, "pair_state", {})
+        pairs = (sd.get("polora") or {}).get("pairs", {})
+        if set(pairs) != set(actual):
+            raise RuntimeError("[resume] PoLoRA pair state coverage mismatch")
+        for i, expected in actual.items():
+            if set(pairs[i]) != set(expected):
+                raise RuntimeError(f"[resume] PoLoRA pair {i} state keys mismatch")
+            for k, t in expected.items():
+                v = pairs[i][k]
+                if not torch.is_tensor(v) or v.shape != t.shape or v.dtype != t.dtype:
+                    raise RuntimeError(f"[resume] PoLoRA pair {i} state shape/dtype mismatch: {k}")

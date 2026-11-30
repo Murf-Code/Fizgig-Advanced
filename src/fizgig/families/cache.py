@@ -129,13 +129,9 @@ def cond_file_matches(path, caption, *, encoder=None):
     if not _cached_matches(path, caption, "", encoder):
         return False
     if str(encoder or "").startswith("sha256:"):
-        from fizgig.dataset import compact_text
-        from fizgig.training.numerical_safety import require_finite_tensors
+        from fizgig.dataset import cache_validation
         try:
-            sd = compact_text.load(path)
-            require_finite_tensors(sd.items(), f"auxiliary cache {path}")
-            if not sd or not any(k.startswith("cond__") for k in sd):
-                return False
+            cache_validation.read(path, expected=encoder)
         except Exception:
             return False
     return True
