@@ -232,7 +232,7 @@ def _batch_key(batch, i):
 
 
 def _save_state(output_dir, output_name, net, optimizer, *, epoch, global_step, arch_id, extra=None, ema=None,
-                folder_epoch=None, calibration_path=None):
+                folder_epoch=None, calibration_path=None, vesper_payload=None):
     """folder_epoch: the number in the folder's name when it isn't `epoch` - a Save & stop restore point mid-epoch is
     named after the epoch in progress (so it is the newest), while its training_state.json says the epochs done."""
     state_dir = os.path.join(output_dir, f"{output_name}-{epoch if folder_epoch is None else folder_epoch:06d}-state")
@@ -258,6 +258,9 @@ def _save_state(output_dir, output_name, net, optimizer, *, epoch, global_step, 
     if torch.cuda.is_available():
         rng["cuda"] = torch.cuda.get_rng_state_all()
     torch.save(rng, os.path.join(state_dir, "rng.pt"))
+    if vesper_payload is not None:
+        from fizgig.training.vesper_checkpoint import NAME as vesper_sidecar
+        torch.save(vesper_payload, os.path.join(state_dir, vesper_sidecar))
     with open(os.path.join(state_dir, "training_state.json"), "w", encoding="utf-8") as f:   # commit marker, last
         json.dump({"epoch": epoch, "global_step": global_step, "architecture": arch_id,
                    "optimizer": optimizer.__class__.__name__,
@@ -1615,21 +1618,25 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     vesper_profile = (family_options or {}).get("vesper_profile", "full")
     vesper_short = vesper_profile == "short"
     vesper_initial, vesper_previous = None, set(range(28))
+    vesper_resume = None
     if vesper_case:
-        from fizgig.training import vesper
+        from fizgig.training import vesper, vesper_checkpoint as vc
         from fizgig.web import optimizer_match as vm
         from fizgig.training.optimizers import parse_optimizer_args
         vesper.verify_sources()
         expected = vesper.COMPACT_ARGS if vesper_case in vesper.COMPACT_CASES else "magnitude_scale=3 research_r13=legacy"
         if (vesper_case not in vesper.CASES or vesper_profile not in ("short", "full")
-                or (vesper_short and vesper_case not in vesper.COMPACT_CASES) or desc.key != "krea2" or finetune or resume_state_dir
+                or (vesper_short and vesper_case not in vesper.COMPACT_CASES) or desc.key != "krea2" or finetune
+                or (resume_state_dir and vesper_case not in vesper.COMPACT_CASES)
                 or int(network_dim) != 32 or int(network_alpha) != 32 or int(seed) != 42
                 or int(max_train_epochs) != 6 or float(learning_rate) != .005 or float(ema_decay) != .98
                 or int(gradient_accumulation_steps) != 1 or adaptive_lr or per_image_lr or validation_early_stop
                 or not validation_loss or lr_scheduler != "constant" or str(optimizer_type).lower() != "lora_tsd"
                 or parse_optimizer_args(optimizer_args or "") != parse_optimizer_args(expected)
                 or float(max_grad_norm) != (0. if vesper_case in vesper.COMPACT_CASES else 1.)):
-            raise RuntimeError("Vesper requires the exact fresh research recipe")
+            raise RuntimeError("Vesper requires the exact research recipe")
+        if resume_state_dir:
+            vesper_resume = vc.read(resume_state_dir,output_dir,vesper_case,vesper_profile)
         if vesper_case == vesper.FAST:
             vesper_reference = vesper.require_fast_gate(output_dir)
         vesper_rows, vesper_val = [], []
@@ -2774,7 +2781,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                   and isinstance(w.adapters[TRAINABLE], torch.nn.Sequential)}
         optimizer.set_adapter_scales([scales[id(g["params"][0])] for g in optimizer.param_groups])
     if vesper_case:
-        vm.checkpoint(output_dir, vesper_case, status="running", resolved_optimizer=vm.optimizer_manifest(optimizer, vesper_case), steps=[])
+        vm.checkpoint(output_dir, vesper_case, status="running", resolved_optimizer=vm.optimizer_manifest(optimizer, vesper_case),
+                      **({"steps": []} if vesper_resume is None else {}))
         if vesper_case in vesper.COMPACT_CASES and not optimizer.clips_internally:
             raise RuntimeError("Vesper requires internal tangent clipping")
     closeout_probe = None
@@ -2852,6 +2860,11 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         _fresh_lrs = [g["lr"] for g in optimizer.param_groups] if optimizer is not None else []
         start_epoch, global_step, meta = _load_state(resume_state_dir, net, optimizer, device, state_arch,
                                                      untagged_own=desc.resumes_untagged_states, driver=driver)
+        if vesper_resume is not None:
+            if (not meta.get("own_state") or meta.get("fresh_optimizer") or meta.get("mid_epoch") is not None
+                    or ema is None or not os.path.isfile(os.path.join(resume_state_dir,"ema.pt"))
+                    or not os.path.isfile(os.path.join(resume_state_dir,"rng.pt"))):
+                raise RuntimeError("Vesper requires a complete same-optimizer epoch-boundary state with EMA and RNG")
         if isinstance(meta.get("mid_epoch"), dict) and meta["own_state"]:
             resume_mid = meta["mid_epoch"]
         saved_batch_size = int(meta.get("batch_size", 1))
@@ -3603,11 +3616,23 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         A pause needs it (required=True), so there the second failure stops the run.
         mid: a Save & stop restore point inside epoch `epoch` + 1 (the batches it already trained, see
         _save_and_stop), saved as that epoch's folder."""
+        if vesper_case in (vesper.COMPACT_CASES if vesper_case else ()):
+            if mid is not None:
+                raise RuntimeError("Vesper research supports epoch-boundary checkpoints only")
+            _contract = json.loads((Path(output_dir).parent / vm.MANIFEST).read_text(encoding="utf-8"))["dataset_contract"]
+            _vesper_payload = vc.pack(driver,optimizer,gen,loader.generator,list(getattr(group,"datasets",[])),
+                case=vesper_case,profile=vesper_profile,epoch=epoch,step=global_step,contract=_contract,
+                rows=vesper_rows,validation=vesper_val,initial=vesper_initial,previous=vesper_previous)
+            _vesper_payload["raw_fingerprint"] = vm.fingerprint(vm.snapshot(net))
+            _vesper_payload["optimizer_fingerprint"] = vm.input_hash(optimizer.state_dict())
+            _vesper_payload["ema_fingerprint"] = vm.input_hash(ema.state_dict())
+        else:
+            _vesper_payload = None
         for attempt in (1, 2):
             try:
                 _save_state(output_dir, output_name, net, optimizer, epoch=epoch, global_step=global_step,
                             arch_id=state_arch, ema=ema, folder_epoch=None if mid is None else epoch + 1,
-                            calibration_path=calibration_file,
+                            calibration_path=calibration_file, vesper_payload=_vesper_payload,
                             extra={"learning_rate": box_learning_rate,
                                    **({"adaptive_lr_state": adaptive.state_dict()} if adaptive else {}),
                                    **({"mid_epoch": mid} if mid is not None else {}),
@@ -4445,6 +4470,22 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         torch.set_num_threads(min(4, torch.get_num_threads()))
         pair_trace = PairTrace(targets, output_dir, pair_case, min(geometry_fit_steps, steps_per_epoch))
     geometry_fit_started = time.monotonic() if geometry_fit_steps else None
+    if vesper_resume is not None:
+        _contract = json.loads((Path(output_dir).parent / vm.MANIFEST).read_text(encoding="utf-8"))["dataset_contract"]
+        if (vm.fingerprint(vm.snapshot(net)) != vesper_resume["raw_fingerprint"]
+                or vm.input_hash(optimizer.state_dict()) != vesper_resume["optimizer_fingerprint"]
+                or vm.input_hash(ema.state_dict()) != vesper_resume["ema_fingerprint"]):
+            raise RuntimeError("Vesper loaded raw, optimizer or EMA state differs from the saved state")
+        vc.restore(vesper_resume,driver,optimizer,gen,loader.generator,list(getattr(group,"datasets",[])),
+                   epoch=start_epoch,step=global_step,contract=_contract)
+        vesper_rows = vesper_resume["rows"]
+        vesper_val = vesper_resume["validation"]
+        vesper_initial = vesper_resume["initial"]
+        vesper_previous = set(vesper_resume["previous"])
+        vm.checkpoint(output_dir,vesper_case,status="running",steps=vesper_rows,validation=vesper_val,
+                      initial_fingerprint=vesper_initial)
+        vesper_resume = None
+        logger.info("[vesper] restored exact epoch-boundary checkpoint, selector anchors and private RNGs")
     for epoch in (_worker_epochs() if share_worker else range(start_epoch, max_train_epochs)):
         while face_phase.get("said"):        # the boost's switches during the last epoch, each on a line of its own
             logger.info(face_phase["said"].pop(0))
@@ -4994,7 +5035,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if cadence:
             save_lora(os.path.join(output_dir, f"{output_name}-{done:06d}.safetensors"), done)
         state_saved = False
-        if save_state and cadence:
+        if save_state and cadence and not vesper_case:
             state_saved = state(done)
             if state_saved:
                 prune_state_dirs(output_dir, output_name, keep_last_n_states)
@@ -5009,6 +5050,12 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     refresh_checkpoint_thumbnail(os.path.join(output_dir, f"{output_name}-{done:06d}.safetensors"), own)
         if maps is not None:           # epoch-end work: already left out of the bar's s/it (between)
             maps.capture(done, driver, dit, net, device, swapped=bool(swapped), ema=ema)
+        # Vesper's resumable state represents the next epoch entry, after
+        # preview/validation work, including all private RNG positions.
+        if vesper_case and save_state and cadence:
+            state_saved = state(done)
+            if state_saved:
+                prune_state_dirs(output_dir,output_name,keep_last_n_states)
         if (os.path.exists(pause_flag) and done < max_train_epochs and not stop_now[0]
                 and not (share_now[0] is not None and done < share_now[0]["last"])):   # a share round ends first
             if state_saved:

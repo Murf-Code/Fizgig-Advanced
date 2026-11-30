@@ -40,7 +40,11 @@ def equal(a,b):
         assert len(a)==len(b)
         for x,y in zip(a,b): equal(x,y)
     else:
-        assert a == b
+        import math
+        if isinstance(a,float) and isinstance(b,float) and math.isnan(a):
+            assert math.isnan(b)
+        else:
+            assert a == b
 
 
 def pairs(dev):
@@ -79,7 +83,7 @@ def snapshot(opt):
                            for g in opt.param_groups for p in g["params"]],
                           opt.state_dict(),getattr(opt,"_step_count",None),
                           getattr(opt,"last_tangent_clip_ratio",None),
-                          getattr(opt,"last_tangent_norm",None)))
+                          getattr(opt,"last_tangent_norm",None),list(opt._adapter_scales)))
 
 
 @pytest.mark.parametrize("mode",["compact","reference"])
@@ -97,14 +101,17 @@ def test_exact_guard_preserves_valid_updates_and_rejects_bad_late_pairs(exact_de
         elif failure=="nan": b.grad[0,0]=float("nan")
         elif failure=="inf": b.grad[0,0]=float("inf")
         elif failure=="scale": guarded._adapter_scales[-1]=float("nan")
-        elif failure=="clip": guarded.param_groups[-1]["tangent_clip"]=float("nan")
+        elif failure=="clip":
+            old_clip=guarded.param_groups[-1].get("tangent_clip")
+            guarded.param_groups[-1]["tangent_clip"]=float("nan")
         before=snapshot(guarded)
         with pytest.raises((ValueError,FloatingPointError)):
             guarded.step()
         equal(snapshot(guarded),before)
         guarded.set_adapter_scales([1.,.5,1.5])
         if failure=="clip":
-            del guarded.param_groups[-1]["tangent_clip"]
+            if old_clip is None: del guarded.param_groups[-1]["tangent_clip"]
+            else: guarded.param_groups[-1]["tangent_clip"]=old_clip
 
 
 def fixture(dev,fast=False):

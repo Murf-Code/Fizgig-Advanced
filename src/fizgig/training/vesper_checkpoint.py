@@ -4,6 +4,7 @@ The normal trainer saves LoRA, optimizer and EMA tensors separately. This
 sidecar preserves otherwise private selector and RNG state. It intentionally
 does not enable old or mid-epoch checkpoints.
 """
+import json
 import math
 import random
 from pathlib import Path
@@ -109,11 +110,16 @@ def read(path, output, case, profile):
     path = Path(path)
     if path.resolve().parent != Path(output).resolve():
         raise ValueError("Vesper resume must use a checkpoint from the same comparison arm")
-    if not (path/NAME).is_file():
-        raise ValueError("Vesper checkpoint lacks the exact continuation sidecar")
+    if not all((path/f).is_file() for f in
+               (NAME,"training_state.json","optimizer.pt","ema.pt","rng.pt","lora.safetensors")):
+        raise ValueError("Vesper checkpoint lacks the exact continuation sidecar or state")
+    meta = json.loads((path/"training_state.json").read_text(encoding="utf-8"))
+    if meta.get("mid_epoch") is not None:
+        raise ValueError("Vesper resume requires an epoch boundary")
     state = torch.load(path/NAME,map_location="cpu",weights_only=True)
     if (state.get("version") != VERSION or state.get("case") != case
-            or state.get("profile") != profile):
+            or state.get("profile") != profile or state.get("epoch") != meta.get("epoch")
+            or state.get("step") != meta.get("global_step")):
         raise ValueError("Vesper checkpoint recipe changed")
     return state
 

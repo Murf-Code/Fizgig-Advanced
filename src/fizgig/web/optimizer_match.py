@@ -200,8 +200,17 @@ def attach(plan, values, family, resume=""):
                else selective_settings(group, values.get("SAMPLE_PROMPT", ""), [SELECTIVE_BASE[name]]) if name in SELECTIVE_BASE
                else soap_settings(group, values.get("SAMPLE_PROMPT", "")) if name in SOAP_SWEEP else settings(group))
     expected = next((r for r in choices if r["__optimizer_match"] == name), None)
-    if not expected or family != "krea2" or resume or values.get("RESUME_TRAINING"):
-        raise ValueError("Optimizer match needs a fresh Krea 2 run")
+    resume_path = str(resume or values.get("RESUME_TRAINING") or "").strip()
+    if not expected or family != "krea2":
+        raise ValueError("Optimizer match needs a Krea 2 run")
+    if resume_path:
+        # No torch import in the web process. Trainer validates the complete
+        # tensor sidecar, strict recipe, matching input contract and hashes.
+        checkpoint_dir = Path(resume_path)
+        if (name not in vesper.COMPACT_CASES or checkpoint_dir.resolve().parent != Path(values["LORA_OUTPUT_DIR"]).resolve()
+                or not all((checkpoint_dir/f).is_file() for f in
+                           ("training_state.json","vesper-resume.pt","optimizer.pt","ema.pt","rng.pt","lora.safetensors"))):
+            raise ValueError("Vesper resume requires a complete same-arm epoch checkpoint")
     lr = float(values["LEARNING_RATE"])
     if not math.isfinite(lr) or lr <= 0 or (name in ("adamw", "adamw-repeat", *SOAP_SWEEP, *SELECTIVE_BASE) and lr != START[name]):
         raise ValueError("Invalid calibration rate")

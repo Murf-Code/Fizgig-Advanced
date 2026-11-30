@@ -150,3 +150,25 @@ def test_short_gate_requires_late_probes(tmp_path):
     rows[31]["selective_probe"]["speed_shadow"]["step"]=32
     save()
     assert vesper.require_fast_gate(root/vesper.FAST)["case"]==vesper.REFERENCE
+
+
+def test_resume_sidecar_refuses_incomplete_or_wrong_arm(tmp_path):
+    from fizgig.training.vesper_checkpoint import read, NAME
+    import torch
+    arm=tmp_path/vesper.REFERENCE
+    state=arm/"test-000001-state"
+    state.mkdir(parents=True)
+    with pytest.raises(ValueError,match="same comparison"):
+        read(state,tmp_path/vesper.FAST,vesper.FAST,"short")
+    with pytest.raises(ValueError,match="sidecar"):
+        read(state,arm,vesper.REFERENCE,"short")
+    for file in ("optimizer.pt","ema.pt","rng.pt","lora.safetensors"):
+        (state/file).touch()
+    (state/"training_state.json").write_text(json.dumps({"epoch":1,"global_step":13}))
+    torch.save({"version":1,"case":vesper.REFERENCE,"profile":"short","epoch":1,"step":13},state/NAME)
+    assert read(state,arm,vesper.REFERENCE,"short")["step"]==13
+    with pytest.raises(ValueError,match="recipe"):
+        read(state,arm,vesper.REFERENCE,"full")
+    (state/"training_state.json").write_text(json.dumps({"epoch":1,"global_step":13,"mid_epoch":{}}))
+    with pytest.raises(ValueError,match="epoch boundary"):
+        read(state,arm,vesper.REFERENCE,"short")
