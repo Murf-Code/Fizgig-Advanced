@@ -23,7 +23,18 @@ def test_sampler_order_independent_of_checkpoint_time_rng(background, epoch):
 
 
 def test_checkpoint_next_noise_and_item_match(tmp_path):
-    from test_astra_release_regressions import adapter
+    from types import SimpleNamespace
+    from fizgig.families.lora import FamilyLoRA
+    def adapter():
+        model = torch.nn.ModuleDict({name: torch.nn.Linear(4, 4) for name in ('left', 'right')})
+        model.requires_grad_(False)
+        fmt = SimpleNamespace(file_prefix='', kohya=False, down='down', up='up',
+                              alpha_key='{prefix}.alpha', save_fused=False)
+        driver = SimpleNamespace(description=SimpleNamespace(lora=fmt),
+                                 lora_target_names=lambda _: ('left', 'right'))
+        net = FamilyLoRA(model, driver)
+        net.add_trainable(2, 2)
+        return net
     from fizgig.training.muon_me import MuonME
     from fizgig.families import train
     from fizgig.training.epoch_order import generator_for_epoch, check_prefix
