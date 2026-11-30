@@ -31,7 +31,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from fizgig.dataset.masks import is_mask_file, mask_for_stem
+from fizgig.dataset.masks import is_mask_file, mask_for_stem, indexed_sub_masks
 from fizgig.families import form, launch
 from fizgig.families.registry import get as get_family, training_families
 from fizgig.web import captions, history, oom, push_notifications
@@ -64,6 +64,8 @@ _SESSION_KEY = [""]          # the logins' key, kept in prefs.json so a login ou
 
 _lock = threading.Lock()
 _login_lock = threading.Lock()
+_caption_scan_lock = threading.Lock()
+_caption_scans = {}  # unique client scan ID -> cooperative cancellation event
 # Open on your phone: one-time passes in the QR code -> when made. Each opens the page logged in once, for a minute.
 _phone_passes: dict = {}
 PHONE_PASS_SECONDS = 60
@@ -2702,7 +2704,7 @@ def _caption_media_filter(names, family):
     return keep
 
 
-def pair_songs(entries):
+def pair_songs(entries, include_duration=True):
     """[(name, path, extra), ...] with each song given the picture of the same name beside it (its waveform) and
     its length, and those pictures left out as items of their own. A clip preview (MiniMax H3: <stem>.mp4 with its
     middle frame as <stem>.png and its sound as <stem>.wav) is the one video, the picture its poster."""
@@ -2722,46 +2724,32 @@ def pair_songs(entries):
             item["image"] = pics[stem]               # the clip's poster
         if ext in _AUDIO:
             item["image"] = pics.get(stem)
-            item["duration"] = _audio_seconds(p)
+            if include_duration:
+                item["duration"] = _audio_seconds(p)
         out.append(item)
     return out
 
 
-_sizes: dict = {}             # (path, mtime) -> [width, height] or None
-
-
 def _media_size(path):
-    """[width, height] of a picture (its header only) or a clip (its first stream), None for a song or an unreadable
-    file - for the Captions cards and their size sort."""
+    """Read upright dimensions once on a persistent index miss."""
     ext = os.path.splitext(path)[1].lower()
     if ext in _AUDIO:
         return None
     try:
-        key = (path, os.path.getmtime(path))
-    except OSError:
-        return None
-    if key not in _sizes:
-        wh = None
+        if ext in _IMAGES:
+            from PIL import Image
+            from fizgig.utils.upright import upright_size
+            with Image.open(path) as im:
+                return list(upright_size(im, path))
+        import cv2
+        cap = cv2.VideoCapture(path)
         try:
-            if ext in _IMAGES:
-                from PIL import Image
-                with Image.open(path) as im:
-                    from fizgig.utils.upright import upright_size
-                    wh = list(upright_size(im, path))
-            else:
-                import cv2
-                cap = cv2.VideoCapture(path)
-                try:
-                    w, h = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-                    wh = [w, h] if w and h else None
-                finally:
-                    cap.release()
-        except Exception:
-            wh = None
-        if len(_sizes) > 20000:
-            _sizes.clear()
-        _sizes[key] = wh
-    return _sizes[key]
+            w, h = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+            return [w, h] if w and h else None
+        finally:
+            cap.release()
+    except Exception:
+        return None
 
 
 REMOVED_DIR = "removed"           # the desktop's Remove folder
@@ -3738,7 +3726,7 @@ class Handler(BaseHTTPRequestHandler):
                     "/caption_studio_learning.js",
                     "/caption_studio_selection.js", "/caption_studio_training_picks.js",
                     "/caption_theme.js", "/caption_image_perf.js", "/caption_thumb_rail.js", "/caption_remove_bridge.js", "/mask_stroke_worker.js",
-                    "/caption_studio_graph_worker.js",
+                    "/caption_studio_graph_worker.js", "/caption_studio_index_worker.js",
                     "/style.css", "/qrcode.js"):
             return self._file(os.path.join(STATIC_DIR, path[1:]),
                               "application/javascript; charset=utf-8" if path.endswith(".js") else "text/css")
@@ -4412,6 +4400,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json({"reviewed": caption_review.reviewed((qs.get("folder") or [""])[0])})
             except ValueError as e:
                 return self.json({"error": str(e)}, 400)
+        if path == "/api/captions/scan":
+            return self._caption_scan_stream((qs.get("folder") or [""])[0],
+                                             (qs.get("ext") or [".txt"])[0],
+                                             (qs.get("family") or [""])[0],
+                                             (qs.get("id") or [""])[0])
         if path == "/api/captions":
             return self._captions((qs.get("folder") or [""])[0], (qs.get("ext") or [".txt"])[0],
                                   (qs.get("family") or [""])[0], subs=(qs.get("subs") or [""])[0] == "1",
@@ -4567,62 +4560,168 @@ class Handler(BaseHTTPRequestHandler):
         return self.json({"items": out})
 
     def _captions(self, folder, ext, family="", subs=False, skip=()):
-        """The folder's items with their captions. subs: the training sub-folders too (Include sub-folders: the
-        training run's own folder rules, so originals, originals_2..., removed are left out), each item named by its
-        path from the folder ("sub/0001.png") with "sub" as its "sub"."""
-        out = []
-        try:
-            os.listdir(folder)
-        except OSError:
-            return self.json({"items": []})
+        """Return a complete current listing; only unchanged file contents are cached."""
         from fizgig.dataset.image_dataset import superseded_stems
+        from fizgig.web.caption_index import FolderIndex
+        if not os.path.isdir(folder):
+            return self.json({"items": []})
+        out = []
+        db = user_file("caption_index_v1.sqlite3")
         for rel, d in [("", folder)] + (launch.subfolders(folder, skip) if subs else launch.prep_subfolders(folder)):
             try:
-                gone = superseded_stems(d)              # shown (and trained) from Image Prep's resized/ copy
-                names = sorted(n for n in os.listdir(d) if os.path.splitext(n)[0] not in gone)
+                gone = superseded_stems(d)
+                with FolderIndex(db, d) as index:
+                    names = sorted(n for n in index.names if os.path.splitext(n)[0] not in gone)
+                    out.extend(self._indexed_caption_entries(index, names, ext, family, rel))
             except OSError:
                 continue
-            keep = _caption_media_filter(names, family)
-            lower = {n.lower(): n for n in names}
-            for n in names:
-                stem, e = os.path.splitext(n)
-                if e.lower() not in MEDIA or not keep(n) or is_mask_file(n):
-                    continue
-                cap = os.path.join(d, stem + ext)
-                try:
-                    text = captions.read_text(cap)          # any encoding: one odd file never empties the list (#225)
-                except OSError:
-                    text = None
-                p = os.path.join(d, n)
-                mask = mask_for_stem(d, stem, lower)        # masked training: the picture's mask, shown on its row
-                out.append((f"{rel}/{n}" if rel else n, p, {"caption": text, "size": _media_size(p),
-                            **({"sub": rel} if rel else {}), **({"mask": os.path.basename(mask)} if mask else {})}))
         items = pair_songs(out)
         from fizgig.dataset import detail_crops
-        big = detail_crops.largest(folder)           # its detail crops, after the pictures: the largest size
+        big = detail_crops.largest(folder)
         if big:
-            crops = self._caption_items(big, sorted(os.listdir(big)), ext, family)
+            crops = self._caption_items(big, None, ext, family)
             items += [{**it, "crop": os.path.basename(big)} for it in crops]
         return self.json({"items": items})
 
-    def _caption_items(self, folder, names, ext, family):
-        out = []
+    def _caption_entry_plan(self, folder, names, family, rel="", cancel=None):
+        """Metadata-free listing shared with the complete and streaming paths."""
         keep = _caption_media_filter(names, family)
         lower = {n.lower(): n for n in names}
+        sub_masks = indexed_sub_masks(folder)
         for n in names:
+            if cancel is not None and cancel.is_set():
+                raise InterruptedError("Caption indexing canceled")
             stem, e = os.path.splitext(n)
             if e.lower() not in MEDIA or not keep(n) or is_mask_file(n):
                 continue
-            cap = os.path.join(folder, stem + ext)
-            try:
-                text = captions.read_text(cap)          # any encoding: one odd file never empties the list (#225)
-            except OSError:
-                text = None
             p = os.path.join(folder, n)
-            mask = mask_for_stem(folder, stem, lower)        # masked training: the picture's mask, shown on its row
-            out.append((n, p, {"caption": text, "size": _media_size(p),
-                               **({"mask": os.path.basename(mask)} if mask else {})}))
-        return pair_songs(out)
+            mask = mask_for_stem(folder, stem, lower, sub_names=sub_masks)
+            yield (f"{rel}/{n}" if rel else n, p,
+                   {**({"sub": rel} if rel else {}), **({"mask": os.path.basename(mask)} if mask else {})})
+
+    def _indexed_caption_entries(self, index, names, ext, family, rel=""):
+        out = []
+        for name, p, extra in self._caption_entry_plan(index.folder, names, family, rel):
+            n = os.path.basename(p)
+            stem, e = os.path.splitext(n)
+            text = index.read(stem + ext, "caption", captions.read_text)
+            size = index.read(n, "upright-size-v1", _media_size) if e.lower() not in _AUDIO else None
+            out.append((name, p, {"caption": text, "size": size, **extra}))
+        return out
+
+    def _caption_scan_events(self, folder, ext, family, cancel):
+        """Stream exact, ordered Workbench rows in bounded batches.
+
+        Enumerate first, without opening image headers. Pair media companions
+        before reading their metadata. Only the first small batch is needed
+        for the read-only browser; the rest is indexed progressively.
+        """
+        from fizgig.dataset.image_dataset import superseded_stems
+        from fizgig.dataset import detail_crops
+        from fizgig.web.caption_index import FolderIndex
+
+        def check():
+            if cancel.is_set():
+                raise InterruptedError("Caption indexing canceled")
+
+        yield {"type": "discovering"}
+        plans = []
+        if os.path.isdir(folder):
+            folders = [(rel, d, None) for rel, d in [("", folder)] + launch.prep_subfolders(folder)]
+            big = detail_crops.largest(folder)
+            if big:
+                folders.append(("", big, os.path.basename(big)))
+            for rel, d, crop in folders:
+                check()
+                gone = superseded_stems(d) if crop is None else set()
+                names = []
+                with os.scandir(d) as entries:
+                    for entry in entries:
+                        check()
+                        if os.path.splitext(entry.name)[0] not in gone:
+                            names.append(entry.name)
+                names.sort()
+                rows = pair_songs(list(self._caption_entry_plan(d, names, family, rel, cancel)), include_duration=False)
+                if crop is not None:
+                    for row in rows:
+                        row["crop"] = crop
+                plans.append((d, rows))
+        total = sum(len(rows) for _, rows in plans)
+        yield {"type": "manifest", "total": total}
+        scanned = 0
+        db = user_file("caption_index_v1.sqlite3")
+        for d, rows in plans:
+            check()
+            if not rows:
+                continue
+            with FolderIndex(db, d) as index:
+                start = 0
+                while start < len(rows):
+                    check()
+                    batch = rows[start:start + (24 if scanned == 0 else 64)]
+                    names = [os.path.basename(row["path"]) for row in batch]
+                    texts = index.read_many([(os.path.splitext(n)[0] + ext, "caption", captions.read_text)
+                                             for n in names], cancel)
+                    image_names = [n for n in names if os.path.splitext(n)[1].lower() not in _AUDIO]
+                    sizes = iter(index.read_many([(n, "upright-size-v1", _media_size) for n in image_names], cancel))
+                    for row, n, caption in zip(batch, names, texts):
+                        check()
+                        audio = os.path.splitext(n)[1].lower() in _AUDIO
+                        row["caption"] = caption
+                        row["size"] = None if audio else next(sizes)
+                        if audio:
+                            row["duration"] = _audio_seconds(row["path"])
+                    start += len(batch)
+                    scanned += len(batch)
+                    yield {"type": "batch", "items": batch, "scanned": scanned, "total": total}
+        check()
+        yield {"type": "done", "total": total}
+
+    def _caption_scan_stream(self, folder, ext, family, scan_id):
+        if not re.fullmatch(r"[A-Za-z0-9_-]{8,100}", scan_id):
+            return self.json({"error": "Invalid caption scan ID"}, 400)
+        cancel = threading.Event()
+        with _caption_scan_lock:
+            if scan_id in _caption_scans or len(_caption_scans) >= 8:
+                return self.json({"error": "Too many active caption scans; retry."}, 409)
+            _caption_scans[scan_id] = cancel
+
+        def emit(event):
+            self.wfile.write((json.dumps(event, default=str) + "\n").encode("utf-8"))
+            self.wfile.flush()
+
+        events = self._caption_scan_events(folder, ext, family, cancel)
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+            self.send_header("Cache-Control", "no-store, no-transform")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("Connection", "close")
+            self.close_connection = True
+            self.end_headers()
+            for event in events:
+                if cancel.is_set():
+                    break
+                emit(event)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, InterruptedError):
+            pass
+        except Exception as error:
+            logger.exception("Caption dataset scan")
+            try:
+                emit({"type": "error", "error": str(error)})
+            except OSError:
+                pass
+        finally:
+            cancel.set()
+            events.close()
+            with _caption_scan_lock:
+                _caption_scans.pop(scan_id, None)
+
+    def _caption_items(self, folder, names, ext, family):
+        from fizgig.web.caption_index import FolderIndex
+        with FolderIndex(user_file("caption_index_v1.sqlite3"), folder) as index:
+            return pair_songs(self._indexed_caption_entries(
+                index, sorted(index.names) if names is None else names, ext, family))
 
     # -- POST
     def do_POST(self):
@@ -4790,6 +4889,12 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, OSError) as e:
                 return self.json({"error": str(e)}, 400)
         b = self._body()
+        if path == "/api/captions/scan_cancel":
+            with _caption_scan_lock:
+                event = _caption_scans.get(str(b.get("id") or ""))
+                if event is not None:
+                    event.set()
+            return self.json({"canceled": event is not None})
         if path in ("/api/notifications", "/api/notifications/test"):
             try:
                 if path.endswith("/test"):
