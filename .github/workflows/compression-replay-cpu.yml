@@ -40,6 +40,6 @@ jobs:
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -r checks/requirements.txt
       - run: python -m py_compile src/fizgig/families/train.py src/fizgig/training/optimizers.py
-      - run: python -m pytest checks/test_muon_me_integration.py checks/test_compression_replay_me.py checks/test_qh_overlay_runtime.py checks/test_combined_compression_plan.py checks/test_packed_wide.py checks/test_q4_execution.py checks/test_speed_runtime.py checks/test_speed_gate.py -q
+      - run: python -m pytest checks/test_muon_me_integration.py checks/test_compression_replay_me.py checks/test_qh_overlay_runtime.py checks/test_combined_compression_plan.py checks/test_packed_wide.py checks/test_q4_execution.py checks/test_speed_runtime.py checks/test_speed_gate.py checks/test_fixed_format_refit.py -q
       - run: python -m pytest checks/test_cache_payload.py checks/test_cache_preflight.py checks/test_compact_text_cache.py checks/test_epoch_order.py checks/test_epoch_safety.py checks/test_numerical_safety.py checks/test_resume_cache_skip.py checks/test_resume_state_folder.py checks/test_state_safety.py -q
       - run: mkdir -p /tmp/compression-cpu && python scripts/research/krea2_littlebit/compression_preflight.py --repo . --cpu --out /tmp/compression-cpu/report.json
