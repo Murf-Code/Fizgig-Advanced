@@ -132,14 +132,18 @@ def main():
     sync = lambda: torch.cuda.synchronize(dev) if cuda else None
     path = Path(args.output)
     path.parent.mkdir(parents=True,exist_ok=True)
-    report = dict(schema=1, scope="synthetic optimizer only; no training quality or allocator-fit claim",
-                  device=args.device, torch=torch.__version__, platform=platform.platform(),
+    report = dict(schema=2, scope="synthetic optimizer only; no training quality or allocator-fit claim",
+                  device=torch.cuda.get_device_name(dev) if cuda else "cpu", torch=torch.__version__,
+                  cuda_version=torch.version.cuda, platform=platform.platform(),
+                  device_memory_note="Driver free memory sampled before and after each step, not a peak. Paged allocations may bypass the PyTorch allocator.",
                   rank=args.rank, smoke=args.smoke, factor_count=len(shapes),
                   factor_elements=sum(a*b for a,b in shapes), steps=args.steps, cases=[])
     def save():
         tmp = path.with_suffix(path.suffix+".tmp")
         tmp.write_text(json.dumps(report,indent=2,allow_nan=False),encoding="utf-8")
         tmp.replace(path)
+    report["status"] = "running"
+    save()
     refs = {}
     failed = False
     for name,family,mode,nominal in CASES:
@@ -162,13 +166,17 @@ def main():
                 sync()
                 before = torch.cuda.memory_allocated(dev) if cuda else None
                 if cuda:
+                    driver_free_before, driver_total = torch.cuda.mem_get_info(dev)
                     torch.cuda.reset_peak_memory_stats(dev)
                 t=time.perf_counter()
                 opt.step()
                 sync()
                 row={"ms":(time.perf_counter()-t)*1000}
                 if cuda:
-                    row.update(peak_allocated=torch.cuda.max_memory_allocated(dev),
+                    driver_free_after, _ = torch.cuda.mem_get_info(dev)
+                    row.update(driver_free_before=driver_free_before, driver_free_after=driver_free_after,
+                               driver_total=driver_total,
+                               peak_allocated=torch.cuda.max_memory_allocated(dev),
                                peak_reserved=torch.cuda.max_memory_reserved(dev),
                                extra_allocated=torch.cuda.max_memory_allocated(dev)-before)
                 records.append(row)
@@ -184,7 +192,8 @@ def main():
             if cuda:
                 row.update(peak_extra_warm_allocated=max(x["extra_allocated"] for x in records[2:]),
                            peak_total_allocated=max(x["peak_allocated"] for x in records),
-                           peak_total_reserved=max(x["peak_reserved"] for x in records))
+                           peak_total_reserved=max(x["peak_reserved"] for x in records),
+                           minimum_sampled_driver_free=min(min(x["driver_free_before"], x["driver_free_after"]) for x in records))
             if family=="adamw" and mode in ("fused","foreach"):
                 snap=snapshot(ps,opt)
                 if not nominal:
