@@ -581,3 +581,7 @@ Research branch only: teacher-guided fixed-format refit completed full 12-projec
 ### LittleBit independent numerical qualification — 2026-12-01
 
 Research-only phase 7 complete: 16 fresh source clusters, zero exact source/latent overlap with pinned development plan, 64 captures, no fitting. Q4 code+scale passes preregistered numerical gate (5.74% J gain, CI 3.96–6.56%; F/B gains 11.25%/22.96%); hybrid misses 5% point threshold (4.70%, CI 3.83–5.31%), both component gates pass. Q4 moves toward runtime/portable LoRA testing, hybrid held. 12 projections only, no full-model or production promotion; no WIP runtime changes. Detailed evidence on research/krea2-littlebit.
+
+### Q4 runtime qualification — 2026-12-01
+
+12 locked Q4 projections pass actual BF16 runtime numerical screen (5.7375% combined error reduction, CI 3.9570–6.5591%), bitwise decode and zero oracle error in both directions; paired wall ratio 1.0000224 (upper CI 1.0009996), identical workspace and payload bytes. CPU and general checks passed. Same held-out bank, no new independent sources. Full model expansion, fresh confirmation, whole-model speed/memory and portable LoRA qualification outstanding; hybrid held; no release promotion.
