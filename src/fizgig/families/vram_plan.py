@@ -21,6 +21,8 @@ Training memory, default 1.5 GB) stay on top of all of it. Kept in user_data/vra
 from __future__ import annotations
 
 import json
+import math
+from collections import Counter
 import logging
 import os
 import re
@@ -33,11 +35,11 @@ TRAIN_MEMORY_RECIPE = (16, "adamw8bit")      # (rank, optimizer) the train_memor
 CORRECTION_DOWN_GB = 6.0                     # a learned correction lowers the figures by at most this
 LEARN_HEADROOM_GB = 0.3                      # a lowering stops this far above the highest measured peak
 OTHER_PRECISION_SHARE = 0.5                  # runs at another precision lower the plan by half their offset
-LEARN_VERSION = 2                            # history entries before this (no base / preview figures) are not used
+LEARN_VERSION = 3                            # history entries before this (no base / preview figures) are not used
 KEEP_RUNS = 5                                # recent runs remembered per key
 # optimizer state per trained weight, bytes, beyond its own value and gradient (fp32 LoRA weights: 4 + 4)
 STATE_BYTES = {"adamw": 8, "adamw8bit": 2, "pagedadamw8bit": 2, "ademamix8bit": 3, "pagedademamix8bit": 3,
-               "lion8bit": 1, "prodigy": 16, "muon": 4, "polora": 8, "automagic3": 6, "automagic4": 8, "soap": 8, "puresoap": 8,
+               "lion8bit": 1, "prodigy": 16, "muon": 4, "muon_me": 4, "polora": 4, "polaris_me": 4, "automagic3": 6, "automagic4": 8, "soap": 8, "puresoap": 8,
                "lora_tsd": 4, "cmuon": 4, "adafactor": 1}
 UNKNOWN_STATE_BYTES = 8                      # a module.path.ClassName optimizer: planned like AdamW
 SOAP_MAX_PRECOND = 10000                     # SOAP's max_precond_dim: wider sides get no matrix
@@ -68,22 +70,45 @@ def state_bytes(optimizer) -> int:
     return STATE_BYTES.get(str(optimizer or "").strip().lower(), UNKNOWN_STATE_BYTES)
 
 
+def _args(raw):
+    from fizgig.training.optimizers import parse_optimizer_args
+    try:
+        return parse_optimizer_args(raw)
+    except ValueError:
+        return {}
+
+
+def _soap_cap(opt, raw):
+    if opt == "puresoap":
+        from fizgig.training.optimizers import PURESOAP_MAX_PRECOND, puresoap_kwargs
+        try:
+            return puresoap_kwargs(raw)["max_precond_dim"]
+        except ValueError:
+            return PURESOAP_MAX_PRECOND
+    value = _args(raw).get("max_precond_dim", SOAP_MAX_PRECOND)
+    return value if type(value) is int and value > 0 else SOAP_MAX_PRECOND
+
+
+def _factor_shapes(shapes, rank):
+    return [(a, b) for o, i in shapes for a, b in ((rank, i), (o, rank))]
+
+
 def adapter_gb(shapes, rank, optimizer, *, optimizer_args="") -> float:
     """GB a rank-`rank` LoRA on every Linear of `shapes` holds with `optimizer`: weights, gradients, its state."""
     rank, per = max(1, int(rank)), 8 + state_bytes(optimizer)
     total = 0.0
     opt = str(optimizer or "").strip().lower()
     soap = opt in ("soap", "puresoap")
-    cap = SOAP_MAX_PRECOND
-    if opt == "puresoap":
-        from fizgig.training.optimizers import PURESOAP_MAX_PRECOND, puresoap_kwargs
-        try:
-            cap = puresoap_kwargs(optimizer_args)["max_precond_dim"]
-        except ValueError:
-            cap = PURESOAP_MAX_PRECOND  # conservative while editing; invalid recipes cannot launch
+    args = _args(optimizer_args)
+    cap = _soap_cap(opt, optimizer_args) if soap else 0
     for o, i in shapes:
         n = rank * (o + i)
         total += n * per
+        if opt in ("polora", "polaris_me"):
+            # FP32 momentum + per-channel Q/P + two warm-start vectors per factor.
+            total += 4 * (i + o + 2 * min(rank, i) + 2 * min(rank, o))
+        if opt == "adamw" and args.get("amsgrad") is True:
+            total += 4 * n
         if soap:                                   # GG and Q per side (fp32) of the down (r, i) and up (o, r)
             total += 8 * sum(d * d for d in (rank, i, o, rank) if d <= cap)
     return total / 1024 ** 3
@@ -123,10 +148,59 @@ def optimizer_compiles(optimizer, optimizer_args="") -> bool:
     return not (m and m.group(1).strip().lower() in ("false", "0", "off", "no"))
 
 
-def step_gb(shapes, rank, optimizer) -> float:
-    """GB one optimizer step holds for a moment beyond the resident state (STEP_BYTES)."""
-    per, scope = STEP_BYTES.get(str(optimizer or "").strip().lower(), UNKNOWN_STEP_BYTES)
-    return _peak_weights(shapes, rank, scope) * per / 1024 ** 3
+def _chunk_count(count, cost, budget):
+    # Zero means unbounded. One matrix/pair must fit even below its estimated cost.
+    try:
+        budget = float(budget)
+        if not math.isfinite(budget) or budget < 0:
+            budget = 0
+    except (ValueError, TypeError):
+        budget = 0
+    return count if budget == 0 else min(count, max(1, int(budget * 2**20 // cost)))
+
+
+def step_gb(shapes, rank, optimizer, *, optimizer_args="") -> float:
+    """Explicit tensor workspace estimate, not a bound on CUDA allocator/backend peaks."""
+    shapes = list(shapes)
+    if not shapes:
+        return 0.0
+    r = max(1, int(rank))
+    opt = str(optimizer or "").strip().lower()
+    args = _args(optimizer_args)
+    factors = _factor_shapes(shapes, r)
+    if opt in ("muon", "muon_me"):
+        from fizgig.training.muon_me import scratch_per_matrix
+        nesterov = args.get("nesterov", True)
+        groups = Counter(factors)
+        if opt == "muon_me":
+            budget = args.get("chunk_memory_mib", 128)
+            peak = max((cost := scratch_per_matrix(shape, 4, nesterov)) *
+                       _chunk_count(n, cost, budget) for shape, n in groups.items())
+        else:
+            lookahead = 4 * sum(a*b for a,b in factors) if nesterov else 0
+            peak = lookahead + max(scratch_per_matrix(shape, 4, False) * n
+                                   for shape, n in groups.items())
+        return peak / 1024**3
+    if opt == "polaris_me":
+        budget = args.get("chunk_memory_mib", 128)
+        peak = max((cost := 4 * (16*r*(i+o) + 32*r*r + 8*(i+o))) *
+                   _chunk_count(n, cost, budget) for (o,i), n in Counter(shapes).items())
+        return peak / 1024**3
+    if opt in ("soap", "puresoap"):
+        cap = _soap_cap(opt, optimizer_args)
+        # Four FP32 square tensors simultaneously live at QR refresh. Count
+        # the other enabled axis conservatively for retained outputs. Backend
+        # workspace and FP64 eigensolver fallback still require qualification.
+        peak = max(16*a*b + 16*sum(d*d for d in (a,b) if d <= cap) for a,b in factors)
+        return peak / 1024**3
+    if opt == "lora_tsd" and args.get("research_r13") == "compact":
+        # Two FP64 eigenvector matrices, two FP64 inverse-root vectors,
+        # two FP32 inverse Grams per active pair in the prepass cache.
+        cache = sum(12*(min(r,i)**2 + min(r,o)**2) + 8*(min(r,i) + min(r,o)) for o,i in shapes)
+        # Retain broad transient heuristic until sequential workspace is calibrated.
+        return (cache + _peak_weights(shapes, r, "group") * 16) / 1024**3
+    per, scope = STEP_BYTES.get(opt, UNKNOWN_STEP_BYTES)
+    return _peak_weights(shapes, r, scope) * per / 1024 ** 3
 
 
 def _peak_weights(shapes, rank, scope) -> int:
@@ -322,7 +396,7 @@ def extra_gb(desc, dit_path, network_type, rank, optimizer, *, optimizer_args=""
     opt = str(optimizer or "").strip().lower()
     if shapes:
         ref_rank, ref_opt = getattr(desc, "train_memory_recipe", None) or TRAIN_MEMORY_RECIPE
-        d = (adapter_gb(shapes, rank, opt, optimizer_args=optimizer_args) + step_gb(shapes, rank, opt)
+        d = (adapter_gb(shapes, rank, opt, optimizer_args=optimizer_args) + step_gb(shapes, rank, opt, optimizer_args=optimizer_args)
              - adapter_gb(shapes, ref_rank, ref_opt) - step_gb(shapes, ref_rank, ref_opt))
         terms.append((f"rank {int(rank)} {opt} vs the figures' rank {ref_rank} {ref_opt}", max(ADAPTER_FLOOR_GB, d)))
         if optimizer_compiles(opt, optimizer_args):
@@ -440,7 +514,7 @@ def same_card(r, card_gb=None, gpu=None) -> bool:
     return not (gpu and r.get("gpu") and str(r["gpu"]) != str(gpu))
 
 
-def learned(k, *, path=None, desc=None, previews=False, card_gb=None, gpu=None) -> tuple:
+def learned(k, *, path=None, desc=None, previews=False, card_gb=None, gpu=None, allow_lower=False) -> tuple:
     """(GB, why, on_this_card) to add to the figures for runs like `k` (key()): the largest recent offset (_offset)
     among runs like this one, else runs of the same model and precision, else of the same model at another precision
     (a lowering counted at OTHER_PRECISION_SHARE). A lowering keeps LEARN_HEADROOM_GB above the highest measured peak
@@ -462,7 +536,9 @@ def learned(k, *, path=None, desc=None, previews=False, card_gb=None, gpu=None) 
             p = kk.split("|")[1] if "|" in kk else prec
             for r in v.values():
                 o = _offset(r, p, desc, previews) if isinstance(r, dict) else None
-                if o is not None:
+                # Downward correction is opt-in and exact-key only. The trainer
+                # leaves it disabled until recipe/target identity is complete.
+                if o is not None and (o >= 0 or (allow_lower and kk == k)):
                     deltas.append(o)
                     here = here or same_card(r, card_gb, gpu)
         if not deltas:
@@ -477,9 +553,9 @@ def learned(k, *, path=None, desc=None, previews=False, card_gb=None, gpu=None) 
     return 0.0, "", False
 
 
-def correction(k, *, path=None, desc=None, previews=False) -> tuple:
+def correction(k, *, path=None, desc=None, previews=False, allow_lower=False) -> tuple:
     """(GB, why): learned() without the card check."""
-    c, why, _here = learned(k, path=path, desc=desc, previews=previews)
+    c, why, _here = learned(k, path=path, desc=desc, previews=previews, allow_lower=allow_lower)
     return c, why
 
 

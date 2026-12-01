@@ -2287,9 +2287,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             _lrn = {p: vram_plan.learned(vram_plan.key(desc.key, p, network_type, optimizer_type), desc=desc,
                                          previews=_vram_previews, card_gb=quant.card_gb(), gpu=_vram_gpu)
                     for p in desc.precisions} if _vram_learn else {}
-            _corr = {p: (c - (_vram_reserve if here else 0.0), w) for p, (c, w, here) in _lrn.items()}
+            _corr = {p: (c, w) for p, (c, w, _here) in _lrn.items()}
             _vram_corr = {p: c for p, (c, _w) in _corr.items()}
-            _dropped = {p for p, (_c, _w, here) in _lrn.items() if here and _vram_reserve}
+            _dropped = set()  # allocator history does not measure system/device reserve
             precision, blocks_to_swap, why = quant.plan(
                 desc, driver, precision, blocks_to_swap, megapixels=mp, pictures=bsz, margin_gb=vram_margin_gb,
                 extra_gb={p: _vram_adapter + c for p, (c, _w) in _corr.items()} or _vram_adapter,

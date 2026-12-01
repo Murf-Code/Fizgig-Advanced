@@ -320,7 +320,9 @@ def test_public_vram_estimate_tracks_eligible_axes(monkeypatch):
     desc = SimpleNamespace(train_memory_recipe=None)
     low = vram_plan.extra_gb(desc, "mock", "lora", rank, "puresoap")[0]
     high = vram_plan.extra_gb(desc, "mock", "lora", rank, "puresoap", optimizer_args="max_precond_dim=3072")[0]
-    assert high - low == estimate(3072) - estimate(512)
+    assert high - low == estimate(3072) - estimate(512) + (
+        vram_plan.step_gb(shapes, rank, "puresoap", optimizer_args="max_precond_dim=3072")
+        - vram_plan.step_gb(shapes, rank, "puresoap"))
 
 
 @pytest.mark.parametrize("bad", [-1.0, float("nan"), float("inf")])

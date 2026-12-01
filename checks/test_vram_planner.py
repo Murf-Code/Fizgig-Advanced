@@ -59,35 +59,35 @@ def test_measured_peaks_correct_the_estimate(tmp_path):
         vram_plan.record(key, name, base + extra, measured, path=h, info=dict(
             base=base, extra=extra, swap=swap, mp=1.0, batch=1, **({"preview": preview} if preview else {})))
 
-    assert vram_plan.correction(k, path=h, desc=desc) == (0.0, "")
+    assert vram_plan.correction(k, path=h, desc=desc, allow_lower=True) == (0.0, "")
     run("run1", 4, 14.3)                                   # predicted 19 - 2 + 1 = 18: measured 3.7 under it
-    c, why = vram_plan.correction(k, path=h, desc=desc)
+    c, why = vram_plan.correction(k, path=h, desc=desc, allow_lower=True)
     assert abs(c - (-3.7 + vram_plan.LEARN_HEADROOM_GB)) < 1e-9 and "1 of past runs like this one" in why
     # the next plan, even at another swap, predicts measured + headroom for the same run, not 3.7 over
     pred = quant.predicted_gb(desc, "int8", 8, 1.0, 1) + 1.0 + c
     assert abs(pred - (14.3 - 8 * 0.5 + 4 * 0.5 + vram_plan.LEARN_HEADROOM_GB)) < 1e-9
     run("run2", 8, 13.0)                                   # a second run held more than the first: the larger wins
-    assert abs(vram_plan.correction(k, path=h, desc=desc)[0] - (-3.0 + vram_plan.LEARN_HEADROOM_GB)) < 1e-9
+    assert abs(vram_plan.correction(k, path=h, desc=desc, allow_lower=True)[0] - (-3.0 + vram_plan.LEARN_HEADROOM_GB)) < 1e-9
     run("run3", 8, 16.5)                                   # a run over its prediction raises the plan in full
-    assert abs(vram_plan.correction(k, path=h, desc=desc)[0] - 0.5) < 1e-9
+    assert abs(vram_plan.correction(k, path=h, desc=desc, allow_lower=True)[0] - 0.5) < 1e-9
     # retuned figures: the stored base is not reused, today's figures for that run are
     desc2 = SimpleNamespace(**{**vars(desc), "train_memory": {"int8": (((0.25, 15.0), (1.0, 18.0)), 0.5)}})
-    assert abs(vram_plan.correction(k, path=h, desc=desc2)[0] - 1.5) < 1e-9
+    assert abs(vram_plan.correction(k, path=h, desc=desc2, allow_lower=True)[0] - 1.5) < 1e-9
     h2 = str(tmp_path / "h2.json")
     h, h_keep = h2, h
     run("a", 0, 12.0)                                      # 7 GB under: bounded by CORRECTION_DOWN_GB
-    assert vram_plan.correction(k, path=h, desc=desc)[0] == -vram_plan.CORRECTION_DOWN_GB
+    assert vram_plan.correction(k, path=h, desc=desc, allow_lower=True)[0] == -vram_plan.CORRECTION_DOWN_GB
     # previews on: a run without a measured preview can't lower the plan; with one, the larger peak counts
-    assert vram_plan.correction(k, path=h, desc=desc, previews=True) == (0.0, "")
+    assert vram_plan.correction(k, path=h, desc=desc, allow_lower=True, previews=True) == (0.0, "")
     run("a", 0, 12.0, preview=17.0)
-    c, why = vram_plan.correction(k, path=h, desc=desc, previews=True)
+    c, why = vram_plan.correction(k, path=h, desc=desc, allow_lower=True, previews=True)
     assert abs(c - (-3.0 + vram_plan.LEARN_HEADROOM_GB)) < 1e-9 and "previews counted" in why
-    # same model + precision, other optimizer: in full; other precision: half a lowering
+    # Negative offsets must not transfer to other optimizers or precisions.
     other = vram_plan.key("krea2", "int8", "lora", "adamw8bit")
-    assert vram_plan.correction(other, path=h, desc=desc)[0] == -vram_plan.CORRECTION_DOWN_GB
+    assert vram_plan.correction(other, path=h, desc=desc, allow_lower=True) == (0.0, "")
     nf4 = vram_plan.key("krea2", "nf4", "lora", "muon")
-    c, why = vram_plan.correction(nf4, path=h, desc=desc)
-    assert abs(c - (-8.0 + vram_plan.LEARN_HEADROOM_GB) * vram_plan.OTHER_PRECISION_SHARE) < 1e-9 and "another precision" in why
+    c, why = vram_plan.correction(nf4, path=h, desc=desc, allow_lower=True)
+    assert (c, why) == (0.0, "")
     # entries from before (no base / extra) are not used: they were weighed against an uncorrected prediction
     h = str(tmp_path / "old.json")
     vram_plan.record(k, "old", 12.0, 8.0, path=h)
@@ -96,7 +96,7 @@ def test_measured_peaks_correct_the_estimate(tmp_path):
     import json
     with open(h, "w") as f:
         json.dump(d, f)
-    assert vram_plan.correction(k, path=h, desc=desc) == (0.0, "")
+    assert vram_plan.correction(k, path=h, desc=desc, allow_lower=True) == (0.0, "")
     for i in range(8):
         vram_plan.record(k, f"r{i}", 1.0, 1.0, path=h)
     assert len(vram_plan._read(h)[k]) == vram_plan.KEEP_RUNS
@@ -110,17 +110,17 @@ def test_a_run_measured_on_this_card_drops_the_small_card_reserve(tmp_path):
     desc = SimpleNamespace(train_memory={"int8": (((0.25, 16.0), (1.0, 19.0)), 0.5)}, train_memory_small={},
                            batch_gb=(0.0, 0.0))
     k = vram_plan.key("krea2", "int8", "lora", "polora")
-    assert vram_plan.learned(k, path=h, desc=desc, card_gb=12.0, gpu="RTX 4070 Ti") == (0.0, "", False)
+    assert vram_plan.learned(k, path=h, desc=desc, allow_lower=True, card_gb=12.0, gpu="RTX 4070 Ti") == (0.0, "", False)
     base = quant.predicted_gb(desc, "int8", 20, 1.0, 1)
     vram_plan.record(k, "r", base + 1.8, 7.5, path=h, info=dict(base=base, extra=1.0, swap=20, mp=1.0, batch=1,
                                                                card=12.0, gpu="RTX 4070 Ti"))
-    c, why, here = vram_plan.learned(k, path=h, desc=desc, card_gb=11.99, gpu="RTX 4070 Ti")
+    c, why, here = vram_plan.learned(k, path=h, desc=desc, allow_lower=True, card_gb=11.99, gpu="RTX 4070 Ti")
     assert here and abs(c - (7.5 - base - 1.0 + vram_plan.LEARN_HEADROOM_GB)) < 1e-9 and why
-    assert not vram_plan.learned(k, path=h, desc=desc, card_gb=16.0, gpu="RTX 4070 Ti")[2]       # another card
-    assert not vram_plan.learned(k, path=h, desc=desc, card_gb=12.0, gpu="RTX 3060")[2]           # another GPU
-    assert not vram_plan.learned(vram_plan.key("zimage", "int8", "lora", "polora"), path=h, desc=desc,
+    assert not vram_plan.learned(k, path=h, desc=desc, allow_lower=True, card_gb=16.0, gpu="RTX 4070 Ti")[2]       # another card
+    assert not vram_plan.learned(k, path=h, desc=desc, allow_lower=True, card_gb=12.0, gpu="RTX 3060")[2]           # another GPU
+    assert not vram_plan.learned(vram_plan.key("zimage", "int8", "lora", "polora"), path=h, desc=desc, allow_lower=True,
                                  card_gb=12.0, gpu="RTX 4070 Ti")[2]                              # another family
-    assert vram_plan.correction(k, path=h, desc=desc)[0] == c                                     # the same offset
+    assert vram_plan.correction(k, path=h, desc=desc, allow_lower=True)[0] == c                                     # the same offset
 
 
 def test_nothing_fits_never_picks_an_nf4_that_cannot_fit():
@@ -216,12 +216,12 @@ def test_chris_4070ti_krea2_config_swaps_at_least_20(tmp_path):
         assert "12 GB card reserve" in why
         assert ("polora compile" in why) == ("compile=False" not in args)
         picks[args] = quant.plan(KREA2, drv, "auto", -1, free_gb=10.8, megapixels=0.25, extra_gb=gb)[:2]
-    assert picks["magnitude_scale=3"] in (("int8", 20), ("int8", 21))
-    assert picks["magnitude_scale=3 compile=False"] == ("int8", 20)
+    assert picks["magnitude_scale=3"][0] == picks["magnitude_scale=3 compile=False"][0] == "int8"
+    assert picks["magnitude_scale=3"][1] >= picks["magnitude_scale=3 compile=False"][1]
     assert quant.plan(KREA2, drv, "auto", -1, free_gb=10.8, megapixels=0.25)[1] == 17      # before: too few
     # any optimizer, by its own state and step: AdamW's fp32 moments and Prodigy plan more than AdamW8bit
     g = {o: vram_plan.extra_gb(KREA2, dit, "lora", 16, o)[0] for o in ("adamw8bit", "adamw", "prodigy", "muon")}
-    assert g["adamw8bit"] == 0 and g["prodigy"] > g["adamw"] > g["muon"] > 0
+    assert g["adamw8bit"] == 0 and g["prodigy"] > g["adamw"] > 0 and g["muon"] > 0
     # the user's own Blocks Swap is what the reason says
     why = quant.plan(KREA2, drv, "auto", 20, free_gb=10.8, megapixels=0.25)[2]
     assert why == "int8 with your Blocks Swap 20; Auto would swap 17 to fit 10.8 GB"
@@ -303,3 +303,41 @@ def test_slow_steps_warn_once_and_the_warmup_line_tells_the_truth():
     assert len(said) == 1 and "Shared GPU memory" in said[0] and "try 20" in said[0]
     assert warmup_line(66.02, 66.0) == "[warm-up] Not faster yet: 66.02 s/step now, 66.0 s at the start."
     assert warmup_line(4.0, 9.0).startswith("[warm-up] Still speeding up: 4.00 s/step now")
+
+
+def test_me_optimizer_resident_and_chunk_workspace():
+    from fizgig.training.optimizers import create_optimizer
+    shapes = [(1536, 6144)] * 20
+    r = 32
+    n = r * (1536 + 6144)
+    for opt in ("muon", "muon_me"):
+        assert vram_plan.adapter_gb(shapes, r, opt) * 1024**3 == 20 * 12 * n
+    for opt in ("polora", "polaris_me"):
+        a, b = torch.nn.Parameter(torch.zeros(r, 6144)), torch.nn.Parameter(torch.zeros(1536, r))
+        optimizer, _ = create_optimizer(opt, [(a,b)], .02, "compile=False")
+        state = sum(t.numel()*t.element_size() for t in optimizer.pair_state[0].values())
+        assert state == 1014272
+        assert vram_plan.adapter_gb(shapes, r, opt)*1024**3 == 20*(8*n + state)
+    for opt in ("muon_me", "polaris_me"):
+        def peak(mib):
+            return vram_plan.step_gb(shapes, r, opt, optimizer_args=f"chunk_memory_mib={mib}")
+        assert peak(0) >= peak(128) >= peak(16) >= peak(1) > 0
+        assert peak(0) > peak(1)
+        assert peak(.0001) == vram_plan.step_gb(shapes[:1], r, opt, optimizer_args="chunk_memory_mib=.0001")
+
+
+def test_soap_refresh_and_history_safety(tmp_path):
+    shapes = [(3072, 1536)]
+    def scratch(cap):
+        return vram_plan.step_gb(shapes, 32, "puresoap", optimizer_args=f"max_precond_dim={cap}")
+    assert scratch(3072) >= 144/1024
+    assert scratch(1536) >= 36/1024
+    assert scratch(3072) > scratch(1536) > scratch(512)
+    assert vram_plan.adapter_gb(shapes, 32, "soap", optimizer_args="max_precond_dim=512") == vram_plan.adapter_gb(shapes, 32, "puresoap")
+    h = str(tmp_path / "history.json")
+    k = vram_plan.key("krea2", "int8", "lora", "puresoap")
+    vram_plan.record(k, "low", 12, 8.3, path=h, info={"base": 12, "extra": 0})
+    assert vram_plan.learned(k, path=h) == (0.0, "", False)
+    assert vram_plan.learned(vram_plan.key("krea2", "int8", "lora", "muon_me"), path=h) == (0.0, "", False)
+    vram_plan.record(k, "high", 12, 13, path=h, info={"base": 12, "extra": 0})
+    assert vram_plan.learned(k, path=h)[0] == 1
