@@ -44,14 +44,14 @@ def test_assemble_preserves_original_and_locked_bytes(tmp_path,monkeypatch):
     monkeypatch.setattr(nc,"ELIGIBLE",{akey,bkey})
     torch.manual_seed(12)
     w=torch.randn(64,64).bfloat16()
-    raw=tmp_path/"raw.safetensors"; save_file({akey:w,bkey:w},str(raw))
+    raw=tmp_path/"raw.safetensors"; save_file({akey:w,bkey:w.clone()},str(raw))
     p,s=nc.encode(w,"q4-had"); p,s=ex.repack(p,s),ex.execution_spec(s)
     candidate=p.clone()
     # Change one legal nibble, preserving size and layout.
     candidate[0]=(int(candidate[0])&240)|7
     control=tmp_path/"q4.safetensors"
     hashes={"raw":bank.sha(raw)}
-    save_file({akey:p,bkey:p},str(control),metadata={nc.FORMAT:json.dumps({akey:s,bkey:s}),
+    save_file({akey:p,bkey:p.clone()},str(control),metadata={nc.FORMAT:json.dumps({akey:s,bkey:s}),
               "raw_sha256":hashes["raw"],"protocol":ex.NAME})
     hashes["q4"]=bank.sha(control)
     saved=tmp_path/"preserved"; saved.mkdir()
