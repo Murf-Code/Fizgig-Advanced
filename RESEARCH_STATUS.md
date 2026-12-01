@@ -638,3 +638,7 @@ Canonical implementation is matrix ME `soap_memory.py` blob `f87d8c388625a3c6386
 
 ### SOAP independent review handoff
 See [SOAP_CLOSEOUT.md](docs/experiments/SOAP_CLOSEOUT.md) for Sol's 811183b synthetic rank-budget evidence and stopping criteria. Finish existing two-arm GPU queue unchanged. Static rank8/32 wide-axis allocation is conditional only on SuperSOAP learning benefit with unacceptable resource cost; no implementation or extra queue approved. CPU queue checks 26 passed. 
+
+
+### PureSOAP final candidate decision (2026-11-30)
+User selected PureSOAP as public name for native SOAP512 (max_precond_dim=512, refresh10, weight decay .01, provisional LR .00025). Both five-epoch runs finished 145 steps; native final validation .19532 vs SuperSOAP .19641 and median optimizer step ~305 vs 1747 ms. Both strict reports failed due missing one inventory record each; not a training failure. Close SuperSOAP and conditional hybrid research, retain historical code. See [SOAP_CLOSEOUT.md](docs/experiments/SOAP_CLOSEOUT.md) for evidence and limitations. Naming/decision recorded; release readiness pending, no runtime or WIP change.
