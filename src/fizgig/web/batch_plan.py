@@ -17,18 +17,18 @@ _lock = threading.Lock()
 _cache = {}                      # key -> (time, answer | None | "running")
 
 
-def request(desc, values):
+def request(desc, values, *, preview=False):
     """(precision, blocks_to_swap, megapixels, batch) as Start would hand them to the trainer, or None when Auto
     plans nothing here (both chosen by hand, a batch of 1, or a family that doesn't batch)."""
     from fizgig.families import launch
     batch = launch.batch_size(desc, values)
-    if batch <= 1 or not (desc.train_memory or desc.own_plan):     # no figures: no note
+    if (batch <= 1 and not preview) or not (desc.train_memory or desc.own_plan):     # no figures: no note
         return None
     if launch.ft_on(desc, values):        # a fine-tune plans its windows (the fine-tune card's line), not this
         return None
     precision = launch.precision_key(desc, values.get("FAMILY_PRECISION")) if len(desc.precisions) > 1 else "bf16"
     swap = launch.swap_blocks(values.get("BLOCKS_SWAP"))
-    if precision != "auto" and swap >= 0:
+    if not preview and precision != "auto" and swap >= 0:
         return None
     try:
         mp = float(str(values.get("DATASET_MEGAPIXELS") or "").split()[0])
@@ -46,11 +46,10 @@ def models(desc, lookup):
     return {k: lookup(k) or "" for k in keys}
 
 
-def run_for(desc, values, files):
+def run_for(desc, values, files, *, margin_gb=None):
     """What an own_plan family's planner weighs (train.py's `run` for plan_run): the DiT file and the adapter's size
     settings as Start would send them; None for a family the shared figures plan, or when the DiT file isn't here."""
-    if not desc.own_plan:
-        return None
+    from fizgig.families import launch
     dit = desc.model_path("dit", (files or {}).get)
     if not dit or not os.path.isfile(dit):
         return None
@@ -59,11 +58,15 @@ def run_for(desc, values, files):
         ema = 0.0 if ema in ("", "Off") else 0.98 if ema.lower().startswith("short") else float(ema)
     except ValueError:
         ema = 0.0
-    lokr = "lokr" in desc.network_types and str(values.get("NETWORK_TYPE", "")).startswith("LoKR")
+    lokr = ("lokr" in desc.network_types and str(values.get("NETWORK_TYPE", "")).startswith("LoKR")
+            and not launch.slider_on(desc, values))
     adapter = desc.training_adapter and values.get("FAMILY_TRAINING_ADAPTER", True)
     return {"dit_path": dit, "network_type": "lokr" if lokr else "lora",
             "network_dim": int(values.get("NETWORK_DIM") or 16), "lokr_factor": int(values.get("LOKR_FACTOR") or 8),
-            "optimizer_type": str(values.get("OPTIMIZER_TYPE") or "").strip(),
+            "optimizer_type": str(values.get("OPTIMIZER_TYPE") or "adamw").strip(),
+            "optimizer_args": str(values.get("OPTIMIZER_ARGS") or "").strip(),
+            "margin_gb": margin_gb,
+            "previews": bool(str(values.get("SAMPLE_PROMPT") or "").strip()),
             "training_adapter": (files or {}).get(desc.training_adapter, "") if adapter else "",
             "context_lora_path": str(values.get("CONTEXT_LORA_PATH") or "").strip(), "ema_decay": ema}
 
@@ -95,10 +98,10 @@ def note(desc, one, many, batch):
     return text
 
 
-def _run(key, family, req, env, run=None):
+def _run(key, family, req, env, run=None, preview=False):
     precision, swap, mp, batch = req
     try:
-        r = subprocess.run([sys.executable, "-m", "fizgig.web.batch_plan", family, precision, str(swap), str(mp),
+        r = subprocess.run([sys.executable, "-m", "fizgig.web.batch_plan"] + (["preview"] if preview else []) + [family, precision, str(swap), str(mp),
                             str(batch)] + ([json.dumps(run)] if run else []), capture_output=True, text=True, timeout=120, cwd=BASE_DIR, env=env,
                            **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}))
         got = json.loads((r.stdout.strip().splitlines() or ["null"])[-1])
@@ -108,12 +111,12 @@ def _run(key, family, req, env, run=None):
         _cache[key] = (time.time(), got)
 
 
-def line(desc, values, env, busy=False, files=None):
+def line(desc, values, env, busy=False, files=None, margin_gb=None):
     """(note or "", pending) for the Batch size row. busy: a run is training on this card now, so its free memory
     says nothing about an empty card's - no note. files: models(desc, ...), for an own_plan family."""
     req = None if busy else request(desc, values)
-    run = run_for(desc, values, files) if req else None
-    if req is None or (desc.own_plan and run is None):
+    run = run_for(desc, values, files, margin_gb=margin_gb) if req else None
+    if req is None or run is None:
         return "", False
     key = (desc.key,) + req + ((json.dumps(run, sort_keys=True),) if run else ())
     with _lock:
@@ -128,6 +131,28 @@ def line(desc, values, env, busy=False, files=None):
     if not got:
         return "", False
     return note(desc, tuple(got[0]), tuple(got[1]), req[3]), False
+
+
+def preview(desc, values, env, busy=False, files=None, margin_gb=None):
+    """Cached shared-planner estimate, also for batch one and manual swap."""
+    if busy or desc.own_plan:
+        return None, False
+    req = request(desc, values, preview=True)
+    if req is None or str(values.get("BATCH_SIZE") or "").strip().lower() == "auto":
+        return None, False  # actual Auto batch is resolved at Start
+    run = run_for(desc, values, files, margin_gb=margin_gb)
+    if run is None or run["network_type"] != "lora":
+        return None, False
+    key = ("preview", desc.key) + req + (json.dumps(run, sort_keys=True),)
+    with _lock:
+        at, got = _cache.get(key, (0, "new"))
+        if got == "new" or (got != "running" and time.time() - at > KEEP_S):
+            _cache[key] = (time.time(), "running")
+            threading.Thread(target=_run, args=(key, desc.key, req, env, run, True), daemon=True).start()
+            got = "running"
+    if got == "running":
+        return {"pending": True}, True
+    return (got if isinstance(got, dict) and got.get("census") else None), False
 
 
 def fit(desc, values, env, files=None):
@@ -147,7 +172,7 @@ def fit(desc, values, env, files=None):
         return 1
     precision, swap, mp, _ = req
     run = run_for(desc, values, files)
-    if desc.own_plan and run is None:
+    if run is None:
         return 1
     try:
         r = subprocess.run([sys.executable, "-m", "fizgig.web.batch_plan", "fit", desc.key, precision, str(swap),
@@ -207,8 +232,11 @@ if __name__ == "__main__":        # the subprocess: [family, precision, blocks_t
     from fizgig.families import launch, quant
     from fizgig.families.registry import get
     fitting = sys.argv[1] == "fit"
-    fam, precision, swap, mp, batch = (sys.argv[2:6] + ["1"]) if fitting else sys.argv[1:6]
-    run = json.loads(sys.argv[6]) if len(sys.argv) > 6 else None      # an own_plan family's run_for()
+    previewing = sys.argv[1] == "preview"
+    argv = sys.argv[2:] if previewing or fitting else sys.argv[1:]
+    fam, precision, swap, mp, batch = (argv[:4] + ["1"]) if fitting else argv[:5]
+    run_at = 4 if fitting else 5
+    run = json.loads(argv[run_at]) if len(argv) > run_at else None      # an own_plan family's run_for()
     if not torch.cuda.is_available():
         print("null")
         raise SystemExit
@@ -216,18 +244,33 @@ if __name__ == "__main__":        # the subprocess: [family, precision, blocks_t
     driver = desc.load_driver()
     free = quant.free_vram_gb()
 
+    from fizgig.families import vram_plan
+    def shared(n):
+        return vram_plan.shared_plan(desc, driver, precision, int(swap), run=run,
+                                     megapixels=float(mp), pictures=n, free_gb=free,
+                                     margin_gb=run.get("margin_gb"), gpu=torch.cuda.get_device_name(0),
+                                     previews=run.get("previews", False))
+
     def plan(n):
-        if run is not None:
+        if run is not None and desc.own_plan:
             return tuple(driver.plan_pictures(precision, int(swap), megapixels=float(mp), pictures=n, run=run))
+        if run is not None:
+            result = shared(n)
+            return result["precision"], result["swap"]
         return tuple(quant.plan(desc, driver, precision, int(swap), free_gb=free, megapixels=float(mp),
                                 pictures=n)[:2])
+
+    if previewing:
+        print(json.dumps(shared(int(batch)) if run and not desc.own_plan else None))
+        raise SystemExit
 
     if fitting:
         p1, s1 = plan(1)
         best = 1
         for n in (int(b) for b in launch.BATCH_SIZES[1:]):
             pn, sn = plan(n)
-            if pn == p1 and sn <= s1 and quant.fits(desc, pn, sn, free, float(mp), n):
+            fits = shared(n)["fits"] if run is not None and not desc.own_plan else quant.fits(desc, pn, sn, free, float(mp), n)
+            if pn == p1 and sn <= s1 and fits:
                 best = n
         print(json.dumps(best))
         raise SystemExit

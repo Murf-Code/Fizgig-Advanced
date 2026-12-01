@@ -5012,13 +5012,23 @@ class Handler(BaseHTTPRequestHandler):
                                               bool(vals.get("FAMILY_MULTI_PERSON")))
                     st["placeholders"] = mpn.pop("__placeholders", {})
                     st["notes"].update(mpn)
+                if st["kind"] != "finetune" and desc.train_memory and not desc.own_plan:
+                    from fizgig.web import batch_plan
+                    with _lock:
+                        busy = _run["proc"] is not None and _run["proc"].poll() is None
+                    st["vram_plan"], vpending = batch_plan.preview(
+                        desc, {**vals, **st.get("force", {})},
+                        gpu_env(dict(os.environ, PYTHONPATH=os.path.join(BASE_DIR, "src")), prefs),
+                        busy=busy, files=batch_plan.models(desc, lambda k: pref_path(prefs, k)),
+                        margin_gb=prefs.get("vram_margin_gb"))
+                    st["pending"] = st.get("pending") or vpending
                 if desc.batch_training and "BATCH_SIZE" not in st["disabled"]:   # what the batch needs on this card
                     from fizgig.web import batch_plan
                     with _lock:
                         busy = _run["proc"] is not None and _run["proc"].poll() is None
                     bn, bpend = batch_plan.line(desc, vals, gpu_env(dict(os.environ, PYTHONPATH=os.path.join(
                         BASE_DIR, "src")), prefs), busy=busy,
-                        files=batch_plan.models(desc, lambda k: pref_path(prefs, k)))
+                        files=batch_plan.models(desc, lambda k: pref_path(prefs, k)), margin_gb=prefs.get("vram_margin_gb"))
                     if bn:
                         st["notes"]["BATCH_SIZE"] = bn
                     st["pending"] = st.get("pending") or bpend

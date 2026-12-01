@@ -341,3 +341,27 @@ def test_soap_refresh_and_history_safety(tmp_path):
     assert vram_plan.learned(vram_plan.key("krea2", "int8", "lora", "muon_me"), path=h) == (0.0, "", False)
     vram_plan.record(k, "high", 12, 13, path=h, info={"base": 12, "extra": 0})
     assert vram_plan.learned(k, path=h)[0] == 1
+
+
+def test_shared_planner_cap_changes_and_breakdown(monkeypatch):
+    from types import SimpleNamespace
+    from fizgig.families import vram_plan
+    shapes = [(3072, 1536)] * 12
+    monkeypatch.setattr(vram_plan, "linear_shapes", lambda path: shapes)
+    desc = SimpleNamespace(key="test", train_memory={"int8": (((.25, 8.0), (1., 8.0)), .5)},
+                           train_memory_small={}, precisions=("int8",), auto_precisions=(),
+                           batch_gb=(0.0, 0.0), display_name="test")
+    driver = SimpleNamespace(max_blocks_to_swap=lambda: 26, precision_problem=lambda p,path: None)
+    run = dict(dit_path="mock", network_dim=32, network_type="lora", optimizer_type="puresoap", ema_decay=.98)
+    def plan(cap, swap=-1):
+        return vram_plan.shared_plan(desc, driver, "int8", swap,
+                                     run={**run, "optimizer_args": f"max_precond_dim={cap}"},
+                                     megapixels=.25, free_gb=10.0, card_gb=12.0, margin_gb=1.5,
+                                     use_history=False)
+    low, high = plan(512), plan(3072)
+    assert high["extra_gb"] > low["extra_gb"]
+    assert high["swap"] >= low["swap"]
+    assert plan(3072, 3)["swap"] == 3
+    for result in (low, high):
+        assert abs(sum(value for _, value in result["breakdown"]) - result["total_gb"]) < 1e-8
+        assert result["fits"] == (result["total_gb"] <= result["free_gb"])

@@ -1190,6 +1190,31 @@ function syncInputs(keys) {
   }
 }
 
+function showVramPlan(note, plan) {
+  if (!plan) return;
+  if (plan.pending) { note.append(el("div", {text: "Estimating VRAM…"})); return; }
+  if (!Number.isFinite(plan.total_gb) || !Number.isFinite(plan.free_gb)) return;
+  const fmt = (n) => Number(n).toFixed(2) + " GiB";
+  const panel = el("div", {class: "row-note"});
+  panel.append(el("div", {}, el("b", {text: "Estimated VRAM: " + fmt(plan.total_gb)}),
+    " / " + fmt(plan.free_gb) + " free (includes margin)"));
+  const bar = el("progress", {max: Math.max(plan.free_gb, 0.01), value: Math.max(0, plan.total_gb)});
+  bar.style.width = "100%";
+  bar.setAttribute("aria-label", "Estimated VRAM relative to available memory");
+  panel.append(bar, el("div", {text: plan.precision.toUpperCase() + " · " + plan.swap +
+    " blocks swapped · " + (plan.fits ? "estimated fit" : "may exceed available memory")}));
+  const detail = el("details", {});
+  detail.open = !!S._vramDetailsOpen;
+  detail.addEventListener("toggle", () => { S._vramDetailsOpen = detail.open; });
+  detail.append(el("summary", {text: "Memory breakdown"}));
+  for (const [label, value] of plan.breakdown || []) {
+    if (Number.isFinite(value)) detail.append(el("div", {text: label + ": " + fmt(value)}));
+  }
+  detail.append(el("div", {class: "field-hint", text: "Measured baseline plus configuration adjustments; actual peak may vary."}));
+  panel.append(detail);
+  note.append(panel);
+}
+
 async function refreshState() {
   S.state = await api("/api/form/state", {family: S.family, values: S.values, image_folder: S.imageFolder});
   if (S.state.poll) setTimeout(refreshStateSoon, 2000);     // a download under way: its note moves on
@@ -1246,6 +1271,7 @@ async function refreshState() {
                         : el("div", {text: line});
         }));
       } else n.textContent = S.state.notes[k] || "";
+      if (k === "BLOCKS_SWAP") showVramPlan(n, S.state.vram_plan);
       const act = (S.state.actions || {})[k];      // a hint's one-click change (the desktop's: Use 1e-4)
       if (act) n.append(" ", el("button", {class: "btn btn-sm", text: act.label, onclick: () => {
         Object.assign(S.values, act.values); syncInputs(Object.keys(act.values)); refreshStateSoon(); saveStateSoon(); }}));

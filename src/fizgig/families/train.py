@@ -2277,33 +2277,24 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         mp = _vram_mp
         run_plan = dict(
             dit_path=dit_path, network_type=network_type, network_dim=network_dim, lokr_factor=lokr_factor,
-            optimizer_type=optimizer_type, training_adapter=training_adapter, context_lora_path=context_lora_path,
+            optimizer_type=optimizer_type, optimizer_args=optimizer_args, training_adapter=training_adapter, context_lora_path=context_lora_path,
             ema_decay=0.98 if str(ema_decay).lower().startswith("short") else ema_decay)
         own = driver.plan_run(precision, blocks_to_swap, group=group, run=run_plan)
         if own is not None:
             precision, blocks_to_swap, why = own
         else:
-            # a run measured on this card already holds what the small card's reserve stands in for: dropped then
-            _lrn = {p: vram_plan.learned(vram_plan.key(desc.key, p, network_type, optimizer_type), desc=desc,
-                                         previews=_vram_previews, card_gb=quant.card_gb(), gpu=_vram_gpu)
-                    for p in desc.precisions} if _vram_learn else {}
-            _corr = {p: (c, w) for p, (c, w, _here) in _lrn.items()}
-            _vram_corr = {p: c for p, (c, _w) in _corr.items()}
-            _dropped = set()  # allocator history does not measure system/device reserve
-            precision, blocks_to_swap, why = quant.plan(
-                desc, driver, precision, blocks_to_swap, megapixels=mp, pictures=bsz, margin_gb=vram_margin_gb,
-                extra_gb={p: _vram_adapter + c for p, (c, _w) in _corr.items()} or _vram_adapter,
-                dit_path=dit_path)
-            for line in [_vram_why] + sorted({w for _c, w in _corr.values() if w}) + (
+            planned = vram_plan.shared_plan(
+                desc, driver, precision, blocks_to_swap, run=run_plan, megapixels=mp, pictures=bsz,
+                margin_gb=vram_margin_gb, gpu=_vram_gpu, previews=_vram_previews, use_history=_vram_learn)
+            precision, blocks_to_swap, why = planned["precision"], planned["swap"], planned["reason"]
+            _vram_adapter, _vram_why = planned["extra_gb"], planned["extra_why"]
+            _vram_corr = planned["corrections"]
+            for line in [_vram_why] + planned["correction_notes"] + (
                     [f"safety margin {vram_margin_gb:g} GB"] if abs(vram_margin_gb - 1.5) > 1e-9 else []):
                 if line:
                     say(logger, f"[vram] plan: {line}")
-            if precision in _dropped:
-                say(logger, f"[vram] plan: {quant.card_gb():.0f} GB card reserve ({_vram_reserve:.2f} GB) dropped - "
-                            "a run on this card was measured, so its peak already counts it")
-            _pp = quant.predicted_gb(desc, precision, max(0, blocks_to_swap) if precision != "nf4" else 0, mp, bsz)
-            if _pp is not None and _vram_learn:
-                say(logger, f"[vram] plan: predicted peak {_pp + _vram_adapter + _vram_corr.get(precision, 0.0):.2f} GB"
+            if planned["peak_gb"] is not None and _vram_learn:
+                say(logger, f"[vram] plan: predicted peak {planned['peak_gb']:.2f} GB"
                             f" for {precision} with {max(0, blocks_to_swap)} blocks swapped, plus the {vram_margin_gb:g}"
                             " GB safety margin")
             from fizgig.utils.gpu_backend import is_rocm

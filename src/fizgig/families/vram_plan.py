@@ -379,7 +379,7 @@ def frozen_file_term(path, *, megapixels=None, pictures=1, bucket_step=16) -> tu
 
 
 def extra_gb(desc, dit_path, network_type, rank, optimizer, *, optimizer_args="", ema=False, frozen_files=(),
-             card_gb=None, megapixels=None, pictures=1) -> tuple:
+             card_gb=None, megapixels=None, pictures=1, details=False) -> tuple:
     """(GB, why) this run holds beyond what the family's figures were measured with (their recipe:
     TRAIN_MEMORY_RECIPE, rank 16 on AdamW8bit unless the family says otherwise), every term from this run's own
     choices:
@@ -396,9 +396,16 @@ def extra_gb(desc, dit_path, network_type, rank, optimizer, *, optimizer_args=""
     opt = str(optimizer or "").strip().lower()
     if shapes:
         ref_rank, ref_opt = getattr(desc, "train_memory_recipe", None) or TRAIN_MEMORY_RECIPE
-        d = (adapter_gb(shapes, rank, opt, optimizer_args=optimizer_args) + step_gb(shapes, rank, opt, optimizer_args=optimizer_args)
-             - adapter_gb(shapes, ref_rank, ref_opt) - step_gb(shapes, ref_rank, ref_opt))
-        terms.append((f"rank {int(rank)} {opt} vs the figures' rank {ref_rank} {ref_opt}", max(ADAPTER_FLOOR_GB, d)))
+        resident = adapter_gb(shapes, rank, opt, optimizer_args=optimizer_args) - adapter_gb(shapes, ref_rank, ref_opt)
+        scratch = step_gb(shapes, rank, opt, optimizer_args=optimizer_args) - step_gb(shapes, ref_rank, ref_opt)
+        d = resident + scratch
+        if details:
+            terms.append(("LoRA, gradients and optimizer state adjustment", resident))
+            terms.append(("Optimizer workspace adjustment", scratch))
+            if d < ADAPTER_FLOOR_GB:
+                terms.append(("Conservative adapter floor", ADAPTER_FLOOR_GB - d))
+        else:
+            terms.append((f"rank {int(rank)} {opt} vs the figures' rank {ref_rank} {ref_opt}", max(ADAPTER_FLOOR_GB, d)))
         if optimizer_compiles(opt, optimizer_args):
             c = _peak_weights(shapes, rank, "group") * COMPILE_BYTES[opt] / 1024 ** 3 + COMPILE_FIXED_GB
             terms.append((f"{opt} compile", c))
@@ -415,7 +422,55 @@ def extra_gb(desc, dit_path, network_type, rank, optimizer, *, optimizer_args=""
         terms.append((f"{float(card_gb):.0f} GB card reserve", r))
     gb = sum(v for _n, v in terms)
     why = (" + ".join(f"{n} {v:+.2f}" for n, v in terms) + f" = {gb:+.2f} GB on the figures") if terms else ""
-    return gb, why
+    return (gb, why, terms) if details else (gb, why)
+
+
+def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
+                free_gb=None, card_gb=None, margin_gb=None, gpu=None, previews=False,
+                use_history=True):
+    """One shared figures-based plan for trainer and web. All numbers are GiB.
+
+    The measured family baseline already includes an adapter. Report adjustments,
+    not fictitious absolute allocations of the model and activation buffers.
+    No fit promise when the matrix census is unavailable or layout is unsupported.
+    """
+    from fizgig.families import quant
+    free_gb = quant.free_vram_gb() if free_gb is None else free_gb
+    card_gb = quant.card_gb() if card_gb is None else card_gb
+    safety = margin(margin_gb)
+    dit = run.get("dit_path")
+    network = run.get("network_type") or "lora"
+    rank = run.get("network_dim") or 16
+    opt = run.get("optimizer_type") or "adamw"
+    args = run.get("optimizer_args") or ""
+    ema = quant.adapter_ema(run)
+    extra, why, terms = extra_gb(desc, dit, network, rank, opt, optimizer_args=args,
+                                 ema=ema, frozen_files=(run.get("context_lora_path"), run.get("training_adapter")),
+                                 card_gb=card_gb, megapixels=megapixels, pictures=pictures, details=True)
+    if not use_history and not getattr(desc, "train_memory", None):
+        extra, why, terms = 0.0, "", []
+    corr = {p: learned(key(desc.key, p, network, opt), desc=desc, previews=previews,
+                       card_gb=card_gb, gpu=gpu)[:2] for p in desc.precisions} if use_history else {}
+    p, n, reason = quant.plan(desc, driver, precision, swap, free_gb=free_gb,
+                              margin_gb=safety, megapixels=megapixels, pictures=pictures,
+                              extra_gb={p: extra + c for p, (c, _) in corr.items()} or extra, dit_path=dit)
+    correction_value = corr.get(p, (0.0, ""))[0]
+    # The trainer preserves explicit swap; Auto NF4 on non-streaming families uses zero.
+    base = quant.predicted_gb(desc, p, n, megapixels, pictures)
+    census = bool(dit and str(network).lower() == "lora" and linear_shapes(dit))
+    peak = base + extra + correction_value if base is not None else None
+    total = peak + safety if peak is not None else None
+    breakdown = [["Measured family baseline (includes reference LoRA)", base]]
+    breakdown.extend([label, value] for label, value in terms)
+    if correction_value:
+        breakdown.append(["Learned upward adjustment", correction_value])
+    breakdown.append(["Safety margin", safety])
+    return dict(precision=p, swap=n, reason=reason, extra_gb=extra, extra_why=why,
+                corrections={p: c for p, (c, _) in corr.items()},
+                correction_notes=sorted({w for _, w in corr.values() if w}),
+                peak_gb=peak, total_gb=total, free_gb=free_gb, card_gb=card_gb,
+                margin_gb=safety, breakdown=breakdown, census=census,
+                fits=bool(census and total is not None and total <= free_gb))
 
 
 def reserve_gb(desc, card_gb) -> float:
