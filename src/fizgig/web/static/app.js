@@ -1028,6 +1028,11 @@ function onValue(r, val) {
     S.values.OPTIMIZER_ARGS = setOptArg(S.values.OPTIMIZER_ARGS, POLORA_BOXES[r.key], v);
     syncInputs(["OPTIMIZER_ARGS"]);
   }
+  if (r.key === "PURESOAP_BOUND" && String(S.values.OPTIMIZER_TYPE || "").toLowerCase() === "puresoap") {
+    const cap = String(val ?? "").trim();
+    S.values.OPTIMIZER_ARGS = setOptArg(S.values.OPTIMIZER_ARGS, "max_precond_dim", cap);
+    syncInputs(["OPTIMIZER_ARGS"]);
+  }
   if (r.key === "OPTIMIZER_TYPE") {
     const opt = String(val || "").trim().toLowerCase();
     const prevOpt = String(prev || "").trim().toLowerCase();
@@ -1048,7 +1053,8 @@ function onValue(r, val) {
       if (prevOpt !== "puresoap") {
         S.values.LEARNING_RATE = "0.00025";
         S.values.OPTIMIZER_ARGS = "max_precond_dim=512 precondition_frequency=10 weight_decay=0.01";
-        const touched = ["LEARNING_RATE", "OPTIMIZER_ARGS"];
+        S.values.PURESOAP_BOUND = "512";
+        const touched = ["LEARNING_RATE", "OPTIMIZER_ARGS", "PURESOAP_BOUND"];
         if (prevOpt === "polora" || prevOpt === "lora_tsd") {
           Object.assign(S.values, ADAPTIVE_USUAL); touched.push(...Object.keys(ADAPTIVE_USUAL));
         }

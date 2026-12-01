@@ -251,3 +251,44 @@ def test_public_trainer_save_stop(tiny,tmp_path):
     (out / ".pause_requested").unlink()
     assert _run(T,cfg,out,resume=str(state),**kw) == "done"
     assert [r["s"] for r in _losses(out)] == list(range(1,3*SPE+1))
+
+
+def test_bound_field_and_args_share_one_source():
+    from fizgig.families import form
+    from fizgig.families.registry import get
+    desc = get("krea2")
+    vals = {"OPTIMIZER_TYPE":"puresoap", "OPTIMIZER_ARGS":"max_precond_dim=128",
+            "PURESOAP_BOUND":"512","LEARNING_RATE":"0.00025"}
+    state = form.state(desc,vals)
+    assert "PURESOAP_BOUND" not in state["hidden"]
+    assert state["force"]["PURESOAP_BOUND"] == "128"
+    assert "refresh" in state["notes"]["OPTIMIZER_ARGS"]
+    assert "PURESOAP_BOUND" in form.state(desc,{**vals,"OPTIMIZER_TYPE":"soap"})["hidden"]
+    state = form.state(desc,{**vals,"OPTIMIZER_ARGS":"max_precond_dim=1024"})
+    assert "1 to 512" in state["notes"]["OPTIMIZER_ARGS"]
+
+
+def test_public_optimizer_switch_and_bound_js():
+    import shutil
+    import subprocess
+    from pathlib import Path
+    if not shutil.which("node"):
+        pytest.skip("node not installed")
+    app = (Path(__file__).resolve().parents[1] / "src/fizgig/web/static/app.js").read_text(encoding="utf-8")
+    helpers = app[app.index("const PRODIGY_DEFAULT_ARGS ="):app.index("// The Resume Training box")]
+    start = app.index("function onValue(r, val)")
+    body = app[start:app.index("  if (!ctxIsLiveRun())",start)] + "\n}"
+    harness = """
+const S = {values: {OPTIMIZER_TYPE:"soap", OPTIMIZER_ARGS:"memory_mode=compact compact_rank=32 max_precond_dim=10000", LEARNING_RATE:"0.005"}};
+const syncInputs = () => {};
+const assert = require("node:assert/strict");
+onValue({key:"OPTIMIZER_TYPE"},"puresoap");
+assert.equal(S.values.LEARNING_RATE,"0.00025");
+assert.equal(S.values.PURESOAP_BOUND,"512");
+assert.equal(S.values.OPTIMIZER_ARGS,"max_precond_dim=512 precondition_frequency=10 weight_decay=0.01");
+onValue({key:"PURESOAP_BOUND"},"64");
+assert.equal(S.values.OPTIMIZER_ARGS,"max_precond_dim=64 precondition_frequency=10 weight_decay=0.01");
+onValue({key:"OPTIMIZER_TYPE"},"adamw");
+assert.equal(S.values.OPTIMIZER_ARGS,"");
+"""
+    subprocess.run(["node","-e",helpers+"\n"+body+"\n"+harness],check=True)

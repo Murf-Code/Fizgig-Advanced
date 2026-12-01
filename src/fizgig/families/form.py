@@ -158,7 +158,7 @@ DEFAULTS = {
     "OPTIMIZER_ARGS": "", "GRADIENT_ACCUMULATION": "1", "BATCH_SIZE": "1", "MAX_GRAD_NORM": "1.0", "LR_SCHEDULER": "constant",
     "LR_WARMUP_STEPS": "", "VALIDATION_LOSS": False, "VALIDATION_IMAGES": "4", "VALIDATION_GROUPS": "1", "VALIDATION_TIMESTEPS": "4",
     "VALIDATION_SEED": "42", "VALIDATION_EVERY_STEPS": "0", "VALIDATION_PICKED": [], "VALIDATION_HOLDOUT": True, "INT8_ROTATED_BACKWARD": False,
-    "POLORA_MAGNITUDE": "", "POLORA_CURVATURE": "", "POLORA_COMPILE": True,
+    "POLORA_MAGNITUDE": "", "POLORA_CURVATURE": "", "POLORA_COMPILE": True, "PURESOAP_BOUND": "512",
     "VALIDATION_EARLY_STOP": False, "VALIDATION_PATIENCE": "3",
     "BEST_CHECKPOINT_MODE": "Off", "BEST_CHECKPOINT_WINDOW": "32",
     "BEST_CHECKPOINT_COOLDOWN": "100", "BEST_CHECKPOINT_MIN_DELTA": "0.5",
@@ -835,6 +835,11 @@ def form(desc):
         _row("OPTIMIZER_TYPE", "Optimizer Type", "choice", tip=OPTIMIZER_TYPE_TIP, choices=_optimizers(),
              choice_labels={"polora": POLORA_CHOICE_LABEL, "puresoap": "PureSOAP", "soap": "SOAP (legacy / advanced)"}, choice_tips=OPTIMIZER_TYPE_TIPS),
         _row("OPTIMIZER_ARGS", "Optimizer Args", tip=OPTIMIZER_ARGS_TIP),
+        _row("PURESOAP_BOUND", "Preconditioning cap",
+             hint="512 tested. Lower values may save VRAM but change learning.",
+             tip="Only matrix axes at or below this dimension (1–512) are preconditioned. "
+                 "Lowering it saves covariance memory only when another axis is excluded. "
+                 "Below LoRA rank, even the rank axis may be skipped. Resume requires the original cap."),
         # PoLoRA's own settings as boxes (shown with PoLoRA only): each one IS its Optimizer Args word, kept in step
         # both ways (app.js POLORA_BOXES; state() reads the args back), so the args stay the one record
         _row("POLORA_MAGNITUDE", "Magnitude", hint=POLORA_MAGNITUDE_HINT, tip=POLORA_MAGNITUDE_TIP),
@@ -1097,7 +1102,7 @@ POLORA_BOXES = {"POLORA_MAGNITUDE": "magnitude_scale", "POLORA_CURVATURE": "curv
 NOT_IN_PRESETS = ("FAMILY_TURBO_STRENGTH", "FAMILY_TURBO_ON", "FAMILY_PREVIEW_SMALL", "FAMILY_TURBO_STEPS", "FAMILY_TURBO_PACE", "CACHE_SAMPLE_MODEL",
                   "FAMILY_PREVIEW_LOOK",
                   "RESUME_TRAINING", "CAPTION_TRIGGER_WORD",     # the trigger word is the training folder's
-                  *POLORA_BOXES)                                 # Optimizer Args holds them (no duplicates)
+                  *POLORA_BOXES, "PURESOAP_BOUND")                # Optimizer Args holds them (no duplicates)
 # boxes a preset can't put an unknown value in (the desktop's _STRICT_COMBO_KEYS): the current choice stays
 # (Adaptive LR's Min / Max take a value of your own, Other..., so a preset or Last Train brings theirs as it is)
 STRICT_CHOICES = ("OPTIMIZER_TYPE", "LR_SCHEDULER", "NETWORK_TYPE", "TIMESTEP_SPREAD")
@@ -1539,6 +1544,12 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
     if kind == "finetune":       # a fine-tune trains at its own fixed rate: no Adaptive LR, on any model
         hidden.add("ADAPTIVE_LR")
     _polora_boxes(values, hidden, force)
+    if kind == "finetune" or str(values.get("OPTIMIZER_TYPE", "")).strip().lower() != "puresoap":
+        hidden.add("PURESOAP_BOUND")
+    else:
+        want_bound = _arg_words(values.get("OPTIMIZER_ARGS")).get("max_precond_dim", "512")
+        if str(values.get("PURESOAP_BOUND", "512")) != want_bound:
+            force["PURESOAP_BOUND"] = want_bound
     if kind == "finetune":       # Fine-tune > Optimizer is what trains; hide the LoRA optimizer (incl. PoLoRA)
         hidden |= {"OPTIMIZER_TYPE", "OPTIMIZER_ARGS", "POLORA_MAGNITUDE", "POLORA_CURVATURE", "POLORA_COMPILE"}
         opt = ""
@@ -1599,10 +1610,8 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
         if not raw_args:
             force["OPTIMIZER_ARGS"] = PURESOAP_DEFAULT_ARGS
         notes["OPTIMIZER_TYPE"] = "PureSOAP: tested LR 0.00025, EMA 0.98. FP32 matrix factors; no full-model fine-tuning."
-        notes["OPTIMIZER_ARGS"] = ("max_precond_dim=512 (tested): axes above the cap skip preconditioning. "
-                                   "Lower caps save memory only when more axes are skipped, and can change learning. "
-                                   "Range 1–512. precondition_frequency=10: higher refresh interval is cheaper but changes learning. "
-                                   "weight_decay=0.01: regularization.")
+        notes["OPTIMIZER_ARGS"] = ("precondition_frequency=10: updates between basis refreshes. Longer can be faster but changes learning. "
+                                   "weight_decay=0.01: regularization. Resume requires the same settings.")
         try:
             puresoap_kwargs(raw_args)
         except ValueError as exc:
