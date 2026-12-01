@@ -34,3 +34,7 @@ Completed 12 projections per format: fixed-code scale fitting lowered combined l
 ### Code + scale refinement evidence (development only)
 
 One legal-code sweep plus scale refit improved combined local reconstruction objective by 8.02% Q4 and 9.92% hybrid vs original controls, meeting the additional 1% selection threshold (1.47%/2.17%). Both original-control component gates passed; incremental component gates failed, including attention K forward regressions vs scales alone. No new storage or execution layout. These are provisional 12-projection winners; fresh confirmation and runtime/LoRA gates required. No release claim.
+
+### Independent numerical confirmation (research only)
+
+Frozen code+scale candidates tested on 16 new source clusters (zero exact source/latent overlap with development), 64 BF16 teacher captures, no fitting. Q4 passes: 5.74% J reduction, 95% CI 3.96–6.56%, forward/backward error reductions 11.25%/22.96%. Hybrid 4.70% gain, CI 3.83–5.31%, misses fixed 5% point threshold despite positive component improvements. Both family/timestep gates pass. Only Q4 qualifies for next-stage testing; 12 projections, not whole-model release proof. Runtime and portable LoRA gates pending.
