@@ -418,3 +418,12 @@ def test_exact_target_census(tmp_path):
     assert p.target_inventory(drv,path,blocks=["1"]) == [("b",(64,32))]
     drv.lora_target_names=lambda _: ["a","missing"]
     assert p.target_inventory(drv,path) is None
+
+
+def test_compact_cache_uses_full_factor_rank():
+    from fizgig.families import vram_plan as p
+    args = "research_r13=compact budget=snr_inv"
+    shapes = [(16,16)]*2
+    r = 64
+    assert p.step_gb(shapes,r,"lora_tsd",optimizer_args=args)*1024**3 >= 2*(24*r*r+16*r)
+    assert p.adapter_gb(shapes,r,"lora_tsd",optimizer_args=args)*1024**3 == 12*2*r*32+16

@@ -150,6 +150,8 @@ def adapter_gb(shapes, rank, optimizer, *, optimizer_args="") -> float:
     factors = _factor_shapes(shapes, rank)
     total = 8*sum(a*b for a,b in factors) + _state_inventory(factors, opt, args)
     for o, i in shapes:
+        if opt == "lora_tsd" and args.get("research_r13") == "compact" and args.get("budget") == "snr_inv":
+            total += 8 * (1 + int(float(args.get("budget_fast_beta", 0)) > 0))
         if opt in ("polora", "polaris_me"):
             # FP32 momentum + per-channel Q/P + two warm-start vectors per factor.
             total += 4 * (i + o + 2 * min(rank, i) + 2 * min(rank, o))
@@ -245,7 +247,7 @@ def step_gb(shapes, rank, optimizer, *, optimizer_args="") -> float:
     if opt == "lora_tsd" and args.get("research_r13") == "compact":
         # Two FP64 eigenvector matrices, two FP64 inverse-root vectors,
         # two FP32 inverse Grams per active pair in the prepass cache.
-        cache = sum(12*(min(r,i)**2 + min(r,o)**2) + 8*(min(r,i) + min(r,o)) for o,i in shapes)
+        cache = len(shapes) * (24*r*r + 16*r)  # Gram eigenvectors use the actual factor rank even for narrow inputs
         # Retain broad transient heuristic until sequential workspace is calibrated.
         # Lower bound for explicit sequential stored-change QR: two doubled-rank
         # FP64 products plus the deltas. Retain the larger old transient estimate

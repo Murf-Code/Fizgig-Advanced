@@ -1,7 +1,7 @@
 """CPU state-inventory comparisons against the actual native backends."""
 import pytest
 import torch
-import bitsandbytes as bnb
+bnb = pytest.importorskip("bitsandbytes")
 from fizgig.families import vram_plan as plan
 from fizgig.training.optimizers import create_optimizer
 
