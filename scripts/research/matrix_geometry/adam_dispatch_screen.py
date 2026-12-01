@@ -228,6 +228,8 @@ def main():
         if args.smoke:
             shapes=[(rank,64),(128,rank),(rank,7),(1,rank),(rank,128)]*4
         refs={}
+        # Small CPU gate: check every update, not only the final trajectory endpoint.
+        reference_steps={}
         for name,family,mib,mode in CASES:
             gc.collect()
             if cuda:
@@ -248,6 +250,10 @@ def main():
                 sync()
                 setup_extra=torch.cuda.max_memory_allocated(dev)-base if cuda else None
                 records=[]
+                step_parity=[]
+                is_reference=name in ("adamw-fused","lion-native","ademamix-native")
+                if args.smoke and is_reference:
+                    reference_steps[family]=[]
                 for step in range(args.steps+2):
                     # Measure aligned ages first, then irregular masks and different ages.
                     # Explicit zero gradients are distinct from absent ones.
@@ -281,6 +287,13 @@ def main():
                                    peak_allocated=torch.cuda.max_memory_allocated(dev),
                                    peak_reserved=torch.cuda.max_memory_reserved(dev))
                     records.append(row)
+                    if args.smoke:
+                        current=candidate.snapshot() if candidate else snapshot(ps,opt)
+                        if is_reference:
+                            reference_steps[family].append(current)
+                        else:
+                            step_parity.append(same(current,reference_steps[family][step]))
+                        del current
                 snap=candidate.snapshot() if candidate else snapshot(ps,opt)
                 finite=all(bool(torch.isfinite(p).all()) and all(not torch.is_tensor(v) or bool(torch.isfinite(v).all()) for v in s.values()) for p,s in snap)
                 warm=records[2:]
@@ -299,7 +312,12 @@ def main():
                                   peak_extra_warm_allocated=max(x["extra_allocated"] for x in warm),
                                   peak_total_allocated=max(x["peak_allocated"] for x in records),
                                   peak_total_reserved=max(x["peak_reserved"] for x in records))
-                if name in ("adamw-fused","lion-native","ademamix-native"):
+                if args.smoke and not is_reference:
+                    result["trajectory_steps_checked"]=len(step_parity)
+                    result["trajectory_bitwise"]=all(step_parity)
+                    result["first_mismatching_step"]=next((i+1 for i,ok in enumerate(step_parity) if not ok),None)
+                    failed |= not result["trajectory_bitwise"]
+                if is_reference:
                     refs[family]=snap
                 else:
                     result["parity"]=compare(snap,refs[family])
@@ -313,10 +331,16 @@ def main():
                     f.seek(0)
                     resumed=Candidate(shapes,dev,family,budget,mode,torch.Generator(device=dev).manual_seed(0))
                     resumed.restore(torch.load(f,weights_only=True))
-                    for x,y in zip(candidate.grads,resumed.grads):
+                    # Exercise a fresh gradient, a different missing-gradient mask,
+                    # explicit zeros and a changed LR after serialized restoration.
+                    resume_active=[j%3!=0 for j in range(len(ps))]
+                    for j,(x,y) in enumerate(zip(candidate.grads,resumed.grads)):
+                        x.normal_(generator=g)
+                        if j%5==0:
+                            x.zero_()
                         y.copy_(x)
-                    candidate.step(active,lr)
-                    resumed.step(active,lr)
+                    candidate.step(resume_active,lr*.97)
+                    resumed.step(resume_active,lr*.97)
                     result["research_resume_bitwise"]=same(candidate.snapshot(),resumed.snapshot())
                     failed |= not result["research_resume_bitwise"]
             except Exception as exc:
@@ -329,6 +353,7 @@ def main():
             ps=grads=opt=candidate=g=snap=resumed=None
             p=grad=x=y=None
         refs.clear()
+        reference_steps.clear()
     report["status"]="failed" if failed else "complete"
     save()
     if failed:
