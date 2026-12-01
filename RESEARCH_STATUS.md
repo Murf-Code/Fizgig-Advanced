@@ -642,3 +642,7 @@ See [SOAP_CLOSEOUT.md](docs/experiments/SOAP_CLOSEOUT.md) for Sol's 811183b synt
 
 ### PureSOAP final candidate decision (2026-11-30)
 User selected PureSOAP as public name for native SOAP512 (max_precond_dim=512, refresh10, weight decay .01, provisional LR .00025). Both five-epoch runs finished 145 steps; native final validation .19532 vs SuperSOAP .19641 and median optimizer step ~305 vs 1747 ms. Both strict reports failed due missing one inventory record each; not a training failure. Close SuperSOAP and conditional hybrid research, retain historical code. See [SOAP_CLOSEOUT.md](docs/experiments/SOAP_CLOSEOUT.md) for evidence and limitations. Naming/decision recorded; release readiness pending, no runtime or WIP change.
+
+
+### PureSOAP product integration
+Public bounded preset and cap field implemented at 3ae6e69. CPU workflow 46558626983: 75 passed. Native update mathematics unchanged, legacy SOAP retained. See [SOAP_CLOSEOUT.md](docs/experiments/SOAP_CLOSEOUT.md) for release contract, limitations and independent audit handoff. No WIP promotion yet.
