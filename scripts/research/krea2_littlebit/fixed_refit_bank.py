@@ -45,7 +45,19 @@ def split_clusters(clusters):
     return dict(zip(SPLITS,(order[:len(order)-2*n],order[len(order)-2*n:len(order)-n],order[-n:])))
 
 
-def freeze_plan(manifest,raw,output):
+def plan_splits(items,confirmation_lock=None):
+    clusters=[v["cluster"] for v in items]
+    if confirmation_lock is None:
+        return split_clusters(clusters)
+    if (not isinstance(confirmation_lock,str) or len(confirmation_lock)!=64
+        or any(c not in "0123456789abcdef" for c in confirmation_lock)
+        or len(clusters)!=16 or len(set(clusters))!=16
+        or any(v["cluster"]!=v["source_sha256"] for v in items)):
+        raise ValueError("fresh confirmation requires 16 distinct source hashes and a pinned lock")
+    return {"fit":[],"selection":[],"confirmation":sorted(clusters)}
+
+
+def freeze_plan(manifest,raw,output,confirmation_lock=None):
     if output.exists(): raise FileExistsError(output)
     data=json.loads(manifest.read_text(encoding="utf-8"))
     if data.get("source_clusters_reviewed") is not True:
@@ -68,10 +80,11 @@ def freeze_plan(manifest,raw,output):
     for k in ("source","latent"):
         if len({v[k+"_sha256"] for v in items})!=len(items):
             raise ValueError("duplicate source or latent across representatives")
-    split=split_clusters([v["cluster"] for v in items])
+    split=plan_splits(items,confirmation_lock)
     plan={"protocol":PROTOCOL,"raw_sha256":sha(raw),"items":items,"splits":split,
           "timesteps":list(TIMESTEPS),"rows":ROWS,"keys":list(KEYS),
           "source_clusters_reviewed":True}
+    if confirmation_lock is not None: plan["confirmation_lock_sha256"]=confirmation_lock
     plan["plan_sha256"]=digest(plan)
     output.parent.mkdir(parents=True,exist_ok=True)
     atomic_json(output,plan)
@@ -83,7 +96,7 @@ def load_plan(path):
     claimed=plan.pop("plan_sha256")
     if digest(plan)!=claimed or plan.get("protocol")!=PROTOCOL:
         raise ValueError("frozen capture plan hash/protocol mismatch")
-    if (plan["splits"]!=split_clusters([v["cluster"] for v in plan["items"]])
+    if (plan["splits"]!=plan_splits(plan["items"],plan.get("confirmation_lock_sha256"))
         or plan["keys"]!=list(KEYS) or plan["timesteps"]!=list(TIMESTEPS)
         or plan["rows"]!=ROWS or plan["source_clusters_reviewed"] is not True):
         raise ValueError("invalid fixed capture plan")
@@ -218,6 +231,8 @@ def capture(repo,raw,plan_path,split,out,swaps=26,pilot=False):
     if sha(raw)!=plan["raw_sha256"]: raise ValueError("raw teacher hash mismatch")
     if out.exists(): raise FileExistsError(out)
     if pilot and split!="fit": raise ValueError("pilot is fit-only")
+    if plan.get("confirmation_lock_sha256") is not None and (split!="confirmation" or pilot):
+        raise ValueError("fresh qualification plan permits confirmation only")
     clusters=[pilot_cluster(plan)] if pilot else plan["splits"][split]
     sys.path.insert(0,str(repo.resolve()/"src"))
     from fizgig.krea2.driver import Krea2Driver

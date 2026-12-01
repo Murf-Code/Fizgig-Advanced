@@ -231,15 +231,45 @@ def select(a):
     atomic_json(a.out/"selection-lock.json",lock)
 
 
+def verify_fresh_binding(plan,development,lock,lock_sha,hashes):
+    if (plan.get("confirmation_lock_sha256")!=lock_sha
+        or development.get("confirmation_lock_sha256") is not None
+        or lock.get("status")!="locked" or lock.get("protocol")!="fixed-refit-lock-v1"
+        or lock.get("plan_sha256")!=development["plan_sha256"]
+        or development["raw_sha256"]!=plan["raw_sha256"]
+        or lock.get("controls")!=hashes or lock.get("code_sweep") is not True
+        or set(lock.get("formats",{}))!=set(FORMATS)
+        or any(row["chosen"]!="scale_code" or set(row["payloads"])!=set(refit.KEYS)
+               for row in lock["formats"].values())):
+        raise ValueError("fresh confirmation lock/development binding mismatch")
+    for k in ("source_sha256","latent_sha256"):
+        if {v[k] for v in plan["items"]}&{v[k] for v in development["items"]}:
+            raise ValueError("confirmation overlaps development: "+k)
+
+
+def verify_locked_files(lock_path,lock):
+    for row in lock["formats"].values():
+        for artifact in row["payloads"].values():
+            p=lock_path.parent/artifact["file"]
+            if p.resolve().parent!=lock_path.parent.resolve() or sha(p)!=artifact["sha256"]:
+                raise ValueError("locked payload hash mismatch")
+
+
 def confirm(a):
     plan=load_plan(a.plan); hashes=verify_controls(a,plan)
     if a.out.exists(): raise FileExistsError(a.out)
     if sha(a.lock)!=a.lock_sha: raise ValueError("selection lock hash mismatch")
     lock=json.loads(a.lock.read_text(encoding="utf-8"))
+    development_path=getattr(a,"development_plan",None)
+    if development_path is not None:
+        verify_fresh_binding(plan,load_plan(development_path),lock,a.lock_sha,hashes)
+    elif plan.get("confirmation_lock_sha256") is not None or lock.get("plan_sha256")!=plan["plan_sha256"]:
+        raise ValueError("confirmation plan does not match locked selection")
     if (lock.get("status")!="locked" or lock.get("protocol")!="fixed-refit-lock-v1"
-        or lock.get("plan_sha256")!=plan["plan_sha256"] or lock.get("controls")!=hashes
+        or lock.get("controls")!=hashes
         or set(lock.get("formats",{}))!=set(FORMATS)):
         raise ValueError("invalid locked selection")
+    verify_locked_files(a.lock,lock)
     bank=read_bank(a.confirmation,plan,"confirmation")
     # Reserve the report path before unsealing; no silently overwritten result.
     a.out.parent.mkdir(parents=True,exist_ok=True)
@@ -284,6 +314,8 @@ def confirm(a):
     if sha(a.lock)!=a.lock_sha: raise ValueError("selection lock changed")
     atomic_json(a.out,{"status":"completed","protocol":"fixed-refit-confirm-v1","lock_sha256":a.lock_sha,
                       "confirmation_bank_sha256":sha(a.confirmation/"bank.json"),"formats":results,
+                      "confirmation_plan_sha256":sha(a.plan),
+                      "fresh_source_qualification":development_path is not None,
                       "promotion_allowed":False,"remaining":["actual runtime actions","speed/memory","portable LoRA quality"]})
 
 
@@ -303,6 +335,7 @@ def main():
         else:
             for k in ("lock","confirmation"): q.add_argument("--"+k,type=Path,required=True)
             q.add_argument("--lock-sha",required=True)
+            q.add_argument("--development-plan",type=Path)
     a=p.parse_args()
     if a.threads<1 or not np.isfinite(a.workspace_gib) or a.workspace_gib<=0:
         p.error("positive finite resource budget required")

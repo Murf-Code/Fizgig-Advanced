@@ -52,16 +52,19 @@ def sha(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def settings(root,full=False,capture_bank=False,qh_mp=None,precision_retest=False,combined=False,accuracy=False,accuracy_sources=None):
+def settings(root,full=False,capture_bank=False,qh_mp=None,precision_retest=False,combined=False,accuracy=False,accuracy_sources=None,accuracy_confirm=False):
     root = Path(root).resolve()
+    if type(accuracy_confirm) is not bool or (accuracy_confirm and not accuracy):
+        raise ValueError("Invalid confirmation mode")
     if accuracy:
-        if full or capture_bank or qh_mp is not None or precision_retest or combined or not isinstance(accuracy_sources,list) or len(accuracy_sources)!=32:
+        if full or capture_bank or qh_mp is not None or precision_retest or combined or not isinstance(accuracy_sources,list) or len(accuracy_sources)!=(16 if accuracy_confirm else 32):
             raise ValueError("Conflicting accuracy test or missing reviewed sources")
         return [{**COMMON,"KREA2_TRAINING_METHOD":"Global replay","DATASET_MEGAPIXELS":"1.00",
                  "BUCKET_NO_UPSCALE":False,"BLOCKS_SWAP":"26","FAMILY_PRECISION":"bf16 (full precision)",
                  "VALIDATION_LOSS":False,"VALIDATION_HOLDOUT":False,
                  "__littlebit_case":ACCURACY_CASE,"__littlebit_impl":ACCURACY_IMPLEMENTATION,
                  "__littlebit_accuracy_sources":accuracy_sources,
+                 **({"__littlebit_accuracy_confirm":True} if accuracy_confirm else {}),
                  "LORA_NAME":root.name+"-"+ACCURACY_CASE,"LORA_OUTPUT_DIR":str(root/ACCURACY_CASE)}]
     if combined:
         if full or capture_bank or qh_mp is not None or precision_retest:

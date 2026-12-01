@@ -72,7 +72,7 @@ def manifest(a):
         raise ValueError("Accuracy bank requires a single unheld image folder.")
     ds=sets[0]; folder=Path(ds["image_directory"]); cache=Path(ds["cache_directory"])
     rows=data["sources"]
-    validate_snapshot(folder,rows)
+    validate_snapshot(folder,rows,16 if getattr(a,"confirm_parent",None) else 32)
     result=scan(get("krea2"),text,vae_model=str(a.vae),text_model=str(a.te))
     if result is None or result["latents"] or result["text"]:
         raise ValueError("Native cache provenance not verified after cache stages.")
@@ -126,13 +126,47 @@ def run(a):
         report["controls"]=hashes
         report["revision"]=subprocess.check_output(["git","rev-parse","HEAD"],cwd=a.repo,text=True).strip()
         m=manifest(a); plan=a.out/"capture-plan.json"
-        freeze_plan(m,a.raw,plan)
+        parent=getattr(a,"confirm_parent",None)
+        if parent is None:
+            freeze_plan(m,a.raw,plan)
+        else:
+            if a.full or getattr(a,"selection_only",False):
+                raise ValueError("conflicting confirmation modes")
+            from fixed_refit_bank import load_plan
+            from fixed_refit_screen import verify_fresh_binding,verify_locked_files
+            lock=parent/"code-refinement"/"selection-lock.json"
+            dev=parent/"capture-plan.json"
+            if sha(lock)!=a.confirm_lock_sha or sha(dev)!=a.development_plan_sha:
+                raise ValueError("pinned development plan or lock changed")
+            old=json.loads(lock.read_text(encoding="utf-8"))
+            fresh=freeze_plan(m,a.raw,plan,confirmation_lock=a.confirm_lock_sha)
+            verify_fresh_binding(fresh,load_plan(dev),old,a.confirm_lock_sha,hashes)
+            verify_locked_files(lock,old)
+            with (lock.parent/"fresh-confirmation-started.json").open("x",encoding="utf-8") as f:
+                json.dump({"lock_sha256":a.confirm_lock_sha,"plan_sha256":sha(plan),
+                           "output":str(a.out.resolve())},f)
+            report.update(selection_lock_sha256=a.confirm_lock_sha,confirmation_reserved=True)
         report["plan_sha256"]=sha(plan)
         common=["--raw",a.raw,"--plan",plan]
         def capture(split):
             stage("capture-"+split,"fixed_refit_bank.py","capture","--repo",a.repo,*common,
                   "--split",split,"--out",a.out/split,"--swaps",26)
         controls=[*common,"--q4",q4,"--q4-sha",hashes["q4"],"--hybrid",hybrid,"--hybrid-sha",hashes["hybrid"]]
+        if parent is not None:
+            capture("confirmation")
+            result=a.out/"confirmation.json"
+            stage("confirm","fixed_refit_screen.py","confirm",*controls,"--lock",lock,
+                  "--lock-sha",a.confirm_lock_sha,"--development-plan",dev,
+                  "--confirmation",a.out/"confirmation","--out",result)
+            confirmed=json.loads(result.read_text(encoding="utf-8"))
+            if (confirmed.get("status")!="completed" or confirmed.get("lock_sha256")!=a.confirm_lock_sha
+                or confirmed.get("fresh_source_qualification") is not True
+                or confirmed.get("confirmation_plan_sha256")!=sha(plan)
+                or confirmed.get("promotion_allowed") is not False):
+                raise ValueError("incomplete fresh confirmation evidence")
+            if archived_controls(a)[0]!=hashes: raise ValueError("immutable controls changed")
+            report.update(status="completed",outcome="fresh_confirmation_complete",confirmation=confirmed)
+            return
         selection_only=getattr(a,"selection_only",False)
         if a.full and selection_only: raise ValueError("conflicting accuracy stages")
         if not a.full and not selection_only:
@@ -197,6 +231,12 @@ def main():
     mode=p.add_mutually_exclusive_group()
     mode.add_argument("--selection-only",action="store_true",help="Fit scales and select on development data; never capture confirmation")
     mode.add_argument("--full",action="store_true",help="Explicit opt-in to complete numerical screen; default stops after pilot")
-    run(p.parse_args())
+    mode.add_argument("--confirm-parent",type=Path,help="Fresh confirmation of locked code winners")
+    p.add_argument("--confirm-lock-sha")
+    p.add_argument("--development-plan-sha")
+    a=p.parse_args()
+    if a.confirm_parent and not (a.confirm_lock_sha and a.development_plan_sha):
+        p.error("confirmation requires pinned lock and development plan hashes")
+    run(a)
 
 if __name__=="__main__": main()

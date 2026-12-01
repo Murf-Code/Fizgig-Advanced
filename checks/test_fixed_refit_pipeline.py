@@ -166,3 +166,42 @@ def test_select_then_confirm_immutable_controls(tmp_path,monkeypatch):
                                        confirmation=dirs["confirmation"],out=report))
     with pytest.raises(ValueError):
         screen.read_bank(dirs["fit"],plan,"confirmation")
+
+
+def test_fresh_confirmation_binding_and_overlap(tmp_path,monkeypatch):
+    key="blocks.0.attn.wk.weight"
+    monkeypatch.setattr(bank,"KEYS",(key,))
+    monkeypatch.setattr(core,"KEYS",(key,))
+    raw=tmp_path/"raw"; raw.write_bytes(b"raw")
+    lock_sha="a"*64
+    def make(name,n,confirmation=None):
+        items=[]
+        for i in range(n):
+            row={}
+            for k in ("source","latent","text"):
+                p=tmp_path/f"{name}-{i}-{k}"; p.write_text(p.name)
+                row[k]=p.name
+            row["source_sha256"]=bank.sha(tmp_path/row["source"])
+            row["cluster"]=row["source_sha256"]
+            items.append(row)
+        m=tmp_path/f"{name}-manifest.json"
+        m.write_text(json.dumps({"source_clusters_reviewed":True,"items":items}))
+        p=tmp_path/f"{name}-plan.json"
+        return bank.freeze_plan(m,raw,p,confirmation_lock=confirmation),p
+    dev,dp=make("dev",32)
+    fresh,fp=make("fresh",16,lock_sha)
+    assert bank.load_plan(fp)==fresh
+    assert len(fresh["splits"]["confirmation"])==16
+    assert fresh["splits"]["fit"]==fresh["splits"]["selection"]==[]
+    hashes={"raw":bank.sha(raw),"q4":"q","hybrid":"h"}
+    lock={"status":"locked","protocol":"fixed-refit-lock-v1","plan_sha256":dev["plan_sha256"],
+          "controls":hashes,"code_sweep":True,
+          "formats":{k:{"chosen":"scale_code","payloads":{key:{}}} for k in screen.FORMATS}}
+    screen.verify_fresh_binding(fresh,dev,lock,lock_sha,hashes)
+    with pytest.raises(ValueError,match="binding"):
+        screen.verify_fresh_binding(fresh,dev,lock,"b"*64,hashes)
+    fresh["items"][0]["source_sha256"]=dev["items"][0]["source_sha256"]
+    with pytest.raises(ValueError,match="overlaps"):
+        screen.verify_fresh_binding(fresh,dev,lock,lock_sha,hashes)
+    with pytest.raises(ValueError,match="confirmation only"):
+        bank.capture(tmp_path,raw,fp,"fit",tmp_path/"bank")

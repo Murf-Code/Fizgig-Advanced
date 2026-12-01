@@ -5049,13 +5049,16 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json({"error": "Invalid or conflicting combined compression mode."}, 400)
                 accuracy = b.get("accuracy",False)
                 if type(accuracy) is not bool or (accuracy and (capture_bank or qh_mp is not None or precision_retest or combined or b.get("reviewed_sources") is not True)):
-                    return self.json({"error":"Accuracy requires a fresh reviewed dataset with 32+ distinct originals; other research modes must be off."},400)
+                    return self.json({"error":"Accuracy requires a fresh reviewed dataset of distinct originals; other research modes must be off."},400)
+                confirm=b.get("accuracy_confirm",False)
+                if type(confirm) is not bool or (confirm and not accuracy):
+                    return self.json({"error":"Invalid confirmation mode."},400)
                 sources = None
                 if accuracy:
                     from fizgig.web.fixed_refit_plan import source_snapshot
-                    try: sources=source_snapshot(folder)
+                    try: sources=source_snapshot(folder,16 if confirm else 32)
                     except (OSError,ValueError) as exc: return self.json({"error":str(exc)},400)
-                configs = lb.settings(root, capture_bank=capture_bank, qh_mp=qh_mp, precision_retest=precision_retest, combined=combined, accuracy=accuracy, accuracy_sources=sources)
+                configs = lb.settings(root, capture_bank=capture_bank, qh_mp=qh_mp, precision_retest=precision_retest, combined=combined, accuracy=accuracy, accuracy_sources=sources, accuracy_confirm=confirm)
                 entries = []
                 for vals in configs:
                     _, inputs, plan = _plan("krea2", vals, folder)
