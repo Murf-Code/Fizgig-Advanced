@@ -560,3 +560,8 @@ Combined run 125740-38088b: full 224-projection hybrid preparation and reduced C
 ### Q4 execution archive
 
 Previous packed-wide CPU gate 46523189985 passed (24 focused + 113 safety, one inapplicable hybrid shape skipped, reduced CPU replay pass). User approves lossless offline repack into execution format. Added row-major nibbles + unchanged BF16 scales; exact inverse bytes and same payload size required for every projection; immutable archive with source/raw/checksum manifest. Optional direct Triton BF16 tensor-core dot, tiled on both forward and transpose, dequantization and BF16 rounding inside kernel, FP32 accumulator, no dense weight allocation. CPU tests cover inverse and actions; CUDA JIT/performance not yet verified. Benchmark --execution-q4-dir creates/reuses full archive and measures direct candidate along with earlier kernels. No hybrid repack yet; no normal training dispatch change. No WIP edits.
+
+
+### Speed gate implementation (Dec 1)
+
+User approved audit-led speed work, no long training queue. Distinct v2 Q4 execution ID, malformed code/scale rejection, verified archive reuse. New short performance gate and replay-local autograd-scoped cache candidate; training integration remains research-only and candidate selection requires numerical and performance evidence. See SPEED_GATE.md. No WIP edits. CPU CI and actual CUDA results pending.

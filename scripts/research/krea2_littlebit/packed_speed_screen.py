@@ -130,10 +130,10 @@ def main():
                             ep=ar.get_tensor(key).cuda()
                         for i in range(0,m,128):
                             j=min(m,i+128)
-                            if not torch.equal(execution.decode(ep,s,i,j),wide.decode(p,s,i,j,"torch")):
+                            if not torch.equal(execution.decode(ep,execution.execution_spec(s),i,j),wide.decode(p,s,i,j,"torch")):
                                 raise ValueError("execution archive decode mismatch")
                         if "triton" in backends:
-                            arms["execution-direct"]=lambda:replay(lambda:execution.action(x,ep,s),lambda:execution.action(dy,ep,s,back=True))
+                            arms["execution-direct"]=lambda:replay(lambda:execution.action(x,ep,execution.execution_spec(s)),lambda:execution.action(dy,ep,execution.execution_spec(s),back=True))
                         else:
                             rec["candidates"]["execution-direct"]={"status":"unavailable","error":"Triton CUDA required"}
                     # Keep unsupported compiler/runtime arms separate; no fallback.

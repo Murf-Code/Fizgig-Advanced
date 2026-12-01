@@ -10,7 +10,7 @@ import native_codec as codec
 import q4_execution as ex
 from fit_queue import atomic_json
 
-PROTOCOL="q4-nibble-execution-v1"
+PROTOCOL=ex.NAME
 
 
 def prepare(source,expected,out,raw_sha):
@@ -24,6 +24,11 @@ def prepare(source,expected,out,raw_sha):
         row=json.loads(manifest.read_text(encoding="utf-8"))
         if (any(row.get(k)!=v for k,v in provenance.items()) or row.get("status")!="completed"
             or row.get("archive_sha256")!=codec.sha256(dest)): raise ValueError("execution cache identity mismatch")
+        with safe_open(str(dest),framework="pt",device="cpu") as g:
+            specs=codec.manifest(g)
+            if set(specs)!=codec.ELIGIBLE or set(g.keys())!=codec.ELIGIBLE or any(g.metadata().get(k)!=v for k,v in provenance.items()):
+                raise ValueError("execution archive metadata mismatch")
+            for key,s in specs.items(): ex.parts(g.get_tensor(key),s)
         print("[Q4 execution] Reusing verified archive",flush=True)
         return dest
     tmp=dest.with_suffix(".tmp")
@@ -36,14 +41,15 @@ def prepare(source,expected,out,raw_sha):
         for i,key in enumerate(sorted(specs),1):
             p=f.get_tensor(key)
             packed=ex.repack(p,specs[key])
-            if packed.nbytes!=p.nbytes or not torch.equal(ex.restore(packed,specs[key]),p):
+            if packed.nbytes!=p.nbytes or not torch.equal(ex.restore(packed,ex.execution_spec(specs[key])),p):
                 raise ValueError("nonlossless repack "+key)
             payload[key]=packed
             print(f"[Q4 execution] {i}/{len(specs)} {key}",flush=True)
         try:
-            save_file(payload,str(tmp),metadata={codec.FORMAT:json.dumps(specs),**provenance})
+            save_file(payload,str(tmp),metadata={codec.FORMAT:json.dumps({k:ex.execution_spec(s) for k,s in specs.items()}),**provenance})
             with safe_open(str(tmp),framework="pt",device="cpu") as g:
-                if set(g.keys())!=set(payload) or g.metadata().get("protocol")!=PROTOCOL:
+                if (set(g.keys())!=set(payload) or g.metadata().get("protocol")!=PROTOCOL
+                    or codec.manifest(g)!={k:ex.execution_spec(s) for k,s in specs.items()}):
                     raise ValueError("execution archive metadata mismatch")
                 for key,value in payload.items():
                     if not torch.equal(value,g.get_tensor(key)): raise ValueError("serialized payload mismatch")
