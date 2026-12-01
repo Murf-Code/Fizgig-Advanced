@@ -84,7 +84,7 @@ def adjust(desc,values,plan,repo,resume,inputs):
                    "--repo",str(repo),"--raw",str(raw),"--prepared",str(prepared),
                    "--execution",str(execution),"--dataset",lb.arg(cmd,"--dataset_config"),
                    "--snapshot",str(snapshot),"--vae",str(vae),"--te",str(te),"--out",str(out)]
-        plan.console.append("[Q4 + Hybrid Accuracy] Frozen raw BF16 teacher; 32 reviewed sources, four timesteps; fit/selection first, sealed confirmation only for a selected candidate. Offline scale + guarded code screen. Existing models unchanged. Results: accuracy-suite-results.zip.")
+        plan.console.append("[Q4 + Hybrid Accuracy] PILOT ONLY: four frozen BF16 captures from one fit source; two scale iterations and one code row block on full-size MLP down for each format. No confirmation or full fit. Existing models unchanged. Results: accuracy-suite-results.zip.")
     except (OSError,ValueError,TypeError,KeyError) as e:
         plan.problems.append(str(e))
     return plan

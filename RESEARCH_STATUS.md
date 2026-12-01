@@ -574,3 +574,6 @@ Speed gate v2 now wired to existing Compression + Muon-ME toggle. Native 10-upda
 
 
 2026-12-01 — Fixed-format phase 2 CPU verified (46653630220: 45+113 passed, one skip). Phase 3 separate Q4 + Hybrid Accuracy Run-bar queue, 32 source/caption hashes from reviewed fresh dataset, native cache provenance and compact text loader, frozen raw BF16 26 swap capture, paired CPU scale/code fitting, conditional locked confirmation and report-only ZIP. Existing saved models and speed path untouched. Synthetic queue tests/CI pending; live UI, CUDA and actual full-sized CPU fits not verified. No promotion.
+
+
+2026-12-01 — Phase 3 CPU qualification verified: 50 passed/1 skipped plus 113 safety, preflight and general/Windows checks passed at c4996d16. User approved bounded real-model pilot before full accuracy experiment. Queue defaults to pilot-only: one largest padded-token fit source, four timestep captures, full-size block 27 MLP down for Q4/hybrid, two scale iterations and one code row block each; 900s GPU and 1200s CPU stage timeout, no candidate publication or selection/confirmation. Full numerical screen CLI requires explicit --full (not exposed in UI yet). Pilot measures actual capture timing/free VRAM and limited CPU work; not full workload peak/time or accuracy. Existing runtime/archives unchanged. New pilot CPU tests pending.

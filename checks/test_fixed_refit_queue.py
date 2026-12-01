@@ -56,6 +56,7 @@ def test_accuracy_plan_preserves_cache_stages(tmp_path,monkeypatch):
     assert native.stages[0] is cache
     assert native.stages[1].cmd[2].endswith("fixed_refit_queue.py")
     assert "--snapshot" in native.stages[1].cmd
+    assert "--full" not in native.stages[1].cmd
     assert len(native.files)==1
     assert lb.settings(tmp_path/"speed",combined=True)[0]["__littlebit_case"]==lb.COMBINED_CASE
 
@@ -93,3 +94,42 @@ def test_completion_and_no_restart(tmp_path):
     assert lb.precision_queue_problem(v)
     assert lb.update(v,"finished")=="failed"
     assert (out/"accuracy-suite-results.zip").is_file()
+
+def test_pilot_fit_source_only(tmp_path,monkeypatch):
+    items=[]
+    for c,n in (("fit-small",8),("fit-big",32),("sealed",64)):
+        p=tmp_path/(c+"-latent.safetensors")
+        t=tmp_path/(c+"-text.safetensors")
+        save_file({"latent":torch.zeros(1),"latent_image":torch.zeros(16,n,n)},str(p))
+        save_file({"cond__attention_mask":torch.ones(4,dtype=torch.bool)},str(t))
+        items.append({"cluster":c,"latent":str(p),"text":str(t)})
+    frozen={"items":items,"splits":{"fit":["fit-small","fit-big"],"confirmation":["sealed"]}}
+    assert bank.pilot_cluster(frozen)=="fit-big"
+
+def test_queue_stops_after_pilot(tmp_path,monkeypatch):
+    out=tmp_path/"run"
+    hashes={"raw":"r","q4":"q","hybrid":"h"}
+    monkeypatch.setattr(queue,"archived_controls",lambda a:(hashes,tmp_path/"q4",tmp_path/"hybrid"))
+    monkeypatch.setattr(queue,"manifest",lambda a:tmp_path/"manifest")
+    monkeypatch.setattr(queue,"freeze_plan",lambda m,r,p:p.write_text("{}"))
+    monkeypatch.setattr(queue.subprocess,"check_output",lambda *a,**kw:"revision")
+    calls=[]
+    def stream(cmd,log,repo,timeout=None):
+        calls.append((Path(cmd[2]).name,timeout))
+        assert "--full" not in cmd
+        if Path(cmd[2]).name=="fixed_refit_bank.py":
+            assert "--pilot" in cmd and cmd[cmd.index("--split")+1]=="fit"
+        elif Path(cmd[2]).name=="fixed_refit_pilot.py":
+            (out/"pilot.json").write_text(json.dumps({"status":"completed","protocol":"fixed-refit-pilot-v1",
+                "controls":hashes,"promotion_allowed":False,"formats":{"q4":{},"hybrid":{}}}))
+        else: pytest.fail("pilot must not launch a full screen")
+        return 0
+    monkeypatch.setattr(queue,"stream",stream)
+    queue.run(SimpleNamespace(out=out,repo=tmp_path,raw=tmp_path/"raw",full=False))
+    assert calls==[("fixed_refit_bank.py",900),("fixed_refit_pilot.py",1200)]
+    assert json.loads((out/"accuracy-suite-report.json").read_text())["outcome"]=="pilot_complete"
+    assert (out/"accuracy-suite-results.zip").is_file()
+
+def test_pilot_timeout(tmp_path):
+    with pytest.raises(TimeoutError):
+        queue.stream([sys.executable,"-c","import time; time.sleep(10)"],tmp_path/"timeout.log",tmp_path,timeout=.2)

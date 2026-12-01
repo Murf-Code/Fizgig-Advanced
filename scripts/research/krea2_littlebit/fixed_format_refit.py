@@ -182,15 +182,16 @@ def refit_scales(fit,q,s,high,maxiter=30):
 
 
 @torch.no_grad()
-def sweep(fit,q,s,high,block=128,seed=42):
+def sweep(fit,q,s,high,block=128,seed=42,max_blocks=None):
     """One row-block sweep, exact BF16 replacement values and joint delta."""
-    if block<1: raise ValueError("invalid block size")
+    if block<1 or (max_blocks is not None and max_blocks<1): raise ValueError("invalid block size/count")
     q=q.clone()
     E,F,G=fit.residual(decode(q,s,high))
     before=fit.loss((E,F,G)); a,b,c=fit.k
     order=torch.randperm(len(q),generator=torch.Generator().manual_seed(seed)).to(q.device)
     accepted=0
-    for ix in order.split(block):
+    for i,ix in enumerate(order.split(block)):
+        if max_blocks is not None and i>=max_blocks: break
         old=decode(q[ix],s[ix],high[ix]).to(fit.z)
         h=fit.gradient((E,F,G),ix); diag=fit.diagonal(ix)
         best=torch.zeros_like(old); new=q[ix].reshape_as(old).clone()

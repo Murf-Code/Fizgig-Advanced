@@ -10,6 +10,7 @@ import json
 import math
 from pathlib import Path
 import sys
+import time
 
 import torch
 import torch.nn.functional as F
@@ -177,10 +178,35 @@ class Observer:
         for h in self.handles: h.remove()
 
 
-def capture(repo,raw,plan_path,split,out,swaps=26):
+def pilot_cluster(plan):
+    """Fit-only source with largest actual padded token count; never unseal other splits."""
+    sys.path.insert(0,str(Path(__file__).resolve().parents[3]/'src'))
+    from fizgig.krea2.attention import _TRIM_MULTIPLE
+    trim=max(1,_TRIM_MULTIPLE)
+    items={i['cluster']:i for i in plan['items']}
+    def size(c):
+        item=items[c]
+        with safe_open(item['latent'],framework='pt',device='cpu') as f:
+            keys=[k for k in f.keys() if k.startswith('latent_') and not k.startswith('latent_control_')]
+            if len(keys)!=1: raise ValueError('invalid pilot latent inventory')
+            shape=f.get_slice(keys[0]).get_shape()
+            if len(shape)!=3 or shape[0]!=16 or any(n<2 or n%2 for n in shape[1:]):
+                raise ValueError('invalid pilot latent shape')
+        with safe_open(item['text'],framework='pt',device='cpu') as f:
+            keys=[k for k in ('cond__attention_mask','attention_mask') if k in f.keys()]
+            if len(keys)!=1: raise ValueError('invalid pilot text mask')
+            count=int(f.get_tensor(keys[0]).bool().sum())
+        tokens=shape[1]*shape[2]//4+((count+trim-1)//trim)*trim
+        return ((tokens+255)//256,tokens,c)
+    return max(plan['splits']['fit'],key=size)
+
+
+def capture(repo,raw,plan_path,split,out,swaps=26,pilot=False):
     plan=load_plan(plan_path)
     if sha(raw)!=plan["raw_sha256"]: raise ValueError("raw teacher hash mismatch")
     if out.exists(): raise FileExistsError(out)
+    if pilot and split!="fit": raise ValueError("pilot is fit-only")
+    clusters=[pilot_cluster(plan)] if pilot else plan["splits"][split]
     sys.path.insert(0,str(repo.resolve()/"src"))
     from fizgig.krea2.driver import Krea2Driver
     from fizgig.krea2.utils import dit_layout
@@ -214,30 +240,35 @@ def capture(repo,raw,plan_path,split,out,swaps=26):
     records=[]
     by_cluster={i["cluster"]:i for i in plan["items"]}
     try:
-        for cluster in plan["splits"][split]:
+        for cluster in clusters:
             latent,cond=load_inputs(by_cluster[cluster],device)
             for stratum,t in enumerate(TIMESTEPS):
                 # Noise is fixed by source identity and stratum; repeated
                 # execution of the same manifest realizes the same teacher task.
                 seed=int(hashlib.sha256((cluster+":"+str(stratum)).encode()).hexdigest()[:15],16)
                 noise=torch.randn(latent.shape,generator=torch.Generator().manual_seed(seed))
+                torch.cuda.synchronize(device)
+                start=time.perf_counter()
                 observer.start(driver,model,latent,cond)
                 with torch.enable_grad():
                     loss=driver._block_local_training_loss(model,latent,noise,torch.tensor([t]),cond)
                     driver.backward_training_loss()
+                torch.cuda.synchronize(device)
+                seconds=time.perf_counter()-start
                 if not math.isfinite(float(loss)): raise ValueError("nonfinite frozen teacher loss")
                 values=observer.finish()
                 name=f"capture-{len(records):05d}.safetensors"
                 path=out/name
                 save_file(values,str(path))
                 records.append({"cluster":cluster,"stratum":stratum,"timestep":t,"noise_seed":seed,
-                                "file":name,"sha256":sha(path),"tokens":observer.layout[1],"loss":float(loss)})
-                print(f"[BF16 bank {split}] {len(records)}/{len(plan['splits'][split])*len(TIMESTEPS)}",flush=True)
+                                "file":name,"sha256":sha(path),"tokens":observer.layout[1],"loss":float(loss),
+                                "seconds":seconds,"free_bytes":torch.cuda.mem_get_info(device)[0]})
+                print(f"[BF16 bank {split}] {len(records)}/{len(clusters)*len(TIMESTEPS)}",flush=True)
                 if torch.cuda.mem_get_info(device)[0]<512*2**20:
                     raise RuntimeError("teacher capture lost required GPU headroom")
         if sha(raw)!=plan["raw_sha256"]: raise ValueError("teacher changed")
         if any(p.grad is not None for p in model.parameters()): raise RuntimeError("teacher parameters accumulated gradients")
-        atomic_json(out/"bank.json",{"status":"completed","protocol":PROTOCOL,"split":split,
+        atomic_json(out/"bank.json",{"status":"completed","protocol":PROTOCOL,"split":"pilot" if pilot else split,
                    "plan_sha256":plan["plan_sha256"],"raw_sha256":plan["raw_sha256"],"keys":list(KEYS),
                    "records":records,"swaps":swaps,"teacher":"frozen-raw-bf16-no-adapters",
                    "peak_allocated_bytes":torch.cuda.max_memory_allocated(device),
@@ -256,9 +287,10 @@ def main():
     for k in ("repo","raw","plan","out"): p.add_argument("--"+k,type=Path,required=True)
     p.add_argument("--split",choices=SPLITS,required=True)
     p.add_argument("--swaps",type=int,default=26)
+    p.add_argument("--pilot",action="store_true")
     a=ap.parse_args()
     if a.mode=="plan": freeze_plan(a.manifest,a.raw,a.output)
-    else: capture(a.repo,a.raw,a.plan,a.split,a.out,a.swaps)
+    else: capture(a.repo,a.raw,a.plan,a.split,a.out,a.swaps,a.pilot)
 
 
 if __name__=="__main__": main()

@@ -10,6 +10,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+import threading
 import tomllib
 import zipfile
 from fit_queue import atomic_json
@@ -18,19 +19,29 @@ from q4_execution import NAME as Q4_PROTOCOL
 
 PROTOCOL="compression-accuracy-v1"
 
-def stream(cmd,log,repo):
+def stream(cmd,log,repo,timeout=None):
     with log.open("w",encoding="utf-8") as f:
         with subprocess.Popen(cmd,cwd=repo,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
                               text=True,encoding="utf-8",errors="replace",bufsize=1) as proc:
+            expired=threading.Event()
+            def expire():
+                if proc.poll() is None:
+                    expired.set(); proc.kill()
+            timer=threading.Timer(timeout,expire) if timeout is not None else None
+            if timer: timer.start()
             try:
                 for line in proc.stdout:
                     print(line,end="",flush=True); f.write(line); f.flush()
-                return proc.wait()
+                rc=proc.wait()
+                if expired.is_set(): raise TimeoutError('bounded pilot stage timed out')
+                return rc
             except BaseException:
-                proc.terminate()
+                if proc.poll() is None: proc.terminate()
                 try: proc.wait(timeout=10)
                 except subprocess.TimeoutExpired: proc.kill(); proc.wait()
                 raise
+            finally:
+                if timer: timer.cancel()
 
 def archived_controls(a):
     prep=json.loads(a.prepared.read_text(encoding="utf-8"))
@@ -97,11 +108,14 @@ def run(a):
     def save():
         report["seconds"]=time.monotonic()-started
         atomic_json(report_path,report)
-    def stage(label,script,*args):
+    def stage(label,script,*args,timeout=None):
         report["stages"][label]={"status":"running"}; save()
         print("[accuracy suite]",label,flush=True)
-        rc=stream([sys.executable,"-u",str(Path(__file__).with_name(script)),*map(str,args)],
-                  a.out/(label+".log"),a.repo)
+        try:
+            rc=stream([sys.executable,"-u",str(Path(__file__).with_name(script)),*map(str,args)],
+                      a.out/(label+".log"),a.repo,timeout=timeout)
+        except BaseException as exc:
+            report["stages"][label]={"status":"failed","error":str(exc)}; save(); raise
         report["stages"][label]={"status":"finished" if rc==0 else "failed","returncode":rc}
         save()
         if rc: raise RuntimeError(label+" failed; see its log.")
@@ -117,9 +131,22 @@ def run(a):
         def capture(split):
             stage("capture-"+split,"fixed_refit_bank.py","capture","--repo",a.repo,*common,
                   "--split",split,"--out",a.out/split,"--swaps",26)
+        controls=[*common,"--q4",q4,"--q4-sha",hashes["q4"],"--hybrid",hybrid,"--hybrid-sha",hashes["hybrid"]]
+        if not a.full:
+            stage("capture-pilot","fixed_refit_bank.py","capture","--repo",a.repo,*common,
+                  "--split","fit","--out",a.out/"pilot-bank","--swaps",26,"--pilot",timeout=900)
+            pilot=a.out/"pilot.json"
+            stage("fit-pilot","fixed_refit_pilot.py",*controls,"--bank",a.out/"pilot-bank","--out",pilot,timeout=1200)
+            result=json.loads(pilot.read_text(encoding="utf-8"))
+            if (result.get("status")!="completed" or result.get("protocol")!="fixed-refit-pilot-v1"
+                or result.get("controls")!=hashes or result.get("promotion_allowed") is not False
+                or set(result.get("formats",{}))!={"q4","hybrid"}):
+                raise ValueError("incomplete pilot evidence")
+            if archived_controls(a)[0]!=hashes: raise ValueError("immutable controls changed")
+            report.update(status="completed",outcome="pilot_complete",pilot=result)
+            return
         capture("fit"); capture("selection")
         selected=a.out/"selected"
-        controls=[*common,"--q4",q4,"--q4-sha",hashes["q4"],"--hybrid",hybrid,"--hybrid-sha",hashes["hybrid"]]
         stage("select","fixed_refit_screen.py","select",*controls,
               "--fit",a.out/"fit","--selection",a.out/"selection","--out",selected,"--code-sweep")
         lock=selected/"selection-lock.json"
@@ -155,6 +182,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     for key in ("repo","raw","prepared","execution","dataset","snapshot","vae","te","out"):
         p.add_argument("--"+key,type=Path,required=True)
+    p.add_argument("--full",action="store_true",help="Explicit opt-in to complete numerical screen; default stops after pilot")
     run(p.parse_args())
 
 if __name__=="__main__": main()
