@@ -26,3 +26,7 @@ Current status (2026-12-01): research-only implementation, prior targeted CPU su
 ### Pilot evidence (not a release claim)
 
 Real frozen BF16 pilot completed at 4c7f2e4: four fit-only captures, 64 rows, full-sized block 27 MLP down. Two scale iterations reduced local fitted objective 5.44% Q4 and 4.43% hybrid; forward and backward squared errors also fell on those same inputs. No selection or independent confirmation, full-model quality, speed/VRAM non-regression or portable-adapter evidence. Reported original archive checks passed. Preserve the conditional wording above; no release promotion.
+
+### Scale-selection evidence (development only)
+
+Completed 12 projections per format: fixed-code scale fitting lowered combined local squared reconstruction error on disjoint selection inputs by 6.65% Q4 and 7.92% hybrid, with forward/backward error reductions of 28.15%/10.08% and 30.67%/13.24%. Both component gates passed. The pilot dataset was reused, so this is not independent fresh-source confirmation. No release claim or LoRA quality/performance claim. Formal confirmation and runtime/portable-LoRA qualification outstanding.
