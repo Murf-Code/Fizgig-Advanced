@@ -577,3 +577,7 @@ Prior phase-2 CPU: 46571091391 PureSOAP/planner passed; 46571091408 ME passed; g
 ### Krea2 LittleBit — development update 2026-12-01
 
 Research branch only: teacher-guided fixed-format refit completed full 12-projection scale selection (Q4 6.65%, hybrid 7.92% combined local J gain), then CPU-only saved-bank code+scale continuation (Q4 8.02%, hybrid 9.92%; incremental 1.47%/2.17%). Both pass original-control component gate and selection rule, both fail incremental component gate vs scale; attention K forward tradeoff. No new captures for code continuation. Development dataset reused pilot; independent fresh-source confirmation, runtime and portable LoRA gates outstanding. Detailed evidence on research/krea2-littlebit; lock 4474b8a552f6792deda304e78babab34ad7344f7d84e600b338171085b2cc06b. No promotion or WIP training code change.
+
+### LittleBit independent numerical qualification — 2026-12-01
+
+Research-only phase 7 complete: 16 fresh source clusters, zero exact source/latent overlap with pinned development plan, 64 captures, no fitting. Q4 code+scale passes preregistered numerical gate (5.74% J gain, CI 3.96–6.56%; F/B gains 11.25%/22.96%); hybrid misses 5% point threshold (4.70%, CI 3.83–5.31%), both component gates pass. Q4 moves toward runtime/portable LoRA testing, hybrid held. 12 projections only, no full-model or production promotion; no WIP runtime changes. Detailed evidence on research/krea2-littlebit.
