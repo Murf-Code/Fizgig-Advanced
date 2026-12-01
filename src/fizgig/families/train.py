@@ -2786,7 +2786,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                             for name,w in net.wrapped.items()
                             if TRAINABLE in w.adapters and isinstance(w.adapters[TRAINABLE], torch.nn.Sequential))
             if actual != planned["target_inventory"]:
-                logger.warning("[vram] loaded trainable map differs from header plan; history disabled for this run")
+                say(logger, "[vram] loaded trainable map differs from header plan; history disabled for this run")
                 _vram_learn = False
                 # Compare the actual cost before starting training. A wider/unexpected map
                 # cannot silently invalidate the capacity calculation.
