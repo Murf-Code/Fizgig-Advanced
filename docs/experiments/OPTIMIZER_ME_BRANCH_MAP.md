@@ -215,3 +215,26 @@ User approved a single remaining Adam-family ME campaign; scoped separate from W
 
 ### WIP planner release closeout — 2026-11-30
 User approved the compact expandable VRAM UI and prioritizes release closeout over Adam ME research. WIP dfbcd082 all three CPU workflows passed; 918bb6e added recipe-specific history v4, static target census with explicit broad fallback, native state inventory accounting (bnb small FP32 tensors, 256-entry scales and codebooks, Adafactor, Prodigy, Automagic), ordinary TSD dense warm-start workspace, Vesper compact cache, bounded/unbounded PoLoRA scratch and SOAP initialization fallback. 8439c8d added native backend CPU inventory comparisons and unverified-fit UI/loaded-map guards; d6f39cd fixed reporting contract; d0a24d4 corrects full-rank Vesper cache and SNR scalar storage. Previous phase-2 PureSOAP/planner and ME tests passed; broad regression had one reporting-helper failure now fixed; latest reruns pending. History downward learning remains disabled until dedicated VRAM telemetry qualifies it; old versions excluded, safety reserve separate. Shared figures-based plain-LoRA scope; special own-plan families and LoKR not certified. Live GPU/backend peak and browser verification still required, independent Sol audit handoff (not invoked directly). No production promotion or new quality sweep. Adam-family CPU screen passed separately; no WIP optimizer registration.
+
+### Adam-family ME CUDA screen — 2026-12-01 report
+User supplied adam-me-report.json schema 2, complete, RTX 4070 Ti Windows 11 torch 2.15.0+cu134, rank64 528 factors/234611520 elements, 2 warmups + 10 measured steps with missing gradients. All 15 finite; all four bounded/native same-backend final parameter/state comparisons bitwise. CPU predecessor all 15 complete, AdamW serialized same-recipe resume bitwise. CUDA synthetic benchmark does not qualify training quality or production checkpoint compatibility.
+
+| Arm | Median warm ms | State MiB | Warm extra allocated MiB | Peak reserved GiB | Sampled driver free drop from own first pre-step MiB |
+|---|---:|---:|---:|---:|---:|
+| fused |17.68|1789.95|0|3.566|1816|
+| fused128 |16.93|1789.95|0|3.566|1816|
+| fused32 |16.88|1789.95|0|3.566|1816|
+| foreach |48.19|1789.95|907.72|4.463|2734|
+| foreach128 |47.32|1789.95|130.50|3.738|1992|
+| foreach32 |36.66|1789.95|32|3.627|1878|
+| single |84.74|1789.95|18.06|3.588|1838|
+| AdamW8bit |51.27|454.48|0|2.234|452|
+| paged AdamW8bit |58.36|454.48|0|1.805|672|
+| AdEMAMix32 |57.48|2684.92|0|4.469|2740|
+| AdEMAMix8bit |62.41|681.73|0|2.477|700|
+| paged AdEMAMix8bit |68.00|681.73|0|1.812|854|
+| Lion32 |48.06|894.97|0|2.689|918|
+| Lion8bit |53.30|227.24|0|2.014|226|
+| Adafactor |296.85|14.11|19.02|1.822|30|
+
+Interpretation/recommended closeout: no separate fused AdamW-ME or new wrappers for bnb AdamW/AdEMAMix/Lion, which already have zero measured warm PyTorch allocation. Small fused speed differences not established by repeats. Foreach32 reduces warm scratch 96.5% vs foreach and preserves parity; retain research candidate only for non-fused fallback, no catalog change. Adafactor state already factored, slow in isolated benchmark; separate speed optimization not requested. Paged lower allocator counters do not establish VRAM savings: own-step driver free drop is greater than nonpaged in both comparisons and baseline drifts downward after paged arms (possible retained managed allocations); process-isolated/pressure test needed before claiming paging advantage. No WIP changes or production promotion. For planner calibration treat measured zero warm allocation as evidence for specific fused backends, not zero driver workspace guarantee. Final Sol/live UI validation remains separate.
