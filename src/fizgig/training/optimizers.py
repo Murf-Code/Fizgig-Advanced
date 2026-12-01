@@ -474,6 +474,9 @@ def create_optimizer(name: str, params, lr: float, args_str: str = "",
     MiniMax H3 workaround and every other family keeps the library default. See the note below.
     """
     name = (name or DEFAULT_OPTIMIZER).strip()
+    if name.lower() in ("research_lion32", "research_lion_me", "research_ademamix32", "research_ademamix_me"):
+        from fizgig.training.adam_bounded_optimizer import create_research_optimizer
+        return create_research_optimizer(name.lower(), params, lr, parse_optimizer_args(args_str))
     if name.lower() == "puresoap":
         from fizgig.training.soap import SOAP
         recipe = puresoap_kwargs(args_str)
