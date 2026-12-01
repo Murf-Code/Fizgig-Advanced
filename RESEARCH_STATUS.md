@@ -580,3 +580,6 @@ Speed gate v2 now wired to existing Compression + Muon-ME toggle. Native 10-upda
 
 
 2026-12-01 — Pilot b7fd11e7 CPU gate passed (53 passed/1 skipped +113 safety, replay preflight and WebView2 smoke). First user run cached 3 remaining images and captions successfully, reused 29, verified archives and plan, then failed before teacher loading: PyTorch allocator set_per_process_memory_fraction rejects unindexed cuda. Fix uses current CUDA index explicitly; added mocked CPU tests for indices 0/2 and unchanged 512 MiB floor. No real teacher captures or fits obtained yet; retry fresh pilot after fix. Runtime and archive formats unchanged.
+
+
+2026-12-01 — User requested preservation of teacher-model explanation for eventual patch notes. Terminology: training-aware, teacher-guided fixed-format quantization, related to distillation but not separate student-network training. Frozen raw BF16 provides aligned activation/cotangent reference; 20/40/40 weight/forward/backward objective; only legal codes/BF16 scales change. Teacher offline only, no added runtime operations intended; gains remain hypotheses until confirmation, matched runtime and portable-LoRA gates. See protocol explanation and [provisional release draft](docs/RELEASE_NOTES_KREA2_COMPRESSION_DRAFT.md). No release version assigned.

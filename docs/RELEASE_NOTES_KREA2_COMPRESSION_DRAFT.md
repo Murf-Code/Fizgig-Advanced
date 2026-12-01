@@ -1,0 +1,24 @@
+# Krea2 compression — provisional patch notes
+
+**Research draft, not a shipped feature or version assignment.** Keep until independent confirmation, runtime and portable-LoRA gates pass. Do not merge as a release claim prematurely.
+
+## Candidate user-facing feature entry (conditional on qualification)
+
+**Teacher-guided compression for Krea 2 LoRA training.** Uses the original BF16 model as an offline reference when preparing compact Q4 and three-bit hybrid training bases. Rather than optimizing weight similarity alone, preparation also targets the model's forward computations and backward learning signals. The goal is to preserve the behavior that matters for LoRA training while retaining the existing compressed model size and execution path. The full-precision teacher is not required alongside the compressed model during normal training.
+
+## Technical detail for eventual research/release notes
+
+- Frozen raw BF16 teacher; matched latent, caption, noise and timestep; Global Replay supplies aligned activation and output-cotangent samples. No teacher or adapter updates during capture.
+- Fixed-format H64 Q4 and Q2/Q4 hybrid refit: legal codes and BF16 group scales only; fixed hybrid precision mask; scale fitting followed by guarded discrete refinement.
+- Experimental reconstruction objective: 20% weight, 40% forward, 40% backward input-gradient normalized squared error.
+- Shared teacher captures; source-disjoint fit, selection and sealed confirmation. Independent portable-LoRA evaluation on the same raw BF16 base, with stock INT8 as secondary check.
+- Existing archives remain immutable; no intended change in payload size, layout, or training-time operations. Any speed/VRAM or portable-quality claim must be backed by matched measurements. Keep Q4 and hybrid qualification separate.
+
+## Evidence to fill before release
+
+- Confirmed objective improvement and confidence interval; component gates.
+- Actual execution action fidelity; paired training step time and VRAM non-regression.
+- Same-base LoRA transfer and sample quality.
+- Exact archive sizes and supported hardware, limitations and final candidate hashes.
+
+Current status (2026-12-01): research-only implementation, prior targeted CPU suites passed, real BF16 capture and full-sized fitting not yet validated. First pilot stopped before model loading on an indexed CUDA allocator argument; corrected in 4c7f2e4. No measured teacher-guided accuracy improvement established. No release version chosen.
