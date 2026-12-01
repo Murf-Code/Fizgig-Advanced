@@ -365,3 +365,17 @@ def test_shared_planner_cap_changes_and_breakdown(monkeypatch):
     for result in (low, high):
         assert abs(sum(value for _, value in result["breakdown"]) - result["total_gb"]) < 1e-8
         assert result["fits"] == (result["total_gb"] <= result["free_gb"])
+
+
+def test_shared_plan_without_adapter_keeps_family_baseline(monkeypatch):
+    from types import SimpleNamespace
+    from fizgig.families import vram_plan
+    monkeypatch.setattr(vram_plan, "linear_shapes", lambda path: [(3072, 3072)])
+    desc = SimpleNamespace(key="test", train_memory={"int8": (((.25, 8.0), (1., 8.0)), .5)},
+                           train_memory_small={}, precisions=("int8",), auto_precisions=(),
+                           batch_gb=(0.0, 0.0), display_name="test")
+    driver = SimpleNamespace(max_blocks_to_swap=lambda: 26, precision_problem=lambda p,path: None)
+    result = vram_plan.shared_plan(desc, driver, "int8", 0,
+        run=dict(dit_path="mock", network_dim=64, optimizer_type="puresoap", optimizer_args="max_precond_dim=3072"),
+        megapixels=.25, free_gb=12, card_gb=12, margin_gb=1.5, use_history=False, include_adapter=False)
+    assert result["extra_gb"] == 0 and result["peak_gb"] == 8.0

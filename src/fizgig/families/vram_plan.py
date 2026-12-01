@@ -427,7 +427,7 @@ def extra_gb(desc, dit_path, network_type, rank, optimizer, *, optimizer_args=""
 
 def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 free_gb=None, card_gb=None, margin_gb=None, gpu=None, previews=False,
-                use_history=True):
+                use_history=True, include_adapter=True):
     """One shared figures-based plan for trainer and web. All numbers are GiB.
 
     The measured family baseline already includes an adapter. Report adjustments,
@@ -444,11 +444,10 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     opt = run.get("optimizer_type") or "adamw"
     args = run.get("optimizer_args") or ""
     ema = quant.adapter_ema(run)
-    extra, why, terms = extra_gb(desc, dit, network, rank, opt, optimizer_args=args,
-                                 ema=ema, frozen_files=(run.get("context_lora_path"), run.get("training_adapter")),
-                                 card_gb=card_gb, megapixels=megapixels, pictures=pictures, details=True)
-    if not use_history and not getattr(desc, "train_memory", None):
-        extra, why, terms = 0.0, "", []
+    extra, why, terms = (extra_gb(desc, dit, network, rank, opt, optimizer_args=args,
+                                  ema=ema, frozen_files=(run.get("context_lora_path"), run.get("training_adapter")),
+                                  card_gb=card_gb, megapixels=megapixels, pictures=pictures, details=True)
+                         if include_adapter else (0.0, "", []))
     corr = {p: learned(key(desc.key, p, network, opt), desc=desc, previews=previews,
                        card_gb=card_gb, gpu=gpu)[:2] for p in desc.precisions} if use_history else {}
     p, n, reason = quant.plan(desc, driver, precision, swap, free_gb=free_gb,

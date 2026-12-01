@@ -2262,7 +2262,6 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     _vram_reserve = vram_plan.reserve_gb(desc, quant.card_gb()) if _vram_learn else 0.0
     _vram_previews = bool(sample_prompts and (sample_every_n_epochs or sample_at_first))
     _vram_corr = {}
-    _dropped = set()
     try:
         _vram_gpu = torch.cuda.get_device_name(0) if torch.cuda.is_available() else ""
     except Exception:
@@ -2285,7 +2284,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         else:
             planned = vram_plan.shared_plan(
                 desc, driver, precision, blocks_to_swap, run=run_plan, megapixels=mp, pictures=bsz,
-                margin_gb=vram_margin_gb, gpu=_vram_gpu, previews=_vram_previews, use_history=_vram_learn)
+                margin_gb=vram_margin_gb, gpu=_vram_gpu, previews=_vram_previews,
+                use_history=_vram_learn, include_adapter=_vram_learn)
             precision, blocks_to_swap, why = planned["precision"], planned["swap"], planned["reason"]
             _vram_adapter, _vram_why = planned["extra_gb"], planned["extra_why"]
             _vram_corr = planned["corrections"]

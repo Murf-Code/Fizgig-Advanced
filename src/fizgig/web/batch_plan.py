@@ -15,6 +15,7 @@ BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "
 KEEP_S = 60                      # free VRAM moves (a game closes): a setup's answer is asked again after this
 _lock = threading.Lock()
 _cache = {}                      # key -> (time, answer | None | "running")
+_preview_running = False          # at most one live estimate subprocess at once
 
 
 def request(desc, values, *, preview=False):
@@ -61,8 +62,15 @@ def run_for(desc, values, files, *, margin_gb=None):
     lokr = ("lokr" in desc.network_types and str(values.get("NETWORK_TYPE", "")).startswith("LoKR")
             and not launch.slider_on(desc, values))
     adapter = desc.training_adapter and values.get("FAMILY_TRAINING_ADAPTER", True)
+    try:
+        rank = int(values.get("NETWORK_DIM") or 16)
+        factor = int(values.get("LOKR_FACTOR") or 8)
+        if rank <= 0 or factor <= 0:
+            return None
+    except (ValueError, TypeError):
+        return None  # a partially typed number is not a valid run
     return {"dit_path": dit, "network_type": "lokr" if lokr else "lora",
-            "network_dim": int(values.get("NETWORK_DIM") or 16), "lokr_factor": int(values.get("LOKR_FACTOR") or 8),
+            "network_dim": rank, "lokr_factor": factor,
             "optimizer_type": str(values.get("OPTIMIZER_TYPE") or "adamw").strip(),
             "optimizer_args": str(values.get("OPTIMIZER_ARGS") or "").strip(),
             "margin_gb": margin_gb,
@@ -99,6 +107,7 @@ def note(desc, one, many, batch):
 
 
 def _run(key, family, req, env, run=None, preview=False):
+    global _preview_running
     precision, swap, mp, batch = req
     try:
         r = subprocess.run([sys.executable, "-m", "fizgig.web.batch_plan"] + (["preview"] if preview else []) + [family, precision, str(swap), str(mp),
@@ -109,6 +118,8 @@ def _run(key, family, req, env, run=None, preview=False):
         got = None
     with _lock:
         _cache[key] = (time.time(), got)
+        if preview:
+            _preview_running = False
 
 
 def line(desc, values, env, busy=False, files=None, margin_gb=None):
@@ -135,6 +146,7 @@ def line(desc, values, env, busy=False, files=None, margin_gb=None):
 
 def preview(desc, values, env, busy=False, files=None, margin_gb=None):
     """Cached shared-planner estimate, also for batch one and manual swap."""
+    global _preview_running
     if busy or desc.own_plan:
         return None, False
     req = request(desc, values, preview=True)
@@ -143,10 +155,19 @@ def preview(desc, values, env, busy=False, files=None, margin_gb=None):
     run = run_for(desc, values, files, margin_gb=margin_gb)
     if run is None or run["network_type"] != "lora":
         return None, False
-    key = ("preview", desc.key) + req + (json.dumps(run, sort_keys=True),)
+    # A changed GPU selection or replaced model invalidates cached results.
+    try:
+        stat = os.stat(run["dit_path"])
+    except OSError:
+        return None, False
+    gpu_key = tuple((k, env.get(k, "")) for k in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "FIZGIG_SIM_VRAM_GB"))
+    key = ("preview", desc.key) + req + (json.dumps(run, sort_keys=True), stat.st_mtime_ns, stat.st_size, gpu_key)
     with _lock:
         at, got = _cache.get(key, (0, "new"))
         if got == "new" or (got != "running" and time.time() - at > KEEP_S):
+            if _preview_running:
+                return {"pending": True}, True
+            _preview_running = True
             _cache[key] = (time.time(), "running")
             threading.Thread(target=_run, args=(key, desc.key, req, env, run, True), daemon=True).start()
             got = "running"
