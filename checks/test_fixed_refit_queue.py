@@ -57,6 +57,7 @@ def test_accuracy_plan_preserves_cache_stages(tmp_path,monkeypatch):
     assert native.stages[1].cmd[2].endswith("fixed_refit_queue.py")
     assert "--snapshot" in native.stages[1].cmd
     assert "--full" not in native.stages[1].cmd
+    assert "--selection-only" in native.stages[1].cmd
     assert len(native.files)==1
     assert lb.settings(tmp_path/"speed",combined=True)[0]["__littlebit_case"]==lb.COMBINED_CASE
 
@@ -157,3 +158,36 @@ def test_capture_allocator_rejects_low_headroom(monkeypatch):
     monkeypatch.setattr(torch.cuda,"set_per_process_memory_fraction",lambda *args:pytest.fail("must not change allocator"))
     with pytest.raises(RuntimeError,match="insufficient GPU headroom"):
         bank.configure_capture_device()
+
+
+def test_scale_screen_stops_before_confirmation(tmp_path,monkeypatch):
+    out=tmp_path/"run"
+    hashes={"raw":"r","q4":"q","hybrid":"h"}
+    monkeypatch.setattr(queue,"archived_controls",lambda a:(hashes,tmp_path/"q4",tmp_path/"hybrid"))
+    monkeypatch.setattr(queue,"manifest",lambda a:tmp_path/"manifest")
+    monkeypatch.setattr(queue,"freeze_plan",lambda m,r,p:p.write_text("{}"))
+    monkeypatch.setattr(queue.subprocess,"check_output",lambda *a,**kw:"revision")
+    calls=[]
+    def stream(cmd,log,repo,timeout=None):
+        script=Path(cmd[2]).name
+        calls.append(script)
+        if script=="fixed_refit_bank.py":
+            assert "--pilot" not in cmd
+            assert cmd[cmd.index("--split")+1] in ("fit","selection")
+        elif script=="fixed_refit_screen.py":
+            assert cmd[3]=="select" and "--code-sweep" not in cmd
+            dest=Path(cmd[cmd.index("--out")+1]); dest.mkdir()
+            (dest/"selection-lock.json").write_text(json.dumps({"code_sweep":False,
+                "formats":{"q4":{"chosen":"scale_only","selection":{}},
+                           "hybrid":{"chosen":"scale_only","selection":{}}}}))
+        else: pytest.fail("unexpected stage")
+        return 0
+    monkeypatch.setattr(queue,"stream",stream)
+    queue.run(SimpleNamespace(out=out,repo=tmp_path,raw=tmp_path/"raw",full=False,selection_only=True))
+    assert calls==["fixed_refit_bank.py","fixed_refit_bank.py","fixed_refit_screen.py"]
+    report=json.loads((out/"accuracy-suite-report.json").read_text())
+    assert report["status"]=="completed" and report["outcome"]=="scale_selection_complete"
+    assert report["confirmation_sealed"] and report["provisional_selection"]
+    assert report["promotion_allowed"] is False
+    assert not (out/"confirmation").exists()
+    assert all(v["seconds"]>=0 for v in report["stages"].values())

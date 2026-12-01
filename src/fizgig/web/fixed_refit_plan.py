@@ -83,8 +83,8 @@ def adjust(desc,values,plan,repo,resume,inputs):
         stage.cmd=[cmd[0],"-u",str(repo/"scripts/research/krea2_littlebit/fixed_refit_queue.py"),
                    "--repo",str(repo),"--raw",str(raw),"--prepared",str(prepared),
                    "--execution",str(execution),"--dataset",lb.arg(cmd,"--dataset_config"),
-                   "--snapshot",str(snapshot),"--vae",str(vae),"--te",str(te),"--out",str(out)]
-        plan.console.append("[Q4 + Hybrid Accuracy] PILOT ONLY: four frozen BF16 captures from one fit source; two scale iterations and one code row block on full-size MLP down for each format. No confirmation or full fit. Existing models unchanged. Results: accuracy-suite-results.zip.")
+                   "--snapshot",str(snapshot),"--vae",str(vae),"--te",str(te),"--out",str(out),"--selection-only"]
+        plan.console.append("[Q4 + Hybrid Accuracy] SCALE SCREEN: 64 fit + 32 selection teacher captures; 12 projections per format, up to 30 scale iterations. Fixed codes and mask. Stops before code sweep and confirmation. Use fresh reviewed originals, not the pilot dataset. Existing models unchanged. Results: accuracy-suite-results.zip.")
     except (OSError,ValueError,TypeError,KeyError) as e:
         plan.problems.append(str(e))
     return plan

@@ -6,6 +6,8 @@ published and no production model is modified by this screening runner.
 import argparse
 import gc
 import json
+import sys
+import time
 from pathlib import Path
 import numpy as np
 import torch
@@ -152,6 +154,18 @@ def teacher(raw,key,spec):
     return geo.hadamard(w.float()).double()
 
 
+def peak_process_rss():
+    """OS process-lifetime high-water mark, not per-projection memory delta."""
+    import psutil
+    info=psutil.Process().memory_info()
+    if sys.platform=="win32":
+        return getattr(info,"peak_wset",None)
+    if sys.platform.startswith("linux") or sys.platform=="darwin":
+        import resource
+        return int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)*(1 if sys.platform=="darwin" else 1024)
+    return None
+
+
 def select(a):
     plan=load_plan(a.plan)
     hashes=verify_controls(a,plan)
@@ -169,6 +183,8 @@ def select(a):
         with safe_open(str(a.raw),framework="pt",device="cpu") as raw, safe_open(str(getattr(a,kind)),framework="pt",device="cpu") as arch:
             specs=check_archive(arch,hashes["raw"],kind)
             for i,key in enumerate(refit.KEYS):
+                start=time.perf_counter()
+                print(f"[refit {kind}] starting {i+1}/{len(refit.KEYS)} {key}",flush=True)
                 spec=specs[key]; m,n=spec["shape"]
                 budget=check_workspace(m,n,len(fit["records"])*16,a.workspace_gib*2**30)
                 z=teacher(raw,key,spec)
@@ -191,6 +207,7 @@ def select(a):
                         del payload
                 atomic_json(a.out/f"{kind}-{i:02d}-fit.json",
                             {"key":key,"workspace_estimate_bytes":budget,"diagnostics":diag,
+                             "seconds":time.perf_counter()-start,"process_peak_rss_bytes":peak_process_rss(),
                              "fit":{k:v[2] for k,v in arms.items()}})
                 print(f"[refit {kind}] {i+1}/{len(refit.KEYS)} {key}",flush=True)
                 del z,p,q,s,high,arms,sx,codes,scales
@@ -210,6 +227,7 @@ def select(a):
                                "selection_energies":metrics}
     verify_controls(a,plan)
     lock["scope"]="selection only; confirmation not read; no full-archive publication"
+    lock["process_peak_rss_bytes"]=peak_process_rss()
     atomic_json(a.out/"selection-lock.json",lock)
 
 

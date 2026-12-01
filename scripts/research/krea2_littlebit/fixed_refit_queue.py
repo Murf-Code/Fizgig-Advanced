@@ -109,14 +109,15 @@ def run(a):
         report["seconds"]=time.monotonic()-started
         atomic_json(report_path,report)
     def stage(label,script,*args,timeout=None):
+        stage_start=time.monotonic()
         report["stages"][label]={"status":"running"}; save()
         print("[accuracy suite]",label,flush=True)
         try:
             rc=stream([sys.executable,"-u",str(Path(__file__).with_name(script)),*map(str,args)],
                       a.out/(label+".log"),a.repo,timeout=timeout)
         except BaseException as exc:
-            report["stages"][label]={"status":"failed","error":str(exc)}; save(); raise
-        report["stages"][label]={"status":"finished" if rc==0 else "failed","returncode":rc}
+            report["stages"][label]={"status":"failed","error":str(exc),"seconds":time.monotonic()-stage_start}; save(); raise
+        report["stages"][label]={"status":"finished" if rc==0 else "failed","returncode":rc,"seconds":time.monotonic()-stage_start}
         save()
         if rc: raise RuntimeError(label+" failed; see its log.")
     save()
@@ -132,7 +133,9 @@ def run(a):
             stage("capture-"+split,"fixed_refit_bank.py","capture","--repo",a.repo,*common,
                   "--split",split,"--out",a.out/split,"--swaps",26)
         controls=[*common,"--q4",q4,"--q4-sha",hashes["q4"],"--hybrid",hybrid,"--hybrid-sha",hashes["hybrid"]]
-        if not a.full:
+        selection_only=getattr(a,"selection_only",False)
+        if a.full and selection_only: raise ValueError("conflicting accuracy stages")
+        if not a.full and not selection_only:
             stage("capture-pilot","fixed_refit_bank.py","capture","--repo",a.repo,*common,
                   "--split","fit","--out",a.out/"pilot-bank","--swaps",26,"--pilot",timeout=900)
             pilot=a.out/"pilot.json"
@@ -148,7 +151,8 @@ def run(a):
         capture("fit"); capture("selection")
         selected=a.out/"selected"
         stage("select","fixed_refit_screen.py","select",*controls,
-              "--fit",a.out/"fit","--selection",a.out/"selection","--out",selected,"--code-sweep")
+              "--fit",a.out/"fit","--selection",a.out/"selection","--out",selected,
+              *([] if selection_only else ["--code-sweep"]))
         lock=selected/"selection-lock.json"
         lock_sha=sha(lock)
         selected_data=json.loads(lock.read_text(encoding="utf-8"))
@@ -156,6 +160,14 @@ def run(a):
         report.update(selection_lock_sha256=lock_sha,choices=choices); save()
         if set(choices)!={"q4","hybrid"} or any(v not in ("control","scale_only","scale_code") for v in choices.values()):
             raise ValueError("invalid selection evidence")
+        if selection_only:
+            if selected_data.get("code_sweep") is not False or any(v not in ("control","scale_only") for v in choices.values()):
+                raise ValueError("selection-only stage must not change codes")
+            if archived_controls(a)[0]!=hashes: raise ValueError("immutable controls changed")
+            report.update(status="completed",outcome="scale_selection_complete",
+                          selection={k:v["selection"] for k,v in selected_data["formats"].items()},
+                          confirmation_sealed=True,provisional_selection=True)
+            return
         if all(v=="control" for v in choices.values()):
             report["outcome"]="retain_controls_no_selection_gain"
         else:
@@ -182,7 +194,9 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     for key in ("repo","raw","prepared","execution","dataset","snapshot","vae","te","out"):
         p.add_argument("--"+key,type=Path,required=True)
-    p.add_argument("--full",action="store_true",help="Explicit opt-in to complete numerical screen; default stops after pilot")
+    mode=p.add_mutually_exclusive_group()
+    mode.add_argument("--selection-only",action="store_true",help="Fit scales and select on development data; never capture confirmation")
+    mode.add_argument("--full",action="store_true",help="Explicit opt-in to complete numerical screen; default stops after pilot")
     run(p.parse_args())
 
 if __name__=="__main__": main()
