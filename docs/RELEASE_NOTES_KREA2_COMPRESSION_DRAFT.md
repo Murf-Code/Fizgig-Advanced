@@ -30,3 +30,7 @@ Real frozen BF16 pilot completed at 4c7f2e4: four fit-only captures, 64 rows, fu
 ### Scale-selection evidence (development only)
 
 Completed 12 projections per format: fixed-code scale fitting lowered combined local squared reconstruction error on disjoint selection inputs by 6.65% Q4 and 7.92% hybrid, with forward/backward error reductions of 28.15%/10.08% and 30.67%/13.24%. Both component gates passed. The pilot dataset was reused, so this is not independent fresh-source confirmation. No release claim or LoRA quality/performance claim. Formal confirmation and runtime/portable-LoRA qualification outstanding.
+
+### Code + scale refinement evidence (development only)
+
+One legal-code sweep plus scale refit improved combined local reconstruction objective by 8.02% Q4 and 9.92% hybrid vs original controls, meeting the additional 1% selection threshold (1.47%/2.17%). Both original-control component gates passed; incremental component gates failed, including attention K forward regressions vs scales alone. No new storage or execution layout. These are provisional 12-projection winners; fresh confirmation and runtime/LoRA gates required. No release claim.
