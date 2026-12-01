@@ -7,7 +7,7 @@ import torch
 from fizgig.training.soap import SOAP
 from fizgig.training.optimizers import create_optimizer
 from fizgig.training.state_safety import validate_optimizer_layout
-from test_save_stop import tiny, _run, _losses, SPE
+from test_save_stop import data, tiny, _run, _losses, SPE  # noqa: F401
 
 
 def make(params):
