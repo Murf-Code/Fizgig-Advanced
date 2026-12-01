@@ -148,7 +148,7 @@ def main():
         if cuda:
             torch.cuda.empty_cache()
         budget = budgets.get(nominal,0)
-        ps = opt = None
+        ps = opt = grads = p = grad = q = z = resumed = None
         try:
             g = torch.Generator(device=dev).manual_seed(42)
             ps = [torch.nn.Parameter(torch.randn(s,device=dev,generator=g)*.01) for s in shapes]
@@ -176,7 +176,10 @@ def main():
             finite=finite and all(not t.is_floating_point() or bool(torch.isfinite(t).all())
                                   for t in leaves(opt.state))
             row=dict(name=name,status="finished",backend=type(opt).__name__,group_count=len(opt.param_groups),
-                     group_payload_mib=budget,finite=finite,state=inventory(opt),
+                     group_payload_mib=budget,
+                     largest_group_payload_bytes=max(sum(p.numel()*p.element_size() for p in group["params"])
+                                                     for group in opt.param_groups),
+                     finite=finite,state=inventory(opt),
                      median_warm_ms=statistics.median(x["ms"] for x in records[2:]),records=records)
             if cuda:
                 row.update(peak_extra_warm_allocated=max(x["extra_allocated"] for x in records[2:]),
@@ -217,7 +220,8 @@ def main():
         report["cases"].append(row)
         save()
         print({k:v for k,v in row.items() if k!="records"},flush=True)
-        del ps,opt
+        # Release previous-arm gradient buffers and loop references before the next peak.
+        del ps,opt,grads,p,grad,q,z,resumed
     report["status"]="failed" if failed else ("complete_with_unverified_arms" if any(x["status"]!="finished" for x in report["cases"]) else "complete")
     save()
     if failed:
