@@ -53,7 +53,8 @@ LORA_TSD_ONLY_KEYS = ("ball_iters", "max_delta_norm", "ridge_eps", "balance", "z
 # the Muon keys each pair-wise optimizer reads too (not stripped for it)
 _SHARED_MUON_KEYS = {"polaris_me": ("ns_steps",), "polora": ("ns_steps",), "lora_tsd": ("ns_steps", "momentum")}
 # PoLoRA's keys LoRA-TSD reads too (not stripped for it): magnitude_scale, pre-filled at 3 for both
-SHARED_POLORA_KEYS = {"lora_tsd": ("magnitude_scale",), "polaris_me": POLORA_ONLY_KEYS}
+SHARED_POLORA_KEYS = {"lora_tsd": ("magnitude_scale",), "polaris_me": POLORA_ONLY_KEYS,
+                      "adafactor": ("beta1",)}
 
 
 def _strip_keys(raw: str, default_str: str, only_keys: tuple[str, ...]) -> str:

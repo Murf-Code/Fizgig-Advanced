@@ -21,6 +21,7 @@ Training memory, default 1.5 GB) stay on top of all of it. Kept in user_data/vra
 from __future__ import annotations
 
 import json
+import hashlib
 import math
 from collections import Counter
 import logging
@@ -35,7 +36,7 @@ TRAIN_MEMORY_RECIPE = (16, "adamw8bit")      # (rank, optimizer) the train_memor
 CORRECTION_DOWN_GB = 6.0                     # a learned correction lowers the figures by at most this
 LEARN_HEADROOM_GB = 0.3                      # a lowering stops this far above the highest measured peak
 OTHER_PRECISION_SHARE = 0.5                  # runs at another precision lower the plan by half their offset
-LEARN_VERSION = 3                            # history entries before this (no base / preview figures) are not used
+LEARN_VERSION = 4                            # history entries before this (no base / preview figures) are not used
 KEEP_RUNS = 5                                # recent runs remembered per key
 # optimizer state per trained weight, bytes, beyond its own value and gradient (fp32 LoRA weights: 4 + 4)
 STATE_BYTES = {"adamw": 8, "adamw8bit": 2, "pagedadamw8bit": 2, "ademamix8bit": 3, "pagedademamix8bit": 3,
@@ -93,22 +94,65 @@ def _factor_shapes(shapes, rank):
     return [(a, b) for o, i in shapes for a, b in ((rank, i), (o, rank))]
 
 
+def _int_arg(args, key, default, minimum=1):
+    value = args.get(key, default)
+    return value if type(value) is int and value >= minimum else default
+
+
+def _state_inventory(factors, opt, args):
+    """Bytes of explicit persistent optimizer tensors for FP32 LoRA factors.
+    bnb 0.50.2 uses blocksize 256, per-factor threshold and shared codebooks.
+    Paged state is charged as resident. Python metadata/allocator overhead excluded.
+    """
+    total, quantized = 0, False
+    moments = {"adamw8bit": 2, "pagedadamw8bit": 2, "ademamix8bit": 3,
+               "pagedademamix8bit": 3, "lion8bit": 1}.get(opt)
+    for a, b in factors:
+        n = a*b
+        if moments:
+            threshold = _int_arg(args, "min_8bit_size", 4096, 0)
+            if n < threshold:
+                total += 4*moments*n
+            else:
+                quantized = True
+                total += moments*(n + 4*((n+255)//256))
+            if args.get("max_unorm", 0):
+                total += 4
+        elif opt == "adafactor":
+            total += 4*(a+b+1) + (4*n if args.get("beta1") is not None else 0)
+        elif opt == "prodigy":
+            stride = _int_arg(args, "slice_p", 1)
+            sliced = (n+stride-1)//stride
+            # p0 and s; p0 is scalar when the initial factor is zero (worst case charged).
+            total += 8*n + 8*sliced
+        elif opt in ("automagic3", "automagic4"):
+            window = min(64, max(2, _int_arg(args, "polarity_history", 8, 0)))
+            total += window*((n+7)//8) + 4*(a+b+1)
+            if opt == "automagic4":
+                total += 8  # one per-parameter sensitivity scalar plus conservative group share
+        else:
+            total += n*state_bytes(opt)
+            if opt == "adamw":
+                total += 4 + (4*n if args.get("amsgrad") is True else 0)
+    if quantized:
+        total += 1024*(1 if moments == 1 else 2)
+    return total
+
+
 def adapter_gb(shapes, rank, optimizer, *, optimizer_args="") -> float:
     """GB a rank-`rank` LoRA on every Linear of `shapes` holds with `optimizer`: weights, gradients, its state."""
-    rank, per = max(1, int(rank)), 8 + state_bytes(optimizer)
-    total = 0.0
+    rank = max(1, int(rank))
+    shapes = list(shapes)
     opt = str(optimizer or "").strip().lower()
     soap = opt in ("soap", "puresoap")
     args = _args(optimizer_args)
     cap = _soap_cap(opt, optimizer_args) if soap else 0
+    factors = _factor_shapes(shapes, rank)
+    total = 8*sum(a*b for a,b in factors) + _state_inventory(factors, opt, args)
     for o, i in shapes:
-        n = rank * (o + i)
-        total += n * per
         if opt in ("polora", "polaris_me"):
             # FP32 momentum + per-channel Q/P + two warm-start vectors per factor.
             total += 4 * (i + o + 2 * min(rank, i) + 2 * min(rank, o))
-        if opt == "adamw" and args.get("amsgrad") is True:
-            total += 4 * n
         if soap:                                   # GG and Q per side (fp32) of the down (r, i) and up (o, r)
             total += 8 * sum(d * d for d in (rank, i, o, rank) if d <= cap)
     return total / 1024 ** 3
@@ -127,7 +171,7 @@ UNKNOWN_STEP_BYTES = (8, "tensor")
 # An optimizer with a Compile option (PoLoRA): its compiled kernels keep two more fp32 copies of the largest group
 # alive between calls, plus the compiler's own buffers on the card. Chris's 4070 Ti, Nov 2026: the same PoLoRA run
 # took ~22 s a step uncompiled and ~66 s compiled at swap 17 (both spilled), so compile=True holds measurably more.
-COMPILE_BYTES = {"polora": 8}
+COMPILE_BYTES = {"polora": 8, "polaris_me": 8}
 COMPILE_FIXED_GB = 0.25
 EMA_BYTES = 4                                # the EMA's fp32 shadow, per trained weight
 ADAPTER_FLOOR_GB = -0.25                     # a LoRA smaller than the figures' plans at most this much less
@@ -145,6 +189,8 @@ def optimizer_compiles(optimizer, optimizer_args="") -> bool:
         return False
     import re
     m = re.search(r"(?:^|\s)compile\s*=\s*(\S+)", str(optimizer_args or ""))
+    if str(optimizer).strip().lower() == "polaris_me" and not m:
+        return False
     return not (m and m.group(1).strip().lower() in ("false", "0", "off", "no"))
 
 
@@ -181,8 +227,9 @@ def step_gb(shapes, rank, optimizer, *, optimizer_args="") -> float:
             peak = lookahead + max(scratch_per_matrix(shape, 4, False) * n
                                    for shape, n in groups.items())
         return peak / 1024**3
-    if opt == "polaris_me":
-        budget = args.get("chunk_memory_mib", 128)
+    if opt in ("polora", "polaris_me"):
+        # Native PoLoRA runs the same pair kernel with unbounded batches.
+        budget = args.get("chunk_memory_mib", 128) if opt == "polaris_me" else 0
         peak = max((cost := 4 * (16*r*(i+o) + 32*r*r + 8*(i+o))) *
                    _chunk_count(n, cost, budget) for (o,i), n in Counter(shapes).items())
         return peak / 1024**3
@@ -191,14 +238,26 @@ def step_gb(shapes, rank, optimizer, *, optimizer_args="") -> float:
         # Four FP32 square tensors simultaneously live at QR refresh. Count
         # the other enabled axis conservatively for retained outputs. Backend
         # workspace and FP64 eigensolver fallback still require qualification.
-        peak = max(16*a*b + 16*sum(d*d for d in (a,b) if d <= cap) for a,b in factors)
+        # Eigh initialization may retry in FP64. Count input, eye/add and output/cast
+        # conservatively as 32 bytes per enabled axis element; backend workspace remains unknown.
+        peak = max(16*a*b + 32*sum(d*d for d in (a,b) if d <= cap) for a,b in factors)
         return peak / 1024**3
     if opt == "lora_tsd" and args.get("research_r13") == "compact":
         # Two FP64 eigenvector matrices, two FP64 inverse-root vectors,
         # two FP32 inverse Grams per active pair in the prepass cache.
         cache = sum(12*(min(r,i)**2 + min(r,o)**2) + 8*(min(r,i) + min(r,o)) for o,i in shapes)
         # Retain broad transient heuristic until sequential workspace is calibrated.
-        return (cache + _peak_weights(shapes, r, "group") * 16) / 1024**3
+        # Lower bound for explicit sequential stored-change QR: two doubled-rank
+        # FP64 products plus the deltas. Retain the larger old transient estimate
+        # until live CUDA allocator measurements qualify a smaller prediction.
+        pair_peak = max(32*r*(i+o) for o,i in shapes)
+        return (cache + max(pair_peak, _peak_weights(shapes, r, "group") * 16)) / 1024**3
+    if opt == "lora_tsd":
+        # Ordinary TSD's cold path explicitly forms d @ A or B @ d.
+        # This is dense out*in, unlike Vesper's factored norm.
+        return max(4*o*i + 16*r*(i+o) for o,i in shapes) / 1024**3
+    if opt == "adamw" and args.get("fused") is False and args.get("foreach") is not False:
+        return 8*sum(a*b for a,b in factors) / 1024**3
     per, scope = STEP_BYTES.get(opt, UNKNOWN_STEP_BYTES)
     return _peak_weights(shapes, r, scope) * per / 1024 ** 3
 
@@ -379,7 +438,7 @@ def frozen_file_term(path, *, megapixels=None, pictures=1, bucket_step=16) -> tu
 
 
 def extra_gb(desc, dit_path, network_type, rank, optimizer, *, optimizer_args="", ema=False, frozen_files=(),
-             card_gb=None, megapixels=None, pictures=1, details=False) -> tuple:
+             card_gb=None, megapixels=None, pictures=1, details=False, shapes=None) -> tuple:
     """(GB, why) this run holds beyond what the family's figures were measured with (their recipe:
     TRAIN_MEMORY_RECIPE, rank 16 on AdamW8bit unless the family says otherwise), every term from this run's own
     choices:
@@ -392,8 +451,10 @@ def extra_gb(desc, dit_path, network_type, rank, optimizer, *, optimizer_args=""
     The adapter terms need a plain LoRA and a readable model file (LoKr's factors are far smaller: 0 for them)."""
     terms = []
     plain = str(network_type or "lora").lower() == "lora"
-    shapes = linear_shapes(dit_path) if (dit_path and plain) else []
+    shapes = (linear_shapes(dit_path) if shapes is None else shapes) if (dit_path and plain) else []
     opt = str(optimizer or "").strip().lower()
+    if opt in ("automagic3", "automagic4") and getattr(desc, "automagic_sign_window", None) and "polarity_history" not in optimizer_args:
+        optimizer_args = f"{optimizer_args} polarity_history={desc.automagic_sign_window}".strip()
     if shapes:
         ref_rank, ref_opt = getattr(desc, "train_memory_recipe", None) or TRAIN_MEMORY_RECIPE
         resident = adapter_gb(shapes, rank, opt, optimizer_args=optimizer_args) - adapter_gb(shapes, ref_rank, ref_opt)
@@ -425,6 +486,57 @@ def extra_gb(desc, dit_path, network_type, rank, optimizer, *, optimizer_args=""
     return (gb, why, terms) if details else (gb, why)
 
 
+def target_inventory(driver, dit_path, *, blocks=(), global_replay=False):
+    """Exact name/shape census when the driver's static block map covers the header.
+    A partial or ambiguous match returns None; never quietly count half a model.
+    """
+    from fizgig.utils.st_meta import read_header
+    try:
+        groups = driver.block_map(None)
+        chosen = set(blocks or ())
+        if global_replay:
+            chosen = {b.id for b in groups[0].blocks}
+        names = sorted(set(driver.lora_target_names(None)))
+        if chosen:
+            names = [n for n in names if driver.block_of(n) in chosen]
+        hdr = read_header(dit_path)
+        keys = [k for k, v in hdr.items() if k.endswith(".weight") and isinstance(v, dict)
+                and len(v.get("shape") or ()) == 2]
+        if not names:
+            return None
+        prefixes = {k[:-len(names[0])-7] for k in keys
+                    if k == names[0]+".weight" or k.endswith("."+names[0]+".weight")}
+        valid = [prefix for prefix in prefixes if all(prefix+n+".weight" in keys for n in names)]
+        if len(valid) != 1:
+            return None
+        prefix = valid[0]
+        return [(n, tuple(map(int, hdr[prefix+n+".weight"]["shape"]))) for n in names]
+    except Exception:
+        return None
+
+
+def recipe_key(desc_key, precision, run, inventory, *, megapixels, pictures):
+    """Fingerprint the actual planner inputs, never reuse a low-cap run at a high cap."""
+    def file_identity(path):
+        if not path:
+            return None
+        try:
+            st = os.stat(path)
+            return [os.path.normcase(os.path.abspath(path)), st.st_size, st.st_mtime_ns]
+        except OSError:
+            return [str(path), None, None]
+    payload = dict(
+        optimizer_args=_args(run.get("optimizer_args") or ""),
+        rank=run.get("network_dim"), ema=run.get("ema_decay"),
+        targets=inventory, blocks=sorted(run.get("train_blocks") or ()),
+        options=run.get("family_options") or {}, global_replay=bool(run.get("global_replay")),
+        model=file_identity(run.get("dit_path")),
+        frozen=[file_identity(run.get(k)) for k in ("training_adapter", "context_lora_path")],
+        mp=round(float(megapixels), 6), pictures=int(pictures))
+    token = hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()[:24]
+    return key(desc_key, precision, run.get("network_type"), run.get("optimizer_type")) + "|" + token
+
+
 def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 free_gb=None, card_gb=None, margin_gb=None, gpu=None, previews=False,
                 use_history=True, include_adapter=True):
@@ -444,11 +556,15 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     opt = run.get("optimizer_type") or "adamw"
     args = run.get("optimizer_args") or ""
     ema = quant.adapter_ema(run)
+    inventory = target_inventory(driver, dit, blocks=run.get("train_blocks"), global_replay=run.get("global_replay")) if dit and str(network).lower()=="lora" else None
+    shapes = [shape for _, shape in inventory] if inventory is not None else (linear_shapes(dit) if dit and str(network).lower()=="lora" else [])
     extra, why, terms = (extra_gb(desc, dit, network, rank, opt, optimizer_args=args,
                                   ema=ema, frozen_files=(run.get("context_lora_path"), run.get("training_adapter")),
-                                  card_gb=card_gb, megapixels=megapixels, pictures=pictures, details=True)
+                                  card_gb=card_gb, megapixels=megapixels, pictures=pictures, details=True, shapes=shapes)
                          if include_adapter else (0.0, "", []))
-    corr = {p: learned(key(desc.key, p, network, opt), desc=desc, previews=previews,
+    keys = {p: recipe_key(desc.key, p, run, inventory, megapixels=megapixels, pictures=pictures) for p in desc.precisions}
+    # Only positive corrections until dedicated-memory telemetry validates downward learning.
+    corr = {p: learned(keys[p], desc=desc, previews=previews,
                        card_gb=card_gb, gpu=gpu)[:2] for p in desc.precisions} if use_history else {}
     p, n, reason = quant.plan(desc, driver, precision, swap, free_gb=free_gb,
                               margin_gb=safety, megapixels=megapixels, pictures=pictures,
@@ -456,7 +572,8 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     correction_value = corr.get(p, (0.0, ""))[0]
     # The trainer preserves explicit swap; Auto NF4 on non-streaming families uses zero.
     base = quant.predicted_gb(desc, p, n, megapixels, pictures)
-    census = bool(dit and str(network).lower() == "lora" and linear_shapes(dit))
+    census = bool(shapes)
+    exact = inventory is not None
     peak = base + extra + correction_value if base is not None else None
     total = peak + safety if peak is not None else None
     breakdown = [["Measured family baseline (includes reference LoRA)", base]]
@@ -468,8 +585,9 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 corrections={p: c for p, (c, _) in corr.items()},
                 correction_notes=sorted({w for _, w in corr.values() if w}),
                 peak_gb=peak, total_gb=total, free_gb=free_gb, card_gb=card_gb,
-                margin_gb=safety, breakdown=breakdown, census=census,
-                fits=bool(census and total is not None and total <= free_gb))
+                margin_gb=safety, breakdown=breakdown, census=census, exact_targets=exact,
+                history_keys=keys, target_inventory=inventory,
+                fits=bool(exact and census and total is not None and total <= free_gb))
 
 
 def reserve_gb(desc, card_gb) -> float:

@@ -2271,13 +2271,15 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     if finetune:
         from fizgig.families import ft as _ft_mod
         _ft_mod.MARGIN_GB = vram_margin_gb
+    run_plan = dict(
+        dit_path=dit_path, network_type=network_type, network_dim=network_dim, lokr_factor=lokr_factor,
+        optimizer_type=optimizer_type, optimizer_args=optimizer_args, training_adapter=training_adapter, context_lora_path=context_lora_path,
+        train_blocks=train_blocks, global_replay=global_replay, family_options=family_options,
+        ema_decay=0.98 if str(ema_decay).lower().startswith("short") else ema_decay)
+    planned = None
     if precision == "auto" or blocks_to_swap < 0:
         req = (precision, blocks_to_swap)
         mp = _vram_mp
-        run_plan = dict(
-            dit_path=dit_path, network_type=network_type, network_dim=network_dim, lokr_factor=lokr_factor,
-            optimizer_type=optimizer_type, optimizer_args=optimizer_args, training_adapter=training_adapter, context_lora_path=context_lora_path,
-            ema_decay=0.98 if str(ema_decay).lower().startswith("short") else ema_decay)
         own = driver.plan_run(precision, blocks_to_swap, group=group, run=run_plan)
         if own is not None:
             precision, blocks_to_swap, why = own
@@ -2775,6 +2777,17 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             _oargs = (_oargs + f" weight_decay={desc.optimizer_weight_decay:g}").strip()
         optimizer, opt_label = create_optimizer(optimizer_type, opt_params, learning_rate, _oargs,
                                                 eps_floor_8bit=desc.optimizer_eps_floor_8bit)
+        if "(fallback)" in opt_label and planned is not None:
+            raise RuntimeError("Auto VRAM plan cannot guarantee capacity after optimizer fallback; select AdamW explicitly and restart.")
+        if planned is not None and planned.get("target_inventory") is not None:
+            from fizgig.families.lora import TRAINABLE
+            actual = sorted((name, (w.adapters[TRAINABLE][1].weight.shape[0],
+                                    w.adapters[TRAINABLE][0].weight.shape[1]))
+                            for name,w in net.wrapped.items()
+                            if TRAINABLE in w.adapters and isinstance(w.adapters[TRAINABLE], torch.nn.Sequential))
+            if actual != planned["target_inventory"]:
+                logger.warning("[vram] loaded trainable map differs from header plan; history disabled for this run")
+                _vram_learn = False
     if vesper_candidate:
         from fizgig.families.lora import TRAINABLE
         scales = {id(w.adapters[TRAINABLE][0].weight): w.scales[TRAINABLE]
@@ -3237,7 +3250,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             _swap = max(0, blocks_to_swap) if precision != "nf4" else 0
             _pred = quant.predicted_gb(desc, precision, _swap, _vram_mp, bsz)
             if _pred is not None:
-                vram_plan.record(vram_plan.key(desc.key, precision, network_type, optimizer_type), output_name,
+                if planned is None or not planned.get("exact_targets"):
+                    return  # do not learn from unverified census or manual/own-plan estimates
+                vram_plan.record(planned["history_keys"][precision], output_name,
                                  _pred + _vram_adapter + _vram_corr.get(precision, 0.0), _train_peak[0],
                                  info={"rank": int(network_dim), "mp": round(_vram_mp, 3), "swap": _swap,
                                        "batch": bsz, "base": round(_pred, 3),

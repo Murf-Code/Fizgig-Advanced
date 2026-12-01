@@ -21,7 +21,7 @@ def test_rank_and_optimizer_size_the_lora(tmp_path):
     shapes = vram_plan.linear_shapes(_model(tmp_path))
     assert len(shapes) == 16 and (1536, 512) in shapes                # 2D weights only
     a = vram_plan.adapter_gb(shapes, 16, "adamw8bit")
-    assert vram_plan.adapter_gb(shapes, 64, "adamw8bit") == a * 4    # linear in rank
+    assert a < vram_plan.adapter_gb(shapes, 64, "adamw8bit") <= a * 4    # shared codebooks need not scale
     assert vram_plan.adapter_gb(shapes, 16, "adamw") > a > vram_plan.adapter_gb(shapes, 16, "lion8bit")
     assert vram_plan.adapter_gb(shapes, 16, "soap") > vram_plan.adapter_gb(shapes, 16, "adamw") + 0.002  # its matrices
     for opt in ("muon", "lora_tsd", "polora", "prodigy", "cmuon"):
@@ -364,7 +364,7 @@ def test_shared_planner_cap_changes_and_breakdown(monkeypatch):
     assert plan(3072, 3)["swap"] == 3
     for result in (low, high):
         assert abs(sum(value for _, value in result["breakdown"]) - result["total_gb"]) < 1e-8
-        assert result["fits"] == (result["total_gb"] <= result["free_gb"])
+        assert not result["fits"]  # synthetic driver has no verified target map
 
 
 def test_shared_plan_without_adapter_keeps_family_baseline(monkeypatch):
@@ -379,3 +379,42 @@ def test_shared_plan_without_adapter_keeps_family_baseline(monkeypatch):
         run=dict(dit_path="mock", network_dim=64, optimizer_type="puresoap", optimizer_args="max_precond_dim=3072"),
         megapixels=.25, free_gb=12, card_gb=12, margin_gb=1.5, use_history=False, include_adapter=False)
     assert result["extra_gb"] == 0 and result["peak_gb"] == 8.0
+
+
+def test_factored_quantized_state_inventory():
+    from fizgig.families import vram_plan as p
+    # One small and one large factor: FP32 below threshold; shared codebooks above it.
+    factors = [(16,64), (16,512)]
+    for opt, m in (("adamw8bit",2),("pagedadamw8bit",2),("ademamix8bit",3),("lion8bit",1)):
+        expected = 4*m*1024 + m*(8192 + 4*32) + (1024 if m==1 else 2048)
+        assert p._state_inventory(factors,opt,{}) == expected
+    assert p._state_inventory(factors,"adafactor",{}) == 4*(16+64+1+16+512+1)
+    assert p._state_inventory(factors,"adafactor",{"beta1":.9}) == 4*(16+64+1+16+512+1+1024+8192)
+    assert p._state_inventory(factors,"prodigy",{"slice_p":4}) < p._state_inventory(factors,"prodigy",{})
+    assert p._state_inventory(factors,"automagic3",{"polarity_history":16}) > p._state_inventory(factors,"automagic3",{})
+    assert p.step_gb([(6144,6144)],32,"lora_tsd") >= 4*6144**2/1024**3
+
+
+def test_recipe_key_isolated_by_cap_rank_targets_and_args():
+    from fizgig.families import vram_plan as p
+    run = dict(network_type="lora",optimizer_type="puresoap",optimizer_args="max_precond_dim=512",network_dim=32)
+    inv = [("a", (3072,1536))]
+    def key(r=run, targets=inv):
+        return p.recipe_key("krea2","int8",r,targets,megapixels=.25,pictures=1)
+    assert key() != key({**run,"optimizer_args":"max_precond_dim=3072"})
+    assert key() != key({**run,"network_dim":64})
+    assert key() != key(targets=[("b",(3072,1536))])
+
+
+def test_exact_target_census(tmp_path):
+    from types import SimpleNamespace as NS
+    from fizgig.families import vram_plan as p
+    path = str(tmp_path/"weights.safetensors")
+    save_file({"dit.a.weight":torch.zeros(32,64),"dit.b.weight":torch.zeros(64,32),
+               "dit.unrelated.weight":torch.zeros(128,128)},path)
+    drv=NS(block_map=lambda _: [NS(blocks=[NS(id="0"),NS(id="1")])],
+           lora_target_names=lambda _: ["a","b"],block_of=lambda name: {"a":"0","b":"1"}[name])
+    assert p.target_inventory(drv,path) == [("a",(32,64)),("b",(64,32))]
+    assert p.target_inventory(drv,path,blocks=["1"]) == [("b",(64,32))]
+    drv.lora_target_names=lambda _: ["a","missing"]
+    assert p.target_inventory(drv,path) is None

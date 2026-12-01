@@ -69,7 +69,20 @@ def run_for(desc, values, files, *, margin_gb=None):
             return None
     except (ValueError, TypeError):
         return None  # a partially typed number is not a valid run
+    # Mirror the launcher's training block selection.
+    blocks = []
+    if desc.identity_blocks and values.get("FAMILY_FAST_ID") and not (launch.slider_on(desc, values) or launch.edit_on(desc, values)):
+        blocks = list(desc.identity_blocks)
+    elif desc.train_areas and not launch.slider_on(desc, values):
+        blocks = launch.area_blocks(desc, values)
+    if launch.slider_on(desc, values) and desc.slider_ultra_blocks and values.get("FAMILY_SLIDER_ULTRA"):
+        blocks = list(desc.slider_ultra_blocks)
+    tokens, _ = launch.option_tokens(desc, {**values, "models": files or {}})
+    options = dict(tok.split("=", 1) for j,tok in enumerate(tokens)
+                   if j and tokens[j-1]=="--family_option" and "=" in tok)
     return {"dit_path": dit, "network_type": "lokr" if lokr else "lora",
+            "train_blocks": blocks, "family_options": options,
+            "global_replay": desc.key=="krea2" and options.get("training_method")=="global_replay",
             "network_dim": rank, "lokr_factor": factor,
             "optimizer_type": str(values.get("OPTIMIZER_TYPE") or "adamw").strip(),
             "optimizer_args": str(values.get("OPTIMIZER_ARGS") or "").strip(),
@@ -263,6 +276,8 @@ if __name__ == "__main__":        # the subprocess: [family, precision, blocks_t
         raise SystemExit
     desc = get(fam)
     driver = desc.load_driver()
+    if run is not None:
+        driver.set_options(run.get("family_options") or {})
     free = quant.free_vram_gb()
 
     from fizgig.families import vram_plan
