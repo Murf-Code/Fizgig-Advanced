@@ -38,3 +38,7 @@ One legal-code sweep plus scale refit improved combined local reconstruction obj
 ### Independent numerical confirmation (research only)
 
 Frozen code+scale candidates tested on 16 new source clusters (zero exact source/latent overlap with development), 64 BF16 teacher captures, no fitting. Q4 passes: 5.74% J reduction, 95% CI 3.96–6.56%, forward/backward error reductions 11.25%/22.96%. Hybrid 4.70% gain, CI 3.83–5.31%, misses fixed 5% point threshold despite positive component improvements. Both family/timestep gates pass. Only Q4 qualifies for next-stage testing; 12 projections, not whole-model release proof. Runtime and portable LoRA gates pending.
+
+### Q4 runtime qualification — 2026-12-01
+
+12 locked Q4 projections pass actual BF16 runtime numerical screen (5.7375% combined error reduction, CI 3.9570–6.5591%), bitwise decode and zero oracle error in both directions; paired wall ratio 1.0000224 (upper CI 1.0009996), identical workspace and payload bytes. CPU and general checks passed. Same held-out bank, no new independent sources. Full model expansion, fresh confirmation, whole-model speed/memory and portable LoRA qualification outstanding; hybrid held; no release promotion.
