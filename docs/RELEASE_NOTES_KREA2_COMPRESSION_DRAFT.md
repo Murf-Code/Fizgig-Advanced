@@ -22,3 +22,7 @@
 - Exact archive sizes and supported hardware, limitations and final candidate hashes.
 
 Current status (2026-12-01): research-only implementation, prior targeted CPU suites passed, real BF16 capture and full-sized fitting not yet validated. First pilot stopped before model loading on an indexed CUDA allocator argument; corrected in 4c7f2e4. No measured teacher-guided accuracy improvement established. No release version chosen.
+
+### Pilot evidence (not a release claim)
+
+Real frozen BF16 pilot completed at 4c7f2e4: four fit-only captures, 64 rows, full-sized block 27 MLP down. Two scale iterations reduced local fitted objective 5.44% Q4 and 4.43% hybrid; forward and backward squared errors also fell on those same inputs. No selection or independent confirmation, full-model quality, speed/VRAM non-regression or portable-adapter evidence. Reported original archive checks passed. Preserve the conditional wording above; no release promotion.
