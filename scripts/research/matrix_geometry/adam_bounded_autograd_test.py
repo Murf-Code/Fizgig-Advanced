@@ -134,12 +134,67 @@ def layouts():
     assert p.data_ptr()==q.data_ptr()
 
 
+def trainer_factory_gate():
+    from fizgig.training.optimizers import create_optimizer, available_optimizers
+    from fizgig.training.state_safety import (optimizer_implementation, validate_resume_implementation,
+                                               parameter_identity, validate_optimizer_layout)
+    from fizgig.training.ema import EMAWeights
+    for family in DEFAULTS:
+        torch.manual_seed(9)
+        m=Model(16)
+        n=copy.deepcopy(m)
+        name="research_"+family+"_me"
+        control="research_"+family+"32"
+        lr=DEFAULTS[family]["lr"]
+        a,label=create_optimizer(name,list(m.parameters()),lr)
+        b,control_label=create_optimizer(control,list(n.parameters()),lr)
+        assert type(a) is BoundedOptimizer and label==name and control_label==control
+        assert name not in available_optimizers(probe=False)
+        assert control not in available_optimizers(probe=False)
+        assert optimizer_implementation(a)!=optimizer_implementation(b)
+        assert parameter_identity(m,a)==parameter_identity(n,b)
+        meta={"optimizer_implementation":optimizer_implementation(a)}
+        validate_resume_implementation(meta,a)
+        try:
+            validate_resume_implementation(meta,b)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("accepted incompatible research resume")
+        try:
+            create_optimizer(name,[torch.nn.Parameter(torch.ones(4))],lr)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("silent optimizer fallback")
+        ea,eb=EMAWeights(m,.98),EMAWeights(n,.98)
+        x,y=torch.randn(6,48),torch.randn(6,32)
+        for i in range(3):
+            step(m,a,x,y,[0,1,2,3,4],i==1)
+            step(n,b,x,y,[0,1,2,3,4],i==1)
+            check(m,n,a,b)
+            ea.update()
+            eb.update()
+            ea.swap_in()
+            eb.swap_in()
+            assert all(torch.equal(p,q) for p,q in zip(m.parameters(),n.parameters()))
+            ea.swap_out()
+            eb.swap_out()
+            a._validate_live()
+            check(m,n,a,b)
+        validate_optimizer_layout(a,a.state_dict())
+        assert same(ea.state_dict(),eb.state_dict())
+        print("PASS trainer factory, metadata identity, EMA and fail-closed resume: "+family,flush=True)
+
+
 def main():
     ap=argparse.ArgumentParser()
     ap.add_argument("--device",choices=("cpu","cuda"),default="cpu")
     args=ap.parse_args()
     torch.set_num_threads(1)
     layouts()
+    if args.device=="cpu":
+        trainer_factory_gate()
     for family in DEFAULTS:
         for rank in (16,32,64):
             roundtrip(family,rank,args.device)
