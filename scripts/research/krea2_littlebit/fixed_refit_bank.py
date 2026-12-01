@@ -201,6 +201,18 @@ def pilot_cluster(plan):
     return max(plan['splits']['fit'],key=size)
 
 
+def configure_capture_device():
+    """Use the actual indexed CUDA device for allocator configuration."""
+    index=torch.cuda.current_device()
+    device=torch.device("cuda",index)
+    free,total=torch.cuda.mem_get_info(index)
+    if free<=512*2**20: raise RuntimeError("insufficient GPU headroom")
+    fraction=min(1.,(free-512*2**20)/total)
+    torch.cuda.set_per_process_memory_fraction(fraction,index)
+    print(f"[BF16 bank] {device}: allocator fraction {fraction:.4f}, free {free/2**30:.2f} GiB",flush=True)
+    return device
+
+
 def capture(repo,raw,plan_path,split,out,swaps=26,pilot=False):
     plan=load_plan(plan_path)
     if sha(raw)!=plan["raw_sha256"]: raise ValueError("raw teacher hash mismatch")
@@ -217,10 +229,7 @@ def capture(repo,raw,plan_path,split,out,swaps=26,pilot=False):
     with safe_open(str(raw),framework="pt",device="cpu") as f:
         if not ELIGIBLE<=set(f.keys()) or any(f.get_slice(k).get_dtype()!="BF16" for k in ELIGIBLE):
             raise ValueError("raw BF16 main-projection inventory required")
-    device=torch.device("cuda")
-    free,total=torch.cuda.mem_get_info(device)
-    if free<=512*2**20: raise RuntimeError("insufficient GPU headroom")
-    torch.cuda.set_per_process_memory_fraction(min(1.,(free-512*2**20)/total),device)
+    device=configure_capture_device()
     driver=Krea2Driver()
     driver.set_options({"training_method":"global_replay"})
     model=driver.load_dit(str(raw),"cpu").eval().requires_grad_(False)

@@ -133,3 +133,27 @@ def test_queue_stops_after_pilot(tmp_path,monkeypatch):
 def test_pilot_timeout(tmp_path):
     with pytest.raises(TimeoutError):
         queue.stream([sys.executable,"-c","import time; time.sleep(10)"],tmp_path/"timeout.log",tmp_path,timeout=.2)
+
+
+@pytest.mark.parametrize("index",[0,2])
+def test_capture_allocator_uses_index(monkeypatch,index):
+    calls=[]
+    monkeypatch.setattr(torch.cuda,"current_device",lambda:index)
+    def mem(device):
+        assert device==index
+        return 10*2**30,12*2**30
+    def limit(fraction,device):
+        assert isinstance(device,int) and device==index
+        calls.append(fraction)
+    monkeypatch.setattr(torch.cuda,"mem_get_info",mem)
+    monkeypatch.setattr(torch.cuda,"set_per_process_memory_fraction",limit)
+    assert bank.configure_capture_device()==torch.device("cuda",index)
+    assert calls==[pytest.approx(9.5/12)]
+
+
+def test_capture_allocator_rejects_low_headroom(monkeypatch):
+    monkeypatch.setattr(torch.cuda,"current_device",lambda:0)
+    monkeypatch.setattr(torch.cuda,"mem_get_info",lambda index:(512*2**20,12*2**30))
+    monkeypatch.setattr(torch.cuda,"set_per_process_memory_fraction",lambda *args:pytest.fail("must not change allocator"))
+    with pytest.raises(RuntimeError,match="insufficient GPU headroom"):
+        bank.configure_capture_device()
