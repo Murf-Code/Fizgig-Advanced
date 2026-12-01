@@ -1674,6 +1674,14 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     smoke_rows, smoke_validation = [], []
     smoke_previous_active = set(range(28))
     optimizer_match = (family_options or {}).get("optimizer_match")
+    # Opt-in correctness logging; keep ordinary and speed runs uninstrumented.
+    resume_trace = os.environ.get("FIZGIG_SELECTIVE_RESUME_TRACE", "0") == "1"
+    if resume_trace:
+        from fizgig.training.selective_compensation import SUPPORTED
+        if (not selective_global_replay or optimizer_match or optimizer_smoke or finetune
+                or adaptive_lr or per_image_lr or compensation_optimizer not in SUPPORTED):
+            raise RuntimeError("Selective resume trace requires an ordinary native Krea2 Selective run, "
+                               "without Adaptive/per-image LR or another research queue")
     match_rows, match_initial = [], None
     match_previous_active = set(range(28))
     from fizgig.training import vesper
@@ -2164,7 +2172,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     # Background loading (training/prefetch.py): the next batches are read from the cache while the GPU trains -
     # the same batches in the same order. Its timing feeds the CPU / GPU / disk readout either way.
     from fizgig.training import prefetch as _prefetch
-    _bg = _prefetch.wanted(background_loading) and not slider_prompts and not optimizer_match and not optimizer_smoke
+    _bg = _prefetch.wanted(background_loading) and not slider_prompts and not optimizer_match and not optimizer_smoke and not resume_trace
     if _bg and _prefetch.reads_draw_global_random(group):
         logger.info("[data] background loading: off for this run - its reference distillation picks a reference "
                     "as each picture is read, which has to happen in step with training")
@@ -2864,8 +2872,11 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             optimizer.log_every = 1  # every-step cap telemetry, equally for all TSD comparison arms
         if selective_arm(optimizer_match):
             driver.validate_selective_compensation_optimizer(optimizer)
-    if optimizer_smoke:
+    if optimizer_smoke or resume_trace:
         driver._optimizer_match_audit = True
+    if resume_trace:
+        from fizgig.training.selective_compensation import validate_optimizer
+        validate_optimizer(optimizer, compensation_optimizer)
     if selective_compensation:
         from fizgig.training.selective_compensation import validate_optimizer
         validate_optimizer(optimizer, compensation_optimizer)
@@ -3024,6 +3035,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     # ceil(steps / N) and the schedule runs in those updates. Sliders already backpropagate two poles per step: 1.
     accum = 1 if slider else max(1, int(gradient_accumulation_steps or 1))
     updates_per_epoch = math.ceil(steps_per_epoch / accum)
+    if resume_trace:
+        if accum != 1 or bsz != 1 or ema is None or _order_contract is None:
+            raise RuntimeError("Selective resume trace requires batch/accum 1, EMA and deterministic epoch order")
+        logger.info("[selective-resume-trace] correctness audit enabled; do not use its runtime as a speed result")
     if optimizer_match and (updates_per_epoch != 13 or accum != 1 or bsz != 1):
         raise RuntimeError("Optimizer smoke test requires 13 training batches after the two-image holdout. Select the original 15-image dataset.")
     if optimizer_smoke:
@@ -3971,6 +3986,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             _match_step_started = time.perf_counter()
         if selective_global_replay:
             driver.validate_selective_gradients()
+        if resume_trace:
+            from fizgig.training import selective_resume_trace as trace
+            trace_record, trace_inactive = trace.before(
+                driver, optimizer, params, compensation_optimizer, match_input_hash, global_step + 1)
         selective_snapshot = driver.selective_snapshot_before_step() if selective_global_replay else None
         if selective_snapshot is not None and getattr(driver, "_effective_reference_workers", 1) > 1:
             logger.info("[astra-reference] probe %.3fs; actual workers=%s intra-op threads=%s",
@@ -4094,6 +4113,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             scheduler.step()
         if ema is not None:
             ema.update()                   # after the clipped step, so the average tracks what was applied
+        if resume_trace:
+            record = trace.after(trace_record, trace_inactive, driver, optimizer, params,
+                                 compensation_optimizer, ema, scheduler, gen)
+            logger.info("%s%s", trace.MARKER, json.dumps(record, sort_keys=True, allow_nan=False))
         pending = 0
 
     def _early_final(final, epoch):
@@ -4882,7 +4905,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     dop_sum[1] += 1
                 for _p in _frozen_now:
                     _p.requires_grad_(True)
-            if optimizer_match or optimizer_smoke:
+            if optimizer_match or optimizer_smoke or resume_trace:
                 from fizgig.web.optimizer_match import input_hash, checkpoint
                 match_input_hash = input_hash(batch.get("item_keys"), _info.get("input_hash"))
                 if not _info.get("input_hash"):
