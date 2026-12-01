@@ -10,6 +10,9 @@ on:
       - 'src/fizgig/web/static/app.js'
       - 'src/fizgig/web/server.py'
       - 'checks/test_puresoap_release.py'
+      - 'checks/test_vram_planner.py'
+      - 'checks/test_vram_inventory_native.py'
+      - 'src/fizgig/web/batch_plan.py'
       - '.github/workflows/puresoap-wip.yml'
 jobs:
   cpu:
@@ -29,3 +32,5 @@ jobs:
           pip install -r checks/requirements.txt
       - run: python -m pytest -q checks/test_puresoap_release.py checks/test_vram_planner.py
       - run: node --check src/fizgig/web/static/app.js
+      - run: pip install bitsandbytes==0.50.2
+      - run: python -m pytest -q checks/test_vram_inventory_native.py

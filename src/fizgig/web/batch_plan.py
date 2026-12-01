@@ -95,7 +95,9 @@ def run_for(desc, values, files, *, margin_gb=None):
 def note(desc, one, many, batch):
     """The row's note from the two plans ((precision, swap, free GB) at batch 1 and at the batch)."""
     labels = {"bf16": "bf16", "int8": "int8", "nf4": "4-bit NF4", "hqq": "4-bit HQQ", "fp8": "fp8"}
-    (p1, s1, free), (pn, sn, _) = one, many
+    (p1, s1, free), (pn, sn, _) = one[:3], many[:3]
+    if len(many) > 3 and many[3] is False:
+        return "This batch is not a verified fit; inspect the VRAM estimate or choose a smaller batch."
     where = f"On this card ({free:.0f} GB free)"
     if (p1, s1) == (pn, sn):
         return f"{where} batch {batch} fits as batch 1 does: {labels.get(p1, p1)}" + \
@@ -186,7 +188,10 @@ def preview(desc, values, env, busy=False, files=None, margin_gb=None):
             got = "running"
     if got == "running":
         return {"pending": True}, True
-    return (got if isinstance(got, dict) and got.get("census") else None), False
+    if not isinstance(got, dict) or not got.get("census"):
+        return None, False
+    # Internal inventory and history keys are not browser display data.
+    return {k: v for k, v in got.items() if k not in ("target_inventory", "history_keys", "corrections")}, False
 
 
 def fit(desc, values, env, files=None):
@@ -310,5 +315,9 @@ if __name__ == "__main__":        # the subprocess: [family, precision, blocks_t
                 best = n
         print(json.dumps(best))
         raise SystemExit
-    plans = [plan(n) for n in (1, int(batch))]
-    print(json.dumps([[*plans[0], free], [*plans[1], free]]))
+    if run is not None and not desc.own_plan:
+        plans = [shared(n) for n in (1, int(batch))]
+        print(json.dumps([[p["precision"], p["swap"], free, p["fits"]] for p in plans]))
+    else:
+        plans = [plan(n) for n in (1, int(batch))]
+        print(json.dumps([[*plans[0], free], [*plans[1], free]]))

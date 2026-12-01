@@ -2788,6 +2788,15 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             if actual != planned["target_inventory"]:
                 logger.warning("[vram] loaded trainable map differs from header plan; history disabled for this run")
                 _vram_learn = False
+                # Compare the actual cost before starting training. A wider/unexpected map
+                # cannot silently invalidate the capacity calculation.
+                actual_extra, _ = vram_plan.extra_gb(
+                    desc, dit_path, network_type, network_dim, optimizer_type,
+                    optimizer_args=optimizer_args, ema=_ema_on,
+                    frozen_files=(context_lora_path, training_adapter), card_gb=quant.card_gb(),
+                    megapixels=_vram_mp, pictures=bsz, shapes=[shape for _,shape in actual])
+                if actual_extra > planned["extra_gb"] + 1e-8:
+                    raise RuntimeError("Auto VRAM plan underestimated the loaded adapter map; choose explicit precision/swap with more headroom and restart.")
     if vesper_candidate:
         from fizgig.families.lora import TRAINABLE
         scales = {id(w.adapters[TRAINABLE][0].weight): w.scales[TRAINABLE]

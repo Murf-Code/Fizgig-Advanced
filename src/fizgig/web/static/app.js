@@ -1202,7 +1202,7 @@ function showVramPlan(note, plan) {
   bar.style.width = "100%";
   bar.setAttribute("aria-label", "Estimated VRAM relative to available memory");
   panel.append(bar, el("div", {text: plan.precision.toUpperCase() + " · " + plan.swap +
-    " blocks swapped · " + (plan.fits ? "estimated fit" : "may exceed available memory")}));
+    " blocks swapped · " + (!plan.exact_targets ? "target map unverified" : plan.fits ? "estimated fit" : "may exceed available memory")}));
   const detail = el("details", {});
   detail.open = !!S._vramDetailsOpen;
   detail.addEventListener("toggle", () => { S._vramDetailsOpen = detail.open; });
