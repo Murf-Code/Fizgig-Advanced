@@ -22,3 +22,51 @@ Use raw BF16 teacher Z=W*R, aligned raw BF16 teacher activation X*R and output c
 ## Implementation status
 
 Phase 1: isolated CPU-first core fixed_format_refit.py (archive payload unpack/pack, explicit signed codebooks, existing matrix-free PCG reuse, BF16 rounded guard, deterministic joint-delta sweep, equal-stratum row normalization). Tests cover synthetic Q4/hybrid exact byte roundtrip, fixed mask/bytes, fit objective, legal codes, zero-scale leverage and overflow, stratum weighting. CI wired into compression CPU gate. Phase 1 is not a runnable real-model queue: raw BF16 capture/cluster manifest and sealed split collector, selection/bootstrap runner, independent CUDA action and portable quality validation are outstanding. Do not run historical INT8 bank as if it were fresh BF16. Large FP64 CPU workspace/compute requires real-shape budgeting and chunking before enabling a real run; no offline preparation or speed/quality claims yet. Archive publication hardening and low-memory guard are separate tasks; current execution runtime remains untouched.
+
+
+## Phase 2: standalone capture and numerical screen (2026-12-01)
+
+Phase 1 CPU gate passed (run 46652199134: 41 compression/replay/refit tests passed, one skip; 113 safety tests passed; CPU preflight passed). Phase 2 adds separate research-only CLIs; CPU tests pending. No UI or production training change.
+
+### Capture plan
+
+Use a fresh diverse dataset with at least 32 manually reviewed original-source/near-duplicate clusters, one representative per cluster, not the historical calibration set. Prepare normal Krea2 caches first, verify correct source/caption/encoder/VAE pairing. Example manifest (repeat with 32+ distinct clusters):
+
+```json
+{"source_clusters_reviewed":true,"items":[
+ {"cluster":"source-001","source":"images/photo.png",
+  "latent":"cache/photo_0992x0992_krea2.safetensors",
+  "text":"cache/photo_krea2_te.safetensors"}
+]}
+```
+
+Paths relative to manifest or absolute. Actual cache filenames required. Plan hashes source and cache files, binds raw teacher hash, deterministic 50/25/25 split (minimum 16/8/8), four fixed timestep strata .125/.375/.625/.875 and deterministic source/stratum noise. Capture 16 aligned valid image/text rows. Hashes catch exact file/latent duplicates; they cannot certify near-duplicate independence or cache provenance. Frozen BF16 teacher uses Global Replay's process-local scope with no LoRA or optimizer, default 26 H2D swaps, 512 MiB sampled-free floor. Main weights compared to raw BF16 before swapping. Actual CUDA viability remains unverified; no INT8 fallback.
+
+### Manual staged commands (not yet a UI queue)
+
+Use Fizgig's Python environment from repository root. Replace placeholder paths and hashes with verified values.
+
+```powershell
+$lab = "scripts/research/krea2_littlebit"
+python "$lab/fixed_refit_bank.py" plan --manifest reviewed-sources.json --raw RAW_BF16.safetensors --output refit-plan.json
+python "$lab/fixed_refit_bank.py" capture --repo . --raw RAW_BF16.safetensors --plan refit-plan.json --split fit --out refit-fit
+python "$lab/fixed_refit_bank.py" capture --repo . --raw RAW_BF16.safetensors --plan refit-plan.json --split selection --out refit-selection
+python "$lab/fixed_refit_bank.py" capture --repo . --raw RAW_BF16.safetensors --plan refit-plan.json --split confirmation --out refit-sealed
+```
+
+Keep confirmation uninspected until one selection lock per format is frozen. Procedural sealing, not cryptographic access control. Minimum 128 frozen teacher backwards across splits. Failed capture lacks completed bank.json.
+
+```powershell
+$common = @("--raw","RAW_BF16.safetensors","--q4","q4-execution.safetensors","--q4-sha","VERIFIED_Q4_SHA","--hybrid","qh-overlay3.safetensors","--hybrid-sha","VERIFIED_HYBRID_SHA","--plan","refit-plan.json")
+python "$lab/fixed_refit_screen.py" select @common --fit refit-fit --selection refit-selection --out refit-selected
+```
+
+Scale-only is default. If selection warrants code sweep, run select with --code-sweep in a new directory before unsealing; keep scale-only unless the code arm improves selection J by at least 1% relative to scale-only and passes component gates against control. Freeze exactly one lock file and its SHA256. Then:
+
+```powershell
+$lock = "refit-selected/selection-lock.json"
+$hash = (Get-FileHash $lock -Algorithm SHA256).Hash.ToLower()
+python "$lab/fixed_refit_screen.py" confirm @common --lock $lock --lock-sha $hash --confirmation refit-sealed --out refit-confirmation.json
+```
+
+Screen writes per-projection payloads only; no full archive publication. Default FP64 CPU workspace estimate limit 32 GiB and 2 GiB available-RAM cushion, not a measured peak. Confirm pairs entire source clusters with 2,000 bootstrap draws, enforces 5% mean J improvement and separate pooled forward/backward and family/stratum gates. Confirmation report path reserved before scoring; a failed run is not permission to retune. This is a local numerical screen, not actual runtime-action or portable-quality qualification. Full archive assembly and CUDA/non-regression gates remain outstanding.

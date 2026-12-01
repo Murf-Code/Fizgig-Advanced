@@ -1,0 +1,246 @@
+"""Frozen raw-BF16 teacher capture for fixed-format Q4/hybrid refits.
+
+No LoRA, optimizer, trainer monkeypatch, or packed-weight runtime. Explicit
+reviewed source clusters and hashed existing Krea2 latent/text cache pairs.
+"""
+import argparse
+from contextlib import contextmanager
+import hashlib
+import json
+import math
+from pathlib import Path
+import sys
+
+import torch
+import torch.nn.functional as F
+from safetensors import safe_open
+from safetensors.torch import load_file, save_file
+
+from fixed_format_refit import KEYS
+from valid_tokens import valid_rows
+from fit_queue import atomic_json
+
+PROTOCOL = "qh-bf16-bank-v1"
+TIMESTEPS = (.125,.375,.625,.875)
+ROWS = 16
+SPLITS = ("fit","selection","confirmation")
+
+
+def sha(path):
+    with Path(path).open("rb") as f:
+        return hashlib.file_digest(f,"sha256").hexdigest()
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+
+
+def split_clusters(clusters):
+    """Deterministic balanced split of one reviewed representative per cluster."""
+    if len(set(clusters))!=len(clusters) or len(clusters)<32 or any(not isinstance(c,str) or not c.strip() for c in clusters):
+        raise ValueError("need >=32 distinct reviewed source-cluster representatives")
+    order=sorted(clusters,key=lambda c:hashlib.sha256(("qh-refit-v1:"+c).encode()).digest())
+    n=len(order)//4
+    return dict(zip(SPLITS,(order[:len(order)-2*n],order[len(order)-2*n:len(order)-n],order[-n:])))
+
+
+def freeze_plan(manifest,raw,output):
+    if output.exists(): raise FileExistsError(output)
+    data=json.loads(manifest.read_text(encoding="utf-8"))
+    if data.get("source_clusters_reviewed") is not True:
+        raise ValueError("review near-duplicates/crops/caption variants before declaring source clusters")
+    items=[]
+    for row in data["items"]:
+        item={"cluster":row["cluster"]}
+        for k in ("source","latent","text"):
+            p=(manifest.parent/row[k]).resolve()
+            item[k]=str(p)
+            item[k+"_sha256"]=sha(p)
+        items.append(item)
+    for k in ("source","latent"):
+        if len({v[k+"_sha256"] for v in items})!=len(items):
+            raise ValueError("duplicate source or latent across representatives")
+    split=split_clusters([v["cluster"] for v in items])
+    plan={"protocol":PROTOCOL,"raw_sha256":sha(raw),"items":items,"splits":split,
+          "timesteps":list(TIMESTEPS),"rows":ROWS,"keys":list(KEYS),
+          "source_clusters_reviewed":True}
+    plan["plan_sha256"]=digest(plan)
+    output.parent.mkdir(parents=True,exist_ok=True)
+    atomic_json(output,plan)
+    return plan
+
+
+def load_plan(path):
+    plan=json.loads(Path(path).read_text(encoding="utf-8"))
+    claimed=plan.pop("plan_sha256")
+    if digest(plan)!=claimed or plan.get("protocol")!=PROTOCOL:
+        raise ValueError("frozen capture plan hash/protocol mismatch")
+    if (plan["splits"]!=split_clusters([v["cluster"] for v in plan["items"]])
+        or plan["keys"]!=list(KEYS) or plan["timesteps"]!=list(TIMESTEPS)
+        or plan["rows"]!=ROWS or plan["source_clusters_reviewed"] is not True):
+        raise ValueError("invalid fixed capture plan")
+    for k in ("source","latent"):
+        if len({v[k+"_sha256"] for v in plan["items"]})!=len(plan["items"]):
+            raise ValueError("duplicate source/latent identity")
+    plan["plan_sha256"]=claimed
+    return plan
+
+
+def load_inputs(item,device):
+    for k in ("source","latent","text"):
+        if sha(item[k])!=item[k+"_sha256"]:
+            raise ValueError("source/cache changed: "+k)
+    lat=load_file(item["latent"])
+    keys=[k for k in lat if k.startswith("latent_") and not k.startswith("latent_control_")]
+    text=load_file(item["text"])
+    if len(keys)!=1 or not {"hidden_states","attention_mask"}<=set(text):
+        raise ValueError("expected Krea2 image and text caches")
+    x=lat[keys[0]]
+    h,m=text["hidden_states"],text["attention_mask"]
+    if (x.ndim!=3 or x.shape[0]!=16 or min(x.shape[1:])<2 or any(n%2 for n in x.shape[1:])
+        or h.ndim!=3 or m.ndim!=1 or h.shape[0]!=len(m) or not m.bool().any()
+        or not ((m==0)|(m==1)).all() or not torch.isfinite(x).all()
+        or not torch.isfinite(h).all()):
+        raise ValueError("invalid cached teacher input")
+    return x[None].to(device=device,dtype=torch.bfloat16),{
+        "hidden_states":h[None].to(device=device,dtype=torch.bfloat16),
+        "attention_mask":m[None].to(device=device,dtype=torch.bool)}
+
+
+class Observer:
+    """Capture only the replayed forward and its actual output cotangent."""
+    def __init__(self,model):
+        self.active=False
+        self.values={}
+        modules=dict(model.named_modules())
+        self.handles=[modules[k[:-7]].register_forward_hook(self.hook(k)) for k in KEYS]
+
+    @contextmanager
+    def scope(self):
+        if self.active: raise RuntimeError("nested replay scope")
+        self.active=True
+        try: yield
+        finally: self.active=False
+
+    def hook(self,key):
+        def observe(module,args,y):
+            if not self.active: return
+            if not y.requires_grad or key+".x" in self.values:
+                raise RuntimeError("missing or duplicate replay observation")
+            x=args[0].detach().reshape(-1,args[0].shape[-1])
+            if len(x)!=self.layout[1]["sequence_tokens"] or y.numel()//y.shape[-1]!=len(x):
+                raise RuntimeError("unexpected replay token geometry")
+            idx=self.layout[0].to(x.device)
+            sample=x.index_select(0,idx).cpu().contiguous()
+            def backward(dy):
+                if not self.active or key+".dy" in self.values:
+                    raise RuntimeError("unexpected teacher gradient lifetime")
+                g=dy.detach().reshape(-1,dy.shape[-1]).index_select(0,idx).cpu().contiguous()
+                self.values[key+".x"]=sample
+                self.values[key+".dy"]=g
+            y.register_hook(backward)
+        return observe
+
+    def start(self,driver,model,latent,cond):
+        _,mask=driver._text(cond,latent.device)
+        count=(latent.shape[-2]//model.config.patch)*(latent.shape[-1]//model.config.patch)
+        mask=F.pad(mask,(0,(-(count+mask.shape[1]))%256),value=False)
+        self.layout=valid_rows(count,mask,ROWS)
+        self.values={}
+
+    def finish(self):
+        if set(self.values)!={k+s for k in KEYS for s in (".x",".dy")}:
+            raise RuntimeError("incomplete frozen teacher replay capture")
+        if any(not torch.isfinite(v).all() for v in self.values.values()):
+            raise ValueError("nonfinite teacher action")
+        return self.values
+
+    def close(self):
+        for h in self.handles: h.remove()
+
+
+def capture(repo,raw,plan_path,split,out,swaps=26):
+    plan=load_plan(plan_path)
+    if sha(raw)!=plan["raw_sha256"]: raise ValueError("raw teacher hash mismatch")
+    if out.exists(): raise FileExistsError(out)
+    sys.path.insert(0,str(repo.resolve()/"src"))
+    from fizgig.krea2.driver import Krea2Driver
+    from fizgig.krea2.utils import dit_layout
+    from native_codec import ELIGIBLE
+    if dit_layout(str(raw))!="": raise ValueError("quantized checkpoint is not raw BF16")
+    if not torch.cuda.is_available() or not 1<=swaps<=26:
+        raise ValueError("CUDA and explicit 1..26 block swaps required")
+    with safe_open(str(raw),framework="pt",device="cpu") as f:
+        if not ELIGIBLE<=set(f.keys()) or any(f.get_slice(k).get_dtype()!="BF16" for k in ELIGIBLE):
+            raise ValueError("raw BF16 main-projection inventory required")
+    device=torch.device("cuda")
+    free,total=torch.cuda.mem_get_info(device)
+    if free<=512*2**20: raise RuntimeError("insufficient GPU headroom")
+    torch.cuda.set_per_process_memory_fraction(min(1.,(free-512*2**20)/total),device)
+    driver=Krea2Driver()
+    driver.set_options({"training_method":"global_replay"})
+    model=driver.load_dit(str(raw),"cpu").eval().requires_grad_(False)
+    # Validate the actual loaded operator before any ring weight is replaced.
+    with safe_open(str(raw),framework="pt",device="cpu") as f:
+        params=dict(model.named_parameters())
+        if any(params[k].dtype!=torch.bfloat16 or not torch.equal(params[k],f.get_tensor(k)) for k in sorted(ELIGIBLE)):
+            raise ValueError("loaded teacher differs from raw BF16")
+        if any(p.requires_grad or p.dtype!=torch.bfloat16 for p in params.values()):
+            raise ValueError("teacher must be fully frozen BF16")
+    del params
+    driver.enable_block_swap(model,swaps,device,supports_backward=True,send_only=True)
+    if not hasattr(model.offloader,"copier"): raise RuntimeError("H2D-only ring required")
+    observer=Observer(model)
+    driver._littlebit_replay_scope=observer.scope
+    out.mkdir(parents=True,exist_ok=False)
+    records=[]
+    by_cluster={i["cluster"]:i for i in plan["items"]}
+    try:
+        for cluster in plan["splits"][split]:
+            latent,cond=load_inputs(by_cluster[cluster],device)
+            for stratum,t in enumerate(TIMESTEPS):
+                # Noise is fixed by source identity and stratum; repeated
+                # execution of the same manifest realizes the same teacher task.
+                seed=int(hashlib.sha256((cluster+":"+str(stratum)).encode()).hexdigest()[:15],16)
+                noise=torch.randn(latent.shape,generator=torch.Generator().manual_seed(seed))
+                observer.start(driver,model,latent,cond)
+                with torch.enable_grad():
+                    loss=driver._block_local_training_loss(model,latent,noise,torch.tensor([t]),cond)
+                    driver.backward_training_loss()
+                if not math.isfinite(float(loss)): raise ValueError("nonfinite frozen teacher loss")
+                values=observer.finish()
+                name=f"capture-{len(records):05d}.safetensors"
+                path=out/name
+                save_file(values,str(path))
+                records.append({"cluster":cluster,"stratum":stratum,"timestep":t,"noise_seed":seed,
+                                "file":name,"sha256":sha(path),"tokens":observer.layout[1],"loss":float(loss)})
+                print(f"[BF16 bank {split}] {len(records)}/{len(plan['splits'][split])*len(TIMESTEPS)}",flush=True)
+                if torch.cuda.mem_get_info(device)[0]<512*2**20:
+                    raise RuntimeError("teacher capture lost required GPU headroom")
+        if sha(raw)!=plan["raw_sha256"]: raise ValueError("teacher changed")
+        if any(p.grad is not None for p in model.parameters()): raise RuntimeError("teacher parameters accumulated gradients")
+        atomic_json(out/"bank.json",{"status":"completed","protocol":PROTOCOL,"split":split,
+                   "plan_sha256":plan["plan_sha256"],"raw_sha256":plan["raw_sha256"],"keys":list(KEYS),
+                   "records":records,"swaps":swaps,"teacher":"frozen-raw-bf16-no-adapters",
+                   "peak_allocated_bytes":torch.cuda.max_memory_allocated(device),
+                   "peak_reserved_bytes":torch.cuda.max_memory_reserved(device)})
+    finally:
+        observer.close()
+        del driver._littlebit_replay_scope
+
+
+def main():
+    ap=argparse.ArgumentParser(description=__doc__)
+    sub=ap.add_subparsers(dest="mode",required=True)
+    p=sub.add_parser("plan")
+    for k in ("manifest","raw","output"): p.add_argument("--"+k,type=Path,required=True)
+    p=sub.add_parser("capture")
+    for k in ("repo","raw","plan","out"): p.add_argument("--"+k,type=Path,required=True)
+    p.add_argument("--split",choices=SPLITS,required=True)
+    p.add_argument("--swaps",type=int,default=26)
+    a=ap.parse_args()
+    if a.mode=="plan": freeze_plan(a.manifest,a.raw,a.output)
+    else: capture(a.repo,a.raw,a.plan,a.split,a.out,a.swaps)
+
+
+if __name__=="__main__": main()
