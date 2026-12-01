@@ -1620,6 +1620,18 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     desc = get_family(family)
     if desc is None or not desc.training_ready:
         raise RuntimeError(f"unknown or untrainable family {family!r}")
+    _adam_research = str(optimizer_type or "").strip().lower() in (
+        "research_lion32", "research_lion_me", "research_ademamix32", "research_ademamix_me")
+    if _adam_research:
+        # Initial trainer experiment: fixed placement and explicit memory settings.
+        # Shared slabs must never be relocated or rebound during training.
+        if (desc.key != "krea2" or finetune or str(network_type).lower() != "lora"
+                or train_blocks or slider_pairs or slider_prompts or dop or share_worker is not None
+                or batch_size_auto or precision not in ("bf16", "int8")
+                or blocks_to_swap < 0 or compile_blocks != "off" or auto_reclaim_vram
+                or int8_rotated_backward or (family_options or {}).get("training_method")):
+            raise ValueError("Adam research needs plain Krea 2 LoRA, fixed BF16/INT8 placement and swap, "
+                             "compile off, auto batch/reclaim off, standard training only")
     _meta_t0 = time.time()                     # the saved LoRA's training time (training_metadata)
     _meta_best = [None, None]                  # best validation loss and its epoch, with or without early stop
     validate_output_name(output_name)          # before any model loads, not at the first save an epoch in (#70)
@@ -1775,6 +1787,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         driver._vesper_block27_enabled = vesper_block27
     if (memory_research or full_quality) and (desc.key != "krea2" or global_replay or finetune or slider_pairs or slider_prompts or dop or share_worker is not None or str(network_type).lower() != "lora" or train_blocks or int(gradient_accumulation_steps) != 1):
         raise ValueError("memory research requires standard unrestricted Krea 2 LoRA, accumulation 1, no DOP or helper")
+    if _adam_research and global_replay:
+        raise ValueError("Adam research first trainer test excludes Global Replay")
     if global_replay:
         unsupported = []
         if str(network_type or "lora").lower() != "lora":
