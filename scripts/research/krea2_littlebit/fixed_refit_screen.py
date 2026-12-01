@@ -30,7 +30,7 @@ def read_bank(folder,plan,split):
     bank=json.loads((folder/"bank.json").read_text(encoding="utf-8"))
     if (bank.get("status")!="completed" or bank.get("protocol")!=PROTOCOL
         or bank.get("split")!=split or bank.get("plan_sha256")!=plan["plan_sha256"]
-        or bank.get("raw_sha256")!=plan["raw_sha256"] or bank.get("keys")!=list(refit.KEYS)
+        or bank.get("raw_sha256")!=plan["raw_sha256"] or bank.get("keys")!=plan["keys"]
         or bank.get("teacher")!="frozen-raw-bf16-no-adapters"):
         raise ValueError("wrong teacher bank or split")
     want={(c,i) for c in plan["splits"][split] for i in range(len(TIMESTEPS))}
@@ -50,7 +50,7 @@ def panels(folder,bank,key,z):
     ans=[]
     for r in bank["records"]:
         with safe_open(str(folder/r["file"]),framework="pt",device="cpu") as f:
-            if set(f.keys())!={k+s for k in refit.KEYS for s in (".x",".dy")}:
+            if set(f.keys())!={k+s for k in bank["keys"] for s in (".x",".dy")}:
                 raise ValueError("capture inventory mismatch")
             x,g=f.get_tensor(key+".x"),f.get_tensor(key+".dy")
         if (x.ndim!=2 or g.ndim!=2 or x.shape!=(len(g),z.shape[1])
@@ -103,13 +103,16 @@ def aggregate(rows,idx=None):
     return float(j.mean()),components
 
 
-def compare(control,candidate,bootstrap=False):
+def compare(control,candidate,bootstrap=False,keys=None):
+    keys=refit.KEYS if keys is None else tuple(keys)
+    if len(control)!=len(candidate) or len(control)!=len(keys):
+        raise ValueError("incomplete projection scores")
     a,ac=aggregate(control); b,bc=aggregate(candidate)
     if a<=0: raise ValueError("zero control objective")
     gain=1-b/a
     pooled=(bc.mean(axis=(0,1))<=ac.mean(axis=(0,1))).all()
     family={}
-    for i,k in enumerate(refit.KEYS):
+    for i,k in enumerate(keys):
         family.setdefault(k.split(".",2)[2],[]).append(i)
     groups=[(ac[ix].mean(axis=(0,1)),bc[ix].mean(axis=(0,1))) for ix in family.values()]
     groups.extend((ac[:,t].mean(0),bc[:,t].mean(0)) for t in range(len(TIMESTEPS)))

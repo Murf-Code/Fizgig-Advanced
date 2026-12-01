@@ -91,13 +91,14 @@ def freeze_plan(manifest,raw,output,confirmation_lock=None):
     return plan
 
 
-def load_plan(path):
+def load_plan(path,keys=None):
+    keys=KEYS if keys is None else tuple(keys)
     plan=json.loads(Path(path).read_text(encoding="utf-8"))
     claimed=plan.pop("plan_sha256")
     if digest(plan)!=claimed or plan.get("protocol")!=PROTOCOL:
         raise ValueError("frozen capture plan hash/protocol mismatch")
     if (plan["splits"]!=plan_splits(plan["items"],plan.get("confirmation_lock_sha256"))
-        or plan["keys"]!=list(KEYS) or plan["timesteps"]!=list(TIMESTEPS)
+        or plan["keys"]!=list(keys) or plan["timesteps"]!=list(TIMESTEPS)
         or plan["rows"]!=ROWS or plan["source_clusters_reviewed"] is not True):
         raise ValueError("invalid fixed capture plan")
     for k in ("source","latent"):
@@ -141,11 +142,12 @@ def load_inputs(item,device):
 
 class Observer:
     """Capture only the replayed forward and its actual output cotangent."""
-    def __init__(self,model):
+    def __init__(self,model,keys=None):
+        self.keys=KEYS if keys is None else tuple(keys)
         self.active=False
         self.values={}
         modules=dict(model.named_modules())
-        self.handles=[modules[k[:-7]].register_forward_hook(self.hook(k)) for k in KEYS]
+        self.handles=[modules[k[:-7]].register_forward_hook(self.hook(k)) for k in self.keys]
 
     @contextmanager
     def scope(self):
@@ -181,7 +183,7 @@ class Observer:
         self.values={}
 
     def finish(self):
-        if set(self.values)!={k+s for k in KEYS for s in (".x",".dy")}:
+        if set(self.values)!={k+s for k in self.keys for s in (".x",".dy")}:
             raise RuntimeError("incomplete frozen teacher replay capture")
         if any(not torch.isfinite(v).all() for v in self.values.values()):
             raise ValueError("nonfinite teacher action")
@@ -226,8 +228,9 @@ def configure_capture_device():
     return device
 
 
-def capture(repo,raw,plan_path,split,out,swaps=26,pilot=False):
-    plan=load_plan(plan_path)
+def capture(repo,raw,plan_path,split,out,swaps=26,pilot=False,keys=None):
+    keys=KEYS if keys is None else tuple(keys)
+    plan=load_plan(plan_path,keys)
     if sha(raw)!=plan["raw_sha256"]: raise ValueError("raw teacher hash mismatch")
     if out.exists(): raise FileExistsError(out)
     if pilot and split!="fit": raise ValueError("pilot is fit-only")
@@ -258,7 +261,7 @@ def capture(repo,raw,plan_path,split,out,swaps=26,pilot=False):
     del params
     driver.enable_block_swap(model,swaps,device,supports_backward=True,send_only=True)
     if not hasattr(model.offloader,"copier"): raise RuntimeError("H2D-only ring required")
-    observer=Observer(model)
+    observer=Observer(model,keys)
     driver._littlebit_replay_scope=observer.scope
     out.mkdir(parents=True,exist_ok=False)
     records=[]
@@ -293,7 +296,7 @@ def capture(repo,raw,plan_path,split,out,swaps=26,pilot=False):
         if sha(raw)!=plan["raw_sha256"]: raise ValueError("teacher changed")
         if any(p.grad is not None for p in model.parameters()): raise RuntimeError("teacher parameters accumulated gradients")
         atomic_json(out/"bank.json",{"status":"completed","protocol":PROTOCOL,"split":"pilot" if pilot else split,
-                   "plan_sha256":plan["plan_sha256"],"raw_sha256":plan["raw_sha256"],"keys":list(KEYS),
+                   "plan_sha256":plan["plan_sha256"],"raw_sha256":plan["raw_sha256"],"keys":list(keys),
                    "records":records,"swaps":swaps,"teacher":"frozen-raw-bf16-no-adapters",
                    "peak_allocated_bytes":torch.cuda.max_memory_allocated(device),
                    "peak_reserved_bytes":torch.cuda.max_memory_reserved(device)})
