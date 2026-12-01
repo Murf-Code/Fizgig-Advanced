@@ -835,11 +835,11 @@ def form(desc):
         _row("OPTIMIZER_TYPE", "Optimizer Type", "choice", tip=OPTIMIZER_TYPE_TIP, choices=_optimizers(),
              choice_labels={"polora": POLORA_CHOICE_LABEL, "puresoap": "PureSOAP", "soap": "SOAP (legacy / advanced)"}, choice_tips=OPTIMIZER_TYPE_TIPS),
         _row("OPTIMIZER_ARGS", "Optimizer Args", tip=OPTIMIZER_ARGS_TIP),
-        _row("PURESOAP_BOUND", "Preconditioning cap", "combo", choices=("512", "256", "128", "64"),
-             hint="512 recommended. Other… allows a custom cap (1–512).",
-             tip="Preconditions only matrix axes at or below the cap. Lower values save VRAM only if "
-                 "they exclude another axis, and may change learning. A cap below LoRA rank can skip "
-                 "the rank axis. Resume requires the original cap. For larger caps use legacy SOAP."),
+        _row("PURESOAP_BOUND", "Preconditioning cap", "combo", choices=("256", "512", "1024", "1536", "2048", "3072"),
+             hint="512 recommended. Larger caps can sharply increase VRAM and training time.",
+             tip="Preconditions matrix axes at or below this size. Memory changes only when another axis "
+                 "becomes eligible; covariance memory grows quadratically with axis size. Higher caps "
+                 "may change learning and are not GPU-validated. Other… accepts 1–3072; resume requires the original cap."),
         # PoLoRA's own settings as boxes (shown with PoLoRA only): each one IS its Optimizer Args word, kept in step
         # both ways (app.js POLORA_BOXES; state() reads the args back), so the args stay the one record
         _row("POLORA_MAGNITUDE", "Magnitude", hint=POLORA_MAGNITUDE_HINT, tip=POLORA_MAGNITUDE_TIP),

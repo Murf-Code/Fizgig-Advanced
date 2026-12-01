@@ -95,6 +95,7 @@ def strip_polora_args(raw: str, to: str = "") -> str:
 # they never fall back to AdamW (#292)
 PURESOAP_DEFAULT_ARGS = "max_precond_dim=512 precondition_frequency=10 weight_decay=0.01"
 PURESOAP_DEFAULT_LR = "0.00025"
+PURESOAP_MAX_PRECOND = 3072
 NEW_OPTIMIZERS = ("prodigy", "muon", "muon_me", "automagic4", "polora", "soap", "puresoap", "lora_tsd")
 PAIR_OPTIMIZERS = ("polora", "lora_tsd")     # trained as (down, up) pairs: polora_pairs(net), plain LoRA only
 
@@ -391,8 +392,8 @@ def puresoap_kwargs(raw: str = "") -> dict:
                          "unsupported: " + ", ".join(sorted(extra)))
     args = {**defaults, **args}
     cap, freq, decay = (args[k] for k in ("max_precond_dim", "precondition_frequency", "weight_decay"))
-    if type(cap) is not int or not 1 <= cap <= 512:
-        raise ValueError("PureSOAP max_precond_dim must be an integer from 1 to 512")
+    if type(cap) is not int or not 1 <= cap <= PURESOAP_MAX_PRECOND:
+        raise ValueError(f"PureSOAP max_precond_dim must be an integer from 1 to {PURESOAP_MAX_PRECOND}")
     if type(freq) is not int or freq < 1:
         raise ValueError("PureSOAP precondition_frequency must be a positive integer")
     if type(decay) not in (float, int) or not math.isfinite(decay) or decay < 0:

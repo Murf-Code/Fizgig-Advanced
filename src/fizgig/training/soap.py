@@ -90,8 +90,9 @@ class SOAP(optim.Optimizer):
         if torch.get_default_dtype() != torch.float32:
             raise ValueError("PureSOAP requires FP32 default dtype")
         fixed = {k: v for k, v in self.defaults.items() if k != "lr"}
-        if not 1 <= fixed["max_precond_dim"] <= 512:
-            raise ValueError("PureSOAP requires a bounded dimension at most 512")
+        from fizgig.training.optimizers import PURESOAP_MAX_PRECOND
+        if type(fixed["max_precond_dim"]) is not int or not 1 <= fixed["max_precond_dim"] <= PURESOAP_MAX_PRECOND:
+            raise ValueError(f"PureSOAP requires a bounded integer dimension at most {PURESOAP_MAX_PRECOND}")
         for group in self.param_groups:
             if any(type(group.get(k)) is not type(v) or group[k] != v for k, v in fixed.items()):
                 raise ValueError("PureSOAP does not accept per-group recipe overrides")

@@ -37,7 +37,7 @@ LEARN_VERSION = 2                            # history entries before this (no b
 KEEP_RUNS = 5                                # recent runs remembered per key
 # optimizer state per trained weight, bytes, beyond its own value and gradient (fp32 LoRA weights: 4 + 4)
 STATE_BYTES = {"adamw": 8, "adamw8bit": 2, "pagedadamw8bit": 2, "ademamix8bit": 3, "pagedademamix8bit": 3,
-               "lion8bit": 1, "prodigy": 16, "muon": 4, "muon_me": 4, "polora": 8, "automagic3": 6, "automagic4": 8, "soap": 8,
+               "lion8bit": 1, "prodigy": 16, "muon": 4, "muon_me": 4, "polora": 8, "automagic3": 6, "automagic4": 8, "soap": 8, "puresoap": 8,
                "lora_tsd": 4, "cmuon": 4, "adafactor": 1}
 UNKNOWN_STATE_BYTES = 8                      # a module.path.ClassName optimizer: planned like AdamW
 SOAP_MAX_PRECOND = 10000                     # SOAP's max_precond_dim: wider sides get no matrix
@@ -68,16 +68,24 @@ def state_bytes(optimizer) -> int:
     return STATE_BYTES.get(str(optimizer or "").strip().lower(), UNKNOWN_STATE_BYTES)
 
 
-def adapter_gb(shapes, rank, optimizer) -> float:
+def adapter_gb(shapes, rank, optimizer, *, optimizer_args="") -> float:
     """GB a rank-`rank` LoRA on every Linear of `shapes` holds with `optimizer`: weights, gradients, its state."""
     rank, per = max(1, int(rank)), 8 + state_bytes(optimizer)
     total = 0.0
-    soap = str(optimizer or "").strip().lower() == "soap"
+    opt = str(optimizer or "").strip().lower()
+    soap = opt in ("soap", "puresoap")
+    cap = SOAP_MAX_PRECOND
+    if opt == "puresoap":
+        from fizgig.training.optimizers import PURESOAP_MAX_PRECOND, puresoap_kwargs
+        try:
+            cap = puresoap_kwargs(optimizer_args)["max_precond_dim"]
+        except ValueError:
+            cap = PURESOAP_MAX_PRECOND  # conservative while editing; invalid recipes cannot launch
     for o, i in shapes:
         n = rank * (o + i)
         total += n * per
         if soap:                                   # GG and Q per side (fp32) of the down (r, i) and up (o, r)
-            total += 8 * sum(d * d for d in (rank, i, o, rank) if d <= SOAP_MAX_PRECOND)
+            total += 8 * sum(d * d for d in (rank, i, o, rank) if d <= cap)
     return total / 1024 ** 3
 
 
@@ -89,7 +97,7 @@ STEP_BYTES = {"polora": (24, "group"), "lora_tsd": (16, "group"), "muon": (6, "g
               "adamw": (8, "tensor"), "adamw8bit": (8, "tensor"), "pagedadamw8bit": (8, "tensor"),
               "ademamix8bit": (8, "tensor"), "pagedademamix8bit": (8, "tensor"), "lion8bit": (4, "tensor"),
               "prodigy": (12, "tensor"), "automagic3": (8, "tensor"), "automagic4": (8, "tensor"),
-              "soap": (16, "tensor"), "adafactor": (8, "tensor")}
+              "soap": (16, "tensor"), "puresoap": (16, "tensor"), "adafactor": (8, "tensor")}
 UNKNOWN_STEP_BYTES = (8, "tensor")
 # An optimizer with a Compile option (PoLoRA): its compiled kernels keep two more fp32 copies of the largest group
 # alive between calls, plus the compiler's own buffers on the card. Chris's 4070 Ti, Nov 2026: the same PoLoRA run
@@ -314,7 +322,7 @@ def extra_gb(desc, dit_path, network_type, rank, optimizer, *, optimizer_args=""
     opt = str(optimizer or "").strip().lower()
     if shapes:
         ref_rank, ref_opt = getattr(desc, "train_memory_recipe", None) or TRAIN_MEMORY_RECIPE
-        d = (adapter_gb(shapes, rank, opt) + step_gb(shapes, rank, opt)
+        d = (adapter_gb(shapes, rank, opt, optimizer_args=optimizer_args) + step_gb(shapes, rank, opt)
              - adapter_gb(shapes, ref_rank, ref_opt) - step_gb(shapes, ref_rank, ref_opt))
         terms.append((f"rank {int(rank)} {opt} vs the figures' rank {ref_rank} {ref_opt}", max(ADAPTER_FLOOR_GB, d)))
         if optimizer_compiles(opt, optimizer_args):

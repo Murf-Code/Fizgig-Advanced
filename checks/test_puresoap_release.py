@@ -180,7 +180,7 @@ def test_public_preset_matches_native_bitwise():
     public.load_state_dict(copy.deepcopy(native.state_dict()))
 
 
-@pytest.mark.parametrize("raw", ["max_precond_dim=513","max_precond_dim=0","max_precond_dim=True",
+@pytest.mark.parametrize("raw", ["max_precond_dim=3073","max_precond_dim=0","max_precond_dim=True",
                                  "max_precond_dim=32.5","precondition_frequency=0","weight_decay=-1",
                                  "weight_decay=nan","memory_mode=compact","merge_dims=True","betas=0.9,0.99"])
 def test_public_recipe_rejects_unsafe_args(raw):
@@ -188,7 +188,7 @@ def test_public_recipe_rejects_unsafe_args(raw):
         create_optimizer("puresoap",[torch.nn.Parameter(torch.zeros(4,513))],.00025,raw)
 
 
-@pytest.mark.parametrize("cap", [8,32,512])
+@pytest.mark.parametrize("cap", [8,32,512,1024,1536,2048,3072])
 def test_public_cap_changes_only_eligible_axes(cap):
     p = torch.nn.Parameter(torch.zeros(32,64))
     opt,_ = create_optimizer("puresoap",[p],.00025,f"max_precond_dim={cap}")
@@ -240,9 +240,9 @@ def test_public_ui_help_and_preset():
     cap = next(r for s in form.form(desc)["sections"] for r in s["rows"]
                if r and r["key"] == "PURESOAP_BOUND")
     assert cap["kind"] == "combo"
-    assert cap["choices"] == ["512", "256", "128", "64"]
+    assert cap["choices"] == ["256", "512", "1024", "1536", "2048", "3072"]
     assert cap["default"] == "512"
-    assert "custom" in cap["hint"]
+    assert "Other" in cap["tip"]
     vals = form.apply_preset(desc,{},{"OPTIMIZER_TYPE":"puresoap"})
     assert vals["OPTIMIZER_ARGS"] == PURESOAP_DEFAULT_ARGS
     assert vals["LEARNING_RATE"] == "0.00025"
@@ -272,8 +272,8 @@ def test_bound_field_and_args_share_one_source():
     assert custom["force"]["PURESOAP_BOUND"] == "96"
     assert "refresh" in state["notes"]["OPTIMIZER_ARGS"]
     assert "PURESOAP_BOUND" in form.state(desc,{**vals,"OPTIMIZER_TYPE":"soap"})["hidden"]
-    state = form.state(desc,{**vals,"OPTIMIZER_ARGS":"max_precond_dim=1024"})
-    assert "1 to 512" in state["notes"]["OPTIMIZER_ARGS"]
+    state = form.state(desc,{**vals,"OPTIMIZER_ARGS":"max_precond_dim=3073"})
+    assert "1 to 3072" in state["notes"]["OPTIMIZER_ARGS"]
 
 
 def test_public_optimizer_switch_and_bound_js():
@@ -302,3 +302,21 @@ onValue({key:"OPTIMIZER_TYPE"},"adamw");
 assert.equal(S.values.OPTIMIZER_ARGS,"");
 """
     subprocess.run(["node","-e",helpers+"\n"+body+"\n"+harness],check=True)
+
+
+def test_public_vram_estimate_tracks_eligible_axes(monkeypatch):
+    from types import SimpleNamespace
+    from fizgig.families import vram_plan
+    shapes = [(3072, 1536), (4096, 512)]
+    rank = 32
+    def estimate(cap):
+        return vram_plan.adapter_gb(shapes, rank, "puresoap", optimizer_args=f"max_precond_dim={cap}")
+    assert estimate(512) == estimate(1024)
+    assert estimate(1536) - estimate(512) == 8 * 1536**2 / 1024**3
+    assert estimate(3072) - estimate(1536) == 8 * 3072**2 / 1024**3
+    assert vram_plan.adapter_gb(shapes, rank, "puresoap") == estimate(512)
+    monkeypatch.setattr(vram_plan, "linear_shapes", lambda path: shapes)
+    desc = SimpleNamespace(train_memory_recipe=None)
+    low = vram_plan.extra_gb(desc, "mock", "lora", rank, "puresoap")[0]
+    high = vram_plan.extra_gb(desc, "mock", "lora", rank, "puresoap", optimizer_args="max_precond_dim=3072")[0]
+    assert high - low == estimate(3072) - estimate(512)
