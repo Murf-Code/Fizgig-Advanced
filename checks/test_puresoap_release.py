@@ -1,0 +1,163 @@
+"""Release audit for the winning native bounded SOAP recipe (CPU only)."""
+import copy
+import io
+import pytest
+import torch
+
+from fizgig.training.soap import SOAP
+from fizgig.training.optimizers import create_optimizer
+from fizgig.training.state_safety import validate_optimizer_layout
+from test_save_stop import tiny, _run, _losses, SPE
+
+
+def make(params):
+    opt, _ = create_optimizer("soap", params, .00025,
+                             "max_precond_dim=512 precondition_frequency=10 weight_decay=0.01")
+    assert type(opt) is SOAP
+    return opt
+
+
+def equal(a, b):
+    if torch.is_tensor(a):
+        assert torch.equal(a, b)
+    elif isinstance(a, dict):
+        assert a.keys() == b.keys()
+        for k in a:
+            equal(a[k], b[k])
+    elif isinstance(a, (list, tuple)):
+        assert len(a) == len(b)
+        for x, y in zip(a, b):
+            equal(x, y)
+    else:
+        assert a == b
+
+
+@pytest.mark.parametrize("rank,width", [(4,1024), (16,3072), (32,6144), (64,3072), (128,1024)])
+@pytest.mark.parametrize("cut", [1,10,11])
+def test_native_serialized_continuation(rank, width, cut):
+    g = torch.Generator().manual_seed(42)
+    params = [torch.nn.Parameter(torch.randn(rank,width,generator=g)*.01),
+              torch.nn.Parameter(torch.zeros(width,rank))]
+    opt = make(params)
+    other = None
+    for n in range(1,23):
+        grads = [torch.randn(p.shape,generator=g)*.01 for p in params]
+        # Missing gradient must suspend moment age and weight decay, not reset them.
+        if n in (6,7):
+            grads[1] = None
+        before = [p.detach().clone() for p in params]
+        for p, grad in zip(params,grads):
+            p.grad = grad
+        opt.step()
+        if n == 1:
+            for p, old in zip(params,before):
+                assert torch.equal(p,old)  # initial covariance-only step
+        if n in (6,7):
+            assert torch.equal(params[1],before[1])
+        if other is not None:
+            for p,grad in zip(clones,grads):
+                p.grad = grad
+            other.step()
+            for p,q in zip(params,clones):
+                assert torch.equal(p,q)
+            equal(opt.state_dict(),other.state_dict())
+        if n == cut:
+            f = io.BytesIO()
+            torch.save(opt.state_dict(),f)
+            f.seek(0)
+            sd = torch.load(f,weights_only=True,map_location="cpu")
+            clones = [torch.nn.Parameter(p.detach().clone()) for p in params]
+            other = make(clones)
+            validate_optimizer_layout(other,sd)
+            other.load_state_dict(sd)
+            equal(opt.state_dict(),other.state_dict())
+    for p in params:
+        state = opt.state[p]
+        assert torch.isfinite(p).all()
+        assert state["step"] == (21 if p is params[0] else 19)
+        assert state["exp_avg"].dtype == state["exp_avg_sq"].dtype == torch.float32
+        for d, gg, q in zip(p.shape,state["GG"],state["Q"]):
+            if d > 512:
+                assert gg == q == []
+            else:
+                assert gg.shape == q.shape == (d,d)
+                assert torch.isfinite(gg).all()
+                torch.testing.assert_close(q.T @ q,torch.eye(d),atol=2e-5,rtol=2e-5)
+
+
+@pytest.mark.parametrize("fault", ["missing","wrong_shape","skipped","age","frequency","dtype"])
+def test_malformed_native_checkpoint_rejected_before_install(fault):
+    p = torch.nn.Parameter(torch.ones(4,513))
+    opt = make([p])
+    p.grad = torch.randn_like(p)
+    opt.step()
+    sd = copy.deepcopy(opt.state_dict())
+    s = sd["state"][0]
+    if fault == "missing":
+        del s["Q"]
+    elif fault == "wrong_shape":
+        s["GG"][0] = torch.zeros(3,3)
+    elif fault == "skipped":
+        s["Q"][1] = torch.eye(513)
+    elif fault == "age":
+        s["step"] = -1
+    elif fault == "frequency":
+        s["precondition_frequency"] = 0
+    elif fault == "dtype":
+        s["Q"][0] = s["Q"][0].half()
+    other = make([torch.nn.Parameter(p.detach().clone())])
+    before = copy.deepcopy(other.state_dict())
+    with pytest.raises(ValueError,match="SOAP checkpoint"):
+        other.load_state_dict(sd)
+    equal(before,other.state_dict())
+
+
+def test_native_cap_boundary():
+    p = torch.nn.Parameter(torch.zeros(512,513))
+    opt = make([p])
+    p.grad = torch.randn_like(p)
+    opt.step()
+    assert opt.state[p]["GG"][0].shape == (512,512)
+    assert opt.state[p]["GG"][1] == []
+    assert opt.state[p]["Q"][1] == []
+
+
+def test_native_trainer_save_stop(tiny,tmp_path):
+    T,cfg = tiny
+    out = tmp_path / "pure"
+    kw = dict(optimizer_type="soap",learning_rate=.00025,
+              optimizer_args="max_precond_dim=512 precondition_frequency=10 weight_decay=0.01",
+              lr_scheduler="constant",ema_decay=.98)
+    assert _run(T,cfg,out,press_at=SPE+2,**kw) == "stopped"
+    state = out / "t-000002-state"
+    (out / ".pause_requested").unlink()
+    assert _run(T,cfg,out,resume=str(state),**kw) == "done"
+    assert [r["s"] for r in _losses(out)] == list(range(1,3*SPE+1))
+    assert (out / "t.safetensors").is_file()
+
+
+def test_log_throttle_keeps_soap_diagnostics(monkeypatch):
+    # Execute the real writer in isolation: no server launch or hardware probes.
+    import ast
+    import re
+    import threading
+    from pathlib import Path
+    from types import SimpleNamespace
+    path = Path(__file__).resolve().parents[1] / "src/fizgig/web/server.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    node = next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=="append_log")
+    lock = threading.RLock()
+    buf = io.StringIO()
+    env = dict(_lock=lock,_log_n=[0],_log=[],_log_event=threading.Condition(lock),
+               _run_log={"file":buf,"bar_at":100},_BAR=re.compile(r"\d+%\|"),
+               LOG_CLEAR="clear",time=SimpleNamespace(time=lambda:101))
+    exec(compile(ast.Module(body=[node],type_ignores=[]),str(path),"exec"),env)
+    write=env["append_log"]
+    write("steps: 20%|bar\n")
+    assert not buf.getvalue()
+    for key in ("input","identity","epoch"):
+        line = 'steps: 20%|bar INFO:[soap-final-'+key+'] {"epoch":1}\n'
+        write(line)
+        assert line in buf.getvalue()
+    write('steps: 20%|bar [geometry-opt] update=1\n')
+    assert "[geometry-opt]" in buf.getvalue()

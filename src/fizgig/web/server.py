@@ -342,7 +342,8 @@ def append_log(text: str):
             return
         # A tqdm redraw can share a physical line with structured research telemetry.
         # Never throttle these records, even when a progress bar precedes them.
-        if _BAR.search(text) and "100%|" not in text and "[geometry-" not in text:
+        if _BAR.search(text) and "100%|" not in text and not any(
+                marker in text for marker in ("[geometry-", "[soap-final-")):
             if time.time() - _run_log["bar_at"] < 60:
                 return
             _run_log["bar_at"] = time.time()
