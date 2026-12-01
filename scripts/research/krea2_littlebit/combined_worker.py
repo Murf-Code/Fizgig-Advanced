@@ -13,6 +13,8 @@ from safetensors import safe_open
 import native_codec as codec
 import qh_overlay_runtime as overlay
 import q4_fast
+import q4_execution as execution
+import speed_runtime
 from research_trace import Trace,fingerprint
 from fit_queue import atomic_json,arg,OOM_EXIT
 from wddm_memory import WddmMemory
@@ -34,7 +36,7 @@ def strict_stream(model,swap,actual):
     return {"mode":"resident","streamed_blocks":0,"ring_slots":0}
 
 
-def packed_loader(archive,base,expected_raw,expected_archive,metrics):
+def packed_loader(archive,base,expected_raw,expected_archive,metrics,speed_mode=None):
     def load(driver,path,device,precision="bf16",blocks_to_swap=0,supports_backward=True,send_only=False):
         from fizgig.families import quant
         swap=int(blocks_to_swap)
@@ -45,8 +47,10 @@ def packed_loader(archive,base,expected_raw,expected_archive,metrics):
             raise ValueError("packed source/archive hash mismatch")
         with safe_open(str(archive),framework="pt",device="cpu") as packed:
             specs=codec.manifest(packed)
-            if set(specs)!=codec.ELIGIBLE or set(packed.keys())!=codec.ELIGIBLE or packed.metadata().get("source_sha256")!=expected_raw:
+            if set(specs)!=codec.ELIGIBLE or set(packed.keys())!=codec.ELIGIBLE or packed.metadata().get("raw_sha256" if base==execution.NAME else "source_sha256")!=expected_raw:
                 raise ValueError("full compact archive/source mismatch")
+            if base==execution.NAME and packed.metadata().get("protocol")!=execution.NAME:
+                raise ValueError("execution archive protocol mismatch")
             layouts=[{k.split(".",2)[2]:v for k,v in specs.items() if k.startswith(f"blocks.{i}.")} for i in range(28)]
             if any(l!=layouts[0] for l in layouts) or any(s["codec"]!=base for s in specs.values()):
                 raise ValueError("incompatible ring layouts")
@@ -70,7 +74,9 @@ def packed_loader(archive,base,expected_raw,expected_archive,metrics):
                             module.bias=torch.nn.Parameter(raw.get_tensor(name+".bias",device=torch.device("cpu"),dtype=dtype),requires_grad=False)
                         p=packed.get_tensor(key).clone()
                         total+=p.nbytes
-                        if base==overlay.NAME:
+                        if speed_mode:
+                            speed_runtime.install(module,p,specs[key],speed_mode)
+                        elif base==overlay.NAME:
                             overlay.install(module,p,specs[key])
                         else:
                             q4_fast.install_fast(module,p,specs[key],key,fp32_partial=False)
@@ -173,7 +179,9 @@ class CombinedTrace:
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--repo",type=Path,required=True)
-    ap.add_argument("--base",choices=BASES,required=True)
+    ap.add_argument("--base",choices=(*BASES,execution.NAME),required=True)
+    ap.add_argument("--speed-mode",choices=speed_runtime.MODES)
+    ap.add_argument("--cache-mib",type=int,default=256)
     ap.add_argument("--optimizer",choices=OPTIMIZERS,required=True)
     ap.add_argument("--raw-sha",required=True)
     ap.add_argument("--archive",type=Path)
@@ -202,8 +210,12 @@ def main():
         raise ValueError("invalid fixed compression trainer contract")
     if (a.base=="int8")!=(a.archive is None) or bool(a.archive)!=bool(a.archive_sha):
         raise ValueError("archive/base mismatch")
+    if a.cache_mib<0 or (a.speed_mode and (not a.limit or a.optimizer!="muon_me" or a.base not in (execution.NAME,overlay.NAME))) or (a.base==execution.NAME and not a.speed_mode):
+        raise ValueError("speed mode requires isolated Muon-ME probe and matching archive")
+    if a.base==overlay.NAME and a.speed_mode in speed_runtime.TILES: raise ValueError("hybrid direct unsupported")
     out.mkdir(parents=True,exist_ok=True)
     metrics={"status":"running","base":a.base,"optimizer":a.optimizer,"swaps":swap,"limit":a.limit,
+             "speed_mode":a.speed_mode,"cache_mib":a.cache_mib,
              "raw_sha256":a.raw_sha,"archive_sha256":a.archive_sha,
              "peak_allocated_bytes":0,"peak_reserved_bytes":0}
     start=time.monotonic()
@@ -214,6 +226,7 @@ def main():
     old_val=FixedValidation.run
     old_vae=Krea2Driver.load_vae
     old_decode=Krea2Driver.decode
+    old_scope=getattr(Krea2Driver,"_littlebit_replay_scope",None)
     trace=CombinedTrace(json.loads(a.reference.read_text(encoding="utf-8")) if a.reference else None,a.limit)
     def collect(device=None):
         if torch.cuda.is_initialized():
@@ -224,10 +237,17 @@ def main():
         return old_reset(device)
     def load(*args,**kwargs):
         if a.base!="int8":
-            return packed_loader(a.archive,a.base,a.raw_sha,a.archive_sha,metrics)(*args,**kwargs)
-        if codec.sha256(args[1])!=a.raw_sha: raise ValueError("stock source hash mismatch")
-        model,actual=old_load(*args,**kwargs)
-        metrics["stream"]=strict_stream(model,swap,actual)
+            model,actual=packed_loader(a.archive,a.base,a.raw_sha,a.archive_sha,metrics,a.speed_mode)(*args,**kwargs)
+        else:
+            if codec.sha256(args[1])!=a.raw_sha: raise ValueError("stock source hash mismatch")
+            model,actual=old_load(*args,**kwargs)
+            metrics["stream"]=strict_stream(model,swap,actual)
+        def observe(module,args):
+            if trace.pending is not None:
+                count=int(args[0].shape[1])
+                prior=trace.pending.setdefault("tokens",count)
+                if prior!=count or count%256: raise RuntimeError("unexpected main-block token shape")
+        model.blocks[0].register_forward_pre_hook(observe)
         return model,actual
     def optimizer(*args,**kwargs):
         opt,label=old_opt(*args,**kwargs)
@@ -268,6 +288,8 @@ def main():
         torch.cuda.reset_peak_memory_stats=reset
         FixedValidation.run=validation
         Krea2Driver.load_vae=load_vae; Krea2Driver.decode=decode
+        if a.speed_mode=="reuse":
+            Krea2Driver._littlebit_replay_scope=lambda self: speed_runtime.replay_scope(a.cache_mib)
         train._LITTLEBIT_COMBINED=True; train._LITTLEBIT_TRACE=trace
         sys.argv=[sys.argv[0],*tail]
         train.main()
@@ -288,6 +310,9 @@ def main():
         collect()
         quant.load_base=old_load; optimizers.create_optimizer=old_opt; torch.cuda.reset_peak_memory_stats=old_reset
         FixedValidation.run=old_val; Krea2Driver.load_vae=old_vae; Krea2Driver.decode=old_decode
+        if old_scope is None:
+            if hasattr(Krea2Driver,"_littlebit_replay_scope"): del Krea2Driver._littlebit_replay_scope
+        else: Krea2Driver._littlebit_replay_scope=old_scope
         train._LITTLEBIT_COMBINED=False; train._LITTLEBIT_TRACE=None
         if monitor: metrics["wddm_memory"]=monitor.stop()
         metrics["seconds"]=time.monotonic()-start

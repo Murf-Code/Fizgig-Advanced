@@ -33,9 +33,9 @@ def test_fixed_combined_plan(tmp_path):
     assert not got.problems
     assert len(got.stages)==3
     assert got.stages[0].cmd[1].endswith("compression_prepare.py")
-    assert got.stages[1].cmd[1].endswith("compression_preflight.py")
+    assert got.stages[1].cmd[1].endswith("q4_execution_prepare.py")
     cmd=got.stages[2].cmd
-    assert cmd[1].endswith("compression_suite.py")
+    assert cmd[1].endswith("speed_suite.py")
     tail=cmd[cmd.index("--")+1:]
     assert lb.arg(tail,"--blocks_to_swap")=="26"
     assert lb.arg(tail,"--optimizer_args")==OPT_ARGS

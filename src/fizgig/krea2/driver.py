@@ -12,6 +12,7 @@ trains Krea 2 the way src/fizgig/krea2/trainer.py does:
   quantisation (INT8 / NF4) covers the blocks' Linears only, as the original's fp8 / int8 / NF4 paths
 """
 import re
+from contextlib import nullcontext
 
 import numpy as np
 
@@ -539,9 +540,11 @@ class Krea2Driver(FamilyDriver):
                 if dit.blocks_to_swap:
                     dit.offloader.wait_for_block(index)
                 x = inputs[index].to(state["device"], non_blocking=True).detach().requires_grad_(True)
-                with torch.autocast(device_type=state["device"].type, dtype=DTYPE):
-                    hidden = dit.blocks[index](x, state["tvec"], state["freqs"], state["attn_params"])
-                torch.autograd.backward(hidden, grad)
+                scope = getattr(self, "_littlebit_replay_scope", nullcontext)
+                with scope():
+                    with torch.autocast(device_type=state["device"].type, dtype=DTYPE):
+                        hidden = dit.blocks[index](x, state["tvec"], state["freqs"], state["attn_params"])
+                    torch.autograd.backward(hidden, grad)
                 grad = x.grad
                 if grad is None:
                     raise RuntimeError(f"Krea 2 block {index} did not propagate a gradient to its input.")

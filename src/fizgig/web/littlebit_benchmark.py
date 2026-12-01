@@ -14,7 +14,7 @@ CASES = {"stock": ("int8", 0), "nf4": ("nf4", 0),
          "lb2-r512-hqq": ("lb2-hqq", 512), "mixed": ("mixed", 0)}
 CASES["stock-repeat"] = ("int8",0)
 COMBINED_CASE="compression-me"
-COMBINED_IMPLEMENTATION="compression-suite-v1"
+COMBINED_IMPLEMENTATION="compression-speed-v2"
 SMOKE_CASES=("stock","stock-repeat","q6-had")
 LEGACY_CASES=tuple(CASES)
 CASES.update({k:(k,0) for k in ("qh2","qh3","qh-mix25")})
@@ -344,7 +344,7 @@ def update(values, status, log=None):
         data=read_json(root/"littlebit-report.json")
         if not data: return "failed"
         suite=read_json(out/"compression-suite-report.json")
-        if status=="finished" and (not suite or suite.get("status") not in ("completed","completed_with_oom")):
+        if status=="finished" and (not suite or suite.get("status") not in ("completed","no_qualifying_candidate")):
             status="failed"
         data["cases"][case].update(status=status,suite=suite)
         atomic_json(root/"littlebit-report.json",data)

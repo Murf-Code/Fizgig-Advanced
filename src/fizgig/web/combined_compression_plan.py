@@ -59,10 +59,10 @@ def adjust(desc,values,plan,repo,resume):
         plan.stages.insert(0,Stage("Prepare/reuse Q4 and 3-bit hybrid",[
             cmd[0],str(scripts/"compression_prepare.py"),"--raw",str(raw),"--q4",str(q4),
             "--overlay-report",str(overlay_report),"--out",str(prepared)]))
-        plan.stages.insert(plan.stages.index(stage),Stage("Reduced packed Global Replay CUDA preflight",[cmd[0],str(scripts/"compression_preflight.py"),"--repo",str(repo),"--out",str(out/"compression-preflight.json")]))
-        stage.cmd=[cmd[0],str(scripts/"compression_suite.py"),"--repo",str(repo),
-                   "--prepared",str(prepared/"prepare-report.json"),"--out",str(out),"--",*cmd[2:]]
-        plan.console.append("[Compression suite] Six common arms: 1 MP, rank32, 2 epochs, Global Replay, Selective off, 26 swaps. After common transfer, short Muon-ME descent probes. Results are in compression-suite-results.zip.")
+        plan.stages.insert(plan.stages.index(stage),Stage("Prepare/reuse lossless Q4 execution archive",[cmd[0],str(scripts/"q4_execution_prepare.py"),"--prepared",str(prepared/"prepare-report.json"),"--out",str(archives/"q4-execution-v2")]))
+        stage.cmd=[cmd[0],str(scripts/"speed_suite.py"),"--repo",str(repo),
+                   "--prepared",str(prepared/"prepare-report.json"),"--execution",str(archives/"q4-execution-v2"),"--out",str(out),"--",*cmd[2:]]
+        plan.console.append("[Compression speed gate] Reuse saved Q4; 10-update native probe (2 warmup + 8 measured), projection speed screen, only qualifying packed candidates get short full-model probes. Results: compression-suite-results.zip.")
     except (OSError,ValueError,TypeError,KeyError) as exc:
         plan.problems.append(str(exc))
     return plan
