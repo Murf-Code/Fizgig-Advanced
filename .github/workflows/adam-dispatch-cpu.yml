@@ -1,0 +1,31 @@
+name: Adam family dispatch CPU gate
+on:
+  workflow_dispatch:
+  push:
+    branches: [research/polora-kernel-efficiency]
+    paths:
+      - 'scripts/research/matrix_geometry/adam_dispatch_screen.py'
+      - '.github/workflows/adam-dispatch-cpu.yml'
+jobs:
+  screen:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CUDA_VISIBLE_DEVICES: '-1'
+      OMP_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install -r checks/requirements.txt bitsandbytes==0.50.2
+      - run: python scripts/research/matrix_geometry/adam_dispatch_screen.py --device cpu --smoke --ranks 16 32 64 --steps 10 --output adam-dispatch-cpu.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: adam-dispatch-cpu
+          path: adam-dispatch-cpu.json
+          if-no-files-found: error
