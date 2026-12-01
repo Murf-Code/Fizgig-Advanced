@@ -203,8 +203,8 @@ def main():
     ap.add_argument("--smoke",action="store_true")
     ap.add_argument("--output",default="adam-dispatch-report.json")
     args=ap.parse_args()
-    if args.steps<4 or (args.device=="cpu" and not args.smoke):
-        ap.error("Need >=4 steps; CPU requires --smoke")
+    if args.steps<8 or (args.device=="cpu" and not args.smoke):
+        ap.error("Need >=8 steps; CPU requires --smoke")
     dev=torch.device(args.device)
     cuda=dev.type=="cuda"
     if cuda and not torch.cuda.is_available():
@@ -249,9 +249,10 @@ def main():
                 setup_extra=torch.cuda.max_memory_allocated(dev)-base if cuda else None
                 records=[]
                 for step in range(args.steps+2):
-                    # Mostly active steps, plus irregular masks and different moment ages.
+                    # Measure aligned ages first, then irregular masks and different ages.
                     # Explicit zero gradients are distinct from absent ones.
-                    active=[not(step%4==1 and j%5==0) for j in range(len(ps))]
+                    aligned = step < 6
+                    active=[not(not aligned and step%4==1 and j%5==0) for j in range(len(ps))]
                     for j,grad in enumerate(grads):
                         grad.normal_(generator=g)
                         if step%4==2 and j%7==0:
@@ -274,7 +275,7 @@ def main():
                         calls,copies=candidate.step(active,lr)
                     sync()
                     row=dict(ms=(time.perf_counter()-t)*1000,calls=calls,copied_bytes=copies,
-                             active_factors=sum(active),masked=not all(active))
+                             active_factors=sum(active),masked=not all(active),phase="aligned" if aligned else "irregular")
                     if cuda:
                         row.update(extra_allocated=torch.cuda.max_memory_allocated(dev)-before,
                                    peak_allocated=torch.cuda.max_memory_allocated(dev),
@@ -286,6 +287,8 @@ def main():
                 result=dict(rank=rank,name=name,status="finished",factor_count=len(shapes),
                             factor_elements=sum(a*b for a,b in shapes),finite=finite,
                             median_warm_ms=statistics.median(x["ms"] for x in warm),
+                            aligned_median_ms=statistics.median(x["ms"] for x in warm if x["phase"]=="aligned"),
+                            irregular_median_ms=statistics.median(x["ms"] for x in warm if x["phase"]=="irregular"),
                             full_gradient_median_ms=statistics.median(x["ms"] for x in warm if not x["masked"]),
                             masked_median_ms=statistics.median(x["ms"] for x in warm if x["masked"]),
                             state_bytes=candidate.storage_bytes() if candidate else inventory(opt)["unique_storage_bytes"],
