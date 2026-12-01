@@ -237,6 +237,12 @@ def test_public_ui_help_and_preset():
     assert "puresoap" in row["choices"]
     assert row["choice_labels"]["puresoap"] == "PureSOAP"
     assert "larger" in row["choice_tips"]["puresoap"]
+    cap = next(r for s in form.form(desc)["sections"] for r in s["rows"]
+               if r and r["key"] == "PURESOAP_BOUND")
+    assert cap["kind"] == "combo"
+    assert cap["choices"] == ["512", "256", "128", "64"]
+    assert cap["default"] == "512"
+    assert "custom" in cap["hint"]
     vals = form.apply_preset(desc,{},{"OPTIMIZER_TYPE":"puresoap"})
     assert vals["OPTIMIZER_ARGS"] == PURESOAP_DEFAULT_ARGS
     assert vals["LEARNING_RATE"] == "0.00025"
@@ -262,6 +268,8 @@ def test_bound_field_and_args_share_one_source():
     state = form.state(desc,vals)
     assert "PURESOAP_BOUND" not in state["hidden"]
     assert state["force"]["PURESOAP_BOUND"] == "128"
+    custom = form.state(desc,{**vals,"OPTIMIZER_ARGS":"max_precond_dim=96"})
+    assert custom["force"]["PURESOAP_BOUND"] == "96"
     assert "refresh" in state["notes"]["OPTIMIZER_ARGS"]
     assert "PURESOAP_BOUND" in form.state(desc,{**vals,"OPTIMIZER_TYPE":"soap"})["hidden"]
     state = form.state(desc,{**vals,"OPTIMIZER_ARGS":"max_precond_dim=1024"})
@@ -288,6 +296,8 @@ assert.equal(S.values.PURESOAP_BOUND,"512");
 assert.equal(S.values.OPTIMIZER_ARGS,"max_precond_dim=512 precondition_frequency=10 weight_decay=0.01");
 onValue({key:"PURESOAP_BOUND"},"64");
 assert.equal(S.values.OPTIMIZER_ARGS,"max_precond_dim=64 precondition_frequency=10 weight_decay=0.01");
+onValue({key:"PURESOAP_BOUND"},"96");
+assert.equal(S.values.OPTIMIZER_ARGS,"max_precond_dim=96 precondition_frequency=10 weight_decay=0.01");
 onValue({key:"OPTIMIZER_TYPE"},"adamw");
 assert.equal(S.values.OPTIMIZER_ARGS,"");
 """
