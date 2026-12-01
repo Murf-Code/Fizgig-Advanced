@@ -191,3 +191,83 @@ def test_scale_screen_stops_before_confirmation(tmp_path,monkeypatch):
     assert report["promotion_allowed"] is False
     assert not (out/"confirmation").exists()
     assert all(v["seconds"]>=0 for v in report["stages"].values())
+
+
+def test_fresh_confirmation_queue_no_fit(tmp_path,monkeypatch):
+    import fixed_refit_screen as screen
+    out=tmp_path/"run"; parent=tmp_path/"parent"
+    folder=parent/"code-refinement"; folder.mkdir(parents=True)
+    lock=folder/"selection-lock.json"; lock.write_text("{}")
+    dev=parent/"capture-plan.json"; dev.write_text("{}")
+    hashes={"raw":"r","q4":"q","hybrid":"h"}
+    monkeypatch.setattr(queue,"archived_controls",lambda a:(hashes,tmp_path/"q4",tmp_path/"hybrid"))
+    monkeypatch.setattr(queue,"manifest",lambda a:tmp_path/"manifest")
+    def freeze(m,r,p,confirmation_lock=None):
+        assert confirmation_lock==bank.sha(lock)
+        p.write_text("{}")
+        return {}
+    monkeypatch.setattr(queue,"freeze_plan",freeze)
+    monkeypatch.setattr(bank,"load_plan",lambda p:{})
+    monkeypatch.setattr(screen,"verify_fresh_binding",lambda *a:None)
+    monkeypatch.setattr(screen,"verify_locked_files",lambda *a:None)
+    monkeypatch.setattr(queue.subprocess,"check_output",lambda *a,**kw:"revision")
+    calls=[]
+    def stream(cmd,log,repo,timeout=None):
+        assert (folder/"fresh-confirmation-started.json").exists()
+        script=Path(cmd[2]).name; calls.append(script)
+        if script=="fixed_refit_bank.py":
+            assert cmd[cmd.index("--split")+1]=="confirmation"
+        elif script=="fixed_refit_screen.py":
+            assert cmd[3]=="confirm" and "--development-plan" in cmd
+            (out/"confirmation.json").write_text(json.dumps({
+                "status":"completed","lock_sha256":bank.sha(lock),
+                "fresh_source_qualification":True,
+                "confirmation_plan_sha256":bank.sha(out/"capture-plan.json"),
+                "promotion_allowed":False}))
+        else: pytest.fail("unexpected fitting stage")
+        return 0
+    monkeypatch.setattr(queue,"stream",stream)
+    a=SimpleNamespace(out=out,repo=tmp_path,raw=tmp_path/"raw",full=False,
+                      confirm_parent=parent,confirm_lock_sha=bank.sha(lock),
+                      development_plan_sha=bank.sha(dev))
+    queue.run(a)
+    assert calls==["fixed_refit_bank.py","fixed_refit_screen.py"]
+    report=json.loads((out/"accuracy-suite-report.json").read_text())
+    assert report["outcome"]=="fresh_confirmation_complete"
+    assert report["status"]=="completed" and not report["promotion_allowed"]
+    assert not (out/"fit").exists() and not (out/"selection").exists()
+    a.out=tmp_path/"repeat"
+    with pytest.raises(FileExistsError): queue.run(a)
+    assert len(calls)==2
+
+
+def test_fresh_confirmation_ui_plan(tmp_path,monkeypatch):
+    folder=dataset(tmp_path); rows=plan.source_snapshot(folder,16)
+    assert len(rows)==16
+    v=lb.settings(tmp_path/"run",accuracy=True,accuracy_sources=rows,accuracy_confirm=True)[0]
+    assert v["__littlebit_accuracy_confirm"] is True
+    paths=["raw.safetensors","vae.safetensors","te.safetensors",
+           "output_loras/compression-closeout-models/prepare-report.json",
+           "output_loras/compression-closeout-models/qh-overlay3.safetensors",
+           "output_loras/q4-execution-v2/execution-report.json",
+           "output_loras/q4-execution-v2/q4-execution.safetensors"]
+    for name in paths:
+        p=tmp_path/name; p.parent.mkdir(parents=True,exist_ok=True); p.touch()
+    parent=tmp_path/"output_loras"/"littlebit_comparisons"/plan.CONFIRM_PARENT/plan.CASE
+    lock=parent/"code-refinement"/"selection-lock.json"; lock.parent.mkdir(parents=True)
+    lock.write_text("{}")
+    dev=parent/"capture-plan.json"; dev.write_text(json.dumps({"items":[{"source_sha256":"historical"}]}))
+    monkeypatch.setattr(plan,"CONFIRM_LOCK",bank.sha(lock))
+    monkeypatch.setattr(plan,"DEVELOPMENT_PLAN_SHA",bank.sha(dev))
+    from fizgig.families import launch
+    monkeypatch.setattr(launch,"_model",lambda inputs,desc,key:str(tmp_path/("vae.safetensors" if key=="vae" else "te.safetensors")))
+    from fizgig.families.launch import LaunchPlan,Stage
+    native=LaunchPlan(dataset_toml='[general]\ncaption_extension=".txt"\n[[datasets]]\nimage_directory='+json.dumps(str(folder))+'\ncache_directory='+json.dumps(str(tmp_path/"cache"))+'\n')
+    cache=Stage("Cache Preparation",["python","cache.py"])
+    native.stages=[cache,Stage("Training",["python","train.py","--family","krea2","--dit",str(tmp_path/"raw.safetensors"),"--dataset_config","dataset.toml"])]
+    plan.adjust(SimpleNamespace(key="krea2"),v,native,tmp_path,False,{"models":{}})
+    assert not native.problems
+    assert native.stages[0] is cache
+    cmd=native.stages[1].cmd
+    assert "--confirm-parent" in cmd and "--selection-only" not in cmd
+    assert cmd[cmd.index("--confirm-lock-sha")+1]==bank.sha(lock)
