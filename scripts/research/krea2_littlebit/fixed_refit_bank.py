@@ -56,6 +56,13 @@ def freeze_plan(manifest,raw,output):
             p=(manifest.parent/row[k]).resolve()
             item[k]=str(p)
             item[k+"_sha256"]=sha(p)
+        if "caption" in row:
+            p=(manifest.parent/row["caption"]).resolve()
+            item["caption"]=str(p); item["caption_sha256"]=sha(p)
+            if row.get("caption_sha256")!=item["caption_sha256"]:
+                raise ValueError("caption changed since source review")
+        if row.get("source_sha256",item["source_sha256"])!=item["source_sha256"]:
+            raise ValueError("image changed since source review")
         items.append(item)
     for k in ("source","latent"):
         if len({v[k+"_sha256"] for v in items})!=len(items):
@@ -90,13 +97,24 @@ def load_inputs(item,device):
     for k in ("source","latent","text"):
         if sha(item[k])!=item[k+"_sha256"]:
             raise ValueError("source/cache changed: "+k)
+    if "caption" in item and sha(item["caption"])!=item["caption_sha256"]:
+        raise ValueError("caption changed after capture plan")
     lat=load_file(item["latent"])
     keys=[k for k in lat if k.startswith("latent_") and not k.startswith("latent_control_")]
-    text=load_file(item["text"])
-    if len(keys)!=1 or not {"hidden_states","attention_mask"}<=set(text):
-        raise ValueError("expected Krea2 image and text caches")
+    # Native Krea2 cache files store cond__ tensors and may trim padding.
+    from fizgig.dataset.compact_text import load as load_text
+    text=load_text(item["text"])
+    prefixed={"cond__hidden_states","cond__attention_mask"}
+    legacy={"hidden_states","attention_mask"}
+    if prefixed<=set(text) and not (legacy & set(text)):
+        h,m=text["cond__hidden_states"],text["cond__attention_mask"]
+    elif legacy<=set(text) and not (prefixed & set(text)):
+        h,m=text["hidden_states"],text["attention_mask"]
+    else:
+        raise ValueError("expected unambiguous Krea2 text cache")
+    if len(keys)!=1:
+        raise ValueError("expected one Krea2 image latent")
     x=lat[keys[0]]
-    h,m=text["hidden_states"],text["attention_mask"]
     if (x.ndim!=3 or x.shape[0]!=16 or min(x.shape[1:])<2 or any(n%2 for n in x.shape[1:])
         or h.ndim!=3 or m.ndim!=1 or h.shape[0]!=len(m) or not m.bool().any()
         or not ((m==0)|(m==1)).all() or not torch.isfinite(x).all()

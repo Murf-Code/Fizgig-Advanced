@@ -1,0 +1,95 @@
+"""Accuracy queue integration, compact text cache, report-only bundle."""
+import json
+from pathlib import Path
+from types import SimpleNamespace
+import sys
+import zipfile
+import pytest
+import torch
+from PIL import Image
+from safetensors.torch import save_file
+from fizgig.dataset import compact_text
+from fizgig.web import littlebit_benchmark as lb
+from fizgig.web import fixed_refit_plan as plan
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"scripts/research/krea2_littlebit"))
+import fixed_refit_bank as bank
+import fixed_refit_queue as queue
+
+
+def dataset(tmp_path):
+    folder=tmp_path/"photos"; folder.mkdir()
+    for i in range(32):
+        p=folder/f"img-{i:02d}.png"
+        Image.new("RGB",(16,16),(i,i*2,i*3)).save(p)
+        p.with_suffix(".txt").write_text(f"caption {i}")
+    return folder
+
+def test_snapshot_and_fixed_settings(tmp_path):
+    folder=dataset(tmp_path); rows=plan.source_snapshot(folder)
+    assert len(rows)==32
+    plan.validate_snapshot(folder,rows)
+    v=lb.settings(tmp_path/"run",accuracy=True,accuracy_sources=rows)[0]
+    assert v["__littlebit_case"]==lb.ACCURACY_CASE and not v["VALIDATION_HOLDOUT"]
+    assert v["FAMILY_PRECISION"]=="bf16 (full precision)"
+    with pytest.raises(ValueError): lb.settings(tmp_path/"run",accuracy=True,accuracy_sources=rows,combined=True)
+    p=Path(rows[0]["source"]).with_suffix(".txt"); p.write_text("changed")
+    with pytest.raises(ValueError): plan.validate_snapshot(folder,rows)
+
+def test_accuracy_plan_preserves_cache_stages(tmp_path,monkeypatch):
+    folder=dataset(tmp_path); rows=plan.source_snapshot(folder)
+    v=lb.settings(tmp_path/"run",accuracy=True,accuracy_sources=rows)[0]
+    paths=["raw.safetensors","vae.safetensors","te.safetensors",
+           "output_loras/compression-closeout-models/prepare-report.json",
+           "output_loras/compression-closeout-models/qh-overlay3.safetensors",
+           "output_loras/q4-execution-v2/execution-report.json",
+           "output_loras/q4-execution-v2/q4-execution.safetensors"]
+    for name in paths:
+        p=tmp_path/name; p.parent.mkdir(parents=True,exist_ok=True); p.touch()
+    from fizgig.families import launch
+    monkeypatch.setattr(launch,"_model",lambda inputs,desc,key:str(tmp_path/("vae.safetensors" if key=="vae" else "te.safetensors")))
+    from fizgig.families.launch import LaunchPlan,Stage
+    native=LaunchPlan(dataset_toml='[general]\ncaption_extension=".txt"\n[[datasets]]\nimage_directory='+json.dumps(str(folder))+'\ncache_directory='+json.dumps(str(tmp_path/"cache"))+'\n')
+    cache=Stage("Cache Preparation",["python","cache.py"])
+    native.stages=[cache,Stage("Training",["python","train.py","--family","krea2","--dit",str(tmp_path/"raw.safetensors"),"--dataset_config","dataset.toml"])]
+    plan.adjust(SimpleNamespace(key="krea2"),v,native,tmp_path,False,{"models":{}})
+    assert not native.problems
+    assert native.stages[0] is cache
+    assert native.stages[1].cmd[2].endswith("fixed_refit_queue.py")
+    assert "--snapshot" in native.stages[1].cmd
+    assert len(native.files)==1
+    assert lb.settings(tmp_path/"speed",combined=True)[0]["__littlebit_case"]==lb.COMBINED_CASE
+
+def test_native_compacted_text_cache(tmp_path):
+    p=tmp_path/"image.png"; p.write_bytes(b"image")
+    latent=tmp_path/"latent.safetensors"; save_file({"latent_8x8":torch.randn(16,8,8).bfloat16()},str(latent))
+    text=tmp_path/"text.safetensors"
+    h=torch.randn(4,2,8).bfloat16(); mask=torch.tensor([True,True,False,False])
+    sd,md=compact_text.compact({"cond__hidden_states":h,"cond__attention_mask":mask})
+    save_file(sd,str(text),metadata=md)
+    item={}
+    for key,path in (("source",p),("latent",latent),("text",text)):
+        item[key]=str(path); item[key+"_sha256"]=bank.sha(path)
+    x,cond=bank.load_inputs(item,"cpu")
+    assert x.shape==(1,16,8,8)
+    assert torch.equal(cond["hidden_states"][0,:2],h[:2])
+    assert torch.count_nonzero(cond["hidden_states"][0,2:])==0
+    assert torch.equal(cond["attention_mask"][0],mask)
+
+def test_bundle_excludes_payload(tmp_path):
+    (tmp_path/"result.json").write_text("{}")
+    (tmp_path/"run.log").write_text("log")
+    (tmp_path/"candidate.safetensors").write_bytes(b"large")
+    queue.bundle(tmp_path)
+    with zipfile.ZipFile(tmp_path/"accuracy-suite-results.zip") as z:
+        assert set(z.namelist())=={"result.json","run.log"}
+
+def test_completion_and_no_restart(tmp_path):
+    folder=dataset(tmp_path); root=tmp_path/"run"
+    v=lb.settings(root,accuracy=True,accuracy_sources=plan.source_snapshot(folder))[0]
+    lb.create(root,str(folder),[v])
+    assert not lb.precision_queue_problem(v)
+    out=Path(v["LORA_OUTPUT_DIR"]); out.mkdir()
+    (out/"reviewed-sources.json").write_text("{}")
+    assert lb.precision_queue_problem(v)
+    assert lb.update(v,"finished")=="failed"
+    assert (out/"accuracy-suite-results.zip").is_file()

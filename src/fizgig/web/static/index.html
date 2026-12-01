@@ -1054,6 +1054,8 @@
                 <button class="btn" id="btnQueue" title="Checked like Start, then lined up: it starts when the runs before it finish">Add to queue</button>
                 <label title="Krea2 Raw only; fixed research comparison"><input type="checkbox" id="littlebitMode"> LittleBit Test Mode</label>
                 <label id="littlebitCombinedLabel" hidden title="Reuse saved Q4 execution model; short native INT8 speed control, projection screen and qualifying Muon-ME probes"><input type="checkbox" id="littlebitCombined"> Compression + Muon-ME</label>
+                <label id="littlebitAccuracyLabel" hidden title="Offline Q4 and hybrid scale/code fitting; preserve existing archives and execution layout"><input type="checkbox" id="littlebitAccuracy"> Q4 + Hybrid Accuracy</label>
+                <label id="littlebitReviewLabel" hidden title="Use fresh, diverse original images; no duplicate source, crops or near-duplicates"><input type="checkbox" id="littlebitReview"> Reviewed 32+ distinct originals</label>
                 <label id="littlebitBankLabel" hidden title="Collect 80 unique stock INT8 calibration images; no compressed comparison"><input type="checkbox" id="littlebitBank"> Calibration only (LB-H3)</label>
                 <label id="littlebitQHLabel" hidden title="Reuse prepared Q2/Q3/Q4 and Q6 archives"><input type="checkbox" id="littlebitQH"> QH training</label>
                 <label id="littlebitPrecisionLabel" hidden title="Eight matched arms: native and FP32 Muon, INT8 and three matched attention-K archives"><input type="checkbox" id="littlebitPrecision"> LittleBit 1/2 + Muon precision retest</label>
@@ -2564,18 +2566,23 @@
        qhLabel=document.getElementById("littlebitQHLabel"), mp=document.getElementById("littlebitMP"),
        mpLabel=document.getElementById("littlebitMPLabel"), precision=document.getElementById("littlebitPrecision"),
        precisionLabel=document.getElementById("littlebitPrecisionLabel"), combined=document.getElementById("littlebitCombined"),
-       combinedLabel=document.getElementById("littlebitCombinedLabel");
+       combinedLabel=document.getElementById("littlebitCombinedLabel"), accuracy=document.getElementById("littlebitAccuracy"),
+       accuracyLabel=document.getElementById("littlebitAccuracyLabel"), review=document.getElementById("littlebitReview"),
+       reviewLabel=document.getElementById("littlebitReviewLabel");
  let busy=false;
  function refresh(){
    bankLabel.hidden=!mode.checked;precisionLabel.hidden=!mode.checked;combinedLabel.hidden=!mode.checked;
+   accuracyLabel.hidden=!mode.checked;reviewLabel.hidden=!mode.checked||!accuracy.checked;
    qhLabel.hidden=!mode.checked;mpLabel.hidden=!mode.checked||!qh.checked;
-   note.textContent=!mode.checked?"":combined.checked?"Compression + ME · saved Q4 · 1 MP · rank32 · Global Replay · short speed gate · qualifying probes only":precision.checked?"Eight matched runs · 0.25 MP · rank32 · one epoch · 28 attention-K projections · INT8 elsewhere · FP32 Muon test":bank.checked?"LB-H3 · stock INT8 only · 80 distinct captures · use 100+ diverse images":qh.checked?"QH · "+mp.value+" MP · six models · one epoch · VRAM-aware swap starts · reuse prepared weights":"Krea2 · V5 GPU smoke · CUDA equivalence first · INT8 + repeat + Q6 Hadamard · common swaps · three-base scoring";
+   note.textContent=!mode.checked?"":accuracy.checked?"Q4 + Hybrid · raw BF16 teacher · 32 reviewed originals · offline fit · no LoRA training":combined.checked?"Compression + ME · saved Q4 · 1 MP · rank32 · Global Replay · short speed gate · qualifying probes only":precision.checked?"Eight matched runs · 0.25 MP · rank32 · one epoch · 28 attention-K projections · INT8 elsewhere · FP32 Muon test":bank.checked?"LB-H3 · stock INT8 only · 80 distinct captures · use 100+ diverse images":qh.checked?"QH · "+mp.value+" MP · six models · one epoch · VRAM-aware swap starts · reuse prepared weights":"Krea2 · V5 GPU smoke · CUDA equivalence first · INT8 + repeat + Q6 Hadamard · common swaps · three-base scoring";
  }
  mode.addEventListener("change",refresh);
- bank.addEventListener("change",()=>{if(bank.checked){qh.checked=false;precision.checked=false;combined.checked=false;}refresh();});
- qh.addEventListener("change",()=>{if(qh.checked){bank.checked=false;precision.checked=false;combined.checked=false;}refresh();});
- precision.addEventListener("change",()=>{if(precision.checked){bank.checked=false;qh.checked=false;combined.checked=false;}refresh();});
- combined.addEventListener("change",()=>{if(combined.checked){bank.checked=false;qh.checked=false;precision.checked=false;}refresh();});
+ bank.addEventListener("change",()=>{if(bank.checked){qh.checked=false;precision.checked=false;combined.checked=false;accuracy.checked=false;review.checked=false;}refresh();});
+ qh.addEventListener("change",()=>{if(qh.checked){bank.checked=false;precision.checked=false;combined.checked=false;accuracy.checked=false;review.checked=false;}refresh();});
+ precision.addEventListener("change",()=>{if(precision.checked){bank.checked=false;qh.checked=false;combined.checked=false;accuracy.checked=false;review.checked=false;}refresh();});
+ combined.addEventListener("change",()=>{if(combined.checked){bank.checked=false;qh.checked=false;precision.checked=false;accuracy.checked=false;review.checked=false;}refresh();});
+ accuracy.addEventListener("change",()=>{if(accuracy.checked){bank.checked=false;qh.checked=false;precision.checked=false;combined.checked=false;}review.checked=false;refresh();});
+ document.getElementById("imageFolder").addEventListener("change",()=>{review.checked=false;});
  mp.addEventListener("change",refresh);refresh();
  document.addEventListener("click",async event=>{
    if(!mode.checked || !queue.contains(event.target))return;
@@ -2583,16 +2590,17 @@
    if(busy)return;
    const folder=document.getElementById("imageFolder").value.trim();
    if(!folder){note.textContent="Select your Krea2 dataset.";return;}
-   busy=true;mode.disabled=true;bank.disabled=true;qh.disabled=true;precision.disabled=true;combined.disabled=true;mp.disabled=true;queue.disabled=true;
+   if(accuracy.checked&&!review.checked){note.textContent="Review a fresh dataset of 32+ distinct originals (no crops/near-duplicates), then check the review box.";return;}
+   busy=true;accuracy.disabled=true;review.disabled=true;mode.disabled=true;bank.disabled=true;qh.disabled=true;precision.disabled=true;combined.disabled=true;mp.disabled=true;queue.disabled=true;
    try{
      const response=await fetch("/api/queue/littlebit",{method:"POST",headers:{"Content-Type":"application/json",
        "X-Fizgig-Token":document.querySelector('meta[name="fizgig-token"]').content},
-       body:JSON.stringify({image_folder:folder,capture_bank:bank.checked,qh_mp:qh.checked?mp.value:null,precision_retest:precision.checked,combined:combined.checked})});
+       body:JSON.stringify({image_folder:folder,capture_bank:bank.checked,qh_mp:qh.checked?mp.value:null,precision_retest:precision.checked,combined:combined.checked,accuracy:accuracy.checked,reviewed_sources:review.checked})});
      const result=await response.json();
      if(!result.ok)throw new Error(result.error||(result.problems||[]).join("; ")||"Could not queue test");
-     note.textContent=(combined.checked?"Compression speed gate queued. ":result.ids.length+" fixed cases queued. ")+"Report: "+result.report;
+     note.textContent=(accuracy.checked?"Q4 + Hybrid Accuracy queued. ":combined.checked?"Compression speed gate queued. ":result.ids.length+" fixed cases queued. ")+"Report: "+result.report;
    }catch(error){note.textContent=error.message||String(error);}
-   finally{busy=false;mode.disabled=false;bank.disabled=false;qh.disabled=false;precision.disabled=false;combined.disabled=false;mp.disabled=false;queue.disabled=false;}
+   finally{busy=false;accuracy.disabled=false;review.disabled=false;mode.disabled=false;bank.disabled=false;qh.disabled=false;precision.disabled=false;combined.disabled=false;mp.disabled=false;queue.disabled=false;}
  },true);
 })();
 </script>

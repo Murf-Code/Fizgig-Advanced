@@ -1281,7 +1281,7 @@ def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=
     plan = launch.plan(desc, inputs)
     if values.get("__littlebit_case"):
         from fizgig.web import littlebit_benchmark
-        plan = littlebit_benchmark.adjust_plan(desc, values, plan, BASE_DIR, bool(resume or ft_continue))
+        plan = littlebit_benchmark.adjust_plan(desc, values, plan, BASE_DIR, bool(resume or ft_continue), inputs=inputs)
     return desc, inputs, plan
 
 
@@ -2267,7 +2267,7 @@ def _littlebit_run_ended(result, lora, starter):
     values=_run.get("values") or {}
     if values.get("__littlebit_case"):
         from fizgig.web import littlebit_benchmark
-        precision=values.get("__littlebit_impl") in (littlebit_benchmark.PRECISION_IMPLEMENTATION,littlebit_benchmark.COMBINED_IMPLEMENTATION)
+        precision=values.get("__littlebit_impl") in (littlebit_benchmark.PRECISION_IMPLEMENTATION,littlebit_benchmark.COMBINED_IMPLEMENTATION,littlebit_benchmark.ACCURACY_IMPLEMENTATION)
         try:
             recorded=littlebit_benchmark.update(values, result, _run_log.get("path"))
             if precision and result=="finished" and recorded!="finished":
@@ -5047,7 +5047,15 @@ class Handler(BaseHTTPRequestHandler):
                 combined = b.get("combined", False)
                 if type(combined) is not bool or (combined and (capture_bank or qh_mp is not None or precision_retest)):
                     return self.json({"error": "Invalid or conflicting combined compression mode."}, 400)
-                configs = lb.settings(root, capture_bank=capture_bank, qh_mp=qh_mp, precision_retest=precision_retest, combined=combined)
+                accuracy = b.get("accuracy",False)
+                if type(accuracy) is not bool or (accuracy and (capture_bank or qh_mp is not None or precision_retest or combined or b.get("reviewed_sources") is not True)):
+                    return self.json({"error":"Accuracy requires a fresh reviewed dataset with 32+ distinct originals; other research modes must be off."},400)
+                sources = None
+                if accuracy:
+                    from fizgig.web.fixed_refit_plan import source_snapshot
+                    try: sources=source_snapshot(folder)
+                    except (OSError,ValueError) as exc: return self.json({"error":str(exc)},400)
+                configs = lb.settings(root, capture_bank=capture_bank, qh_mp=qh_mp, precision_retest=precision_retest, combined=combined, accuracy=accuracy, accuracy_sources=sources)
                 entries = []
                 for vals in configs:
                     _, inputs, plan = _plan("krea2", vals, folder)

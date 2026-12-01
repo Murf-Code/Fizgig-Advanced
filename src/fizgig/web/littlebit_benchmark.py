@@ -15,6 +15,7 @@ CASES = {"stock": ("int8", 0), "nf4": ("nf4", 0),
 CASES["stock-repeat"] = ("int8",0)
 COMBINED_CASE="compression-me"
 COMBINED_IMPLEMENTATION="compression-speed-v2"
+from fizgig.web.fixed_refit_plan import CASE as ACCURACY_CASE, IMPLEMENTATION as ACCURACY_IMPLEMENTATION
 SMOKE_CASES=("stock","stock-repeat","q6-had")
 LEGACY_CASES=tuple(CASES)
 CASES.update({k:(k,0) for k in ("qh2","qh3","qh-mix25")})
@@ -51,8 +52,17 @@ def sha(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def settings(root,full=False,capture_bank=False,qh_mp=None,precision_retest=False,combined=False):
+def settings(root,full=False,capture_bank=False,qh_mp=None,precision_retest=False,combined=False,accuracy=False,accuracy_sources=None):
     root = Path(root).resolve()
+    if accuracy:
+        if full or capture_bank or qh_mp is not None or precision_retest or combined or not isinstance(accuracy_sources,list) or len(accuracy_sources)!=32:
+            raise ValueError("Conflicting accuracy test or missing reviewed sources")
+        return [{**COMMON,"KREA2_TRAINING_METHOD":"Global replay","DATASET_MEGAPIXELS":"1.00",
+                 "BUCKET_NO_UPSCALE":False,"BLOCKS_SWAP":"26","FAMILY_PRECISION":"bf16 (full precision)",
+                 "VALIDATION_LOSS":False,"VALIDATION_HOLDOUT":False,
+                 "__littlebit_case":ACCURACY_CASE,"__littlebit_impl":ACCURACY_IMPLEMENTATION,
+                 "__littlebit_accuracy_sources":accuracy_sources,
+                 "LORA_NAME":root.name+"-"+ACCURACY_CASE,"LORA_OUTPUT_DIR":str(root/ACCURACY_CASE)}]
     if combined:
         if full or capture_bank or qh_mp is not None or precision_retest:
             raise ValueError("Conflicting combined compression mode")
@@ -107,10 +117,13 @@ def require_resolved(cmd, flag, expected):
         raise ValueError(f"Unexpected resolved trainer setting: {flag} (expected {expected}, got {actual})")
 
 
-def adjust_plan(desc, values, plan, repo, resume=False):
+def adjust_plan(desc, values, plan, repo, resume=False, inputs=None):
     case = values.get("__littlebit_case")
     if not case or plan.problems:
         return plan
+    if values.get("__littlebit_impl")==ACCURACY_IMPLEMENTATION:
+        from fizgig.web.fixed_refit_plan import adjust
+        return adjust(desc,values,plan,repo,resume,inputs)
     if values.get("__littlebit_impl")==COMBINED_IMPLEMENTATION:
         from fizgig.web.combined_compression_plan import adjust
         return adjust(desc,values,plan,repo,resume)
@@ -270,6 +283,14 @@ def precision_queue_problem(values):
     """Require ordered completion and fresh output before starting a dependent arm.
     Called by the actual queue starter, not by the initial UI plan preview.
     """
+    if (values or {}).get("__littlebit_impl")==ACCURACY_IMPLEMENTATION:
+        out=Path(values["LORA_OUTPUT_DIR"])
+        data=read_json(out.parent/"littlebit-report.json")
+        if (not data or data.get("implementation")!=ACCURACY_IMPLEMENTATION
+            or data.get("cases",{}).get(ACCURACY_CASE,{}).get("status")!="queued"
+            or (out/"reviewed-sources.json").exists() or (out/"accuracy-suite-report.json").exists()):
+            return "Accuracy queue already started or manifest missing; queue a fresh run."
+        return ""
     if (values or {}).get("__littlebit_impl")==COMBINED_IMPLEMENTATION:
         out=Path(values["LORA_OUTPUT_DIR"])
         if (out/"compression-suite-report.json").exists(): return "Combined suite already started; queue a fresh run."
@@ -338,6 +359,27 @@ def precision_completion_problem(case,entry,cases):
 
 def update(values, status, log=None):
     case = (values or {}).get("__littlebit_case")
+    if case==ACCURACY_CASE and values.get("__littlebit_impl")==ACCURACY_IMPLEMENTATION:
+        out=Path(values["LORA_OUTPUT_DIR"]); root=out.parent
+        data=read_json(root/"littlebit-report.json")
+        if not data or case not in data.get("cases",{}): return "failed"
+        suite=read_json(out/"accuracy-suite-report.json")
+        if status=="finished" and (not suite or suite.get("status")!="completed" or suite.get("promotion_allowed") is not False):
+            status="failed"
+        data["cases"][case].update(status=status,suite=suite)
+        atomic_json(root/"littlebit-report.json",data)
+        if log and Path(log).is_file():
+            out.mkdir(parents=True,exist_ok=True)
+            shutil.copyfile(log,out/"run.log")
+        if out.is_dir():
+            tmp=out/"accuracy-suite-results.tmp"
+            with zipfile.ZipFile(tmp,"w",zipfile.ZIP_DEFLATED) as z:
+                z.write(root/"littlebit-report.json","littlebit-report.json")
+                for p in sorted(out.rglob("*")):
+                    if p.is_file() and p.suffix in (".json",".log",".toml"):
+                        z.write(p,str(p.relative_to(out)))
+            os.replace(tmp,out/"accuracy-suite-results.zip")
+        return status
     if case==COMBINED_CASE and values.get("__littlebit_impl")==COMBINED_IMPLEMENTATION:
         out=Path(values["LORA_OUTPUT_DIR"])
         root=out.parent
