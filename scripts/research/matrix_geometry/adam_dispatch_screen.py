@@ -5,7 +5,7 @@ shares contiguous parameter and moment slabs; each factor retains its own
 step age. Dispatch only contiguous active ranges with equal age, never
 update an absent gradient. AdEMAMix subranges need a contiguous two-moment
 pack; charge that cost. Realistic arm copies independent autograd-like
-gradients into a slab; ideal arm writes gradient views directly. Neither is
+gradients into a slab; bounded arm reuses one scratch slab serially; ideal arm writes gradient views directly. None is
 a production trainer integration or a public checkpoint format.
 """
 import argparse
@@ -32,12 +32,17 @@ CASES = [
     ("lion-native","lion",0,"native"),
     ("lion-slab32-pack","lion",32,"pack"),
     ("lion-slab128-pack","lion",128,"pack"),
+    ("lion-slab128-bounded","lion",128,"bounded"),
     ("lion-slab128-ideal","lion",128,"ideal"),
     ("ademamix-native","ademamix",0,"native"),
     ("ademamix-slab32-pack","ademamix",32,"pack"),
+    ("ademamix-slab32-bounded","ademamix",32,"bounded"),
     ("ademamix-slab128-pack","ademamix",128,"pack"),
     ("ademamix-slab128-ideal","ademamix",128,"ideal"),
 ]
+FOCUSED = {"adamw-fused","adamw-fused-repeat","lion-native","lion-slab128-pack",
+           "lion-slab128-bounded","ademamix-native","ademamix-slab32-pack",
+           "ademamix-slab32-bounded"}
 
 
 def groups(shapes, mib):
@@ -56,7 +61,7 @@ def groups(shapes, mib):
 
 
 class Slab:
-    def __init__(self, shapes, indices, dev, family, generator):
+    def __init__(self, shapes, indices, dev, family, generator, mode):
         self.indices = indices
         self.offsets = [0]
         for j in indices:
@@ -64,7 +69,7 @@ class Slab:
             self.offsets.append(self.offsets[-1]+a*b)
         n = self.offsets[-1]
         self.p = torch.empty(n,device=dev)
-        self.g = torch.empty_like(self.p)
+        self.g = None if mode=="bounded" else torch.empty_like(self.p)
         self.s1 = torch.zeros((2,n) if family=="ademamix" else (n,),device=dev)
         self.s2 = torch.zeros_like(self.p) if family=="ademamix" else None
         self.ages = [0]*len(indices)
@@ -78,7 +83,7 @@ class Slab:
         return self.g[self.offsets[k]:self.offsets[k+1]].view_as(self.views[k])
 
     @torch.no_grad()
-    def update(self, family, active, grads, mode, lr):
+    def update(self, family, active, grads, mode, lr, scratch=None):
         cfg = RECIPES[family]
         betas = cfg["betas"]
         count, copied = 0, 0
@@ -92,16 +97,26 @@ class Slab:
             while end<len(self.indices) and active[self.indices[end]] and self.ages[end]+1==age:
                 end+=1
             lo,hi=self.offsets[k],self.offsets[end]
-            if mode=="pack":
-                # Include real gradient-copy cost inside timed optimizer step.
+            if mode=="bounded":
+                # All copies and native kernels execute on the same current stream.
+                # Reuse only the prefix needed for this active equal-age range.
+                # No slab owns a second persistent gradient buffer in this mode.
+                g_run=scratch[:hi-lo]
                 for j in range(k,end):
-                    self.grad_view(j).copy_(grads[self.indices[j]])
+                    a,b=self.offsets[j]-lo,self.offsets[j+1]-lo
+                    g_run[a:b].view_as(self.views[j]).copy_(grads[self.indices[j]])
                     copied += self.views[j].numel()*4
+            else:
+                g_run=self.g[lo:hi]
+                if mode=="pack":
+                    for j in range(k,end):
+                        self.grad_view(j).copy_(grads[self.indices[j]])
+                        copied += self.views[j].numel()*4
             s1=self.s1[:,lo:hi] if family=="ademamix" else self.s1[lo:hi]
             packed=s1.contiguous()
             s2=None if self.s2 is None else self.s2[lo:hi]
             bnb.functional.optimizer_update_32bit(
-                family,self.g[lo:hi],self.p[lo:hi],packed,betas[0],cfg.get("eps",0.),
+                family,g_run,self.p[lo:hi],packed,betas[0],cfg.get("eps",0.),
                 age,lr,state2=s2,beta2=betas[1],beta3=betas[2] if len(betas)==3 else 0.,
                 alpha=cfg.get("alpha",0.),weight_decay=cfg["weight_decay"])
             if packed.data_ptr()!=s1.data_ptr():
@@ -127,7 +142,12 @@ class Slab:
 class Candidate:
     def __init__(self,shapes,dev,family,budget,mode,generator):
         self.family,self.mode=family,mode
-        self.slabs=[Slab(shapes,ids,dev,family,generator) for ids in groups(shapes,budget)]
+        self.slabs=[Slab(shapes,ids,dev,family,generator,mode) for ids in groups(shapes,budget)]
+        self.scratch=(torch.empty(max(s.p.numel() for s in self.slabs),device=dev,dtype=self.slabs[0].p.dtype)
+                      if mode=="bounded" else None)
+        if self.scratch is not None:
+            # A single factor can exceed the requested slab payload; report actual allocation.
+            assert all(s.g is None and s.p.numel()<=self.scratch.numel() for s in self.slabs)
         self.params=[p for s in self.slabs for p in s.views]
         self.grads=([s.grad_view(k) for s in self.slabs for k in range(len(s.indices))]
                     if mode=="ideal" else [torch.empty_like(p) for p in self.params])
@@ -135,7 +155,7 @@ class Candidate:
     def step(self,active,lr):
         calls,copies=0,0
         for s in self.slabs:
-            n,b=s.update(self.family,active,self.grads,self.mode,lr)
+            n,b=s.update(self.family,active,self.grads,self.mode,lr,self.scratch)
             calls+=n
             copies+=b
         return calls,copies
@@ -163,6 +183,8 @@ class Candidate:
         return sum(s.s1.numel()*4+(0 if s.s2 is None else s.s2.numel()*4) for s in self.slabs)
 
     def staging_bytes(self):
+        if self.scratch is not None:
+            return self.scratch.numel()*self.scratch.element_size()
         return 0 if self.mode=="ideal" else sum(s.g.numel()*4 for s in self.slabs)
 
 
@@ -201,6 +223,7 @@ def main():
     ap.add_argument("--ranks",nargs="+",type=int,choices=(16,32,64),default=[16,32,64])
     ap.add_argument("--steps",type=int,default=10)
     ap.add_argument("--smoke",action="store_true")
+    ap.add_argument("--focused",action="store_true",help="Only native, matching packed and bounded scratch controls")
     ap.add_argument("--output",default="adam-dispatch-report.json")
     args=ap.parse_args()
     if args.steps<8 or (args.device=="cpu" and not args.smoke):
@@ -216,7 +239,7 @@ def main():
     report=dict(schema=1,scope="research dispatch; no full training or release checkpoint claim",
                 torch=torch.__version__,bnb=bnb.__version__,platform=platform.platform(),
                 device=torch.cuda.get_device_name(dev) if cuda else "cpu",smoke=args.smoke,
-                steps=args.steps,cases=[],status="running")
+                steps=args.steps,focused=args.focused,cases=[],status="running")
     def save():
         tmp=path.with_suffix(path.suffix+".tmp")
         tmp.write_text(json.dumps(report,indent=2,allow_nan=False),encoding="utf-8")
@@ -231,6 +254,8 @@ def main():
         # Small CPU gate: check every update, not only the final trajectory endpoint.
         reference_steps={}
         for name,family,mib,mode in CASES:
+            if args.focused and name not in FOCUSED:
+                continue
             gc.collect()
             if cuda:
                 torch.cuda.empty_cache()
@@ -307,6 +332,10 @@ def main():
                             state_bytes=candidate.storage_bytes() if candidate else inventory(opt)["unique_storage_bytes"],
                             extra_gradient_staging_bytes=candidate.staging_bytes() if candidate else 0,
                             records=records)
+                if mode=="bounded":
+                    result["gradient_scratch_is_single_buffer"]=all(s.g is None for s in candidate.slabs)
+                    result["largest_slab_bytes"]=max(s.p.numel()*s.p.element_size() for s in candidate.slabs)
+                    failed |= not result["gradient_scratch_is_single_buffer"] or result["extra_gradient_staging_bytes"]!=result["largest_slab_bytes"]
                 if cuda:
                     result.update(setup_extra_allocated=setup_extra,
                                   peak_extra_warm_allocated=max(x["extra_allocated"] for x in warm),
