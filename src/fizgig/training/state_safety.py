@@ -420,6 +420,10 @@ def _nonnegative(value, label):
 
 def _validate_semantics(name, groups, states):
     """Domain checks for known native optimizers. Empty entries are legitimate lazy state."""
+    if name == "SOAP":
+        for entry in states.values():
+            if isinstance(entry, dict) and "exp_avg_sq" in entry:
+                _nonnegative(entry["exp_avg_sq"], "SOAP exp_avg_sq")
     native = name in ("Adam", "AdamW", "Adafactor", "AdamW8bit", "PagedAdamW8bit",
                       "AdEMAMix8bit", "PagedAdEMAMix8bit", "Lion8bit")
     for group in groups:

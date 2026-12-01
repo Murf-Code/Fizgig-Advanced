@@ -157,6 +157,8 @@ class SOAP(optim.Optimizer):
                 for field in ("exp_avg", "exp_avg_sq"):
                     if not tensor_ok(entry[field], p.shape):
                         raise ValueError("SOAP checkpoint moment shape/dtype mismatch")
+                if not bool(torch.isfinite(entry["exp_avg_sq"]).all()) or bool((entry["exp_avg_sq"] < 0).any()):
+                    raise ValueError("SOAP checkpoint invalid nonnegative second moment")
                 for field in ("GG", "Q"):
                     axes = entry[field]
                     if not isinstance(axes, (list, tuple)) or len(axes) != p.ndim:

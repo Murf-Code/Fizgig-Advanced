@@ -321,3 +321,25 @@ def test_public_vram_estimate_tracks_eligible_axes(monkeypatch):
     low = vram_plan.extra_gb(desc, "mock", "lora", rank, "puresoap")[0]
     high = vram_plan.extra_gb(desc, "mock", "lora", rank, "puresoap", optimizer_args="max_precond_dim=3072")[0]
     assert high - low == estimate(3072) - estimate(512)
+
+
+@pytest.mark.parametrize("bad", [-1.0, float("nan"), float("inf")])
+def test_public_checkpoint_rejects_invalid_second_moment(bad):
+    p = torch.nn.Parameter(torch.ones(4, 16))
+    opt, _ = create_optimizer("puresoap", [p], .00025)
+    p.grad = torch.ones_like(p)
+    opt.step()
+    sd = copy.deepcopy(opt.state_dict())
+    sd["state"][0]["exp_avg_sq"][0, 0] = bad
+    buffer = io.BytesIO()
+    torch.save(sd, buffer)
+    buffer.seek(0)
+    sd = torch.load(buffer, weights_only=True)
+    before = copy.deepcopy(opt.state_dict())
+    with pytest.raises((ValueError, RuntimeError)):
+        validate_optimizer_layout(opt, sd)
+    with pytest.raises(ValueError, match="nonnegative second moment"):
+        opt.load_state_dict(sd)
+    equal(before, opt.state_dict())
+    opt.step()
+    assert torch.isfinite(p).all()

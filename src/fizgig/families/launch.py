@@ -2431,6 +2431,11 @@ def start_problems(desc, inputs):
     out = checks.learning_rate(v)
     if not ft_on(desc, v) and _s(v.get("OPTIMIZER_TYPE")).lower() == "puresoap":
         from fizgig.training.optimizers import puresoap_kwargs
+        if getattr(desc, "trainable_dtype", "fp32") != "fp32":
+            out.append("PureSOAP requires FP32 trainable LoRA factors; this model family uses a different dtype.")
+        if ("lokr" in desc.network_types and str(v.get("NETWORK_TYPE", "")).startswith("LoKR")
+                and not slider_on(desc, v)):
+            out.append("PureSOAP currently supports standard LoRA only (not LoKR).")
         try:
             puresoap_kwargs(_s(v.get("OPTIMIZER_ARGS")))
         except ValueError as exc:
