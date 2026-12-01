@@ -23,6 +23,9 @@ _R13_MODULES = {
 
 
 def optimizer_implementation(optimizer):
+    recipe = getattr(optimizer, "_adam_research_recipe", None)
+    if recipe is not None:
+        return dict(recipe)
     mode = _R13_MODULES.get(type(optimizer).__module__)
     return dict(R13_IMPLEMENTATIONS[mode]) if mode else None
 
