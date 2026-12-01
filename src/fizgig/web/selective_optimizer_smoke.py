@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 
 CASES = ("adamw", "adamw8bit", "pagedadamw8bit")
+NATIVE_CLASSES = dict(zip(CASES, ("AdamW", "AdamW8bit", "PagedAdamW8bit")))
 EXPECTED_UPDATES = 13
 REPORT = "selective-optimizer-report.json"
 AUDIT = "selective-optimizer-audit.json"
@@ -79,28 +80,52 @@ def initialize(group_dir, dataset, values):
 
 
 def assess(case, rows, validation, state_dtypes, expected_updates):
-    if expected_updates < 16 or len(rows) != expected_updates or [r["update"] for r in rows] != list(range(1,expected_updates+1)):
+    if case not in CASES or expected_updates < 16 or len(rows) != expected_updates or [r["update"] for r in rows] != list(range(1,expected_updates+1)):
         return "incomplete"
+    previous = set(range(28))
+    reduced_window = None
+    actual_reactivation = False
     for r in rows:
-        count = len(r["active_blocks"])
-        if (not 1 <= count <= 28 or len(set(r["active_blocks"])) != count
-                or any(b not in range(28) for b in r["active_blocks"])
+        step = r["update"]
+        active = set(r["active_blocks"])
+        count = len(active)
+        if (not 1 <= count <= 28 or len(r["active_blocks"]) != count
+                or not active <= set(range(28))
                 or r["multiplier"] != min(1.5, math.sqrt(28/count))
-                or not r["groups_restored"] or r.get("inactive_state_unchanged") is not True
+                or r.get("groups_restored") is not True or r.get("inactive_state_unchanged") is not True
                 or not r.get("input_hash")):
             return "failed_audit"
-        if (r["update"] <= 8 or (r["update"]-8)%8 == 0) and count != 28:
+        # Verify the recorded transition rather than trusting an arbitrary
+        # nonempty reactivation field. Probe windows must be stable.
+        expected_reactivated = sorted(active - previous)
+        if r.get("reactivated_blocks") != expected_reactivated:
+            return "failed_audit"
+        if step <= 8 or (step-8)%8 == 0:
+            if count != 28:
+                return "failed_audit"
+            if step >= 16 and expected_reactivated:
+                actual_reactivation = True
+            reduced_window = None
+        elif reduced_window is None:
+            reduced_window = active
+        elif active != reduced_window:
+            return "failed_audit"
+        previous = active
+        # Fixed constant LR/decay smoke. Compare the actual restored groups,
+        # not only the boolean. Do not accept missing or empty telemetry.
+        groups = r.get("group_lr_decay")
+        if not groups or any(not isinstance(g,(list,tuple)) or len(g)!=2
+                             or g[0]!=.00025 or g[1]!=.01 for g in groups):
             return "failed_audit"
     if case != "adamw" and not state_dtypes.get("torch.uint8", 0):
         return "8bit_state_not_exercised"
     if not any(r["multiplier"] > 1. for r in rows):
         return "compensation_not_exercised"
-    if not any(r["update"] >= 16 and r.get("reactivated_blocks") for r in rows):
+    if not actual_reactivation:
         return "reactivation_not_exercised"
     if not validation or not math.isfinite(validation[-1]["loss"]) or validation[-1]["step"] != expected_updates:
         return "validation_missing"
     return "passed"
-
 
 def finish(output_dir, case, implementation, rows, validation, state_dtypes, global_step, *, expected_updates, initial, sampler, holdouts):
     out = Path(output_dir)
@@ -113,8 +138,10 @@ def finish(output_dir, case, implementation, rows, validation, state_dtypes, glo
              "initial_fingerprint": initial, "sampler": sampler, "holdouts": holdouts,
              "expected_updates": expected_updates,
              "status": assess(case, rows, validation, state_dtypes, expected_updates)}
-    if global_step != expected_updates or not initial or not sampler:
+    if global_step != expected_updates or not initial or not sampler or not holdouts:
         audit["status"] = "incomplete"
+    elif implementation != NATIVE_CLASSES[case]:
+        audit["status"] = "wrong_native_optimizer"
     _write(out / AUDIT, audit)
     refresh(out.parent)
     return audit
