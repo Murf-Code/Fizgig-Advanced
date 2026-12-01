@@ -84,6 +84,7 @@ class BoundedOptimizer(torch.optim.Optimizer):
                     self.state[p] = {"step":0, "state1":self._state1(s,p,lo,hi)}
                     if family=="ademamix":
                         self.state[p]["state2"] = s["s2"][lo:hi].view_as(p)
+        self._shapes = {id(p):tuple(p.shape) for p in ps}
         self._group_ids = tuple(tuple(id(p) for p in g["params"]) for g in self.param_groups)
         self._sealed = True
 
@@ -117,7 +118,8 @@ class BoundedOptimizer(torch.optim.Optimizer):
         for s in self.slabs:
             for p,lo,hi in s["parts"]:
                 if (p.dtype!=torch.float32 or p.device!=s["p"].device or not p.is_contiguous()
-                        or p.numel()!=hi-lo or p.data_ptr()!=s["p"][lo:hi].data_ptr()):
+                        or tuple(p.shape)!=self._shapes[id(p)] or p.numel()!=hi-lo
+                        or p.data_ptr()!=s["p"].data_ptr()+lo*4):
                     raise ValueError("parameter placement/storage changed; recreate optimizer")
                 grad = p.grad
                 if grad is not None and (grad.layout!=torch.strided or grad.shape!=p.shape
@@ -166,7 +168,7 @@ class BoundedOptimizer(torch.optim.Optimizer):
     def state_dict(self):
         raw=super().state_dict()
         # Detach each moment from shared slabs: portable per-factor state.
-        raw["state"]={i:{k:v.detach().clone(memory_format=torch.contiguous_format) if torch.is_tensor(v) else v
+        raw["state"]={i:{k:v.detach().to(device="cpu",copy=True,memory_format=torch.contiguous_format) if torch.is_tensor(v) else v
                          for k,v in state.items()} for i,state in raw["state"].items()}
         raw["bounded_recipe"]={"version":1,"family":self.family,"budget_mib":self.budget_mib}
         return raw
@@ -215,3 +217,18 @@ class BoundedOptimizer(torch.optim.Optimizer):
                     v.copy_(src[k])
         for g,cfg in zip(self.param_groups,configs):
             g.update(cfg)
+
+
+def make_optimizer(params, family, *, bounded=True, budget_mib=None, **kwargs):
+    """Explicit opt-in factory for plain lists; ineligible layouts use native.
+    
+    No fallback after partial allocation, mutation, or checkpoint loading.
+    The trainer must still verify that the native backend supports the layout.
+    """
+    ps=list(params)
+    if bounded and eligible(ps):
+        return BoundedOptimizer(ps,family,budget_mib=budget_mib,**kwargs)
+    if family not in DEFAULTS:
+        raise ValueError("unknown family")
+    return getattr(bnb.optim,"Lion" if family=="lion" else "AdEMAMix")(
+        ps,optim_bits=32,**dict(DEFAULTS[family],**kwargs))
