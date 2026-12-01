@@ -91,6 +91,8 @@ class SOAP(optim.Optimizer):
         finite but malformed covariance/basis tensors otherwise fail only on
         a later projection or silently alter which axes get preconditioned.
         """
+        if type(self) is not SOAP:  # archived subclasses own different state layouts
+            return super().load_state_dict(state_dict)
         import math
         saved = state_dict["param_groups"]
         if len(saved) != len(self.param_groups):
