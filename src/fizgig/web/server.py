@@ -340,7 +340,7 @@ def append_log(text: str):
         f = _run_log["file"]
         if f is None or text == LOG_CLEAR:
             return
-        if _BAR.search(text) and "100%|" not in text:
+        if _BAR.search(text) and "100%|" not in text and not any(tag in text for tag in ("[geometry-", "[soap-final-")):
             if time.time() - _run_log["bar_at"] < 60:
                 return
             _run_log["bar_at"] = time.time()

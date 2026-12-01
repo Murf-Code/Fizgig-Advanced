@@ -96,7 +96,8 @@ OPTIMIZER_TYPE_TIPS = {
     "muon_me": "Memory-efficient FP32 Muon, bounded workspace; use your Muon learning rate.",
     "polaris_me": "Memory-efficient PoLoRA, bounded workspace; start at LR 2e-2 and Magnitude 3.",
     "muon": "Orthogonalized momentum, with step size matched to AdamW, so the usual AdamW learning rates apply.",
-    "soap": "Adam run in Shampoo's eigenbasis. Uses more memory and is slower than AdamW; AdamW learning rates apply.",
+    "puresoap": "Bounded SOAP for FP32 LoRA matrices. Axes larger than the cap skip preconditioning. Tested cap 512; start at LR 0.00025.",
+    "soap": "Legacy SOAP with advanced options. Large or unrestricted covariance matrices can use enormous VRAM.",
     "lora_tsd": "Trains each LoRA down/up pair together by spectral descent. Starts at LR 5e-3 with magnitude_scale=3 "
                 "in Optimizer Args (bigger steps); each step's change is capped, and the cap grows with it.",
     "automagic4": "Like Automagic v3, sets its own learning rate, and evens out how hard each weight is pushed. Start at 1e-6.",
@@ -159,7 +160,7 @@ DEFAULTS = {
     "OPTIMIZER_ARGS": "", "GRADIENT_ACCUMULATION": "1", "BATCH_SIZE": "1", "MAX_GRAD_NORM": "1.0", "LR_SCHEDULER": "constant",
     "LR_WARMUP_STEPS": "", "VALIDATION_LOSS": False, "VALIDATION_IMAGES": "4", "VALIDATION_GROUPS": "1", "VALIDATION_TIMESTEPS": "4",
     "VALIDATION_SEED": "42", "VALIDATION_EVERY_STEPS": "0", "VALIDATION_PICKED": [], "VALIDATION_HOLDOUT": True, "INT8_ROTATED_BACKWARD": False,
-    "POLORA_MAGNITUDE": "", "POLORA_CURVATURE": "", "POLORA_COMPILE": True,
+    "POLORA_MAGNITUDE": "", "POLORA_CURVATURE": "", "POLORA_COMPILE": True, "PURESOAP_BOUND": "512",
     "VALIDATION_EARLY_STOP": False, "VALIDATION_PATIENCE": "3",
     "BEST_CHECKPOINT_MODE": "Off", "BEST_CHECKPOINT_WINDOW": "32",
     "BEST_CHECKPOINT_COOLDOWN": "100", "BEST_CHECKPOINT_MIN_DELTA": "0.5",
@@ -230,7 +231,7 @@ VALIDATION_N_DEFAULT = 500          # How often to check > Every N steps: the bo
 def _optimizers():
     from fizgig.training.optimizers import available_optimizers
     try:
-        return list(available_optimizers(probe=False))
+        return [name for name in available_optimizers(probe=False) if name != "soap"]
     except Exception:
         return ["adamw8bit", "adamw"]
 
@@ -834,8 +835,13 @@ def form(desc):
     ])
     add("optimizer", "Optimizer", "training", [
         _row("OPTIMIZER_TYPE", "Optimizer Type", "choice", tip=OPTIMIZER_TYPE_TIP, choices=_optimizers(),
-             choice_labels={"polora": POLORA_CHOICE_LABEL, "muon_me": "Muon-ME", "polaris_me": "Polaris-ME"}, choice_tips=OPTIMIZER_TYPE_TIPS),
+             choice_labels={"polora": POLORA_CHOICE_LABEL, "muon_me": "Muon-ME", "polaris_me": "Polaris-ME", "puresoap": "PureSOAP", "soap": "SOAP (legacy run)"}, choice_tips=OPTIMIZER_TYPE_TIPS),
         _row("OPTIMIZER_ARGS", "Optimizer Args", tip=OPTIMIZER_ARGS_TIP),
+        _row("PURESOAP_BOUND", "Preconditioning cap", "combo", choices=("256", "512", "1024", "1536", "2048", "3072"),
+             hint="512 recommended. Larger caps can sharply increase VRAM and training time.",
+             tip="Preconditions matrix axes at or below this size. Memory changes only when another axis "
+                 "becomes eligible; covariance memory grows quadratically with axis size. Higher caps "
+                 "may change learning and are not GPU-validated. Other… accepts 1–3072; resume requires the original cap."),
         # PoLoRA's own settings as boxes (shown with PoLoRA only): each one IS its Optimizer Args word, kept in step
         # both ways (app.js POLORA_BOXES; state() reads the args back), so the args stay the one record
         _row("POLORA_MAGNITUDE", "Magnitude", hint=POLORA_MAGNITUDE_HINT, tip=POLORA_MAGNITUDE_TIP),
@@ -1098,7 +1104,7 @@ POLORA_BOXES = {"POLORA_MAGNITUDE": "magnitude_scale", "POLORA_CURVATURE": "curv
 NOT_IN_PRESETS = ("FAMILY_TURBO_STRENGTH", "FAMILY_TURBO_ON", "FAMILY_PREVIEW_SMALL", "FAMILY_TURBO_STEPS", "FAMILY_TURBO_PACE", "CACHE_SAMPLE_MODEL",
                   "FAMILY_PREVIEW_LOOK",
                   "RESUME_TRAINING", "CAPTION_TRIGGER_WORD",     # the trigger word is the training folder's
-                  *POLORA_BOXES)                                 # Optimizer Args holds them (no duplicates)
+                  *POLORA_BOXES, "PURESOAP_BOUND")                # Optimizer Args holds them (no duplicates)
 # boxes a preset can't put an unknown value in (the desktop's _STRICT_COMBO_KEYS): the current choice stays
 # (Adaptive LR's Min / Max take a value of your own, Other..., so a preset or Last Train brings theirs as it is)
 STRICT_CHOICES = ("OPTIMIZER_TYPE", "LR_SCHEDULER", "NETWORK_TYPE", "TIMESTEP_SPREAD")
@@ -1194,7 +1200,13 @@ def apply_preset(desc, values, preset, whole=False):
             p["TIMESTEP_SPREAD"] = TS.label(p["TIMESTEP_SPREAD"])
         except ValueError:
             p.pop("TIMESTEP_SPREAD")
+    # Preserve the exact optimizer on historical run restore; new presets use PureSOAP.
+    if not whole and str(p.get("OPTIMIZER_TYPE", "")).lower() == "soap":
+        p["OPTIMIZER_TYPE"] = "puresoap"
+        p.pop("OPTIMIZER_ARGS", None)
     for k in STRICT_CHOICES:
+        if whole and k == "OPTIMIZER_TYPE" and str(p.get(k, "")).lower() == "soap":
+            continue
         if k in p and k in rows and rows[k].get("choices"):
             opts, v = [str(c) for c in rows[k]["choices"]], str(p[k])
             v = v if v in opts else next((c for c in opts if c.split(" ")[0] == v.split(" ")[0]), None)
@@ -1220,6 +1232,13 @@ def apply_preset(desc, values, preset, whole=False):
     for o in desc.options:                       # an option's value under its old settings key
         if o.tab != "model" and o.key not in p and o.setting and o.setting in p:
             out[o.key] = p[o.setting]
+    if str(p.get("OPTIMIZER_TYPE") or "").lower() == "puresoap":
+        from fizgig.training.optimizers import PURESOAP_DEFAULT_ARGS, PURESOAP_DEFAULT_LR
+        if not str(p.get("OPTIMIZER_ARGS") or "").strip():
+            out["OPTIMIZER_ARGS"] = PURESOAP_DEFAULT_ARGS
+        if not str(p.get("LEARNING_RATE") or "").strip():
+            out["LEARNING_RATE"] = PURESOAP_DEFAULT_LR
+        return out
     if "OPTIMIZER_ARGS" not in p:
         from fizgig.training.optimizers import strip_muon_args, strip_polora_args, strip_prodigy_args
         _opt_p = str(out.get("OPTIMIZER_TYPE") or "").strip().lower()
@@ -1535,6 +1554,12 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
     if kind == "finetune":       # a fine-tune trains at its own fixed rate: no Adaptive LR, on any model
         hidden.add("ADAPTIVE_LR")
     _polora_boxes(values, hidden, force)
+    if kind == "finetune" or str(values.get("OPTIMIZER_TYPE", "")).strip().lower() != "puresoap":
+        hidden.add("PURESOAP_BOUND")
+    else:
+        want_bound = _arg_words(values.get("OPTIMIZER_ARGS")).get("max_precond_dim", "512")
+        if str(values.get("PURESOAP_BOUND", "512")) != want_bound:
+            force["PURESOAP_BOUND"] = want_bound
     if kind == "finetune":       # Fine-tune > Optimizer is what trains; hide the LoRA optimizer (incl. PoLoRA)
         hidden |= {"OPTIMIZER_TYPE", "OPTIMIZER_ARGS", "POLORA_MAGNITUDE", "POLORA_CURVATURE", "POLORA_COMPILE"}
         opt = ""
@@ -1590,7 +1615,18 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
                                    "rates (1e-4 to 2e-4) and schedulers apply.")
         notes["OPTIMIZER_ARGS"] = ("Muon defaults: adjust_lr_fn=match_rms_adamw weight_decay=0.01 "
                                    "momentum=0.95 nesterov=True ns_steps=5.")
-    if opt not in ("prodigy", "muon", "muon_me") and cleaned_args != raw_args:
+    elif opt == "puresoap":
+        from fizgig.training.optimizers import PURESOAP_DEFAULT_ARGS, puresoap_kwargs
+        if not raw_args:
+            force["OPTIMIZER_ARGS"] = PURESOAP_DEFAULT_ARGS
+        notes["OPTIMIZER_TYPE"] = "PureSOAP: tested LR 0.00025, EMA 0.98. FP32 matrix factors; no full-model fine-tuning."
+        notes["OPTIMIZER_ARGS"] = ("precondition_frequency=10: updates between basis refreshes. Longer can be faster but changes learning. "
+                                   "weight_decay=0.01: regularization. Resume requires the same settings.")
+        try:
+            puresoap_kwargs(raw_args)
+        except ValueError as exc:
+            notes["OPTIMIZER_ARGS"] = str(exc) + ". " + notes["OPTIMIZER_ARGS"]
+    if opt not in ("prodigy", "muon", "muon_me", "puresoap") and cleaned_args != raw_args:
         force["OPTIMIZER_ARGS"] = cleaned_args
     if opt != "prodigy":
         try:

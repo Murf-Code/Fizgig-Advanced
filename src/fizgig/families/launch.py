@@ -2429,6 +2429,12 @@ def start_problems(desc, inputs):
     from fizgig.families import checks
     v = inputs
     out = checks.learning_rate(v)
+    if not ft_on(desc, v) and _s(v.get("OPTIMIZER_TYPE")).lower() == "puresoap":
+        from fizgig.training.optimizers import puresoap_kwargs
+        try:
+            puresoap_kwargs(_s(v.get("OPTIMIZER_ARGS")))
+        except ValueError as exc:
+            out.append(str(exc))
     out += checks.network(v, lokr="lokr" in desc.network_types and str(v.get("NETWORK_TYPE", "")).startswith("LoKR"))
     out += checks.numbers(v)
     sm = v.get("samples") or {}
@@ -2652,6 +2658,12 @@ def plan(desc, inputs):
         inputs["OPTIMIZER_ARGS"] = raw_oargs or PRODIGY_DEFAULT_ARGS
     elif muon(inputs):
         inputs["OPTIMIZER_ARGS"] = raw_oargs or MUON_DEFAULT_ARGS
+    elif _s(inputs.get("OPTIMIZER_TYPE")).lower() == "puresoap":
+        from fizgig.training.optimizers import PURESOAP_DEFAULT_ARGS, PURESOAP_DEFAULT_LR
+        # Preserve raw arguments for fail-closed validation, including stale advanced SOAP args.
+        inputs["OPTIMIZER_ARGS"] = _s(inputs.get("OPTIMIZER_ARGS")) or PURESOAP_DEFAULT_ARGS
+        if not _s(inputs.get("LEARNING_RATE")):
+            inputs["LEARNING_RATE"] = PURESOAP_DEFAULT_LR
     else:
         inputs["OPTIMIZER_ARGS"] = raw_oargs
     p = LaunchPlan(problems=start_problems(desc, inputs))

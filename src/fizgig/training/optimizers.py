@@ -92,7 +92,10 @@ def strip_polora_args(raw: str, to: str = "") -> str:
 
 
 # they never fall back to AdamW (#292)
-NEW_OPTIMIZERS = ("prodigy", "muon", "muon_me", "automagic4", "polora", "polaris_me", "soap", "lora_tsd")
+PURESOAP_DEFAULT_ARGS = "max_precond_dim=512 precondition_frequency=10 weight_decay=0.01"
+PURESOAP_DEFAULT_LR = "0.00025"
+PURESOAP_MAX_PRECOND = 3072
+NEW_OPTIMIZERS = ("prodigy", "muon", "muon_me", "automagic4", "polora", "polaris_me", "soap", "puresoap", "lora_tsd")
 PAIR_OPTIMIZERS = ("polora", "polaris_me", "lora_tsd")     # trained as (down, up) pairs: polora_pairs(net), plain LoRA only
 
 # name -> (import to test, one-line description shown in the GUI/CLI help)
@@ -139,6 +142,7 @@ _CATALOG = {
                                             "learning rates apply"),
     # SOAP, vendored (fizgig/training/soap.py, MIT): Adam in the eigenbasis of Shampoo's preconditioner. A test option
     # for the smaller models' LoRAs (Anima, SDXL) - two preconditioner matrices per weight, refreshed every 10 steps.
+    "puresoap":           (None, "PureSOAP — native SOAP with a bounded covariance dimension (512 by default), FP32 LoRA factors; start at LR 0.00025"),
     "soap":               (None,           "SOAP - Adam run in Shampoo's eigenbasis; AdamW's learning rates apply. "
                                             "Slower and heavier than AdamW - an experiment for smaller models (Anima, "
                                             "SDXL)"),
@@ -378,6 +382,26 @@ def parse_optimizer_args(raw: str) -> dict:
     return kwargs
 
 
+def puresoap_kwargs(raw: str = "") -> dict:
+    """The public bounded recipe: no silent stripping or unrestricted fallback."""
+    args = parse_optimizer_args(raw)
+    defaults = parse_optimizer_args(PURESOAP_DEFAULT_ARGS)
+    extra = set(args) - set(defaults)
+    if extra:
+        raise ValueError("PureSOAP accepts only max_precond_dim, precondition_frequency and weight_decay; "
+                         "unsupported: " + ", ".join(sorted(extra)))
+    args = {**defaults, **args}
+    cap, freq, decay = (args[k] for k in ("max_precond_dim", "precondition_frequency", "weight_decay"))
+    if type(cap) is not int or not 1 <= cap <= PURESOAP_MAX_PRECOND:
+        raise ValueError(f"PureSOAP max_precond_dim must be an integer from 1 to {PURESOAP_MAX_PRECOND}")
+    if type(freq) is not int or freq < 1:
+        raise ValueError("PureSOAP precondition_frequency must be a positive integer")
+    if type(decay) not in (float, int) or not math.isfinite(decay) or decay < 0:
+        raise ValueError("PureSOAP weight_decay must be finite and nonnegative")
+    args["weight_decay"] = float(decay)
+    return args
+
+
 def _bnb(cls_name: str):
     import bitsandbytes as bnb
     return getattr(bnb.optim, cls_name)
@@ -450,6 +474,16 @@ def create_optimizer(name: str, params, lr: float, args_str: str = "",
     MiniMax H3 workaround and every other family keeps the library default. See the note below.
     """
     name = (name or DEFAULT_OPTIMIZER).strip()
+    if name.lower() == "puresoap":
+        from fizgig.training.soap import SOAP
+        recipe = puresoap_kwargs(args_str)
+        if not math.isfinite(lr) or lr <= 0:
+            raise ValueError("PureSOAP learning rate must be finite and positive")
+        opt = SOAP(list(params), lr=lr, **recipe)
+        opt.enable_puresoap()
+        label = "PureSOAP(" + " ".join(f"{k}={v}" for k, v in recipe.items()) + ")"
+        logger.info("optimizer: %s — %s", label, describe("puresoap"))
+        return opt, label
     if name.lower() not in ("muon", "muon_me", "prodigy") and (args_str or "").strip() in (MUON_DEFAULT_ARGS, PRODIGY_DEFAULT_ARGS):
         # Muon's / Prodigy's own default args left over from a preset (every picture preset is on Muon): they'd make
         # this optimizer fail to build and fall back to plain AdamW - they don't belong to it, so they're dropped

@@ -983,7 +983,7 @@ function setOptArg(raw, key, val) {      // key=val in place of the word already
 }
 // SOAP's and LoRA-TSD's own args (optimizers.py SOAP_ONLY_KEYS / LORA_TSD_ONLY_KEYS); LoRA-TSD starts at LR 5e-3
 const SOAP_ONLY_KEYS = new Set(["shampoo_beta", "precondition_frequency", "max_precond_dim", "merge_dims",
-  "precondition_1d", "normalize_grads", "data_format", "correct_bias"]);
+  "precondition_1d", "normalize_grads", "data_format", "correct_bias", "memory_mode", "chunk_rows", "compact_rank", "variance_transport"]);
 const TSD_ONLY_KEYS = new Set(["ball_iters", "max_delta_norm", "ridge_eps", "balance", "zero_eps", "log_every"]);
 const TSD_ADAPTIVE = {ADAPTIVE_LR_MIN: "2e-3", ADAPTIVE_LR_MAX: "1e-2"};   // Adaptive LR's real range for LoRA-TSD
 const TSD_DEFAULT_ARGS = {magnitude_scale: "3"};   // filled in Optimizer Args when picked (as PoLoRA's)
@@ -1028,6 +1028,11 @@ function onValue(r, val) {
     S.values.OPTIMIZER_ARGS = setOptArg(S.values.OPTIMIZER_ARGS, POLORA_BOXES[r.key], v);
     syncInputs(["OPTIMIZER_ARGS"]);
   }
+  if (r.key === "PURESOAP_BOUND" && String(S.values.OPTIMIZER_TYPE || "").toLowerCase() === "puresoap") {
+    const cap = String(val ?? "").trim();
+    S.values.OPTIMIZER_ARGS = setOptArg(S.values.OPTIMIZER_ARGS, "max_precond_dim", cap);
+    syncInputs(["OPTIMIZER_ARGS"]);
+  }
   if (r.key === "OPTIMIZER_TYPE") {
     const opt = String(val || "").trim().toLowerCase();
     const prevOpt = String(prev || "").trim().toLowerCase();
@@ -1038,7 +1043,7 @@ function onValue(r, val) {
     if (!["muon_me", "polaris_me"].includes(opt)) curArgs = _stripOptKeys(curArgs, "", new Set(["chunk_memory_mib"]));
     if (opt !== "muon_me") curArgs = _stripOptKeys(curArgs, "", new Set(["auto_memory_budget", "memory_reserve_mib", "memory_growth_steps"]));
     if (!["polora", "polaris_me"].includes(opt)) curArgs = stripPoloraArgs(curArgs, opt);
-    if (opt !== "soap") curArgs = _stripOptKeys(curArgs, "", SOAP_ONLY_KEYS);
+    if (opt !== "soap" && opt !== "puresoap") curArgs = _stripOptKeys(curArgs, "", SOAP_ONLY_KEYS);
     if (opt !== "lora_tsd") curArgs = _stripOptKeys(curArgs, "", TSD_ONLY_KEYS);
     if (opt === "prodigy") {
       S.values.LEARNING_RATE = "1.0";
@@ -1046,6 +1051,17 @@ function onValue(r, val) {
       S.values.KREA2_WARMUP_LOOK = false;               // per-image LR stays as it was: a loss weight with Prodigy
       S.values.OPTIMIZER_ARGS = curArgs || PRODIGY_DEFAULT_ARGS;
       syncInputs(["LEARNING_RATE", "ADAPTIVE_LR", "KREA2_WARMUP_LOOK", "OPTIMIZER_ARGS"]);
+    } else if (opt === "puresoap") {
+      if (prevOpt !== "puresoap") {
+        S.values.LEARNING_RATE = "0.00025";
+        S.values.OPTIMIZER_ARGS = "max_precond_dim=512 precondition_frequency=10 weight_decay=0.01";
+        S.values.PURESOAP_BOUND = "512";
+        const touched = ["LEARNING_RATE", "OPTIMIZER_ARGS", "PURESOAP_BOUND"];
+        if (["polora", "polaris_me", "lora_tsd"].includes(prevOpt)) {
+          Object.assign(S.values, ADAPTIVE_USUAL); touched.push(...Object.keys(ADAPTIVE_USUAL));
+        }
+        syncInputs(touched);
+      }
     } else if (["muon", "muon_me"].includes(opt)) {
       const touched = ["OPTIMIZER_ARGS"];
       if (wasProdigy || parseFloat(S.values.LEARNING_RATE) >= 0.1) {

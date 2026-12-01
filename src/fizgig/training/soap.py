@@ -2,7 +2,7 @@
 
 Vendored from https://github.com/nikhilvyas/SOAP (soap.py, commit a1e55353), MIT License,
 Copyright (c) 2024 Nikhil Vyas - the licence is in docs/THIRD_PARTY_NOTICES.md. Changes: this header added and an
-unused import (torch.nn) removed; the algorithm is unchanged. A test option for smaller models' LoRAs (Anima, SDXL): it
+unused import (torch.nn) removed; checkpoint geometry validation added; the update algorithm is unchanged. A test option for smaller models' LoRAs (Anima, SDXL): it
 keeps two preconditioner matrices per weight (one per side, up to 10000 wide), refreshed by an eigen/QR step every
 `precondition_frequency` steps, so it is slower and heavier than AdamW on wide layers.
 """
@@ -83,6 +83,95 @@ class SOAP(optim.Optimizer):
         super().__init__(params, defaults)
         self._data_format = data_format
         
+    def enable_puresoap(self):
+        """Attach a bounded recipe contract without changing the native state format."""
+        # No optimizer tensors are allocated yet. Reject param-group overrides
+        # of the recipe, mixed precision, or unsupported nonmatrix factors.
+        if torch.get_default_dtype() != torch.float32:
+            raise ValueError("PureSOAP requires FP32 default dtype")
+        fixed = {k: v for k, v in self.defaults.items() if k != "lr"}
+        from fizgig.training.optimizers import PURESOAP_MAX_PRECOND
+        if type(fixed["max_precond_dim"]) is not int or not 1 <= fixed["max_precond_dim"] <= PURESOAP_MAX_PRECOND:
+            raise ValueError(f"PureSOAP requires a bounded integer dimension at most {PURESOAP_MAX_PRECOND}")
+        for group in self.param_groups:
+            if any(type(group.get(k)) is not type(v) or group[k] != v for k, v in fixed.items()):
+                raise ValueError("PureSOAP does not accept per-group recipe overrides")
+            if any(p.dtype != torch.float32 or p.ndim != 2 for p in group["params"]):
+                raise ValueError("PureSOAP requires FP32 two-dimensional LoRA factors")
+        self._puresoap_recipe = fixed
+
+    def load_state_dict(self, state_dict):
+        """Check native unmerged state geometry before PyTorch installs a checkpoint.
+
+        Legacy merged-axis recipes retain their existing load path. For the
+        tested bounded LoRA recipe the skipped axes must remain empty sentinels;
+        finite but malformed covariance/basis tensors otherwise fail only on
+        a later projection or silently alter which axes get preconditioned.
+        """
+        if type(self) is not SOAP:  # archived subclasses own different state layouts
+            return super().load_state_dict(state_dict)
+        import math
+        saved = state_dict["param_groups"]
+        if len(saved) != len(self.param_groups):
+            raise ValueError("SOAP checkpoint group count mismatch")
+        recipe = getattr(self, "_puresoap_recipe", None)
+        if recipe is not None:
+            # torch.optim restores saved group options, including the cap.
+            # Never let a native legacy checkpoint silently replace the chosen recipe.
+            for group in saved:
+                if any(k not in group or type(group[k]) is not type(v) or group[k] != v
+                       for k, v in recipe.items()):
+                    raise ValueError("PureSOAP checkpoint recipe mismatch; select the original cap, refresh and "
+                                     "weight decay, or start a new run from LoRA weights")
+        owners = set()
+        for old, current in zip(saved, self.param_groups):
+            if len(old["params"]) != len(current["params"]):
+                raise ValueError("SOAP checkpoint parameter count mismatch")
+            for key, p in zip(old["params"], current["params"]):
+                if key in owners:
+                    raise ValueError("SOAP checkpoint duplicate parameter owner")
+                owners.add(key)
+                entry = state_dict["state"].get(key, {})
+                if not entry or old.get("merge_dims", False):
+                    continue
+                required = {"step", "exp_avg", "exp_avg_sq", "GG", "Q",
+                            "precondition_frequency", "shampoo_beta"}
+                if not required.issubset(entry):
+                    raise ValueError("SOAP checkpoint incomplete state")
+                if type(entry["step"]) is not int or entry["step"] < 0:
+                    raise ValueError("SOAP checkpoint invalid moment age")
+                if (type(entry["precondition_frequency"]) is not int
+                        or entry["precondition_frequency"] <= 0
+                        or entry["precondition_frequency"] != old["precondition_frequency"]
+                        or not math.isfinite(entry["shampoo_beta"])
+                        or not 0 <= entry["shampoo_beta"] <= 1):
+                    raise ValueError("SOAP checkpoint invalid refresh configuration")
+                if recipe is not None:
+                    beta = recipe["shampoo_beta"] if recipe["shampoo_beta"] >= 0 else recipe["betas"][1]
+                    if entry["shampoo_beta"] != beta:
+                        raise ValueError("PureSOAP checkpoint covariance decay mismatch")
+                def tensor_ok(t, shape):
+                    return (torch.is_tensor(t) and tuple(t.shape) == tuple(shape)
+                            and t.is_floating_point()
+                            and (p.dtype != torch.float32 or t.dtype == torch.float32))
+                for field in ("exp_avg", "exp_avg_sq"):
+                    if not tensor_ok(entry[field], p.shape):
+                        raise ValueError("SOAP checkpoint moment shape/dtype mismatch")
+                for field in ("GG", "Q"):
+                    axes = entry[field]
+                    if not isinstance(axes, (list, tuple)) or len(axes) != p.ndim:
+                        raise ValueError("SOAP checkpoint axis count mismatch")
+                    for d, value in zip(p.shape, axes):
+                        enabled = d <= old["max_precond_dim"] and (p.ndim != 1 or old["precondition_1d"])
+                        if enabled:
+                            if not tensor_ok(value, (d, d)):
+                                raise ValueError("SOAP checkpoint covariance/basis shape/dtype mismatch")
+                        elif not isinstance(value, list) or value:
+                            raise ValueError("SOAP checkpoint skipped axis must be empty")
+        if set(state_dict["state"]) - owners:
+            raise ValueError("SOAP checkpoint unknown parameter owner")
+        return super().load_state_dict(state_dict)
+
     def merge_dims(self, grad, max_precond_dim):
         """
         Merges dimensions of the gradient tensor till the product of the dimensions is less than or equal to max_precond_dim.
