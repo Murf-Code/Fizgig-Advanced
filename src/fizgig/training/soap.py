@@ -83,6 +83,22 @@ class SOAP(optim.Optimizer):
         super().__init__(params, defaults)
         self._data_format = data_format
         
+    def enable_puresoap(self):
+        """Attach a bounded recipe contract without changing the native state format."""
+        # No optimizer tensors are allocated yet. Reject param-group overrides
+        # of the recipe, mixed precision, or unsupported nonmatrix factors.
+        if torch.get_default_dtype() != torch.float32:
+            raise ValueError("PureSOAP requires FP32 default dtype")
+        fixed = {k: v for k, v in self.defaults.items() if k != "lr"}
+        if not 1 <= fixed["max_precond_dim"] <= 512:
+            raise ValueError("PureSOAP requires a bounded dimension at most 512")
+        for group in self.param_groups:
+            if any(type(group.get(k)) is not type(v) or group[k] != v for k, v in fixed.items()):
+                raise ValueError("PureSOAP does not accept per-group recipe overrides")
+            if any(p.dtype != torch.float32 or p.ndim != 2 for p in group["params"]):
+                raise ValueError("PureSOAP requires FP32 two-dimensional LoRA factors")
+        self._puresoap_recipe = fixed
+
     def load_state_dict(self, state_dict):
         """Check native unmerged state geometry before PyTorch installs a checkpoint.
 
@@ -97,6 +113,15 @@ class SOAP(optim.Optimizer):
         saved = state_dict["param_groups"]
         if len(saved) != len(self.param_groups):
             raise ValueError("SOAP checkpoint group count mismatch")
+        recipe = getattr(self, "_puresoap_recipe", None)
+        if recipe is not None:
+            # torch.optim restores saved group options, including the cap.
+            # Never let a native legacy checkpoint silently replace the chosen recipe.
+            for group in saved:
+                if any(k not in group or type(group[k]) is not type(v) or group[k] != v
+                       for k, v in recipe.items()):
+                    raise ValueError("PureSOAP checkpoint recipe mismatch; select the original cap, refresh and "
+                                     "weight decay, or start a new run from LoRA weights")
         owners = set()
         for old, current in zip(saved, self.param_groups):
             if len(old["params"]) != len(current["params"]):
@@ -120,6 +145,10 @@ class SOAP(optim.Optimizer):
                         or not math.isfinite(entry["shampoo_beta"])
                         or not 0 <= entry["shampoo_beta"] <= 1):
                     raise ValueError("SOAP checkpoint invalid refresh configuration")
+                if recipe is not None:
+                    beta = recipe["shampoo_beta"] if recipe["shampoo_beta"] >= 0 else recipe["betas"][1]
+                    if entry["shampoo_beta"] != beta:
+                        raise ValueError("PureSOAP checkpoint covariance decay mismatch")
                 def tensor_ok(t, shape):
                     return (torch.is_tensor(t) and tuple(t.shape) == tuple(shape)
                             and t.is_floating_point()

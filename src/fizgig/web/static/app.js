@@ -983,7 +983,7 @@ function setOptArg(raw, key, val) {      // key=val in place of the word already
 }
 // SOAP's and LoRA-TSD's own args (optimizers.py SOAP_ONLY_KEYS / LORA_TSD_ONLY_KEYS); LoRA-TSD starts at LR 5e-3
 const SOAP_ONLY_KEYS = new Set(["shampoo_beta", "precondition_frequency", "max_precond_dim", "merge_dims",
-  "precondition_1d", "normalize_grads", "data_format", "correct_bias"]);
+  "precondition_1d", "normalize_grads", "data_format", "correct_bias", "memory_mode", "chunk_rows", "compact_rank", "variance_transport"]);
 const TSD_ONLY_KEYS = new Set(["ball_iters", "max_delta_norm", "ridge_eps", "balance", "zero_eps", "log_every"]);
 const TSD_ADAPTIVE = {ADAPTIVE_LR_MIN: "2e-3", ADAPTIVE_LR_MAX: "1e-2"};   // Adaptive LR's real range for LoRA-TSD
 const TSD_DEFAULT_ARGS = {magnitude_scale: "3"};   // filled in Optimizer Args when picked (as PoLoRA's)
@@ -1036,7 +1036,7 @@ function onValue(r, val) {
     if (opt !== "prodigy") curArgs = stripProdigyArgs(curArgs);
     if (opt !== "muon") curArgs = stripMuonArgs(curArgs);
     if (opt !== "polora") curArgs = stripPoloraArgs(curArgs, opt);
-    if (opt !== "soap") curArgs = _stripOptKeys(curArgs, "", SOAP_ONLY_KEYS);
+    if (opt !== "soap" && opt !== "puresoap") curArgs = _stripOptKeys(curArgs, "", SOAP_ONLY_KEYS);
     if (opt !== "lora_tsd") curArgs = _stripOptKeys(curArgs, "", TSD_ONLY_KEYS);
     if (opt === "prodigy") {
       S.values.LEARNING_RATE = "1.0";
@@ -1044,6 +1044,16 @@ function onValue(r, val) {
       S.values.KREA2_WARMUP_LOOK = false;               // per-image LR stays as it was: a loss weight with Prodigy
       S.values.OPTIMIZER_ARGS = curArgs || PRODIGY_DEFAULT_ARGS;
       syncInputs(["LEARNING_RATE", "ADAPTIVE_LR", "KREA2_WARMUP_LOOK", "OPTIMIZER_ARGS"]);
+    } else if (opt === "puresoap") {
+      if (prevOpt !== "puresoap") {
+        S.values.LEARNING_RATE = "0.00025";
+        S.values.OPTIMIZER_ARGS = "max_precond_dim=512 precondition_frequency=10 weight_decay=0.01";
+        const touched = ["LEARNING_RATE", "OPTIMIZER_ARGS"];
+        if (prevOpt === "polora" || prevOpt === "lora_tsd") {
+          Object.assign(S.values, ADAPTIVE_USUAL); touched.push(...Object.keys(ADAPTIVE_USUAL));
+        }
+        syncInputs(touched);
+      }
     } else if (opt === "muon") {
       const touched = ["OPTIMIZER_ARGS"];
       if (wasProdigy || parseFloat(S.values.LEARNING_RATE) >= 0.1) {

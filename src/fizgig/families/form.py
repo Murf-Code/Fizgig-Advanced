@@ -94,7 +94,8 @@ OPTIMIZER_TYPE_TIPS = {
     "automagic3": "Sets its own learning rate from the update signs. The Learning Rate box is only the start; 1e-6 is recommended.",
     "prodigy": "Estimates its own learning rate. The Learning Rate box is locked to 1.0 (a multiplier).",
     "muon": "Orthogonalized momentum, with step size matched to AdamW, so the usual AdamW learning rates apply.",
-    "soap": "Adam run in Shampoo's eigenbasis. Uses more memory and is slower than AdamW; AdamW learning rates apply.",
+    "puresoap": "Bounded SOAP for FP32 LoRA matrices. Axes larger than the cap skip preconditioning. Tested cap 512; start at LR 0.00025.",
+    "soap": "Legacy SOAP with advanced options. Large or unrestricted covariance matrices can use enormous VRAM.",
     "lora_tsd": "Trains each LoRA down/up pair together by spectral descent. Starts at LR 5e-3 with magnitude_scale=3 "
                 "in Optimizer Args (bigger steps); each step's change is capped, and the cap grows with it.",
     "automagic4": "Like Automagic v3, sets its own learning rate, and evens out how hard each weight is pushed. Start at 1e-6.",
@@ -832,7 +833,7 @@ def form(desc):
     ])
     add("optimizer", "Optimizer", "training", [
         _row("OPTIMIZER_TYPE", "Optimizer Type", "choice", tip=OPTIMIZER_TYPE_TIP, choices=_optimizers(),
-             choice_labels={"polora": POLORA_CHOICE_LABEL}, choice_tips=OPTIMIZER_TYPE_TIPS),
+             choice_labels={"polora": POLORA_CHOICE_LABEL, "puresoap": "PureSOAP", "soap": "SOAP (legacy / advanced)"}, choice_tips=OPTIMIZER_TYPE_TIPS),
         _row("OPTIMIZER_ARGS", "Optimizer Args", tip=OPTIMIZER_ARGS_TIP),
         # PoLoRA's own settings as boxes (shown with PoLoRA only): each one IS its Optimizer Args word, kept in step
         # both ways (app.js POLORA_BOXES; state() reads the args back), so the args stay the one record
@@ -1216,6 +1217,13 @@ def apply_preset(desc, values, preset, whole=False):
     for o in desc.options:                       # an option's value under its old settings key
         if o.tab != "model" and o.key not in p and o.setting and o.setting in p:
             out[o.key] = p[o.setting]
+    if str(p.get("OPTIMIZER_TYPE") or "").lower() == "puresoap":
+        from fizgig.training.optimizers import PURESOAP_DEFAULT_ARGS, PURESOAP_DEFAULT_LR
+        if not str(p.get("OPTIMIZER_ARGS") or "").strip():
+            out["OPTIMIZER_ARGS"] = PURESOAP_DEFAULT_ARGS
+        if not str(p.get("LEARNING_RATE") or "").strip():
+            out["LEARNING_RATE"] = PURESOAP_DEFAULT_LR
+        return out
     if "OPTIMIZER_ARGS" not in p:
         from fizgig.training.optimizers import strip_muon_args, strip_polora_args, strip_prodigy_args
         _opt_p = str(out.get("OPTIMIZER_TYPE") or "").strip().lower()
@@ -1586,7 +1594,20 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
                                    "rates (1e-4 to 2e-4) and schedulers apply.")
         notes["OPTIMIZER_ARGS"] = ("Muon defaults: adjust_lr_fn=match_rms_adamw weight_decay=0.01 "
                                    "momentum=0.95 nesterov=True ns_steps=5.")
-    if opt not in ("prodigy", "muon") and cleaned_args != raw_args:
+    elif opt == "puresoap":
+        from fizgig.training.optimizers import PURESOAP_DEFAULT_ARGS, puresoap_kwargs
+        if not raw_args:
+            force["OPTIMIZER_ARGS"] = PURESOAP_DEFAULT_ARGS
+        notes["OPTIMIZER_TYPE"] = "PureSOAP: tested LR 0.00025, EMA 0.98. FP32 matrix factors; no full-model fine-tuning."
+        notes["OPTIMIZER_ARGS"] = ("max_precond_dim=512 (tested): axes above the cap skip preconditioning. "
+                                   "Lower caps save memory only when more axes are skipped, and can change learning. "
+                                   "Range 1–512. precondition_frequency=10: higher refresh interval is cheaper but changes learning. "
+                                   "weight_decay=0.01: regularization.")
+        try:
+            puresoap_kwargs(raw_args)
+        except ValueError as exc:
+            notes["OPTIMIZER_ARGS"] = str(exc) + ". " + notes["OPTIMIZER_ARGS"]
+    if opt not in ("prodigy", "muon", "puresoap") and cleaned_args != raw_args:
         force["OPTIMIZER_ARGS"] = cleaned_args
     if opt != "prodigy":
         try:

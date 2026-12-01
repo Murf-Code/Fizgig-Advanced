@@ -161,3 +161,93 @@ def test_log_throttle_keeps_soap_diagnostics(monkeypatch):
         assert line in buf.getvalue()
     write('steps: 20%|bar [geometry-opt] update=1\n')
     assert "[geometry-opt]" in buf.getvalue()
+
+
+def test_public_preset_matches_native_bitwise():
+    g = torch.Generator().manual_seed(42)
+    a = torch.nn.Parameter(torch.randn(32,6144,generator=g)*.01)
+    b = torch.nn.Parameter(a.detach().clone())
+    native = make([a])
+    public,label = create_optimizer("puresoap",[b],.00025)
+    assert type(public) is SOAP and label.startswith("PureSOAP(")
+    for _ in range(22):
+        grad = torch.randn(a.shape,generator=g)
+        a.grad = b.grad = grad
+        native.step()
+        public.step()
+        assert torch.equal(a,b)
+        equal(native.state_dict(), public.state_dict())
+    public.load_state_dict(copy.deepcopy(native.state_dict()))
+
+
+@pytest.mark.parametrize("raw", ["max_precond_dim=513","max_precond_dim=0","max_precond_dim=True",
+                                 "max_precond_dim=32.5","precondition_frequency=0","weight_decay=-1",
+                                 "weight_decay=nan","memory_mode=compact","merge_dims=True","betas=0.9,0.99"])
+def test_public_recipe_rejects_unsafe_args(raw):
+    with pytest.raises(ValueError,match="PureSOAP"):
+        create_optimizer("puresoap",[torch.nn.Parameter(torch.zeros(4,513))],.00025,raw)
+
+
+@pytest.mark.parametrize("cap", [8,32,512])
+def test_public_cap_changes_only_eligible_axes(cap):
+    p = torch.nn.Parameter(torch.zeros(32,64))
+    opt,_ = create_optimizer("puresoap",[p],.00025,f"max_precond_dim={cap}")
+    p.grad = torch.ones_like(p)
+    opt.step()
+    for d,gg in zip(p.shape,opt.state[p]["GG"]):
+        if d <= cap:
+            assert gg.shape == (d,d)
+        else:
+            assert gg == []
+
+
+@pytest.mark.parametrize("field,value", [("max_precond_dim",10000),("max_precond_dim",32),
+                                         ("precondition_frequency",5),("merge_dims",True),
+                                         ("betas",(.9,.99)),("weight_decay",0.0)])
+def test_public_resume_rejects_recipe_override(field,value):
+    p = torch.nn.Parameter(torch.ones(4,513))
+    opt,_ = create_optimizer("puresoap",[p],.00025)
+    p.grad = torch.ones_like(p)
+    opt.step()
+    sd = copy.deepcopy(opt.state_dict())
+    sd["param_groups"][0][field] = value
+    before = copy.deepcopy(opt.state_dict())
+    with pytest.raises(ValueError,match="PureSOAP checkpoint recipe mismatch"):
+        opt.load_state_dict(sd)
+    equal(before,opt.state_dict())
+
+
+def test_public_group_and_dtype_guards():
+    p = torch.nn.Parameter(torch.zeros(4,513))
+    with pytest.raises(ValueError,match="per-group"):
+        create_optimizer("puresoap",[{"params":[p],"max_precond_dim":10000}],.00025)
+    with pytest.raises(ValueError,match="FP32"):
+        create_optimizer("puresoap",[torch.nn.Parameter(p.half())],.00025)
+    legacy,_ = create_optimizer("soap",[p],.00025)
+    assert legacy.param_groups[0]["max_precond_dim"] == 10000
+
+
+def test_public_ui_help_and_preset():
+    from fizgig.families import form
+    from fizgig.families.registry import get
+    from fizgig.training.optimizers import PURESOAP_DEFAULT_ARGS
+    desc = get("krea2")
+    row = next(r for s in form.form(desc)["sections"] for r in s["rows"]
+               if r and r["key"] == "OPTIMIZER_TYPE")
+    assert "puresoap" in row["choices"]
+    assert row["choice_labels"]["puresoap"] == "PureSOAP"
+    assert "larger" in row["choice_tips"]["puresoap"]
+    vals = form.apply_preset(desc,{},{"OPTIMIZER_TYPE":"puresoap"})
+    assert vals["OPTIMIZER_ARGS"] == PURESOAP_DEFAULT_ARGS
+    assert vals["LEARNING_RATE"] == "0.00025"
+
+
+def test_public_trainer_save_stop(tiny,tmp_path):
+    T,cfg = tiny
+    out = tmp_path / "pure-public"
+    kw = dict(optimizer_type="puresoap",learning_rate=.00025,lr_scheduler="constant",ema_decay=.98)
+    assert _run(T,cfg,out,press_at=SPE+2,**kw) == "stopped"
+    state = out / "t-000002-state"
+    (out / ".pause_requested").unlink()
+    assert _run(T,cfg,out,resume=str(state),**kw) == "done"
+    assert [r["s"] for r in _losses(out)] == list(range(1,3*SPE+1))
