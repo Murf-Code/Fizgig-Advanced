@@ -10,6 +10,7 @@ from safetensors.torch import save_file
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"scripts/research/krea2_littlebit"))
 import fixed_refit_bank as bank
 import fixed_refit_screen as screen
+import fixed_refit_code_continue as continuation
 import fixed_format_refit as core
 import native_codec as nc
 import q4_execution as ex
@@ -120,6 +121,39 @@ def test_select_then_confirm_immutable_controls(tmp_path,monkeypatch):
     lock=selected/"selection-lock.json"
     data=json.loads(lock.read_text())
     assert all(v["chosen"]=="scale_only" for v in data["formats"].values())
+    # Actual CPU continuation from already selected, saved scale payloads.
+    run=tmp_path
+    (run/"capture-plan.json").write_bytes(planpath.read_bytes())
+    parent_sha=bank.sha(lock)
+    (run/"accuracy-suite-report.json").write_text(json.dumps({
+        "status":"completed","outcome":"scale_selection_complete","confirmation_sealed":True,
+        "promotion_allowed":False,"selection_lock_sha256":parent_sha,
+        "plan_sha256":bank.sha(run/"capture-plan.json"),"controls":data["controls"],
+        "choices":{k:"scale_only" for k in screen.FORMATS}}))
+    # Move the synthetic confirmation away: real continuation refuses a run
+    # whose confirmation is already present.
+    sealed=tmp_path/"sealed-test"
+    dirs["confirmation"].rename(sealed)
+    dirs["confirmation"]=sealed
+    code_out=tmp_path/"code"
+    ca=SimpleNamespace(run=run,lock_sha=parent_sha,raw=raw,q4=paths["q4"],
+                       hybrid=paths["hybrid"],workspace_gib=2,out=code_out)
+    with pytest.raises(ValueError,match="parent scale-selection"):
+        continuation.refine(SimpleNamespace(**{**vars(ca),"lock_sha":"bad"}))
+    assert not code_out.exists()
+    result=continuation.refine(ca)
+    assert result["status"]=="completed" and result["confirmation_sealed"]
+    assert not result["promotion_allowed"]
+    assert bank.sha(lock)==parent_sha
+    assert (code_out/"code-results.zip").is_file()
+    for k,v in result["formats"].items():
+        if v["chosen"]=="scale_code":
+            assert v["selection"]["increment_over_scale"]["relative_gain"]>=.01
+            assert v["selection"]["scale_code"]["component_gate"]
+        else:
+            assert v["chosen"]=="scale_only"
+    with pytest.raises(FileExistsError):
+        continuation.refine(ca)
     report=tmp_path/"confirmed.json"
     screen.confirm(SimpleNamespace(**args,lock=lock,lock_sha=bank.sha(lock),
                                    confirmation=dirs["confirmation"],out=report))
