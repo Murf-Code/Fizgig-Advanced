@@ -2468,6 +2468,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     calibration_file = None
 
     # Start sampled headroom monitoring before model/preview setup for this research queue.
+    strict_epoch = bool(highres or adam_final)
+    if strict_epoch:
+        from fizgig.training.epoch_safety import TransactionalEMA, restore_all, optimizer_stamp, verify_boundary
     if highres:
         from fizgig.training import perf_watch as _perf_watch
         from fizgig.training.epoch_safety import TransactionalEMA, restore_all, optimizer_stamp, verify_boundary
@@ -2646,7 +2649,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         logger.info("[geometry-memory-config] %s", json.dumps(dict(mode=memory_mode, activation_mib=activation_mib, activation_mode=activation_mode if activation_mib else "off", activation_preflight=activation_preflight, fixed_case=fixed_case, pair_case=pair_case, full_quality_case=full_quality_case, early_gradient_clear=early_gradient_clear, suite_features=list(suite_features), host_floor_mib=host_floor_mib, offloader=actual_offloader, swap=blocks_to_swap, checkpointing=gradient_checkpointing)))
         if (memory_h2d or full_quality) and actual_offloader != "LoRAStreamOffloader":
             raise RuntimeError("memory research requires actual H2D-only offloader; fallback would invalidate comparison")
-    if highres:
+    if strict_epoch:
         dit.offloader.strict_epoch_safety = True
         ring_backing = tuple((id(x), x.data_ptr()) for x in dit.offloader.ring_flat)
     if int8_rotated_backward:            # experimental, opt-in (modules/int8_train.py): an INT8 backward too
@@ -2989,7 +2992,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     f"fast ramp - checkpoints and previews use the average")
     elif ema_decay and float(ema_decay) > 0:
         from fizgig.training.ema import EMAWeights
-        ema = (TransactionalEMA if highres else EMAWeights)(net, float(ema_decay))
+        ema = (TransactionalEMA if strict_epoch else EMAWeights)(net, float(ema_decay))
         logger.info(f"[ema] ON at decay {float(ema_decay):g} - checkpoints and previews use the running average")
 
     start_epoch = global_step = 0
@@ -3314,11 +3317,13 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         return md
 
     def boundary(phase, epoch, *, check=False, training=None, stamp=None):
-        if not highres:
+        if not strict_epoch:
             return
         if check:
             verify_boundary(dit, net, optimizer, ema, vae, device, dit.training if training is None else training,
                             park_vae=park_vae, ring_backing=ring_backing)
+            if adam_final and hasattr(optimizer,"_validate_live"):
+                optimizer._validate_live()
             if stamp is not None and optimizer_stamp(optimizer) != stamp:
                 raise RuntimeError("boundary optimizer state changed during evaluation/export")
         stats = torch.cuda.memory_stats(device)
@@ -3332,7 +3337,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         logger.info("[geometry-quality-boundary] %s", json.dumps(record, allow_nan=False, separators=(",", ":")))
 
     def save_lora(path, epoch):
-        if highres:
+        if strict_epoch:
             stamp, was_training = optimizer_stamp(optimizer), dit.training
             boundary("before-save", epoch)
         if ftr is not None:
@@ -3357,7 +3362,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         finally:
             if ema is not None:
                 ema.swap_out()
-        if highres:
+        if strict_epoch:
             boundary("after-save", epoch, check=True, training=was_training, stamp=stamp)
         logger.info(f"[save] {path}")
 
@@ -3400,7 +3405,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         """The epoch's previews. A preview that fails (out of memory, say) switches previews off for the rest of the
         run and training carries on, as the original Krea 2 trainer did: a picture is never worth the run."""
         if encoded is None or previews_off[0]:
-            if highres:
+            if strict_epoch:
                 raise RuntimeError("1 MP boundary safety requires all scheduled previews")
             return
         if torch.cuda.is_available():         # training's peak so far, before the preview resets the counter
@@ -3409,7 +3414,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             _run_memory_preview(epoch)
 
     def _run_memory_preview(epoch):
-        if highres:
+        if strict_epoch:
             stamp, was_training = optimizer_stamp(optimizer), dit.training
             cpu_rng, cuda_rng = torch.get_rng_state(), torch.cuda.get_rng_state(device)
             py_rng = random.getstate()
@@ -3457,6 +3462,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         """This epoch previews, by the launch cadence or the live override's (the Samples tab, changed mid-run)."""
         every, until, after = sample_every_n_epochs, sample_until_epoch, sample_every_n_epochs_after
         ov = _read_sample_override(output_dir)
+        if strict_epoch and ov:
+            raise RuntimeError("Matched research does not permit live preview overrides")
         if ov:
             every = ov["every"] if ov.get("every") else every
             until = ov["until"] if ov.get("until") is not None else until
@@ -3474,7 +3481,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             if speed_now is not None else 0
         strength_now = base_strength
         ov = _read_sample_override(output_dir)
-        if highres and ov:
+        if strict_epoch and ov:
             raise RuntimeError("1 MP matched research previews do not permit live overrides")
         if ov and slider:       # a slider preview is its own prompt across strengths: an override never applies
             logger.info("[sample override] ignored - slider previews always show the slider's own prompt")
@@ -3517,7 +3524,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         _record_round(sample_dir, output_name, epoch, prompts)   # before any picture of this round appears
         nonlocal ckpt_previews
         on_ck = ckpt_previews is not None
-        if highres and on_ck:
+        if strict_epoch and on_ck:
             raise RuntimeError("1 MP matched research requires resident-model previews")
         if ov and ov.get("checkpoint") is not None and not slider and encoded is not None:
             # the Samples tab's preview-model tick, changed while the run goes: unticked = this round on the training
@@ -3616,7 +3623,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             last_prompt[0] = prompts[-1] if prompts else None
             _record_prompts(sample_dir, output_name, epoch, prompts)
             return
-        hp = _helper_previews(output_dir) if not (highres or slider or ref_latents or finetune or calibration_active) else None
+        hp = _helper_previews(output_dir) if not (strict_epoch or slider or ref_latents or finetune or calibration_active) else None
         compare = None  # Check picture: this round renders here too, and the helper's is compared with it
         if hp and hp.get("compare") and hp["compare"] == compared[0]:
             hp = {**hp, "compare": 0}                   # that request was this run's already
@@ -3682,7 +3689,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                          seed=sd, ema=ema,
                          speed=speed_now, lowmem=lowmem,
                          swapped=bool(swapped), refs=ref_latents, slider=slider,
-                         boundary=boundary if highres else None, park_vae=park_vae,
+                         boundary=boundary if strict_epoch else None, park_vae=park_vae,
                          strengths=sample_strengths if epoch > 0 else (),   # before training the LoRA is all zero
                          look=(look_now := (_look_ready() if not ov or ov.get("look") is None   # as launched
                                             else ov["look"] != "" and _look_ready(ov["look"], ov.get("look_strength")))))
@@ -4019,6 +4026,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             pending = 0                    # every parameter already stepped from its own gradient hook
             lr_acc.clear()
             return
+        if adam_final:
+            ema.assert_raw()
         if max_grad_norm:
             # The matched Adam research arms must refuse a nonfinite norm
             # before either native or packed optimizer mutates its state.
@@ -4419,7 +4428,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     def _val_run():
         """A validation check; its time per forward pass sets what a training step should take (slow_step)."""
         from fizgig.training.val_loss import run_or_skip
-        out = _strict_validation(0) if highres else run_or_skip(validator, driver, dit, device, net, swapped=bool(swapped))
+        out = _strict_validation(0) if strict_epoch else run_or_skip(validator, driver, dit, device, net, swapped=bool(swapped))
         if out[0] is not None:
             slow_watch.set_pass(out[0][2], len(validator.batches) * len(validator.ts))
         return out
@@ -4460,7 +4469,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         _tv = time.time()
         from fizgig.training.val_loss import run_or_skip
         try:      # a failed check is never fatal: one console line, the details in the log, no more checks this run
-            r, failed = (_strict_validation(epoch_no) if highres else
+            r, failed = (_strict_validation(epoch_no) if strict_epoch else
                          run_or_skip(validator, driver, dit, device, net, swapped=bool(swapped)))
             if r is not None:       # its time per forward pass: what a training step should take (slow_step)
                 slow_watch.set_pass(r[2], len(validator.batches) * len(validator.ts))
@@ -4773,7 +4782,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if between[0] is not None:          # the last epoch's end work (saves, checks, previews, the next epoch's
             progress.start_t += time.time() - between[0]   # set-up) out of the bar's s/it: training speed only
             between[0] = None
-        if highres:
+        if strict_epoch:
             boundary("epoch-start", epoch+1, check=True, training=True)
         if memory_probe is not None:
             memory_probe.epoch_reset()
@@ -5211,7 +5220,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                              if torch.cuda.is_available() else 0.0)
         _vram_record()
         steplog.flush()
-        if highres:
+        if strict_epoch:
             boundary("epoch-end", epoch+1)
             if pending:
                 raise RuntimeError("boundary gradient clear with pending accumulation")
