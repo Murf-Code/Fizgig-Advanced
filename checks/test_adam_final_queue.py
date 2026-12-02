@@ -392,3 +392,32 @@ def test_validation_digest_includes_settings_order_and_payload():
     assert validation_digest(v)==ref
     v.batches["a"]["latents"].fill_(2)
     assert validation_digest(v)!=ref
+
+
+def test_actual_strict_validation_logs_retained_digest_and_rejects_mutation(caplog):
+    import ast,logging,math
+    from fizgig.training.val_loss import FixedValidation
+    from fizgig.web.adam_contract import validation_digest
+    path=Path(__file__).resolve().parents[1]/"src/fizgig/families/train.py"
+    tree=ast.parse(path.read_text(encoding="utf8"))
+    node,=[n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=="_strict_validation"]
+    validator=FixedValidation(["a"],images=1)
+    validator.offer({"item_keys":["a"],"latents":torch.ones(1,1)})
+    driver=SimpleNamespace(batch_cond=lambda *a:None,training_loss=lambda _,x,*a,**k:(x.square().mean(),None))
+    env=dict(optimizer=None,optimizer_stamp=lambda opt:None,dit=torch.nn.Linear(1,1),
+             net=None,validator=validator,driver=driver,device="cpu",swapped=False,
+             adam_final="adam-lion-native-r32",validation_digest=validation_digest,
+             boundary=lambda *a,**k:None,math=math,json=json,logger=logging.getLogger("adam-validation-test"))
+    exec(compile(ast.Module(body=[node],type_ignores=[]),str(path),"exec"),env)
+    with caplog.at_level(logging.INFO,logger="adam-validation-test"):
+        for epoch in range(4):
+            result,failed=env["_strict_validation"](epoch)
+            assert result[0]==1. and not failed
+    prefix="[adam-final-validation] "
+    rows=[json.loads(x.message.split(prefix,1)[1]) for x in caplog.records if prefix in x.message]
+    assert rows==[dict(epoch=e,digest=validation_digest(validator)) for e in range(4)]
+    def mutate(*args):
+        validator.batches["a"]["latents"].fill_(2)
+    driver.batch_cond=mutate
+    with pytest.raises(RuntimeError,match="retained validation inputs changed"):
+        env["_strict_validation"](4)
