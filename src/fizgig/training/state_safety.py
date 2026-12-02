@@ -148,6 +148,23 @@ def validate_optimizer_layout(optimizer, sd):
             owners[i] = p
     if set(sd.get("state", {})) - set(owners):
         raise RuntimeError("[resume] optimizer state has unknown parameter owners")
+    recipe = getattr(optimizer, "_adam_research_recipe", None)
+    if recipe is not None:
+        for i, entry in sd.get("state", {}).items():
+            if not entry:
+                continue
+            age=entry.get("step")
+            if type(age) is not int or not 0<=age<2**31-1:
+                raise RuntimeError("[resume] invalid Adam research moment age")
+            family=recipe["id"]
+            for k,dims in (("state1",(2,*owners[i].shape) if "ademamix" in family else tuple(owners[i].shape)),):
+                t=entry.get(k)
+                if not torch.is_tensor(t) or tuple(t.shape)!=dims or t.dtype!=torch.float32 or not bool(torch.isfinite(t).all()):
+                    raise RuntimeError("[resume] invalid Adam research first moment")
+            if "ademamix" in family:
+                t=entry.get("state2")
+                if not torch.is_tensor(t) or t.shape!=owners[i].shape or t.dtype!=torch.float32 or not bool(torch.isfinite(t).all()) or bool((t<0).any()):
+                    raise RuntimeError("[resume] invalid Adam research second moment")
     # Only algorithms whose named moments have parameter shape. Factored/quantized optimizers have distinct layouts.
     name = optimizer.__class__.__name__
     if name in ("Adam", "AdamW", "SGD", "MuonME", "BatchedMuon", "SOAP", "LoRATSD"):
