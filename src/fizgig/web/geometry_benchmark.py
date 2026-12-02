@@ -264,6 +264,8 @@ def adam_settings(group, output_root):
              "FAMILY_EMA": "0.98 (recommended)", "MAX_TRAIN_EPOCHS": "3",
              "OPTIMIZER_TYPE": opt, "OPTIMIZER_ARGS": "weight_decay=0.01", "LEARNING_RATE": lr,
              "SAVE_STATE": False, "SAVE_STATE_ON_TRAIN_END": False,
+             "FAMILY_TURBO_ON": False, "FAMILY_TURBO_STRENGTH": "0", "FAMILY_PREVIEW_LOOK": False,
+             "SAMPLE_STRENGTHS": False, "SAMPLE_LATER": False, "SAMPLE_CHECKPOINT": False,
              "KREA2_SELECTIVE_COMPENSATION": False, "TRAIN_SUBFOLDERS": False,
              "FOLDER_BALANCE": False, "TRAINING_MAPS": False,
              "LORA_NAME": f"{group}-{case}", "LORA_OUTPUT_DIR": os.path.join(output_root,group,case)}
