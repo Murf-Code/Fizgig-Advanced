@@ -5237,6 +5237,7 @@ class Handler(BaseHTTPRequestHandler):
                            geometry_benchmark.feasibility_settings(group, root) if feasibility else
                            geometry_benchmark.settings(group, root))
                 entries = []
+                adam_estimates = {}
                 for vals in configs:
                     _, inputs, plan = _plan("krea2", vals, folder)
                     if plan.problems:
@@ -5245,6 +5246,8 @@ class Handler(BaseHTTPRequestHandler):
                     if os.path.exists(out) or name_taken(vals, inputs) or webqueue.clashes(out, name):
                         return self.json({"error": "Comparison output already exists; queue a new comparison."}, 400)
                     entries.append(("krea2", vals, folder, name, out))
+                    if adam_final:
+                        adam_estimates[vals["__geometry_compare"]] = getattr(plan,"adam_memory_estimate",None)
                 try:
                     geometry_report.create(os.path.join(root, group), folder, configs)
                 except OSError as exc:
@@ -5257,7 +5260,8 @@ class Handler(BaseHTTPRequestHandler):
                     webqueue.start_next(_queue_starter)
                 return self.json({"ok": True, "ids": [i["id"] for i in items],
                                   "output": os.path.join(root, group),
-                                  "report": os.path.join(root, group, geometry_report.COMBINED)})
+                                  "report": os.path.join(root, group, geometry_report.COMBINED),
+                                  **({"adam_memory_estimates":adam_estimates} if adam_final else {})})
             if path in ("/api/queue/add", "/api/queue/update"):   # Add to queue (or a queued run edited): checked
                 fam, vals, folder = b.get("family", ""), b.get("values") or {}, b.get("image_folder") or ""  # like Start
                 editing = str(b.get("id") or "") if path == "/api/queue/update" else ""
