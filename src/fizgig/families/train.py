@@ -1631,6 +1631,21 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         raise RuntimeError(f"unknown or untrainable family {family!r}")
     _adam_research = str(optimizer_type or "").strip().lower() in (
         "research_lion32", "research_lion_me", "research_ademamix32", "research_ademamix_me")
+    adam_final = (family_options or {}).get("geometry_adam_final")
+    if adam_final:
+        from fizgig.web.geometry_benchmark import ADAM_CASES
+        recipe = ADAM_CASES.get(adam_final)
+        if (not _adam_research or not recipe or recipe[0]!=int(network_dim)
+                or recipe[1]!=str(optimizer_type).lower() or float(recipe[2])!=float(learning_rate)
+                or int(network_alpha)!=int(network_dim) or int(max_train_epochs)!=3
+                or precision!="int8" or int(blocks_to_swap)!=26 or float(ema_decay)!=.98
+                or int(gradient_accumulation_steps)!=1 or float(max_grad_norm)!=1.
+                or not validation_loss or not validation_holdout or not sample_prompts
+                or adaptive_lr or per_image_lr or resume_state_dir or lr_scheduler!="constant"
+                or str(optimizer_args).strip()!="weight_decay=0.01"
+                or str((family_options or {}).get("geometry_park_vae"))!="1"
+                or str((family_options or {}).get("geometry_optimizer_timing"))!="1"):
+            raise ValueError("Adam validation requires exact fixed queue recipe")
     if _adam_research:
         # Initial trainer experiment: fixed placement and explicit memory settings.
         # Shared slabs must never be relocated or rebound during training.
@@ -1638,7 +1653,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 or train_blocks or slider_pairs or slider_prompts or dop or share_worker is not None
                 or batch_size_auto or precision not in ("bf16", "int8")
                 or blocks_to_swap < 0 or compile_blocks != "off" or auto_reclaim_vram
-                or int8_rotated_backward or (family_options or {}).get("training_method")):
+                or int8_rotated_backward or str((family_options or {}).get("training_method") or "").strip().lower() not in ("", "standard")):
             raise ValueError("Adam research needs plain Krea 2 LoRA, fixed BF16/INT8 placement and swap, "
                              "compile off, auto batch/reclaim off, standard training only")
     _meta_t0 = time.time()                     # the saved LoRA's training time (training_metadata)
@@ -1744,7 +1759,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     park_option = str((family_options or {}).get("geometry_park_vae", ""))
     if highres and park_option not in ("0", "1"):
         raise ValueError("Requeue 1 MP epoch safety v3 with an explicit VAE residency setting")
-    park_vae = bool(highres and park_option == "1")
+    park_vae = bool((highres or adam_final) and park_option == "1")
     quality_rank, quality_swap, quality_arm = highres or (64, 21, "combined" if full_quality_case == "r9q-combined21" else "control")
     quality_epochs = 2 if quality_arm == "preflight" else 5
     closeout = full_quality_case in CLOSEOUT_CASES
@@ -1779,7 +1794,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         suite_features = choose(fixed_case, output_dir)
         logger.info("[geometry-suite] %s selected=%s", fixed_case, list(suite_features))
     driver = desc.load_driver()
-    driver.set_options({k:v for k,v in (family_options or {}).items() if k not in ("geometry_feasibility_steps", "geometry_optimizer_timing", "geometry_memory_phase", "geometry_activation_mib", "geometry_host_floor_mib", "geometry_memory_require_h2d", "geometry_memory_pair", "geometry_activation_mode", "geometry_fixed_probe", "geometry_full_quality", "geometry_park_vae", "vesper_case", "vesper_profile", "geometry_soap_final")})      # before the data: an option may shape the dataset
+    driver.set_options({k:v for k,v in (family_options or {}).items() if k not in ("geometry_feasibility_steps", "geometry_optimizer_timing", "geometry_memory_phase", "geometry_activation_mib", "geometry_host_floor_mib", "geometry_memory_require_h2d", "geometry_memory_pair", "geometry_activation_mode", "geometry_fixed_probe", "geometry_full_quality", "geometry_park_vae", "vesper_case", "vesper_profile", "geometry_soap_final", "geometry_adam_final")})      # before the data: an option may shape the dataset
     _method = str((family_options or {}).get("training_method", "") or "").strip()
     if desc.key == "krea2" and _method and not getattr(driver, "global_replay", False):
         # a method from the test build that was not kept (Blockwise flow, Residual-path hybrid): train Standard
@@ -2208,6 +2223,12 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         vesper_input_control = vesper.require_input_control(output_dir, vesper_case)
         max_train_epochs = 1 if vesper_trace or vesper_block27 else vesper_expected // steps_per_epoch
         logger.info(f"[vesper] {vesper_profile}: verified {len(val_held)} held-out images, {steps_per_epoch} actual training batches/epoch, {max_train_epochs} epochs, {vesper_expected} updates")
+    if adam_final:
+        if bsz!=1 or not val_held or not sample_prompts or steps_per_epoch<2:
+            raise RuntimeError("Adam validation requires batch 1, holdout and at least two updates per epoch")
+        logger.info("[adam-final-input] %s", json.dumps(dict(steps_per_epoch=steps_per_epoch,
+                    holdout_keys=sorted(val_held), buckets=bucket_resolutions(group.datasets),
+                    prompts=list(sample_prompts), sample_seed=int(sample_seed)), allow_nan=False))
     if soap_final:
         if bsz != 1 or not val_held or not sample_prompts or steps_per_epoch * 5 < 22:
             raise RuntimeError("SOAP comparison requires batch 1, validation, samples and at least two refreshes")
@@ -2839,6 +2860,15 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             _oargs = (_oargs + f" weight_decay={desc.optimizer_weight_decay:g}").strip()
         optimizer, opt_label = create_optimizer(optimizer_type, opt_params, learning_rate, _oargs,
                                                 eps_floor_8bit=desc.optimizer_eps_floor_8bit)
+    if adam_final:
+        from fizgig.web.optimizer_match import snapshot, fingerprint
+        from fizgig.families.vram_plan import adam_research_bytes
+        recipe = getattr(optimizer,"_adam_research_recipe",{})
+        if recipe.get("id") != optimizer_type:
+            raise RuntimeError("Adam validation optimizer identity mismatch")
+        logger.info("[adam-final-identity] %s",json.dumps(dict(case=adam_final,recipe=recipe,
+                    optimizer_class=type(optimizer).__name__,initial_fingerprint=fingerprint(snapshot(net)),
+                    payload=adam_research_bytes([p.numel() for p in params],optimizer_type)),allow_nan=False))
     if soap_final:
         from fizgig.training.soap import SOAP
         from fizgig.training.soap_memory import CompactSOAP
