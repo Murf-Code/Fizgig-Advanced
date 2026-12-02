@@ -2588,6 +2588,12 @@
           if (!response.ok || !result.ok) throw Error(result.error || (result.problems || []).join("\n") || "Could not queue test");
           queued = true;
           status.textContent = (result.ids?.length || result.count || (adam ? 8 : vesper ? (vesperBlock27?.checked ? 1 : vesperShort?.checked ? 3 : 4) : closeout ? (dialog.querySelector('[data-closeout-remaining]')?.checked ? 2 : 18) : fullValidation ? 32 : highres ? 6 : qualityMemory ? (dialog.querySelector("[data-full-quality]")?.checked ? 6 : 4) : updates ? 5 : swap15 ? 4 : 9)) + " arms queued. The queue starts automatically if idle and not held. Report folder:\n" + (result.output_dir || result.output);
+          if (adam && result.adam_memory_estimates) {
+            status.textContent += "\\nAdapter/optimizer payload estimates (not total VRAM):";
+            for (const [name, estimate] of Object.entries(result.adam_memory_estimates)) {
+              status.textContent += "\\n" + name + ": " + (estimate ? (estimate.warm_peak / 1073741824).toFixed(3) + " GiB" : "unavailable");
+            }
+          }
         } catch (e) { error.textContent = e.message || String(e); }
         finally { busy = false; update(); if (queued) cancel.focus(); }
       };
