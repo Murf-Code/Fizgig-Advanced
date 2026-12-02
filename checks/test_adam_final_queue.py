@@ -105,6 +105,7 @@ def test_report_evidence(tmp_path):
     assert runs[0]["optimizer_ms_mean_after_warmup"]==5
     assert all(x["status"]=="failed" for x in runs[2:6])
     assert runs[6]["adam_pair"]==runs[7]["adam_pair"]=="MISMATCH: do not compare"
+    assert runs[6]["status"]==runs[7]["status"]=="failed"
 
 
 def test_frozen_content_and_realized_order(tmp_path):
