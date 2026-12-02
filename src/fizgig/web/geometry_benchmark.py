@@ -339,6 +339,11 @@ def adjust_plan(desc, values, plan):
         if "--sample_prompts" not in cmd:
             plan.problems.append("Adam comparison requires usable sample prompts.")
         rank,opt,lr = ADAM_CASES[case]
+        from fizgig.families.vram_plan import adam_header_payload
+        estimate = adam_header_payload(cmd[cmd.index("--dit")+1], rank, opt) if "--dit" in cmd else None
+        plan.adam_memory_estimate = estimate
+        if estimate is not None:
+            plan.console.append(f"[adam-memory] Header tensor payload upper estimate {estimate['warm_peak']/2**30:.3f} GiB (excludes base, EMA, allocator and activations).")
         for flag,expected in (("--optimizer_type",opt),("--network_dim",str(rank)),("--learning_rate",lr)):
             if flag not in cmd or (float(cmd[cmd.index(flag)+1])!=float(expected) if flag=="--learning_rate" else cmd[cmd.index(flag)+1]!=expected):
                 plan.problems.append("Adam comparison launch mismatch: "+flag)
