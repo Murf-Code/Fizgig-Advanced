@@ -8,7 +8,7 @@ from pathlib import Path
 
 MODEL_FLAGS = ("dit","vae","text_encoder","training_adapter","speed_lora","preview_lora",
                "context_lora_path","preview_checkpoint")
-SOURCE_EXTS = {".png",".jpg",".jpeg",".webp",".bmp",".tif",".tiff",".gif",".avif",".txt",".caption"}
+SOURCE_EXTS = {".png",".jpg",".jpeg",".webp",".bmp",".tif",".tiff",".gif",".avif",".jxl",".txt",".caption"}
 
 
 def file_identity(path):
@@ -42,7 +42,7 @@ def plan_inputs(plan):
     cmd=next(s.cmd for s in plan.stages if s.name=="Training")
     models={k:cmd[cmd.index("--"+k)+1] for k in MODEL_FLAGS if "--"+k in cmd}
     holdout_path=toml.loads(plan.dataset_toml).get("general",{}).get("holdout_file")
-    text=next((s for p,s in plan.files if p==holdout_path),None)
+    text=next((s for p,s in plan.files if holdout_path and Path(p).resolve()==Path(holdout_path).resolve()),None)
     if text is None:
         raise RuntimeError("Adam research requires planned holdout file")
     return models,json.loads(text)["paths"]
@@ -89,9 +89,12 @@ def evidence_problem(run,root,expected):
             or not isinstance(prompts,list) or not prompts or any(not isinstance(p,str) or not p.strip() for p in prompts)
             or type(a.get("sample_seed")) is not int or a["sample_seed"]<=0
             or b.get("case")!=run["case"] or b.get("recipe",{}).get("id")!=expected
-            or b.get("recipe",{}).get("bnb")!="0.50.2" or not b.get("initial_fingerprint")
+            or b.get("recipe",{}).get("bnb")!="0.50.2" or not sha(b.get("initial_fingerprint"))
             or b.get("optimizer_class")!=("BoundedOptimizer" if expected.endswith("_me") else "Lion" if "lion" in expected else "AdEMAMix")):
         return "Incomplete Adam frozen input or optimizer identity"
+    settings=run["settings"]
+    if prompts!=[p.strip() for p in settings["SAMPLE_PROMPT"].splitlines() if p.strip()] or a["sample_seed"]!=int(settings["SAMPLE_SEED"]):
+        return "Adam previews differ from frozen recipe"
     if [e.get("epoch") for e in epochs]!=[1,2,3] or [e.get("updates") for e in epochs]!=[n,2*n,3*n]:
         return "Missing Adam epoch boundaries"
     for e in epochs:
