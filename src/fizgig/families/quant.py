@@ -283,7 +283,17 @@ def adapter_extra_gb(driver, run: dict) -> float:
     n = sum(params(o, i) for o, i in shapes)
     base = sum(_FIGURE_RANK * (i + o) for o, i in shapes)
     ema = adapter_ema(run)
-    state = _STATE_BYTES.get(str(run.get("optimizer_type") or "adamw8bit").lower(), 8)
+    opt = str(run.get("optimizer_type") or "adamw8bit").lower()
+    from fizgig.families import vram_plan
+    if opt in vram_plan.ADAM_RESEARCH:
+        if lokr:
+            raise ValueError("Adam research requires standard LoRA")
+        rank = int(run.get("network_dim") or 16)
+        payload = vram_plan.adam_research_bytes(
+            (rank*d for o,i in shapes for d in (o,i)), opt)
+        return max(0.0, (payload["warm_peak"] + (4*n if ema else 0)
+                         - base*_adapter_bytes(_FIGURE_STATE,_FIGURE_EMA)) / 1e9)
+    state = _STATE_BYTES.get(opt, 8)
     return max(0.0, (n * _adapter_bytes(state, ema) - base * _adapter_bytes(_FIGURE_STATE, _FIGURE_EMA)) / 1e9)
 
 
