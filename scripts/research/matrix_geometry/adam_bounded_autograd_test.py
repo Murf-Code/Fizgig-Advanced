@@ -187,6 +187,83 @@ def trainer_factory_gate():
         print("PASS trainer factory, metadata identity, EMA and fail-closed resume: "+family,flush=True)
 
 
+def trainer_disk_gate():
+    import json
+    import os
+    import tempfile
+    from safetensors.torch import save_file, load_file
+    from fizgig.families.train import _save_state, _load_state
+    from fizgig.training.optimizers import create_optimizer
+    from fizgig.training.ema import EMAWeights
+
+    class DiskModel(Model):
+        def save(self,path,dtype):
+            save_file({k:v.detach().to(dtype).contiguous().clone()
+                       for k,v in self.state_dict().items()},path)
+
+        def load_trainable(self,path,**kwargs):
+            self.load_state_dict(load_file(path),strict=True)
+            return len(list(self.parameters()))
+
+    for family in DEFAULTS:
+        for rank in (32,64):
+            for suffix in ("32","_me"):
+                name="research_"+family+suffix
+                torch.manual_seed(71)
+                m=DiskModel(rank)
+                a,_=create_optimizer(name,list(m.parameters()),DEFAULTS[family]["lr"])
+                ema=EMAWeights(m,.98)
+                gen=torch.Generator().manual_seed(901)
+                x,y=torch.randn(6,48,generator=gen),torch.randn(6,32,generator=gen)
+                for i,mask in enumerate(([0,1,2,3],[0,2,4],[0,1,2,3,4])):
+                    step(m,a,x,y,mask,i==1)
+                    ema.update()
+                with tempfile.TemporaryDirectory() as folder:
+                    dest=_save_state(folder,"adam",m,a,epoch=1,global_step=3,
+                                     arch_id="krea2",ema=ema,training_generator=gen,
+                                     extra={"scheduler_steps":3,"gradient_accumulation_steps":2})
+                    raw=a.state_dict()
+                    r=DiskModel(rank)
+                    b,_=create_optimizer(name,list(r.parameters()),DEFAULTS[family]["lr"])
+                    eb=EMAWeights(r,.98)
+                    epoch,gs,meta=_load_state(dest,r,b,"cpu","krea2")
+                    assert (epoch,gs)==(1,3) and meta["scheduler_steps"]==3
+                    assert not meta.get("fresh_optimizer")
+                    assert torch.equal(meta["_training_generator_state"],gen.get_state())
+                    eb.load_state_dict(torch.load(os.path.join(dest,"ema.pt"),weights_only=True))
+                    assert same(ema.state_dict(),eb.state_dict())
+                    assert same(raw,b.state_dict())
+                    # Wrong architecture and missing/reordered identity must fail before copying weights.
+                    mf=os.path.join(dest,"training_state.json")
+                    with open(mf,encoding="utf8") as file:
+                        original=json.load(file)
+                    for broken in (dict(original,architecture="not-krea2"),
+                                   dict(original,parameter_identity=None),
+                                   dict(original,optimizer="WrongClass")):
+                        with open(mf,"w",encoding="utf8") as file:
+                            json.dump(broken,file)
+                        before=[p.detach().clone() for p in r.parameters()]
+                        try:
+                            _load_state(dest,r,b,"cpu","krea2")
+                        except RuntimeError:
+                            pass
+                        else:
+                            raise AssertionError("accepted incompatible disk checkpoint")
+                        assert all(torch.equal(p,q) for p,q in zip(r.parameters(),before))
+                        assert same(raw,b.state_dict())
+                    with open(mf,"w",encoding="utf8") as file:
+                        json.dump(original,file)
+                    for i,mask in enumerate(([1,3,4],[0,1,2,3,4])):
+                        step(m,a,x,y,mask,i==1)
+                        step(r,b,x,y,mask,i==1)
+                        ema.update()
+                        eb.update()
+                        assert all(torch.equal(p,q) for p,q in zip(m.parameters(),r.parameters()))
+                        assert same(a.state_dict(),b.state_dict())
+                        assert same(ema.state_dict(),eb.state_dict())
+                print(f"PASS trainer disk save/resume {name} rank={rank}",flush=True)
+
+
 def main():
     ap=argparse.ArgumentParser()
     ap.add_argument("--device",choices=("cpu","cuda"),default="cpu")
@@ -195,6 +272,7 @@ def main():
     layouts()
     if args.device=="cpu":
         trainer_factory_gate()
+        trainer_disk_gate()
     for family in DEFAULTS:
         for rank in (16,32,64):
             roundtrip(family,rank,args.device)
