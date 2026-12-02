@@ -2862,13 +2862,14 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                                 eps_floor_8bit=desc.optimizer_eps_floor_8bit)
     if adam_final:
         from fizgig.web.optimizer_match import snapshot, fingerprint
-        from fizgig.families.vram_plan import adam_research_bytes
+        from fizgig.families.vram_plan import adam_research_bytes, adam_header_payload
         recipe = getattr(optimizer,"_adam_research_recipe",{})
         if recipe.get("id") != optimizer_type:
             raise RuntimeError("Adam validation optimizer identity mismatch")
         logger.info("[adam-final-identity] %s",json.dumps(dict(case=adam_final,recipe=recipe,
                     optimizer_class=type(optimizer).__name__,initial_fingerprint=fingerprint(snapshot(net)),
-                    payload=adam_research_bytes([p.numel() for p in params],optimizer_type)),allow_nan=False))
+                    payload=adam_research_bytes([p.numel() for p in params],optimizer_type),
+                    header_estimate=adam_header_payload(dit_path,network_dim,optimizer_type)),allow_nan=False))
     if soap_final:
         from fizgig.training.soap import SOAP
         from fizgig.training.soap_memory import CompactSOAP
@@ -5143,6 +5144,16 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         _flush()                           # the epoch's last numbers, before the epoch-end work reads the records
         between[0] = time.time()          # the epoch-end work starts: left out of the bar's s/it (above)
         _off = ftr.epochs_done if ftr is not None else 0
+        if adam_final:
+            elapsed = time.time()-t0
+            require_finite_tensors(enumerate(net.parameters()),"Adam final adapter")
+            require_finite_tensors(tensor_leaves(optimizer.state),"Adam final optimizer state")
+            inv = optimizer_inventory(optimizer)
+            ages = [int(v["step"]) for v in optimizer.state.values() if "step" in v]
+            inv.update(epoch=epoch+1,updates=geometry_updates,training_seconds=elapsed,
+                       cuda_peaks_bytes=list(_memory_training_peaks()),
+                       minimum_moment_age=min(ages,default=0),maximum_moment_age=max(ages,default=0))
+            logger.info("[adam-final-epoch] %s",json.dumps(inv,allow_nan=False))
         if soap_final:
             # Outside the measured training loop: inspect real optimizer state once per epoch.
             soap_elapsed = time.time()-t0
