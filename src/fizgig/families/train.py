@@ -45,6 +45,7 @@ from fizgig.families.registry import get as get_family  # noqa: E402
 from fizgig.training.adaptive_lr import AdaptiveLR  # noqa: E402
 from fizgig.training.resume_lr import resume_lr  # noqa: E402
 from fizgig.training.numerical_safety import NumericalError, require_finite_tensors, tensor_leaves
+from fizgig.training.epoch_safety import RestorationError, guarded_transition, restore_all, TransactionalEMA
 from fizgig.training.metadata import (build_metadata, training_metadata, bucket_resolutions, latest_sample_image, refresh_checkpoint_thumbnail,  # noqa: E402
                                       resolve_title, sample_for_epoch, thumbnail_data_uri)
 from fizgig.training.train_utils import LossRecorder, prune_state_dirs, validate_output_name  # noqa: E402
@@ -672,12 +673,13 @@ def _encode_override(driver, te_path, prompts, dit, device, parkable=True, refer
     encoder when VRAM is short)."""
     from fizgig.families import quant
     te_gb = os.path.getsize(te_path) / 1024 ** 3 if te_path and os.path.exists(te_path) else 0.0
-    tok = driver.park_for(dit, device, te_gb + 2.0, "the override prompt's text encoder")
+    tok = guarded_transition("override text encoder park", lambda: driver.park_for(dit, device, te_gb + 2.0, "the override prompt's text encoder"))
     park = tok is None and parkable and quant.free_vram_gb() < te_gb + 2.0
     if park:
-        quant.move(dit, "cpu")
-        torch.cuda.empty_cache()
+        guarded_transition("override DiT CPU park", lambda: quant.move(dit, "cpu"))
     try:
+        if park:
+            torch.cuda.empty_cache()
         if references:
             te = driver.load_reference_text_encoder(te_path, device)
         else:
@@ -693,10 +695,12 @@ def _encode_override(driver, te_path, prompts, dit, device, parkable=True, refer
             del te
             torch.cuda.empty_cache()
     finally:
+        actions = []
         if tok is not None:
-            driver.unpark(dit, device, tok)
+            actions.append(("override decode unpark", lambda: driver.unpark(dit, device, tok)))
         if park:
-            quant.move(dit, device)
+            actions.append(("override DiT restore", lambda: quant.move(dit, device)))
+        restore_all(actions)
 
 
 def _cap_canvas(width, height, cap=768):
@@ -1117,7 +1121,7 @@ def _render_previews(driver, dit, net, vae, encoded, out_dir, epoch, *, output_n
                 else:
                     lats.append(driver.generate(dit, cond, width, height, steps=steps, seed=seed + i, cfg=cfg,
                                                 neg_cond=neg, **ref_kw))
-        tok = driver.park_for(dit, device, None, "decode")   # None = the shared rule below
+        tok = guarded_transition("preview decode park", lambda: driver.park_for(dit, device, None, "decode"))   # None = the shared rule below
         if tok is not None:
             done.add("decode_park")
         park = lowmem and not swapped and tok is None   # a swapped DiT is already mostly on CPU
@@ -1149,73 +1153,40 @@ def _render_previews(driver, dit, net, vae, encoded, out_dir, epoch, *, output_n
             boundary("after-decode", epoch)
     finally:
         if boundary is not None:
-            from fizgig.training.epoch_safety import restore_all
             # Fence before any cleanup that mutates device weights. If it
             # fails, do not attempt unsafe recovery; strict caller aborts.
-            dit.offloader.fence_epoch_ring()
-            actions = []
-            if "eager" in done:
-                actions.append(("eager", lambda: _eager.__exit__(None, None, None)))
-            if "i8a" in done:
-                actions.append(("attention", lambda: _i8.__exit__(None, None, None)))
-            if slider or strengths:
-                actions.append(("multiplier", lambda: net.set_trainable_multiplier(1.0)))
-            if "vae" in done:
-                actions.append(("VAE feature cache", vae.clear_cache))
-                if park_vae:
-                    actions.append(("VAE CPU park", lambda: vae.to("cpu")))
-            if "decode_park" in done:
-                actions.append(("decode park", lambda: driver.unpark(dit, device, tok)))
-            if "lowmem_park" in done:
-                actions.append(("DiT device", lambda: quant.move(dit, device)))
-            if "swap" in done:
-                actions.append(("H2D training mode", lambda: driver.block_swap_mode(dit, inference=False)))
-            if "ema" in done:
-                actions.append(("raw EMA", ema.swap_out))
-            if "speed" in done:
-                actions.extend([("speed disable", lambda: net.set_enabled(SPEED, False)),
-                                ("speed CPU park", lambda: net.move_adapter(SPEED, "cpu"))])
-            if "look" in done:
-                actions.extend([("look disable", lambda: net.set_enabled(LOOK, False)),
-                                ("look CPU park", lambda: net.move_adapter(LOOK, "cpu"))])
-            if "adapter" in done:
-                actions.append(("training adapter", lambda: net.set_enabled(ADAPTER, True)))
-            actions.extend([("training mode", lambda: dit.train(was_training)),
-                            ("allocator cache", torch.cuda.empty_cache)])
-            restore_all(actions)
-            _preview_vram("after preview cleanup")
-        else:
-            if "eager" in done:
-                _eager.__exit__(None, None, None)
-            if "i8a" in done:
-                _i8.__exit__(None, None, None)
-            if slider or strengths:
-                net.set_trainable_multiplier(1.0)  # a preview that failed mid-dial must not leave the LoRA scaled
-            if "vae" in done and park_vae:
-                try:
-                    vae.clear_cache()
-                finally:
-                    vae.to("cpu")
-            if "decode_park" in done:
-                driver.unpark(dit, device, tok)
-            if "lowmem_park" in done:
-                quant.move(dit, device)
-                _preview_vram("after decode, DiT restored")
-            if "swap" in done:
-                driver.block_swap_mode(dit, inference=False)
-            if "ema" in done:
-                ema.swap_out()
-            if "speed" in done:
-                net.set_enabled(SPEED, False)
-                net.move_adapter(SPEED, "cpu")
-            if "look" in done:
-                net.set_enabled(LOOK, False)
-                net.move_adapter(LOOK, "cpu")
-            if "adapter" in done:
-                net.set_enabled(ADAPTER, True)
-            dit.train(was_training)
-            torch.cuda.empty_cache()
-            _preview_vram("after preview cleanup")
+            guarded_transition("preview ring fence", dit.offloader.fence_epoch_ring)
+        actions = []
+        if "eager" in done:
+            actions.append(("eager", lambda: _eager.__exit__(None, None, None)))
+        if "i8a" in done:
+            actions.append(("attention", lambda: _i8.__exit__(None, None, None)))
+        if slider or strengths:
+            actions.append(("multiplier", lambda: net.set_trainable_multiplier(1.0)))
+        if "vae" in done:
+            actions.append(("VAE feature cache", vae.clear_cache))
+            if park_vae:
+                actions.append(("VAE CPU park", lambda: vae.to("cpu")))
+        if "decode_park" in done:
+            actions.append(("decode park", lambda: driver.unpark(dit, device, tok)))
+        if "lowmem_park" in done:
+            actions.append(("DiT device", lambda: quant.move(dit, device)))
+        if "swap" in done:
+            actions.append(("H2D training mode", lambda: driver.block_swap_mode(dit, inference=False)))
+        if "ema" in done:
+            actions.append(("raw EMA", ema.swap_out))
+        if "speed" in done:
+            actions.extend([("speed disable", lambda: net.set_enabled(SPEED, False)),
+                            ("speed CPU park", lambda: net.move_adapter(SPEED, "cpu"))])
+        if "look" in done:
+            actions.extend([("look disable", lambda: net.set_enabled(LOOK, False)),
+                            ("look CPU park", lambda: net.move_adapter(LOOK, "cpu"))])
+        if "adapter" in done:
+            actions.append(("training adapter", lambda: net.set_enabled(ADAPTER, True)))
+        actions.extend([("training mode", lambda: dit.train(was_training)),
+                        ("allocator cache", torch.cuda.empty_cache)])
+        restore_all(actions)
+        _preview_vram("after preview cleanup")
     logger.info(f"[sample] epoch {epoch}: {len(paths)} preview(s) -> {out_dir}")
     return paths
 
@@ -1261,7 +1232,7 @@ class _CheckpointPreviews:
                 ema.swap_out()
         rng = torch.get_rng_state()
         cuda_rng = torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None
-        token = self.driver.park_for_preview(dit, self.device)
+        token = guarded_transition("preview checkpoint park", lambda: self.driver.park_for_preview(dit, self.device))
         m = fl = None
         swapped = 0
         try:
@@ -1299,10 +1270,11 @@ class _CheckpointPreviews:
             gc.collect()
             gc.collect()
             torch.cuda.empty_cache()
-            self.driver.unpark_after_preview(dit, self.device, token)
-            torch.set_rng_state(rng)
+            actions = [("checkpoint unpark", lambda: self.driver.unpark_after_preview(dit, self.device, token)),
+                       ("checkpoint CPU RNG", lambda: torch.set_rng_state(rng))]
             if cuda_rng is not None:
-                torch.cuda.set_rng_state_all(cuda_rng)
+                actions.append(("checkpoint CUDA RNG", lambda: torch.cuda.set_rng_state_all(cuda_rng)))
+            restore_all(actions)
             try:
                 os.remove(self._lora_file)
             except OSError:
@@ -2490,7 +2462,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     # Start sampled headroom monitoring before model/preview setup for this research queue.
     strict_epoch = bool(highres or adam_final)
     if strict_epoch:
-        from fizgig.training.epoch_safety import TransactionalEMA, restore_all, optimizer_stamp, verify_boundary
+        from fizgig.training.epoch_safety import optimizer_stamp, verify_boundary
     if highres:
         from fizgig.training import perf_watch as _perf_watch
         from fizgig.training.epoch_safety import TransactionalEMA, restore_all, optimizer_stamp, verify_boundary
@@ -3007,12 +2979,12 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         from fizgig.training.ema import EMAWeights
         _total = max(1, int(group.num_train_items) * max(1, int(max_train_epochs)))
         ema_decay = min(0.995, max(0.5, 1.0 - 4.0 / _total))
-        ema = EMAWeights(net, ema_decay, ramp=2)
+        ema = TransactionalEMA(net, ema_decay, ramp=2)
         logger.info(f"[ema] SHORT-RUN mode: {_total} steps -> decay {ema_decay:.3f} (window ~ a quarter of the run), "
                     f"fast ramp - checkpoints and previews use the average")
     elif ema_decay and float(ema_decay) > 0:
         from fizgig.training.ema import EMAWeights
-        ema = (TransactionalEMA if strict_epoch else EMAWeights)(net, float(ema_decay))
+        ema = TransactionalEMA(net, float(ema_decay))
         logger.info(f"[ema] ON at decay {float(ema_decay):g} - checkpoints and previews use the running average")
 
     start_epoch = global_step = 0
@@ -3466,6 +3438,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     torch.cuda.empty_cache()
                     logger.info(f"[preview] {len(parked)} optimizer tensors parked on CPU for the preview")
             _previews(epoch)
+        except RestorationError:
+            raise
         except Exception as exc:
             previews_off[0] = True
             logger.warning(f"[previews] the epoch {epoch} preview failed ({type(exc).__name__}: {str(exc)[:200]}) - "
@@ -3473,8 +3447,11 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             gc.collect()
             torch.cuda.empty_cache()
         finally:
-            for st, k in parked:            # the next training step needs it back, whatever happened
+            def unpark_state(st,k):
                 st[k] = st[k].to(device)
+            restore_all([("preview optimizer state", lambda st=st,k=k: unpark_state(st,k)) for st,k in parked])
+            if ema is not None:
+                ema.assert_raw()
 
     ov_cache = [None, None]                  # the override's prompts and their encoding, kept while they don't change
 
@@ -3531,6 +3508,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     w, h = ov["width"], ov["height"]
                     if canvas_cap and max(w, h) > canvas_cap:
                         w, h = _cap_canvas(w, h, canvas_cap)
+            except RestorationError:
+                raise
             except Exception:
                 logger.exception("[sample override] could not encode the override prompt - using the configured ones")
                 conds = encoded
@@ -3619,6 +3598,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     last_prompt[0] = prompts[-1] if prompts else None
                     _record_prompts(sample_dir, output_name, epoch, prompts)
                     return
+                except RestorationError:
+                    raise
                 except Exception:
                     logger.warning("[sample] could not hand the previews to the helper - rendering them here",
                                    exc_info=True)
@@ -3700,6 +3681,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             except _Compare:
                 logger.info(f"[sample] epoch {epoch}: Check picture - rendered here and on "
                             f"{hp.get('name') or 'the helper'}, to compare")
+            except RestorationError:
+                raise
             except Exception:
                 logger.warning("[sample] could not hand the previews to the helper - rendering them here",
                                exc_info=True)
@@ -4046,7 +4029,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             pending = 0                    # every parameter already stepped from its own gradient hook
             lr_acc.clear()
             return
-        if adam_final:
+        if ema is not None:
             ema.assert_raw()
         if _adam_research:
             for st in optimizer.state.values():
@@ -4474,6 +4457,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         try:
             save_lora(tmp, epoch_no)
             os.replace(tmp, best_auto_path)
+        except RestorationError:
+            raise
         except (OSError, RuntimeError) as exc:
             logger.warning(f"[best checkpoint] couldn't save best LoRA ({exc}); keeping the previous one")
             return False
