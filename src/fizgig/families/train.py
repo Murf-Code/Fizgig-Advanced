@@ -1653,11 +1653,14 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 or str((family_options or {}).get("geometry_optimizer_timing"))!="1"):
             raise ValueError("Adam validation requires exact fixed queue recipe")
         from pathlib import Path as AdamPath
-        from fizgig.web.adam_contract import freeze,digest,update_batch_digest
+        from fizgig.web.adam_contract import freeze,digest,update_batch_digest,effective_recipe,validation_digest
         import toml as adam_toml
         contract_path=AdamPath(output_dir).parent/"adam-input-contract.json"
         with contract_path.open(encoding="utf8") as stream:
             frozen_adam=json.load(stream)
+        actual_recipe=effective_recipe(locals())
+        if actual_recipe!=frozen_adam.get("recipe"):
+            raise RuntimeError("Adam frozen effective validation or preview recipe changed; requeue comparison")
         cfg=adam_toml.load(dataset_config)
         if any(not ds.get("image_directory") or AdamPath(ds["image_directory"]).resolve()!=AdamPath(frozen_adam["folder"]).resolve() for ds in cfg.get("datasets",[])) or not cfg.get("datasets"):
             raise RuntimeError("Adam research dataset path changed")
@@ -1666,7 +1669,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         models=dict(dit=dit_path,vae=vae_path,text_encoder=te_path,training_adapter=training_adapter,
                     speed_lora=speed_lora,preview_lora=preview_lora,context_lora_path=context_lora_path,
                     preview_checkpoint=preview_checkpoint)
-        if freeze(frozen_adam["folder"],models,held)!=frozen_adam:
+        if freeze(frozen_adam["folder"],models,held,recipe=actual_recipe)!=frozen_adam:
             raise RuntimeError("Adam frozen dataset, caption, model or holdout changed; requeue comparison")
         adam_contract_digest=digest(frozen_adam)
     if _adam_research:
@@ -4434,7 +4437,14 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         stamp, was_training = optimizer_stamp(optimizer), dit.training
         boundary("before-validation", epoch)
         try:
+            if adam_final:
+                before_val=validation_digest(validator)
             out = validator.run(driver, dit, device, net, swapped=bool(swapped), strict=True)
+            if adam_final:
+                after_val=validation_digest(validator)
+                if before_val!=after_val:
+                    raise RuntimeError("Adam retained validation inputs changed during evaluation")
+                logger.info("[adam-final-validation] %s",json.dumps(dict(epoch=epoch,digest=after_val),allow_nan=False))
             boundary("after-validation", epoch, check=True, training=was_training, stamp=stamp)
         except Exception:
             try:
