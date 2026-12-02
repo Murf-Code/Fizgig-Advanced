@@ -6,7 +6,7 @@ import shutil
 import threading
 import time
 import zipfile
-from fizgig.web.geometry_benchmark import is_feasibility, SOAP_NAMES
+from fizgig.web.geometry_benchmark import is_feasibility, SOAP_NAMES, ADAM_CASES
 from fizgig.web import memory_benchmark
 from pathlib import Path
 
@@ -44,7 +44,7 @@ def _save(root, report):
         perf = r.get("performance", {})
         val = r.get("validation", [])
         fit = dict(r.get("feasibility") or {})
-        quality = r.get("quality_epochs", [])
+        quality = r.get("quality_epochs", []) or r.get("adam_epoch", [])
         if quality:
             peaks = [e.get("cuda_peaks_bytes") for e in quality if len(e.get("cuda_peaks_bytes", [])) == 2]
             if peaks:
@@ -94,7 +94,7 @@ def create(root, dataset, configs):
         runs = [{"case": v["__geometry_compare"], "name": v["LORA_NAME"], "lr": v["LEARNING_RATE"],
                  "output": v["__geometry_compare"], "status": "queued", "logs": [],
                  "settings": {k: x for k, x in v.items() if not k.startswith("__") or k in ("__geometry_park_vae", "__geometry_full_validation")}} for v in configs]
-        _save(root, {"version": 1, "dataset": str(dataset), "created_at": time.time(), "scope": ("ME closeout v2: unchunked vs bounded PoLoRA, recovered Round 13 reference vs compact TSD, rank16 historical TSD learning baseline; sampled optimizer peaks; common combined trainer" if any(r["case"] in memory_benchmark.CLOSEOUT_CASES for r in runs) else "Full validation: CUDA/VAE diagnostics and 26-swap 1 MP FP32 Muon-ME, PoLoRA reference/ME, bounded ChunkedSOAP and approximate CompactSOAP" if any(r["case"] == "cuda-boundary-check" for r in runs) else "Rounds 9B/9C/10/11: short FP32 paired and CPU common-gradient probes; two fresh five-epoch normal training comparisons" if any(r["case"] in memory_benchmark.LEGACY_FULL_QUALITY_NAMES for r in runs) else "High-resolution FP32 epoch safety v3 (explicit VAE residency): two-epoch EMA preflights and matched five-epoch rank16/32 control and combined arms" if any(r["case"] in memory_benchmark.HIGHRES_CASES for r in runs) else "Round 9B quality-first FP32 early-gradient-clear and backward operations; matched 21 swaps; instrumented timing" if any(r["case"] in memory_benchmark.R9B_NAMES for r in runs) else "Round 9A paired real optimizer updates; three backward operations and BF16 momentum; instrumented timing" if any(r["case"] in memory_benchmark.R9_NAMES for r in runs) else "Round 8B combined fixed-state 16/15 swap feasibility; zero updates" if any(r["case"] == "suite-swap15" for r in runs) else "Round 8 isolated backward optimization screening; conditional combined and lower-swap arms; zero updates" if any(r["case"] in memory_benchmark.SUITE_NAMES for r in runs) else "backward active requested-byte peak attribution; zero optimizer updates; traced final trial" if any(r["case"] in memory_benchmark.PROFILE_NAMES for r in runs) else "fixed-state backward diagnostic; zero optimizer updates; synchronized allocator boundaries" if any(r["case"] in memory_benchmark.FIXED_NAMES for r in runs) else "paired numerical diagnostic; sampled gradients and displacements; timings include instrumentation" if any(r["case"] in memory_benchmark.PAIR_NAMES for r in runs) else "one-seed feasibility pilot; provisional optimizer rates"), "runs": runs})
+        _save(root, {"version": 1, "dataset": str(dataset), "created_at": time.time(), "scope": ("Adam family validation: matched FP32 native/ME Lion and AdEMAMix at ranks 32/64, fixed 1 MP, 26 swaps; one seed" if any(r["case"] in ADAM_CASES for r in runs) else "ME closeout v2: unchunked vs bounded PoLoRA, recovered Round 13 reference vs compact TSD, rank16 historical TSD learning baseline; sampled optimizer peaks; common combined trainer" if any(r["case"] in memory_benchmark.CLOSEOUT_CASES for r in runs) else "Full validation: CUDA/VAE diagnostics and 26-swap 1 MP FP32 Muon-ME, PoLoRA reference/ME, bounded ChunkedSOAP and approximate CompactSOAP" if any(r["case"] == "cuda-boundary-check" for r in runs) else "Rounds 9B/9C/10/11: short FP32 paired and CPU common-gradient probes; two fresh five-epoch normal training comparisons" if any(r["case"] in memory_benchmark.LEGACY_FULL_QUALITY_NAMES for r in runs) else "High-resolution FP32 epoch safety v3 (explicit VAE residency): two-epoch EMA preflights and matched five-epoch rank16/32 control and combined arms" if any(r["case"] in memory_benchmark.HIGHRES_CASES for r in runs) else "Round 9B quality-first FP32 early-gradient-clear and backward operations; matched 21 swaps; instrumented timing" if any(r["case"] in memory_benchmark.R9B_NAMES for r in runs) else "Round 9A paired real optimizer updates; three backward operations and BF16 momentum; instrumented timing" if any(r["case"] in memory_benchmark.R9_NAMES for r in runs) else "Round 8B combined fixed-state 16/15 swap feasibility; zero updates" if any(r["case"] == "suite-swap15" for r in runs) else "Round 8 isolated backward optimization screening; conditional combined and lower-swap arms; zero updates" if any(r["case"] in memory_benchmark.SUITE_NAMES for r in runs) else "backward active requested-byte peak attribution; zero optimizer updates; traced final trial" if any(r["case"] in memory_benchmark.PROFILE_NAMES for r in runs) else "fixed-state backward diagnostic; zero optimizer updates; synchronized allocator boundaries" if any(r["case"] in memory_benchmark.FIXED_NAMES for r in runs) else "paired numerical diagnostic; sampled gradients and displacements; timings include instrumentation" if any(r["case"] in memory_benchmark.PAIR_NAMES for r in runs) else "one-seed feasibility pilot; provisional optimizer rates"), "runs": runs})
 
 
 def parse_log(text):
@@ -146,6 +146,17 @@ def parse_log(text):
                 except ValueError:
                     pass
         soap["soap_" + key] = records
+    adam = {}
+    for key in ("input","identity","epoch"):
+        marker = "[adam-final-" + key + "] "
+        records=[]
+        for line in text.splitlines():
+            if marker in line:
+                try:
+                    records.append(json.loads(line.split(marker,1)[1]))
+                except ValueError:
+                    pass
+        adam["adam_"+key]=records
     parsed = memory_benchmark.parse_memory_log(text)
     identities = [line.split("[geometry-quality-optimizer] ", 1)[1] for line in text.splitlines()
                   if "[geometry-quality-optimizer] " in line]
@@ -154,7 +165,7 @@ def parse_log(text):
             parsed["memory_config"][-1].update(json.loads(identities[0]))
         except (ValueError, TypeError):
             pass
-    return {**parsed, **soap, "epochs": epochs, "validation": validation, "feasibility": feasibility,
+    return {**parsed, **soap, **adam, "epochs": epochs, "validation": validation, "feasibility": feasibility,
             "reported_buckets": buckets, "failure_kind": failure,
             "optimizer_timing": optimizer_timing, "tsd_stats": tsd_stats, "tangent_stats": tangent_stats,
             "optimizer_ms_mean_after_warmup": (sum(x["ms"] for x in optimizer_timing if x["update"] > 3) /
@@ -262,6 +273,30 @@ def update(output, case, status, *, log_path=None, reason="", wall_seconds=None)
                          and all(run["settings"].get(k) == baseline["settings"].get(k) for k in fixed))
                 run["closeout_learning_baseline"] = ("matched inputs; different optimizer mathematics and clipping, learning recipe comparison only"
                                                     if match else "baseline missing or mismatch; do not infer learning advantage")
+            if case in ADAM_CASES and run["status"]=="finished":
+                inputs,identity,epochs=run.get("adam_input",[]),run.get("adam_identity",[]),run.get("adam_epoch",[])
+                updates=inputs[0].get("steps_per_epoch",0)*3 if len(inputs)==1 else 0
+                expected=ADAM_CASES[case][1]
+                timings=run.get("optimizer_timing",[])
+                if (len(identity)!=1 or identity[0].get("case")!=case
+                        or identity[0].get("recipe",{}).get("id")!=expected or not updates
+                        or [e.get("epoch") for e in epochs]!=[1,2,3]
+                        or [e.get("updates") for e in epochs]!=[updates//3,2*updates//3,updates]
+                        or [t.get("update") for t in timings]!=list(range(1,updates+1))
+                        or len(run.get("validation",[]))<4 or not run.get("samples")
+                        or any(len(e.get("cuda_peaks_bytes",[]))!=2 for e in epochs)):
+                    run.update(status="failed",reason="Missing Adam identity, epoch, validation, sample or timing evidence")
+                else:
+                    run["training_seconds_per_update"]=sum(e["training_seconds"] for e in epochs)/updates
+                    if run.get("wall_seconds"):
+                        run["whole_job_seconds_per_update"]=run["wall_seconds"]/updates
+                    peer_case=case.replace("-native-","-me-") if "-native-" in case else case.replace("-me-","-native-")
+                    peer=next((r for r in report["runs"] if r["case"]==peer_case),None)
+                    if peer and peer.get("status")=="finished":
+                        matched=(peer.get("adam_input")==inputs and
+                                 peer["adam_identity"][0]["initial_fingerprint"]==identity[0]["initial_fingerprint"])
+                        run["adam_pair"]="matched holdout, buckets and initialization" if matched else "MISMATCH: do not compare"
+                        peer["adam_pair"]=run["adam_pair"]
             if case in SOAP_NAMES and run["status"] == "finished":
                 inputs, identity, epochs = run.get("soap_input",[]),run.get("soap_identity",[]),run.get("soap_epoch",[])
                 updates = inputs[0].get("steps_per_epoch",0)*5 if len(inputs)==1 else 0
