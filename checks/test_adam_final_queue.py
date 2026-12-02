@@ -61,35 +61,74 @@ def test_real_launch_and_planner(tmp_path):
         assert plan.adam_memory_estimate==vram_plan.adam_header_payload(
             cmd[cmd.index("--dit")+1],int(v["NETWORK_DIM"]),v["OPTIMIZER_TYPE"])
         assert plan.adam_memory_estimate is not None
+        from fizgig.web.adam_contract import plan_inputs
+        model_paths, held = plan_inputs(plan)
+        assert model_paths["dit"] and held
         with pytest.raises(ValueError,match="recipe changed"):
             g.adjust_plan(desc,{**vals,"LEARNING_RATE":"0.1"},plan)
 
 
 def test_report_evidence(tmp_path):
+    from fizgig.web.adam_contract import digest
     configs=g.adam_settings("adam",str(tmp_path))
     root=tmp_path/"adam"
-    r.create(root,"dataset",configs)
-    for index,v in enumerate(configs[:3]):
+    contract={"version":1,"test":True}
+    r.create(root,"dataset",configs,adam_contract=contract)
+    for index,v in enumerate(configs):
         case=v["__geometry_compare"]
         out=Path(v["LORA_OUTPUT_DIR"])
         (out/"sample").mkdir(parents=True)
-        (out/"sample"/"one.png").write_bytes(b"test")
+        for e in range(4):
+            Image.new("RGB",(512,512)).save(out/"sample"/f"{v['LORA_NAME']}_e{e:06d}_00_20261202120000_1234.png")
         log=out/"run.log"
-        lines=["[adam-final-input] "+json.dumps({"steps_per_epoch":2,"holdout_keys":["a"]}),
-               "[adam-final-identity] "+json.dumps({"case":case,"recipe":{"id":v["OPTIMIZER_TYPE"]},"initial_fingerprint":"same"})]
-        for e in range(1,4):
-            lines.append("[adam-final-epoch] "+json.dumps(dict(epoch=e,updates=e*2,training_seconds=2.,cuda_peaks_bytes=[3,4])))
+        inp=dict(steps_per_epoch=2,holdout_keys=["a"],holdout_paths=["a.png"],buckets=[[1024,1024]],
+                 training_item_manifest="a"*64,frozen_contract=digest(contract),prompts=["test"],sample_seed=1234)
+        identity=dict(case=case,recipe={"id":v["OPTIMIZER_TYPE"],"bnb":"0.50.2"},
+                      initial_fingerprint="same",optimizer_class="BoundedOptimizer" if index%2 else "Lion" if "lion" in case else "AdEMAMix")
+        epochs=[dict(epoch=e,updates=e*2,training_seconds=2.,cuda_peaks_bytes=[3,4],realized_input_digest="b"*64) for e in range(1,4)]
+        validation=[f"[validation] step {i*2} ({'baseline' if i==0 else 'epoch '+str(i)}): loss 0.5" for i in range(4)]
+        if index==2: epochs[0]["training_seconds"]=-1
+        if index==3: validation=[validation[0]]*4
+        if index==4: inp.pop("holdout_paths")
+        if index==5: next((out/"sample").glob("*.png")).write_bytes(b"invalid png")
+        if index==7: epochs[1]["realized_input_digest"]="c"*64
+        lines=["[adam-final-input] "+json.dumps(inp),"[adam-final-identity] "+json.dumps(identity)]
+        lines += ["[adam-final-epoch] "+json.dumps(e) for e in epochs]
         lines += [f"[geometry-opt] update={i} ms=5 allocated_bytes=10 reserved_bytes=12 alloc_retries=0" for i in range(1,7)]
-        lines += [f"[validation] step {i*2} (epoch): loss 0.5" for i in range(4)]
-        if index==2:
-            lines=lines[:2]
-        log.write_text("\n".join(lines),encoding="utf8")
+        log.write_text("\n".join(lines+validation),encoding="utf8")
         r.update(out,case,"finished",log_path=log,wall_seconds=10)
     runs=json.loads((root/r.REPORT).read_text())["runs"]
     assert runs[0]["status"]==runs[1]["status"]=="finished"
-    assert runs[0]["adam_pair"]==runs[1]["adam_pair"]=="matched holdout, buckets and initialization"
+    assert runs[0]["adam_pair"]==runs[1]["adam_pair"]=="matched frozen inputs, realized order and initialization"
     assert runs[0]["optimizer_ms_mean_after_warmup"]==5
-    assert runs[2]["status"]=="failed"
+    assert all(x["status"]=="failed" for x in runs[2:6])
+    assert runs[6]["adam_pair"]==runs[7]["adam_pair"]=="MISMATCH: do not compare"
+
+
+def test_frozen_content_and_realized_order(tmp_path):
+    from fizgig.web.adam_contract import freeze, update_batch_digest
+    import hashlib
+    data=tmp_path/"data"
+    data.mkdir()
+    (data/"a.png").write_bytes(b"image")
+    caption=data/"a.txt"
+    caption.write_text("first")
+    model=tmp_path/"base.safetensors"
+    model.write_bytes(b"base")
+    args=(data,{"dit":str(model)},[data/"a.png"])
+    original=freeze(*args)
+    caption.write_text("other")
+    assert freeze(*args)!=original
+    caption.write_text("first")
+    assert freeze(*args)==original
+    model.write_bytes(b"else")
+    assert freeze(*args)!=original
+    def seq(values):
+        h=hashlib.sha256()
+        for v in values:
+            update_batch_digest(h,{"latents":torch.tensor([v],dtype=torch.bfloat16),"item_keys":[str(v)]})
+        return h.hexdigest()
+    assert seq([1,2])==seq([1,2])!=seq([2,1])
 
 
 def test_ui_and_log_wiring():
@@ -128,3 +167,34 @@ def test_research_clip_rejects_nonfinite_before_mutation():
     exec(code,env)
     assert env["pre"].item()==6.
     assert abs(p.grad.norm().item()-1.)<1e-6
+
+@pytest.mark.parametrize("family",["lion","ademamix"])
+def test_invalid_live_moment_and_checkpoint(family):
+    from fizgig.training.adam_bounded_optimizer import BoundedOptimizer
+    from fizgig.training.optimizers import create_optimizer
+    from fizgig.training.state_safety import validate_optimizer_layout
+    import copy
+    p,q=[torch.nn.Parameter(torch.ones(3,4)) for _ in range(2)]
+    a=BoundedOptimizer([p,q],family)
+    p.grad=q.grad=torch.ones_like(p)
+    a.step()
+    clean=a.state_dict()
+    original=a.state[q]["state1"]
+    a.state[q]["state1"]=original.clone()
+    before=p.detach().clone()
+    with pytest.raises(ValueError,match="moment storage"):
+        a.step()
+    assert torch.equal(p,before)
+    with pytest.raises(ValueError,match="moment storage"):
+        a.state_dict()
+    a.state[q]["state1"]=original
+    for fault in ("age","negative") if family=="ademamix" else ("age",):
+        bad=copy.deepcopy(clean)
+        if fault=="age": bad["state"][1]["step"]=2**31-1
+        else: bad["state"][1]["state2"].fill_(-1)
+        with pytest.raises(ValueError):
+            a.load_state_dict(bad)
+        assert torch.equal(a.state_dict()["state"][0]["state1"],clean["state"][0]["state1"])
+        native,_=create_optimizer("research_"+family+"32",[torch.nn.Parameter(torch.ones(3,4)) for _ in range(2)],.00025)
+        with pytest.raises(RuntimeError):
+            validate_optimizer_layout(native,bad)
