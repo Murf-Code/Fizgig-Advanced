@@ -100,3 +100,31 @@ def test_ui_and_log_wiring():
     assert "adamButton.addEventListener" in html
     assert "/api/queue/geometry-adam-final" in html and "/api/queue/geometry-adam-final" in server
     assert '"[adam-final-"' in server
+
+
+def test_research_clip_rejects_nonfinite_before_mutation():
+    import ast
+    path=Path(__file__).resolve().parents[1]/"src/fizgig/families/train.py"
+    tree=ast.parse(path.read_text(encoding="utf8"))
+    update,=[n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=="_update"
+             and any(isinstance(x,ast.Call) and ast.unparse(x.func)=="optimizer.step" for x in ast.walk(n))]
+    clip,=[n for n in ast.walk(update) if isinstance(n,ast.Assign)
+           and any(isinstance(t,ast.Name) and t.id=="pre" for t in n.targets)
+           and any(isinstance(x,ast.Call) and ast.unparse(x.func)=="torch.nn.utils.clip_grad_norm_" for x in ast.walk(n))]
+    code=compile(ast.Module(body=[clip],type_ignores=[]),str(path),"exec")
+    for value in (float("nan"),float("inf")):
+        p=torch.nn.Parameter(torch.ones(2,2))
+        q=torch.nn.Parameter(torch.ones(2,2))
+        p.grad=torch.ones_like(p)
+        q.grad=torch.full_like(q,value)
+        before=p.grad.clone()
+        env=dict(torch=torch,params=[p,q],max_grad_norm=1.,_adam_research=True)
+        with pytest.raises(RuntimeError,match="non-finite"):
+            exec(code,env)
+        assert torch.equal(p.grad,before)
+    p=torch.nn.Parameter(torch.ones(2,2))
+    p.grad=torch.full_like(p,3.)
+    env=dict(torch=torch,params=[p],max_grad_norm=1.,_adam_research=True)
+    exec(code,env)
+    assert env["pre"].item()==6.
+    assert abs(p.grad.norm().item()-1.)<1e-6
