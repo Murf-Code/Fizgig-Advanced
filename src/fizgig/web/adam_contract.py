@@ -24,7 +24,7 @@ def file_identity(path):
     return {"path":str(p),"size":after.st_size,"sha256":h.hexdigest()}
 
 
-def freeze(folder,models,holdout):
+def freeze(folder,models,holdout,recipe=None):
     from importlib.metadata import version
     if version("bitsandbytes")!="0.50.2":
         raise RuntimeError("Adam research requires bitsandbytes 0.50.2")
@@ -34,7 +34,8 @@ def freeze(folder,models,holdout):
         raise RuntimeError("Adam research requires frozen dataset and holdout")
     return {"version":1,"folder":str(folder),"sources":[file_identity(p) for p in files],
             "models":{k:file_identity(v) for k,v in sorted(models.items()) if v},
-            "holdout":sorted(str(Path(p).resolve()) for p in holdout)}
+            "holdout":sorted(str(Path(p).resolve()) for p in holdout),
+            "recipe":recipe}
 
 
 def plan_inputs(plan):
@@ -46,6 +47,51 @@ def plan_inputs(plan):
     if text is None:
         raise RuntimeError("Adam research requires planned holdout file")
     return models,json.loads(text)["paths"]
+
+
+# Only comparison-common settings belong here; optimizer/rank/LR are
+# independently pinned by ADAM_CASES. Include effective defaults from argparse.
+RECIPE_KEYS = ("seed","validation_loss","validation_holdout","validation_images",
+               "validation_timesteps","validation_seed","validation_every_steps",
+               "validation_groups","validation_picked","validation_early_stop",
+               "sample_seed","sample_width","sample_height","sample_steps","sample_cfg_scale",
+               "sample_negative","sample_at_first","sample_every_n_epochs","sample_until_epoch",
+               "sample_every_n_epochs_after","sample_strengths","sample_reference","sample_image",
+               "preview_small_card_cap","speed_lora_strength","preview_lora_strength",
+               "training_adapter_strength","context_lora_strength","min_timestep","max_timestep")
+
+
+def effective_recipe(values):
+    """Canonical JSON representation shared by parsed launch and trainer."""
+    return json.loads(json.dumps({k:values[k] for k in (*RECIPE_KEYS,"sample_prompts")},
+                                 allow_nan=False))
+
+
+def plan_recipe(plan):
+    from fizgig.families.train import setup_parser
+    cmd=next(s.cmd for s in plan.stages if s.name=="Training")
+    a=vars(setup_parser().parse_args(cmd[2:]))
+    path=a["sample_prompts"]
+    body=next((s for p,s in plan.files if path and Path(p).resolve()==Path(path).resolve()),None)
+    if body is None:
+        raise RuntimeError("Adam research requires planned preview prompt file")
+    a["sample_prompts"]=[ln.strip() for ln in body.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+    a["validation_picked"]=a["validation_pick"]
+    a["sample_strengths"]=[float(x) for x in a["sample_strengths"].split(",") if x.strip()]
+    return effective_recipe(a)
+
+
+def validation_digest(validator):
+    """Hash the actual retained batches in FixedValidation.run's order."""
+    if not validator.ready or set(validator.batches)!=set(validator.wanted):
+        raise RuntimeError("Adam validation cache is incomplete")
+    h=hashlib.sha256()
+    update_batch_digest(h,{"wanted":list(validator.wanted),"seed":validator.seed,
+                           "ts":list(validator.ts),"groups":validator.groups,
+                           "every_steps":validator.every_steps})
+    for key in validator.wanted:
+        update_batch_digest(h,{"key":key,"batch":validator.batches[key]})
+    return h.hexdigest()
 
 
 def digest(value):
@@ -108,6 +154,11 @@ def evidence_problem(run,root,expected):
     if any(not positive(t.get("ms")) or type(t.get("allocated_bytes")) is not int
            or type(t.get("reserved_bytes")) is not int or not 0<t["allocated_bytes"]<=t["reserved_bytes"] for t in timing):
         return "Invalid synchronized optimizer timing or memory"
+    checks=run.get("adam_validation",[])
+    if ([v.get("epoch") for v in checks]!=[0,1,2,3]
+            or any(not sha(v.get("digest")) for v in checks)
+            or len({v["digest"] for v in checks})!=1):
+        return "Missing or changed retained Adam validation input digest"
     validation=run.get("validation",[])
     if ([v.get("step") for v in validation]!=[0,n,2*n,3*n]
             or [v.get("phase") for v in validation]!=["baseline","epoch 1","epoch 2","epoch 3"]
