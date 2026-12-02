@@ -1,0 +1,133 @@
+"""Frozen input identities and strict evidence for the fresh-start Adam experiment."""
+import hashlib
+import json
+import math
+import os
+import re
+from pathlib import Path
+
+MODEL_FLAGS = ("dit","vae","text_encoder","training_adapter","speed_lora","preview_lora",
+               "context_lora_path","preview_checkpoint")
+SOURCE_EXTS = {".png",".jpg",".jpeg",".webp",".bmp",".tif",".tiff",".gif",".avif",".txt",".caption"}
+
+
+def file_identity(path):
+    p=Path(path).resolve()
+    before=p.stat()
+    h=hashlib.sha256()
+    with p.open("rb") as f:
+        for chunk in iter(lambda:f.read(8*1024*1024),b""):
+            h.update(chunk)
+    after=p.stat()
+    if (before.st_size,before.st_mtime_ns)!=(after.st_size,after.st_mtime_ns):
+        raise RuntimeError("Adam input changed during hashing: "+str(p))
+    return {"path":str(p),"size":after.st_size,"sha256":h.hexdigest()}
+
+
+def freeze(folder,models,holdout):
+    from importlib.metadata import version
+    if version("bitsandbytes")!="0.50.2":
+        raise RuntimeError("Adam research requires bitsandbytes 0.50.2")
+    folder=Path(folder).resolve()
+    files=sorted(p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in SOURCE_EXTS)
+    if not files or not holdout:
+        raise RuntimeError("Adam research requires frozen dataset and holdout")
+    return {"version":1,"folder":str(folder),"sources":[file_identity(p) for p in files],
+            "models":{k:file_identity(v) for k,v in sorted(models.items()) if v},
+            "holdout":sorted(str(Path(p).resolve()) for p in holdout)}
+
+
+def plan_inputs(plan):
+    import toml
+    cmd=next(s.cmd for s in plan.stages if s.name=="Training")
+    models={k:cmd[cmd.index("--"+k)+1] for k in MODEL_FLAGS if "--"+k in cmd}
+    holdout_path=toml.loads(plan.dataset_toml).get("general",{}).get("holdout_file")
+    text=next((s for p,s in plan.files if p==holdout_path),None)
+    if text is None:
+        raise RuntimeError("Adam research requires planned holdout file")
+    return models,json.loads(text)["paths"]
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value,sort_keys=True,ensure_ascii=False,separators=(",",":")).encode("utf8")).hexdigest()
+
+
+def update_batch_digest(h,batch):
+    """Hash actual cached tensor contents and ordered keys before device transfer."""
+    import torch
+    def walk(x):
+        if torch.is_tensor(x):
+            t=x.detach().cpu().contiguous()
+            h.update(json.dumps([str(t.dtype),list(t.shape)]).encode())
+            h.update(t.reshape(-1).view(torch.uint8).numpy().tobytes())
+        elif isinstance(x,dict):
+            for k in sorted(x,key=str):
+                h.update(str(k).encode());walk(x[k])
+        elif isinstance(x,(tuple,list)):
+            h.update(str(len(x)).encode())
+            for v in x: walk(v)
+        elif x is None or isinstance(x,(str,int,float,bool)):
+            h.update(json.dumps(x,ensure_ascii=False).encode())
+    walk(batch)
+
+
+def evidence_problem(run,root,expected):
+    from PIL import Image
+    def positive(x):
+        return type(x) in (int,float) and math.isfinite(x) and x>0
+    def sha(x):
+        return isinstance(x,str) and re.fullmatch("[0-9a-f]{64}",x) is not None
+    inp,identity,epochs=run.get("adam_input",[]),run.get("adam_identity",[]),run.get("adam_epoch",[])
+    if len(inp)!=1 or len(identity)!=1:
+        return "Missing Adam input or optimizer identity"
+    a,b=inp[0],identity[0]
+    n=a.get("steps_per_epoch")
+    prompts=a.get("prompts")
+    if (type(n) is not int or n<2 or not a.get("holdout_keys") or not a.get("holdout_paths")
+            or len(a["holdout_keys"])!=len(a["holdout_paths"]) or not a.get("buckets")
+            or not sha(a.get("training_item_manifest")) or not sha(a.get("frozen_contract"))
+            or not isinstance(prompts,list) or not prompts or any(not isinstance(p,str) or not p.strip() for p in prompts)
+            or type(a.get("sample_seed")) is not int or a["sample_seed"]<=0
+            or b.get("case")!=run["case"] or b.get("recipe",{}).get("id")!=expected
+            or b.get("recipe",{}).get("bnb")!="0.50.2" or not b.get("initial_fingerprint")
+            or b.get("optimizer_class")!=("BoundedOptimizer" if expected.endswith("_me") else "Lion" if "lion" in expected else "AdEMAMix")):
+        return "Incomplete Adam frozen input or optimizer identity"
+    if [e.get("epoch") for e in epochs]!=[1,2,3] or [e.get("updates") for e in epochs]!=[n,2*n,3*n]:
+        return "Missing Adam epoch boundaries"
+    for e in epochs:
+        peaks=e.get("cuda_peaks_bytes",[])
+        if (not positive(e.get("training_seconds")) or not sha(e.get("realized_input_digest"))
+                or len(peaks)!=2 or any(type(x) is not int or x<=0 for x in peaks) or peaks[0]>peaks[1]):
+            return "Invalid Adam epoch timing, memory or realized input evidence"
+    timing=run.get("optimizer_timing",[])
+    if [t.get("update") for t in timing]!=list(range(1,3*n+1)):
+        return "Incomplete synchronized optimizer timing"
+    if any(not positive(t.get("ms")) or type(t.get("allocated_bytes")) is not int
+           or type(t.get("reserved_bytes")) is not int or not 0<t["allocated_bytes"]<=t["reserved_bytes"] for t in timing):
+        return "Invalid synchronized optimizer timing or memory"
+    validation=run.get("validation",[])
+    if ([v.get("step") for v in validation]!=[0,n,2*n,3*n]
+            or [v.get("phase") for v in validation]!=["baseline","epoch 1","epoch 2","epoch 3"]
+            or any(type(v.get("loss")) not in (int,float) or not math.isfinite(v["loss"]) or v["loss"]<0 for v in validation)):
+        return "Missing distinct Adam baseline and epoch validation"
+    expected_images={(e,i,a["sample_seed"]+i) for e in range(4) for i in range(len(prompts))}
+    found=set()
+    for name in run.get("samples",[]):
+        p=Path(root)/name
+        m=re.fullmatch(re.escape(run["name"])+r"_e(\d+)_(\d+)_(\d{14})_(\d+)\.png",p.name)
+        if not m:
+            continue
+        key=(int(m[1]),int(m[2]),int(m[4]))
+        if key in found:
+            return "Duplicate Adam preview"
+        try:
+            with Image.open(p) as im:
+                im.load()
+                if im.format!="PNG" or im.size!=(512,512):
+                    return "Invalid Adam preview format or dimensions"
+        except (OSError,ValueError):
+            return "Undecodable Adam preview"
+        found.add(key)
+    if found!=expected_images:
+        return "Missing or extra Adam scheduled previews"
+    return None
