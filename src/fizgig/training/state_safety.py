@@ -153,6 +153,14 @@ def validate_optimizer_layout(optimizer, sd):
         for i, entry in sd.get("state", {}).items():
             if not entry:
                 continue
+            # Native bnb 0.50.2 serializes moments under its FSDP wrapper.
+            # Inspect without rewriting the checkpoint or changing native loading.
+            wrapper=getattr(optimizer,"_FSDP_WRAPPED_QUANT_STATE_KEY",None)
+            if wrapper is not None and wrapper in entry:
+                nested=entry[wrapper]
+                if not isinstance(nested,dict) or set(nested)&set(entry):
+                    raise RuntimeError("[resume] ambiguous Adam research wrapped moments")
+                entry={**entry,**nested}
             age=entry.get("step")
             if type(age) is not int or not 0<=age<2**31-1:
                 raise RuntimeError("[resume] invalid Adam research moment age")
