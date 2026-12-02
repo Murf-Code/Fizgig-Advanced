@@ -1,9 +1,21 @@
-"""Research-only epoch-boundary safety for the ordinary Krea2 FP32 queue."""
+"""Fail-closed restoration helpers for trainer preview and epoch boundaries."""
 import logging
 import torch
 from .ema import EMAWeights
 
 log = logging.getLogger(__name__)
+
+
+class RestorationError(RuntimeError):
+    """Training state is uncertain: never treat this as a skippable preview failure."""
+
+
+def guarded_transition(name, action):
+    """An operation without a returned rollback token may have partially mutated state."""
+    try:
+        return action()
+    except Exception as exc:
+        raise RestorationError("uncertain boundary transition: "+name) from exc
 
 
 def restore_all(actions):
@@ -16,7 +28,7 @@ def restore_all(actions):
             log.exception("[boundary] restoration failed: %s", name)
             errors.append((name, exc))
     if errors:
-        raise RuntimeError("boundary restoration failed: " + ", ".join(n for n, _ in errors)) from errors[0][1]
+        raise RestorationError("boundary restoration failed: " + ", ".join(n for n, _ in errors)) from errors[0][1]
 
 
 class TransactionalEMA(EMAWeights):
@@ -27,7 +39,7 @@ class TransactionalEMA(EMAWeights):
 
     def assert_raw(self):
         if self.poisoned or self._backup is not None:
-            raise RuntimeError("EMA training weights are not verified raw")
+            raise RestorationError("EMA training weights are not verified raw")
 
     @torch.no_grad()
     def update(self):
@@ -48,7 +60,7 @@ class TransactionalEMA(EMAWeights):
     @torch.no_grad()
     def swap_out(self):
         if self.poisoned or self._backup is None:
-            raise RuntimeError("EMA restoration without an active valid transaction")
+            raise RestorationError("EMA restoration without an active valid transaction")
         def restore(p, backup):
             p.copy_(backup)
             if not torch.equal(p.detach().cpu(), backup):
