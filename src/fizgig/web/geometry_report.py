@@ -79,8 +79,9 @@ def _save(root, report):
     if all(s in TERMINAL for s in statuses):
         tmp = root / (BUNDLE + ".tmp")
         with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as bundle:
-            for name in (REPORT, COMBINED):
-                bundle.write(root / name, name)
+            for name in (REPORT, COMBINED,"adam-input-contract.json"):
+                if (root/name).is_file():
+                    bundle.write(root / name, name)
             for run in report["runs"]:
                 for name in run.get("samples", []) + run.get("logs", []):
                     path = root / name
@@ -89,10 +90,12 @@ def _save(root, report):
         tmp.replace(root / BUNDLE)
 
 
-def create(root, dataset, configs):
+def create(root, dataset, configs, *, adam_contract=None):
     root = Path(root)
     with _LOCK:
         root.mkdir(parents=True, exist_ok=False)
+        if adam_contract is not None:
+            _atomic(root / "adam-input-contract.json",json.dumps(adam_contract,indent=2,allow_nan=False))
         runs = [{"case": v["__geometry_compare"], "name": v["LORA_NAME"], "lr": v["LEARNING_RATE"],
                  "output": v["__geometry_compare"], "status": "queued", "logs": [],
                  "settings": {k: x for k, x in v.items() if not k.startswith("__") or k in ("__geometry_park_vae", "__geometry_full_validation")}} for v in configs]
@@ -276,6 +279,14 @@ def update(output, case, status, *, log_path=None, reason="", wall_seconds=None)
                 run["closeout_learning_baseline"] = ("matched inputs; different optimizer mathematics and clipping, learning recipe comparison only"
                                                     if match else "baseline missing or mismatch; do not infer learning advantage")
             if case in ADAM_CASES and run["status"]=="finished":
+                from fizgig.web.adam_contract import evidence_problem, digest
+                problem=evidence_problem(run,root,ADAM_CASES[case][1])
+                contract_path=root/"adam-input-contract.json"
+                if not problem and (not contract_path.is_file() or run["adam_input"][0]["frozen_contract"]!=digest(_read_json(contract_path))):
+                    problem="Missing or mismatched frozen Adam contract"
+                if problem:
+                    run.update(status="failed",reason=problem)
+            if case in ADAM_CASES and run["status"]=="finished":
                 inputs,identity,epochs=run.get("adam_input",[]),run.get("adam_identity",[]),run.get("adam_epoch",[])
                 updates=inputs[0].get("steps_per_epoch",0)*3 if len(inputs)==1 else 0
                 expected=ADAM_CASES[case][1]
@@ -296,8 +307,9 @@ def update(output, case, status, *, log_path=None, reason="", wall_seconds=None)
                     peer=next((r for r in report["runs"] if r["case"]==peer_case),None)
                     if peer and peer.get("status")=="finished":
                         matched=(peer.get("adam_input")==inputs and
-                                 peer["adam_identity"][0]["initial_fingerprint"]==identity[0]["initial_fingerprint"])
-                        run["adam_pair"]="matched holdout, buckets and initialization" if matched else "MISMATCH: do not compare"
+                                 peer["adam_identity"][0]["initial_fingerprint"]==identity[0]["initial_fingerprint"] and
+                                 [e["realized_input_digest"] for e in peer["adam_epoch"]]==[e["realized_input_digest"] for e in epochs])
+                        run["adam_pair"]="matched frozen inputs, realized order and initialization" if matched else "MISMATCH: do not compare"
                         peer["adam_pair"]=run["adam_pair"]
             if case in SOAP_NAMES and run["status"] == "finished":
                 inputs, identity, epochs = run.get("soap_input",[]),run.get("soap_identity",[]),run.get("soap_epoch",[])
