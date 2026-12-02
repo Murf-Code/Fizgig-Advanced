@@ -200,3 +200,80 @@ def test_invalid_live_moment_and_checkpoint(family):
         native,_=create_optimizer("research_"+family+"32",[torch.nn.Parameter(torch.ones(3,4)) for _ in range(2)],.00025)
         with pytest.raises(RuntimeError):
             validate_optimizer_layout(native,bad)
+
+
+def test_native_serialized_negative_second_moment():
+    from fizgig.training.optimizers import create_optimizer
+    from fizgig.training.state_safety import validate_optimizer_layout
+    p=torch.nn.Parameter(torch.ones(3,4))
+    opt,_=create_optimizer("research_ademamix32",[p],.00025)
+    p.grad=torch.ones_like(p)
+    opt.step()
+    sd=opt.state_dict()
+    validate_optimizer_layout(opt,sd)
+    entry=sd["state"][0]
+    moments=entry.get(opt._FSDP_WRAPPED_QUANT_STATE_KEY,entry)
+    moments["state2"]=torch.full_like(moments["state2"],-1)
+    with pytest.raises(RuntimeError,match="second moment"):
+        validate_optimizer_layout(opt,sd)
+
+
+@pytest.mark.parametrize("fault",["ema_entry","vae_cleanup","decode"])
+def test_actual_strict_preview_restores_or_aborts(tmp_path,fault):
+    from unittest.mock import patch
+    from fizgig.families import train
+    from fizgig.training.epoch_safety import TransactionalEMA
+    net=torch.nn.Sequential(torch.nn.Linear(2,2,bias=False),torch.nn.Linear(2,2,bias=False))
+    raw=[p.detach().clone() for p in net.parameters()]
+    ema=TransactionalEMA(net,.98)
+    ema.shadow=[p.detach().clone()+1 for p in net.parameters()]
+    flags={"adapter":True,"inference":False,"fenced":0}
+    net.set_enabled=lambda name,on:flags.update(adapter=on)
+    dit=torch.nn.Linear(2,2)
+    dit.offloader=SimpleNamespace(fence_epoch_ring=lambda:flags.update(fenced=flags["fenced"]+1))
+    class VAE(torch.nn.Module):
+        def clear_cache(self):
+            if fault=="vae_cleanup":
+                raise RuntimeError("injected cache cleanup")
+    vae=VAE()
+    def decode(*args):
+        if fault=="decode":
+            raise RuntimeError("injected decode")
+        return None
+    driver=SimpleNamespace(block_swap_mode=lambda model,inference:flags.update(inference=inference),
+        generate=lambda *a,**k:torch.zeros(1), park_for=lambda *a:None, decode=decode,
+        save_preview=lambda image,path:[path])
+    copy=torch.Tensor.copy_
+    calls=[0]
+    def injected(p,*args,**kwargs):
+        if fault=="ema_entry" and any(p is q for q in ema.params):
+            calls[0]+=1
+            if calls[0]==2:
+                raise RuntimeError("injected EMA entry")
+        return copy(p,*args,**kwargs)
+    with patch.object(torch.Tensor,"copy_",injected), patch.object(train,"_preview_vram",lambda *a,**k:None):
+        with pytest.raises(RuntimeError,match="injected|boundary restoration failed"):
+            train._render_previews(driver,dit,net,vae,[{}],str(tmp_path),0,
+                output_name="test",steps=1,cfg=1.,neg=None,width=32,height=32,seed=1234,
+                ema=ema,swapped=True,park_vae=True,boundary=lambda *a:None)
+    ema.assert_raw()
+    assert all(torch.equal(p,b) for p,b in zip(net.parameters(),raw))
+    assert dit.training and flags["adapter"] and not flags["inference"] and flags["fenced"]>0
+
+
+def test_strict_research_preview_failure_propagates():
+    import ast,random
+    from unittest.mock import patch
+    from fizgig.training.epoch_safety import restore_all
+    path=Path(__file__).resolve().parents[1]/"src/fizgig/families/train.py"
+    tree=ast.parse(path.read_text(encoding="utf8"))
+    node=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=="_run_memory_preview")
+    def broken(*args):
+        raise RuntimeError("injected preview failure")
+    env=dict(strict_epoch=True,optimizer_stamp=lambda x:None,optimizer=None,
+             dit=SimpleNamespace(training=True),torch=torch,device="cpu",random=random,
+             _previews=broken,boundary=lambda *a,**k:None,restore_all=restore_all)
+    exec(compile(ast.Module(body=[node],type_ignores=[]),str(path),"exec"),env)
+    with patch.object(torch.cuda,"get_rng_state",return_value=torch.get_rng_state()), patch.object(torch.cuda,"set_rng_state",lambda *a:None):
+        with pytest.raises(RuntimeError,match="injected preview failure"):
+            env["_run_memory_preview"](1)
