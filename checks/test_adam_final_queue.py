@@ -27,7 +27,15 @@ def test_eight_matched_arms(tmp_path):
         assert a["FAMILY_EMA"]=="0.98 (recommended)" and a["SAMPLE_ENABLED"]
 
 
-def test_real_launch_and_planner(tmp_path):
+def test_real_launch_and_planner(tmp_path,monkeypatch):
+    from fizgig.families import train
+    from fizgig.web.adam_contract import freeze,plan_inputs,plan_recipe
+    class ReachedStartupBoundary(Exception):
+        pass
+    def stop_before_model(name):
+        raise ReachedStartupBoundary(name)
+    monkeypatch.setattr(train,"validate_output_name",stop_before_model)
+    frozen=None
     desc=get("krea2")
     models={}
     for f in desc.model_files:
@@ -61,15 +69,47 @@ def test_real_launch_and_planner(tmp_path):
         assert plan.adam_memory_estimate==vram_plan.adam_header_payload(
             cmd[cmd.index("--dit")+1],int(v["NETWORK_DIM"]),v["OPTIMIZER_TYPE"])
         assert plan.adam_memory_estimate is not None
-        from fizgig.web.adam_contract import plan_inputs
         model_paths, held = plan_inputs(plan)
         assert model_paths["dit"] and held
+        assert "--validation_holdout" in cmd
+        current=freeze(data,model_paths,held,recipe=plan_recipe(plan))
+        if frozen is None:
+            frozen=current
+            r.create(tmp_path/"adam",data,g.adam_settings("adam",str(tmp_path)),adam_contract=frozen)
+        assert current==frozen
+        for folder in plan.dirs:
+            Path(folder).mkdir(parents=True,exist_ok=True)
+        for filename,body in plan.files:
+            path=Path(filename)
+            path.parent.mkdir(parents=True,exist_ok=True)
+            path.write_text(body,encoding="utf8")
+        def start(command):
+            monkeypatch.setattr(sys,"argv",command[1:])
+            train.main()
+        # Exercise the real CLI parser, argument forwarding and trainer startup;
+        # terminate at the first post-guard boundary without loading any model.
+        with pytest.raises(ReachedStartupBoundary,match=v["LORA_NAME"]):
+            start(cmd)
+        for flag,value in (("--validation_seed","173"),("--validation_timesteps","5"),
+                           ("--validation_groups","2"),("--sample_seed","173"),
+                           ("--sample_steps","21"),("--sample_width","640"),
+                           ("--sample_every_n_epochs","2"),("--seed","173")):
+            with pytest.raises(RuntimeError,match="frozen effective validation or preview recipe changed"):
+                start([*cmd,flag,value])
+        with pytest.raises(ValueError,match="exact fixed queue recipe"):
+            start([x for x in cmd if x!="--validation_holdout"])
+        source=data/"0.txt"
+        source.write_text("modified",encoding="utf8")
+        with pytest.raises(RuntimeError,match="frozen dataset, caption, model or holdout changed"):
+            start(cmd)
+        source.write_text("example image",encoding="utf8")
         with pytest.raises(ValueError,match="recipe changed"):
             g.adjust_plan(desc,{**vals,"LEARNING_RATE":"0.1"},plan)
 
 
 def test_report_evidence(tmp_path):
-    from fizgig.web.adam_contract import digest
+    from fizgig.web.adam_contract import digest,validation_digest
+    from fizgig.training.val_loss import FixedValidation
     configs=g.adam_settings("adam",str(tmp_path))
     root=tmp_path/"adam"
     contract={"version":1,"test":True}
@@ -94,8 +134,13 @@ def test_report_evidence(tmp_path):
         if index==4: inp.pop("holdout_paths")
         if index==5: next((out/"sample").glob("*.png")).write_bytes(b"invalid png")
         if index==7: epochs[1]["realized_input_digest"]="c"*64
+        validator=FixedValidation(["a"],images=1)
+        validator.offer({"item_keys":["a"],"latents":torch.ones(1,1),"caption":"fixed"})
+        val_digest=validation_digest(validator)
+        checks=[dict(epoch=e,digest=val_digest) for e in range(4)]
         lines=["[adam-final-input] "+json.dumps(inp),"[adam-final-identity] "+json.dumps(identity)]
         lines += ["[adam-final-epoch] "+json.dumps(e) for e in epochs]
+        lines += ["[adam-final-validation] "+json.dumps(e) for e in checks]
         lines += [f"[geometry-opt] update={i} ms=5 allocated_bytes=10 reserved_bytes=12 alloc_retries=0" for i in range(1,7)]
         log.write_text("\n".join(lines+validation),encoding="utf8")
         r.update(out,case,"finished",log_path=log,wall_seconds=10)
@@ -278,3 +323,69 @@ def test_strict_research_preview_failure_propagates():
     with patch.object(torch.cuda,"get_rng_state",return_value=torch.get_rng_state()), patch.object(torch.cuda,"set_rng_state",lambda *a:None):
         with pytest.raises(RuntimeError,match="injected preview failure"):
             env["_run_memory_preview"](1)
+
+
+def test_real_retained_holdout_mismatch_rejects_pair(tmp_path):
+    from fizgig.training.val_loss import FixedValidation
+    from fizgig.web.adam_contract import digest,validation_digest
+    arms=g.adam_settings("holdout",str(tmp_path))
+    root=tmp_path/"holdout"
+    frozen={"version":1,"test_fixture":True}
+    r.create(root,tmp_path,arms,adam_contract=frozen)
+    for arm,latent in zip(arms[:2],(1.,2.)):
+        out=Path(arm["LORA_OUTPUT_DIR"])
+        (out/"sample").mkdir(parents=True)
+        prompts=arm["SAMPLE_PROMPT"].splitlines()
+        for epoch in range(4):
+            for i in range(len(prompts)):
+                Image.new("RGB",(512,512)).save(out/"sample"/f"{arm['LORA_NAME']}_e{epoch:06d}_{i:02d}_20261202120000_{1234+i}.png")
+        v=FixedValidation(["same"],images=1)
+        v.offer({"item_keys":["same"],"latents":torch.tensor([[latent]]),"caption":"fixed"})
+        driver=SimpleNamespace(batch_cond=lambda *a:None,training_loss=lambda _,x,*a,**k:(x.square().mean(),None))
+        before=validation_digest(v)
+        loss=v.run(driver,torch.nn.Linear(1,1),"cpu",strict=True)[0]
+        assert loss==latent**2 and validation_digest(v)==before
+        case=arm["__geometry_compare"]
+        inp=dict(steps_per_epoch=2,holdout_keys=["same"],holdout_paths=["same.png"],buckets=[[1024,1024]],
+                 training_item_manifest="a"*64,frozen_contract=digest(frozen),prompts=prompts,sample_seed=1234)
+        identity=dict(case=case,recipe={"id":arm["OPTIMIZER_TYPE"],"bnb":"0.50.2"},initial_fingerprint="d"*64,
+                      optimizer_class="BoundedOptimizer" if "-me-" in case else "Lion")
+        rows=[("input",inp),("identity",identity)]+[
+            ("epoch",dict(epoch=e,updates=e*2,training_seconds=2.,cuda_peaks_bytes=[3,4],
+                          realized_input_digest="b"*64)) for e in range(1,4)]
+        rows += [("validation",dict(epoch=e,digest=before)) for e in range(4)]
+        lines=["[adam-final-"+key+"] "+json.dumps(obj) for key,obj in rows]
+        lines += [f"[geometry-opt] update={i} ms=5 allocated_bytes=10 reserved_bytes=12 alloc_retries=0" for i in range(1,7)]
+        lines += [f"[validation] step {i*2} ({'baseline' if i==0 else 'epoch '+str(i)}): loss {loss}" for i in range(4)]
+        log=out/"run.log"
+        log.write_text("\n".join(lines),encoding="utf8")
+        r.update(out,case,"finished",log_path=log,wall_seconds=10)
+    runs=json.loads((root/r.REPORT).read_text())["runs"][:2]
+    assert [x["validation"][0]["loss"] for x in runs]==[1.,4.]
+    assert all(x["status"]=="failed" and x["adam_pair"]=="MISMATCH: do not compare" for x in runs)
+
+
+def test_validation_digest_includes_settings_order_and_payload():
+    from fizgig.training.val_loss import FixedValidation
+    from fizgig.web.adam_contract import validation_digest
+    v=FixedValidation(["a","b"],images=2)
+    v.offer({"item_keys":["a"],"latents":torch.ones(1,1),"caption":"first"})
+    with pytest.raises(RuntimeError,match="incomplete"):
+        validation_digest(v)
+    v.offer({"item_keys":["b"],"latents":torch.ones(1,1),"caption":"second"})
+    ref=validation_digest(v)
+    v.seed+=1
+    assert validation_digest(v)!=ref
+    v.seed-=1
+    v.ts.reverse()
+    assert validation_digest(v)!=ref
+    v.ts.reverse()
+    v.groups=[["b"],["a"]]
+    assert validation_digest(v)!=ref
+    v.groups=[["a","b"]]
+    v.wanted.reverse()
+    assert validation_digest(v)!=ref
+    v.wanted.reverse()
+    assert validation_digest(v)==ref
+    v.batches["a"]["latents"].fill_(2)
+    assert validation_digest(v)!=ref
