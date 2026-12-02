@@ -104,6 +104,12 @@ def _adam_from_shapes(shapes, rank, optimizer):
     return adam_research_bytes((r*d for o,i in shapes for d in (o,i)), optimizer)
 
 
+def adam_header_payload(path, rank, optimizer):
+    """Shared header estimate for the research queue and trainer; no tensor load."""
+    shapes = linear_shapes(path, include_small=True)
+    return _adam_from_shapes(shapes, rank, optimizer) if shapes else None
+
+
 def adapter_gb(shapes, rank, optimizer, *, optimizer_args="") -> float:
     """GB a rank-`rank` LoRA on every Linear of `shapes` holds with `optimizer`: weights, gradients, its state."""
     rank, per = max(1, int(rank)), 8 + state_bytes(optimizer)
