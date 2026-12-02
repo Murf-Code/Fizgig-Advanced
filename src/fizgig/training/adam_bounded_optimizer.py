@@ -10,6 +10,8 @@ import math
 import torch
 import bitsandbytes as bnb
 
+MAX_STEP = 2**31-1
+
 DEFAULTS = {
     "lion": dict(lr=2.5e-5, betas=(.9,.99), weight_decay=.01),
     "ademamix": dict(lr=.00025, betas=(.9,.999,.9999), alpha=5., eps=1e-8, weight_decay=.01),
@@ -86,6 +88,7 @@ class BoundedOptimizer(torch.optim.Optimizer):
                         self.state[p]["state2"] = s["s2"][lo:hi].view_as(p)
         self._shapes = {id(p):tuple(p.shape) for p in ps}
         self._group_ids = tuple(tuple(id(p) for p in g["params"]) for g in self.param_groups)
+        self._moment_layout = {id(p): {k: self._layout(v) for k,v in self.state[p].items() if torch.is_tensor(v)} for p in ps}
         self._sealed = True
 
     def add_param_group(self, group):
@@ -110,6 +113,10 @@ class BoundedOptimizer(torch.optim.Optimizer):
         return (s["s1"][:,lo:hi].reshape(2,*p.shape) if self.family=="ademamix"
                 else s["s1"][lo:hi].view_as(p))
 
+    @staticmethod
+    def _layout(t):
+        return (t.untyped_storage().data_ptr(), t.storage_offset(), tuple(t.shape), tuple(t.stride()), t.dtype, t.device)
+
     def _validate_live(self):
         if tuple(tuple(id(p) for p in g["params"]) for g in self.param_groups)!=self._group_ids:
             raise ValueError("parameter groups changed")
@@ -121,6 +128,12 @@ class BoundedOptimizer(torch.optim.Optimizer):
                         or tuple(p.shape)!=self._shapes[id(p)] or p.numel()!=hi-lo
                         or p.data_ptr()!=s["p"].data_ptr()+lo*4):
                     raise ValueError("parameter placement/storage changed; recreate optimizer")
+                st = self.state.get(p,{})
+                layout = self._moment_layout[id(p)]
+                if set(st)!=set(layout)|{"step"} or type(st["step"]) is not int or not 0<=st["step"]<MAX_STEP:
+                    raise ValueError("invalid live moment age or state keys")
+                if any(not torch.is_tensor(st[k]) or self._layout(st[k])!=v for k,v in layout.items()):
+                    raise ValueError("moment storage/layout changed")
                 grad = p.grad
                 if grad is not None and (grad.layout!=torch.strided or grad.shape!=p.shape
                         or grad.device!=p.device or grad.dtype!=p.dtype):
@@ -166,6 +179,7 @@ class BoundedOptimizer(torch.optim.Optimizer):
         return loss
 
     def state_dict(self):
+        self._validate_live()
         raw=super().state_dict()
         # Detach each moment from shared slabs: portable per-factor state.
         raw["state"]={i:{k:v.detach().to(device="cpu",copy=True,memory_format=torch.contiguous_format) if torch.is_tensor(v) else v
@@ -196,14 +210,15 @@ class BoundedOptimizer(torch.optim.Optimizer):
                 seen.add(i)
                 src=data["state"][i]
                 dst=self.state[p]
-                if src.keys()!=dst.keys() or type(src["step"]) is not int or src["step"]<0:
+                if src.keys()!=dst.keys() or type(src["step"]) is not int or not 0<=src["step"]<MAX_STEP:
                     raise ValueError("invalid checkpoint state")
                 for k,v in dst.items():
                     if k=="step":
                         continue
                     t=src[k]
                     if (not torch.is_tensor(t) or t.layout!=torch.strided or t.dtype!=v.dtype
-                            or t.shape!=v.shape or not bool(torch.isfinite(t).all())):
+                            or t.shape!=v.shape or not bool(torch.isfinite(t).all())
+                            or (k=="state2" and bool((t<0).any()))):
                         raise ValueError("invalid checkpoint moment")
                 pending.append((dst,src))
         if set(data["state"])!=seen:
