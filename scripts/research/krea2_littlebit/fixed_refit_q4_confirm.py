@@ -4,6 +4,7 @@ import gc
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 import sys
 import time
@@ -82,25 +83,72 @@ def inputs(a):
         if total!=PAYLOAD_BYTES: raise ValueError("candidate payload total changed")
     return lock,candidate,specs
 
-def snapshot(a,old):
-    sys.path.insert(0,str(ROOT/"src"))
-    from fizgig.web.fixed_refit_plan import source_snapshot
-    from fizgig.dataset.image_dataset import glob_images
-    photos=[Path(p).resolve() for p in glob_images(str(a.images),caption_extension=".txt")]
-    if len(photos)!=COUNT or any(p.parent!=a.images for p in photos):
-        raise ValueError("Use exactly 16 captioned original images in one folder")
-    rows=source_snapshot(a.images,COUNT)
-    disjoint(rows,old,("source_sha256",))
+def choose_sources(photos,old):
+    """Bound the test, not the user's dataset; skip exact repeats."""
+    seen={v["source_sha256"] for p in old for v in p["items"]}
+    stems=set(); rows=[]
+    for p in sorted(photos,key=lambda p:(hashlib.sha256(("qh-refit-ui-v1:"+p.name).encode()).digest(),p.name)):
+        caption=p.with_suffix(".txt")
+        if not caption.is_file() or p.stem.casefold() in stems: continue
+        digest=bank.sha(p)
+        if digest in seen: continue
+        seen.add(digest); stems.add(p.stem.casefold())
+        rows.append({"source":str(p),"source_sha256":digest,"caption_sha256":bank.sha(caption)})
+        if len(rows)==COUNT: break
+    if len(rows)!=COUNT:
+        raise ValueError(f"Need at least {COUNT} distinct fresh captioned images; found {len(rows)} eligible")
     return {"source_clusters_reviewed":True,"sources":rows}
 
-def make_config(a,out):
+def snapshot(a,old,out):
+    sys.path.insert(0,str(ROOT/"src"))
+    from fizgig.dataset.image_dataset import glob_images
+    frozen=out/"reviewed-sources.json"
+    if frozen.exists():
+        snap=expand.read(frozen)
+        if snap.get("source_clusters_reviewed") is not True: raise ValueError("missing source review")
+    else:
+        photos=[Path(p).resolve() for p in glob_images(str(a.images),caption_extension=".txt")]
+        snap=choose_sources([p for p in photos if p.parent==a.images],old)
+    disjoint(snap["sources"],old,("source_sha256",))
+    for row in snap["sources"]:
+        p=Path(row["source"])
+        if p.resolve().parent!=a.images: raise ValueError("frozen source folder changed")
+        expand.check_file(p,row["source_sha256"])
+        expand.check_file(p.with_suffix(".txt"),row["caption_sha256"])
+    return snap
+
+def stage_sources(out,snap):
+    """Copy only selected images; native cache stage sees only this subset."""
+    from fizgig.web.fixed_refit_plan import source_snapshot
+    folder=out/"selected-images"; folder.mkdir(exist_ok=True)
+    expected=set()
+    for row in snap["sources"]:
+        src=Path(row["source"])
+        for p,digest in ((src,row["source_sha256"]),(src.with_suffix(".txt"),row["caption_sha256"])):
+            dest=folder/p.name; expected.add(dest.name)
+            if not dest.exists():
+                tmp=dest.with_name(dest.name+".partial")
+                shutil.copyfile(p,tmp)
+                expand.check_file(tmp,digest)
+                os.replace(tmp,dest)
+            expand.check_file(dest,digest)
+    if {p.name for p in folder.iterdir()}!=expected:
+        raise ValueError("unexpected staged subset files")
+    rows=source_snapshot(folder,COUNT)
+    if {(x["source_sha256"],x["caption_sha256"]) for x in rows}!={(x["source_sha256"],x["caption_sha256"]) for x in snap["sources"]}:
+        raise ValueError("staged subset mismatch")
+    return folder,{"source_clusters_reviewed":True,"sources":rows}
+
+def make_config(folder,out):
     # Same 1 MP bucket regime as the original research queue.
     return ('[general]\nresolution = [1024, 1024]\ncaption_extension = ".txt"\n'
             'batch_size = 1\nenable_bucket = true\nbucket_no_upscale = false\n'
-            '[[datasets]]\nimage_directory = '+json.dumps(str(a.images))+
+            '[[datasets]]\nimage_directory = '+json.dumps(str(folder))+
             '\ncache_directory = '+json.dumps(str(out/"cache"))+'\n')
 
 def make_plan(a,out,old,snap):
+    folder,staged=stage_sources(out,snap)
+    expand.ensure_json(out/"staged-sources.json",staged)
     path=out/"capture-plan.json"
     if path.exists():
         plan=bank.load_plan(path,keys())
@@ -110,7 +158,7 @@ def make_plan(a,out,old,snap):
         disjoint(plan["items"],old)
         return plan
     cfg=out/"dataset.toml"
-    text=make_config(a,out)
+    text=make_config(folder,out)
     if cfg.exists() and cfg.read_text(encoding="utf-8")!=text: raise ValueError("dataset config changed")
     cfg.write_text(text,encoding="utf-8")
     (out/"cache").mkdir(exist_ok=True)
@@ -119,7 +167,7 @@ def make_plan(a,out,old,snap):
         cmd=[sys.executable,"-u",str(ROOT/"src/fizgig/families/cache.py"),"--family","krea2",
              "--stage",stage,"--dataset_config",str(cfg),"--model",str(model),"--skip_existing","--batch_size","1"]
         if queue.stream(cmd,out/(stage+".log"),ROOT): raise RuntimeError("native cache stage failed: "+stage)
-    m=queue.manifest(SimpleNamespace(repo=ROOT,raw=a.raw,snapshot=out/"reviewed-sources.json",
+    m=queue.manifest(SimpleNamespace(repo=ROOT,raw=a.raw,snapshot=out/"staged-sources.json",
                   dataset=cfg,vae=a.vae,te=a.te,out=out,confirm_parent=True))
     draft=out/"capture-plan-draft.json"
     if draft.exists():
@@ -187,8 +235,9 @@ def run(a):
         report={"status":"running","protocol":PROTOCOL,"promotion_allowed":False,"completed":0,
                 "lock_sha256":LOCK_SHA,"archive_sha256":ARCHIVE_SHA}
         try:
+            old=parents(); snap=snapshot(a,old,out)
+            print(f"[Q4 confirmation] {COUNT} fresh images selected; verifying frozen model archives",flush=True)
             lock,candidate,specs=inputs(a)
-            old=parents(); snap=snapshot(a,old)
             # Freeze source choice and executable recipe before capture or scoring.
             expand.ensure_json(out/"reviewed-sources.json",snap)
             sources={p:bank.sha(Path(__file__).with_name(p)) for p in
