@@ -154,7 +154,7 @@ def parse_log(text):
                     pass
         soap["soap_" + key] = records
     adam = {}
-    for key in ("input","identity","epoch"):
+    for key in ("input","identity","epoch","validation"):
         marker = "[adam-final-" + key + "] "
         records=[]
         for line in text.splitlines():
@@ -310,6 +310,7 @@ def update(output, case, status, *, log_path=None, reason="", wall_seconds=None)
                     if peer and peer.get("status")=="finished":
                         matched=(peer.get("adam_input")==inputs and
                                  peer["adam_identity"][0]["initial_fingerprint"]==identity[0]["initial_fingerprint"] and
+                                 peer["adam_validation"]==run["adam_validation"] and
                                  [e["realized_input_digest"] for e in peer["adam_epoch"]]==[e["realized_input_digest"] for e in epochs])
                         run["adam_pair"]="matched frozen inputs, realized order and initialization" if matched else "MISMATCH: do not compare"
                         peer["adam_pair"]=run["adam_pair"]
