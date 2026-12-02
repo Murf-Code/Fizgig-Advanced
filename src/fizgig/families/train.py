@@ -1129,6 +1129,7 @@ def _render_previews(driver, dit, net, vae, encoded, out_dir, epoch, *, output_n
             _preview_vram("DiT parked for the decode")
         if boundary is not None:
             boundary("before-decode", epoch)
+        if boundary is not None or park_vae:
             done.add("vae")
             if park_vae:
                 vae.to(device)
@@ -1190,6 +1191,11 @@ def _render_previews(driver, dit, net, vae, encoded, out_dir, epoch, *, output_n
                 _i8.__exit__(None, None, None)
             if slider or strengths:
                 net.set_trainable_multiplier(1.0)  # a preview that failed mid-dial must not leave the LoRA scaled
+            if "vae" in done and park_vae:
+                try:
+                    vae.clear_cache()
+                finally:
+                    vae.to("cpu")
             if "decode_park" in done:
                 driver.unpark(dit, device, tok)
             if "lowmem_park" in done:
@@ -3669,6 +3675,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                          strengths=sample_strengths if epoch > 0 else (),   # before training the LoRA is all zero
                          look=(look_now := (_look_ready() if not ov or ov.get("look") is None   # as launched
                                             else ov["look"] != "" and _look_ready(ov["look"], ov.get("look_strength")))))
+        if adam_final and hasattr(optimizer,"_validate_live"):
+            optimizer._validate_live()  # preview must preserve trainable slab storage
         if compare is not None:     # the helper's copy of this round, for Check picture (not for the gallery)
             rd, job = compare
             job["compare"] = [os.path.abspath(p) for p in local]
@@ -5147,7 +5155,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if adam_final:
             elapsed = time.time()-t0
             require_finite_tensors(enumerate(net.parameters()),"Adam final adapter")
-            require_finite_tensors(tensor_leaves(optimizer.state),"Adam final optimizer state")
+            require_finite_tensors(tensor_leaves(list(optimizer.state.values())),"Adam final optimizer state")
             inv = optimizer_inventory(optimizer)
             ages = [int(v["step"]) for v in optimizer.state.values() if "step" in v]
             inv.update(epoch=epoch+1,updates=geometry_updates,training_seconds=elapsed,
