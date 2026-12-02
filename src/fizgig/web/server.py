@@ -1304,6 +1304,8 @@ _RESUME_SAMPLE_KEYS = ("SAMPLE_PROMPT", "SAMPLE_PAIRS", "SAMPLE_PAIRED", "SAMPLE
 def _resume_values(saved, request, path):
     """Normal runs accept form overrides; Vesper must resume the saved fixed recipe."""
     values = dict(saved or {})
+    if str(values.get("__geometry_compare","")).startswith("adam-"):
+        raise ValueError("Adam comparison arms are fresh-start only; remove and requeue an interrupted comparison.")
     if str(values.get("__optimizer_match", "")).startswith("vesper-"):
         from fizgig.web.optimizer_match import vesper_continue_recipe
         return vesper_continue_recipe(values, path)[0]
@@ -5238,6 +5240,7 @@ class Handler(BaseHTTPRequestHandler):
                            geometry_benchmark.settings(group, root))
                 entries = []
                 adam_estimates = {}
+                adam_plan_inputs = None
                 for vals in configs:
                     _, inputs, plan = _plan("krea2", vals, folder)
                     if plan.problems:
@@ -5247,10 +5250,19 @@ class Handler(BaseHTTPRequestHandler):
                         return self.json({"error": "Comparison output already exists; queue a new comparison."}, 400)
                     entries.append(("krea2", vals, folder, name, out))
                     if adam_final:
+                        from fizgig.web.adam_contract import plan_inputs
+                        current = plan_inputs(plan)
+                        if adam_plan_inputs is not None and current != adam_plan_inputs:
+                            return self.json({"error":"Adam arm model or holdout plans differ."},400)
+                        adam_plan_inputs = current
                         adam_estimates[vals["__geometry_compare"]] = getattr(plan,"adam_memory_estimate",None)
                 try:
-                    geometry_report.create(os.path.join(root, group), folder, configs)
-                except OSError as exc:
+                    contract = None
+                    if adam_final:
+                        from fizgig.web.adam_contract import freeze
+                        contract = freeze(folder,*adam_plan_inputs)
+                    geometry_report.create(os.path.join(root, group), folder, configs, adam_contract=contract)
+                except (OSError,ValueError,RuntimeError) as exc:
                     return self.json({"error": f"Could not create comparison report: {exc}"}, 400)
                 items = webqueue.add_many(entries)
                 with _lock:
@@ -5469,6 +5481,8 @@ class Handler(BaseHTTPRequestHandler):
                 with _lock:
                     out = _run["output_dir"] if _run["proc"] is not None and _run["proc"].poll() is None else ""
                     fam = _run["family"]
+                    if str((_run.get("values") or {}).get("__geometry_compare","")).startswith("adam-"):
+                        return self.json({"error":"Adam research previews are fixed."},400)
                 if not out:
                     return self.json({"error": "Nothing is training right now."}, 400)
                 form_now = b.get("form") if isinstance(b.get("form"), dict) else {}
@@ -5518,6 +5532,8 @@ class Handler(BaseHTTPRequestHandler):
                     out, fam, vals = _run["output_dir"], _run["family"], dict(_run["values"])
                 if not running or not out:
                     return self.json({"error": "Nothing is training right now."}, 400)
+                if str(vals.get("__geometry_compare","")).startswith("adam-"):
+                    return self.json({"error":"Adam research does not allow ad hoc sample/save/reclaim."},400)
                 desc = get_family(fam)
                 if desc is not None and vals and form._kind(desc, vals) == "finetune":
                     return self.json({"error": "A fine-tune saves and previews at whole rotations only."}, 400)
