@@ -5241,6 +5241,7 @@ class Handler(BaseHTTPRequestHandler):
                 entries = []
                 adam_estimates = {}
                 adam_plan_inputs = None
+                adam_recipe = None
                 for vals in configs:
                     _, inputs, plan = _plan("krea2", vals, folder)
                     if plan.problems:
@@ -5250,8 +5251,12 @@ class Handler(BaseHTTPRequestHandler):
                         return self.json({"error": "Comparison output already exists; queue a new comparison."}, 400)
                     entries.append(("krea2", vals, folder, name, out))
                     if adam_final:
-                        from fizgig.web.adam_contract import plan_inputs
+                        from fizgig.web.adam_contract import plan_inputs, plan_recipe
                         current = plan_inputs(plan)
+                        current_recipe = plan_recipe(plan)
+                        if adam_recipe is not None and current_recipe != adam_recipe:
+                            return self.json({"error":"Adam effective validation or preview recipes differ."},400)
+                        adam_recipe = current_recipe
                         if adam_plan_inputs is not None and current != adam_plan_inputs:
                             return self.json({"error":"Adam arm model or holdout plans differ."},400)
                         adam_plan_inputs = current
@@ -5260,7 +5265,7 @@ class Handler(BaseHTTPRequestHandler):
                     contract = None
                     if adam_final:
                         from fizgig.web.adam_contract import freeze
-                        contract = freeze(folder,*adam_plan_inputs)
+                        contract = freeze(folder,*adam_plan_inputs,recipe=adam_recipe)
                     geometry_report.create(os.path.join(root, group), folder, configs, adam_contract=contract)
                 except (OSError,ValueError,RuntimeError) as exc:
                     return self.json({"error": f"Could not create comparison report: {exc}"}, 400)
