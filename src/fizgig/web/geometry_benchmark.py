@@ -249,6 +249,27 @@ def full_validation_settings(group, output_root):
             for case in diagnostics] + arms
 
 
+ADAM_CASES = {
+    f"adam-{family}-{mode}-r{rank}": (rank, f"research_{family}{'32' if mode=='native' else '_me'}", lr)
+    for rank in (32,64) for family,lr in (("lion","0.000025"),("ademamix","0.00025"))
+    for mode in ("native","me")
+}
+
+
+def adam_settings(group, output_root):
+    base = settings(group, output_root)[0]
+    return [{**base, "__geometry_compare": case, "__geometry_park_vae": True,
+             "NETWORK_DIM": str(rank), "NETWORK_ALPHA": str(rank), "BLOCKS_SWAP": "26",
+             "DATASET_MEGAPIXELS": "1.00", "ENABLE_BUCKET": True, "BUCKET_NO_UPSCALE": False,
+             "FAMILY_EMA": "0.98 (recommended)", "MAX_TRAIN_EPOCHS": "3",
+             "OPTIMIZER_TYPE": opt, "OPTIMIZER_ARGS": "weight_decay=0.01", "LEARNING_RATE": lr,
+             "SAVE_STATE": False, "SAVE_STATE_ON_TRAIN_END": False,
+             "KREA2_SELECTIVE_COMPENSATION": False, "TRAIN_SUBFOLDERS": False,
+             "FOLDER_BALANCE": False, "TRAINING_MAPS": False,
+             "LORA_NAME": f"{group}-{case}", "LORA_OUTPUT_DIR": os.path.join(output_root,group,case)}
+            for case,(rank,opt,lr) in ADAM_CASES.items()]
+
+
 def resolution_settings(group, output_root):
     v, = feasibility_settings(group, output_root)
     return [{**v, "__geometry_compare": case,
@@ -287,8 +308,14 @@ def adjust_plan(desc, values, plan):
         plan.stages[:] = [Stage("CUDA correctness" if case == diagnostics[0] else "VAE residency", diagnostic)]
         plan.console.append("[matrix geometry] " + case + ": independent CUDA diagnostic; no training.")
         return plan
-    if desc.key != "krea2" or (case not in {x[0] for x in CASES + QUALITY_CASES + R10_CASES + MUON_ME_CASES + SOAP_CASES} and case not in memory_benchmark.ALL_FULL_QUALITY_NAMES and not is_feasibility(case)):
+    if desc.key != "krea2" or (case not in {x[0] for x in CASES + QUALITY_CASES + R10_CASES + MUON_ME_CASES + SOAP_CASES} and case not in memory_benchmark.ALL_FULL_QUALITY_NAMES and case not in ADAM_CASES and not is_feasibility(case)):
         raise ValueError("Invalid Krea 2 matrix geometry comparison case.")
+    if case in ADAM_CASES:
+        from pathlib import Path
+        root = Path(values["LORA_OUTPUT_DIR"]).parent
+        expected = next(v for v in adam_settings(root.name,str(root.parent)) if v["__geometry_compare"]==case)
+        if any(values.get(k)!=v for k,v in expected.items()):
+            raise ValueError("Adam comparison recipe changed")
     if case in SOAP_NAMES:
         from pathlib import Path
         root = Path(values["LORA_OUTPUT_DIR"]).parent
@@ -304,7 +331,18 @@ def adjust_plan(desc, values, plan):
     cmd = stages[0].cmd
     if "--holdout_file" not in cmd and "holdout_file =" not in plan.dataset_toml:
         plan.problems.append("Matrix geometry comparison requires a validation holdout.")
-    if case in memory_benchmark.CASE_MAP:
+    if case in ADAM_CASES:
+        memory_benchmark.pin_training_flags(cmd)
+        cmd.extend(["--family_option","geometry_adam_final="+case,
+                    "--family_option","geometry_park_vae=1",
+                    "--family_option","geometry_optimizer_timing=1"])
+        if "--sample_prompts" not in cmd:
+            plan.problems.append("Adam comparison requires usable sample prompts.")
+        rank,opt,lr = ADAM_CASES[case]
+        for flag,expected in (("--optimizer_type",opt),("--network_dim",str(rank)),("--learning_rate",lr)):
+            if flag not in cmd or (float(cmd[cmd.index(flag)+1])!=float(expected) if flag=="--learning_rate" else cmd[cmd.index(flag)+1]!=expected):
+                plan.problems.append("Adam comparison launch mismatch: "+flag)
+    elif case in memory_benchmark.CASE_MAP:
         memory_benchmark.apply_flags(cmd, case)
     elif case in memory_benchmark.ALL_FULL_QUALITY_NAMES:
         memory_benchmark.pin_training_flags(cmd)
