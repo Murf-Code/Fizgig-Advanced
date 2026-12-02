@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -95,7 +96,8 @@ def cache_inventory(cache,rows,old):
     for r in rows:
         stem=Path(r["source"]).stem
         folder=cache/("_fizgig_holdout" if r["role"]=="holdout" else "")
-        latent=list(folder.glob(stem+"_*_krea2drv.safetensors"))
+        pattern=re.compile(re.escape(stem)+r"_\d+x\d+_krea2drv\.safetensors$")
+        latent=[p for p in folder.iterdir() if p.is_file() and pattern.fullmatch(p.name)]
         text=folder/(stem+"_krea2drv_te.safetensors")
         if len(latent)!=1 or not text.is_file(): raise ValueError("missing/ambiguous cache for "+stem)
         for path in (latent[0],text):
@@ -107,16 +109,26 @@ def cache_inventory(cache,rows,old):
     if actual!=set(files): raise ValueError("unexpected cache inventory")
     return files
 
+def item_stem(key,stems):
+    name=Path(str(key)).name.casefold()
+    return name if name in stems else Path(name).stem
+
 def check_trace(trace,reference,train_stems,hold_stems):
     steps=trace["steps"]
     if trace["completed_updates"]!=LIMIT or len(steps)!=LIMIT or len(set(trace["modules"]))!=224:
         raise ValueError("incomplete trace")
-    if not trace.get("initial_sha256") or trace.get("first_update") is None: raise ValueError("missing first update diagnostic")
+    first=trace.get("first_update")
+    if not trace.get("initial_sha256") or not first or not 1<=first["step"]<=LIMIT or set(first["modules"])!=set(trace["modules"]):
+        raise ValueError("missing first update diagnostic")
+    if not any(v["frobenius"]>0 for v in first["modules"].values()) or any(not math.isfinite(v["frobenius"]) or v["frobenius"]<0 or len(v["coordinates"])!=4 or any(len(x)!=4 or not all(math.isfinite(y) for y in x) for x in v["coordinates"]) for v in first["modules"].values()):
+        raise ValueError("invalid first update diagnostic")
     counts={s:0 for s in train_stems}
     for i,r in enumerate(steps):
         if r["step"]!=i+1 or len(r["items"])!=1 or not r.get("input_sha256") or not all(math.isfinite(r[k]) for k in ("loss","timestep","seconds")) or r["seconds"]<=0:
             raise ValueError("invalid step")
-        stem=Path(r["items"][0]).stem.casefold()
+        if not 0<=r["timestep"]<=1 or not 800000<=r["pixels"]<=1200000 or r["tokens"]<=0 or r["tokens"]%256:
+            raise ValueError("unexpected realized shape/timestep")
+        stem=item_stem(r["items"][0],train_stems|hold_stems)
         if stem not in counts or stem in hold_stems: raise ValueError("unexpected training item "+stem)
         counts[stem]+=1
         if reference:
@@ -181,6 +193,7 @@ def run(a):
         old=parent_plans(a.expanded)
         selection=out/"reviewed-sources.json"
         if not selection.exists():
+            if not a.prepare_only: raise ValueError("Run --prepare-only and review the staged subset first")
             rows=select_sources(a.images,{v["source_sha256"] for p in old for v in p["items"]})
             write(selection,{"sources":rows,"protocol":"phase11-source-v1"})
         else:
@@ -224,7 +237,7 @@ def run(a):
                            "--dataset_config",str(cfg),"--model",str(model),"--batch_size","1","--skip_existing","--holdout_cache"],out/(stage+".log"),ROOT)
                 if rc: raise RuntimeError("cache failed: "+stage)
             result=scan(get("krea2"),cfg.read_text(encoding="utf-8"),vae_model=str(a.vae),text_model=str(a.te))
-            if result is None or result["latents"] or result["text"]: raise ValueError("cache provenance preflight failed")
+            if result is None or result["checked"]!=TRAIN+HOLD or result["latents"] or result["text"]: raise ValueError("cache provenance preflight failed")
             caches=cache_inventory(cache,rows,old); write(out/"cache-hashes.json",caches)
             template=trainer_args(a,cfg,out)
             report["template"]=template; save()
@@ -257,7 +270,7 @@ def run(a):
                 trace_path=dest/"combined-trace.json"; trace=read(trace_path)
                 check_trace(trace,reference,train_stems,held_stems)
                 snap_path=dest/".fizgig_val_adapter.pt"; snap=torch.load(snap_path,map_location="cpu",weights_only=True)
-                if len(snap["wanted"])!=HOLD or {Path(x).stem.casefold() for x in snap["wanted"]}!=held_stems or set(snap["wanted"])!=set(snap["batches"]) or snap["ts"]!=[.125,.375,.625,.875] or snap["seed"]!=42:
+                if len(snap["wanted"])!=HOLD or {item_stem(x,held_stems) for x in snap["wanted"]}!=held_stems or set(snap["wanted"])!=set(snap["batches"]) or snap["ts"]!=[.125,.375,.625,.875] or snap["seed"]!=42:
                     raise ValueError("invalid actual held-out snapshot")
                 sig=fingerprint(snap)
                 if reference is None:
@@ -275,9 +288,15 @@ def run(a):
             if rc: raise RuntimeError("common BF16 transfer failed")
             transfer=read(result); check_transfer(transfer,adapters,snapshot_hash)
             report["transfer"]=transfer
+            verify(out/"phase11-preview-latents.pt",transfer["preview_latents_sha256"])
+            save()
             rc=stream([sys.executable,"-u",str(Path(__file__).with_name("phase11_preview_decode.py")),"--vae",str(a.vae),
                        "--input",str(out/"phase11-preview-latents.pt"),"--out",str(out/"previews")],out/"preview-decode.log",ROOT)
             if rc: raise RuntimeError("preview decode failed")
+            preview_files={p.stem:sha(p) for p in (out/"previews").glob("*.png")}
+            if set(preview_files)!={"no_adapter",*ARMS}: raise ValueError("missing preview output")
+            report["preview_hashes"]=preview_files
+            for name,path in adapters.items(): verify(path,transfer["scores"][name]["adapter_sha256"])
             for p,h in {**fixed,**caches}.items(): verify(p,h)
             validate_sources(rows,old); stage_sources(out,rows)
             if sha(selection)!=report["selection_sha256"]: raise ValueError("source selection changed")
