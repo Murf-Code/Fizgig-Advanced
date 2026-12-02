@@ -38,7 +38,9 @@ KEEP_RUNS = 5                                # recent runs remembered per key
 # optimizer state per trained weight, bytes, beyond its own value and gradient (fp32 LoRA weights: 4 + 4)
 STATE_BYTES = {"adamw": 8, "adamw8bit": 2, "pagedadamw8bit": 2, "ademamix8bit": 3, "pagedademamix8bit": 3,
                "lion8bit": 1, "prodigy": 16, "muon": 4, "muon_me": 4, "polora": 8, "automagic3": 6, "automagic4": 8, "soap": 8, "puresoap": 8,
-               "lora_tsd": 4, "cmuon": 4, "adafactor": 1}
+               "lora_tsd": 4, "cmuon": 4, "adafactor": 1,
+               "research_lion32": 4, "research_lion_me": 4,
+               "research_ademamix32": 12, "research_ademamix_me": 12}
 UNKNOWN_STATE_BYTES = 8                      # a module.path.ClassName optimizer: planned like AdamW
 SOAP_MAX_PRECOND = 10000                     # SOAP's max_precond_dim: wider sides get no matrix
 
@@ -48,7 +50,7 @@ def _history_path():
     return os.path.join(USER_DATA, "vram_history.json")
 
 
-def linear_shapes(path) -> list:
+def linear_shapes(path, *, include_small=False) -> list:
     """(out, in) of every 2D weight in a .safetensors model file, read from its header; [] when it can't be read."""
     try:
         from fizgig.utils.st_meta import _header
@@ -59,7 +61,7 @@ def linear_shapes(path) -> list:
     out = []
     for k, info in head.items():
         shape = (info or {}).get("shape") if isinstance(info, dict) else None
-        if k.endswith(".weight") and shape and len(shape) == 2 and min(shape) >= 16:
+        if k.endswith(".weight") and shape and len(shape) == 2 and min(shape) >= (1 if include_small else 16):
             out.append((int(shape[0]), int(shape[1])))
     return out
 
@@ -68,11 +70,47 @@ def state_bytes(optimizer) -> int:
     return STATE_BYTES.get(str(optimizer or "").strip().lower(), UNKNOWN_STATE_BYTES)
 
 
+# Research recipes deliberately use one fixed scratch budget per family.
+ADAM_RESEARCH = {"research_lion32": (4, 0), "research_lion_me": (4, 128),
+                 "research_ademamix32": (12, 0), "research_ademamix_me": (12, 32)}
+
+
+def adam_research_bytes(factor_elements, optimizer):
+    """Payload upper bounds, not allocator or whole-device peaks.
+
+    Factor sizes, not base matrix sizes. Order-independent slab bound: one
+    oversized factor may exceed the cap. AdEMAMix packs two moment planes for
+    an active partial slab. Initial rebinding holds old+new weights but no
+    gradients, so the weight duplication replaces (not adds to) the gradient
+    payload in the full warm resident bound. Eager state allocation is counted.
+    """
+    per, cap_mib = ADAM_RESEARCH[optimizer]
+    counts = list(factor_elements)
+    if any(type(n) is not int or n <= 0 for n in counts):
+        raise ValueError("invalid factor inventory")
+    n = sum(counts)
+    weight = 4*n
+    scratch = min(weight, max(cap_mib*2**20, 4*max(counts, default=0))) if cap_mib else 0
+    moment_pack = 2*scratch if optimizer == "research_ademamix_me" else 0
+    state = per*n
+    return dict(weights=weight, gradients=weight, state=state, scratch=scratch,
+                moment_pack=moment_pack, resident=2*weight+state+scratch,
+                warm_peak=2*weight+state+scratch+moment_pack,
+                init_peak=2*weight+state+scratch)
+
+
+def _adam_from_shapes(shapes, rank, optimizer):
+    r=max(1,int(rank))
+    return adam_research_bytes((r*d for o,i in shapes for d in (o,i)), optimizer)
+
+
 def adapter_gb(shapes, rank, optimizer, *, optimizer_args="") -> float:
     """GB a rank-`rank` LoRA on every Linear of `shapes` holds with `optimizer`: weights, gradients, its state."""
     rank, per = max(1, int(rank)), 8 + state_bytes(optimizer)
     total = 0.0
     opt = str(optimizer or "").strip().lower()
+    if opt in ADAM_RESEARCH:
+        return _adam_from_shapes(shapes, rank, opt)["resident"] / 1024**3
     soap = opt in ("soap", "puresoap")
     cap = SOAP_MAX_PRECOND
     if opt == "puresoap":
@@ -125,7 +163,10 @@ def optimizer_compiles(optimizer, optimizer_args="") -> bool:
 
 def step_gb(shapes, rank, optimizer) -> float:
     """GB one optimizer step holds for a moment beyond the resident state (STEP_BYTES)."""
-    per, scope = STEP_BYTES.get(str(optimizer or "").strip().lower(), UNKNOWN_STEP_BYTES)
+    opt = str(optimizer or "").strip().lower()
+    if opt in ADAM_RESEARCH:
+        return _adam_from_shapes(shapes, rank, opt)["moment_pack"] / 1024**3
+    per, scope = STEP_BYTES.get(opt, UNKNOWN_STEP_BYTES)
     return _peak_weights(shapes, rank, scope) * per / 1024 ** 3
 
 
@@ -318,8 +359,9 @@ def extra_gb(desc, dit_path, network_type, rank, optimizer, *, optimizer_args=""
     The adapter terms need a plain LoRA and a readable model file (LoKr's factors are far smaller: 0 for them)."""
     terms = []
     plain = str(network_type or "lora").lower() == "lora"
-    shapes = linear_shapes(dit_path) if (dit_path and plain) else []
     opt = str(optimizer or "").strip().lower()
+    shapes = linear_shapes(dit_path, include_small=True) if dit_path and plain and opt in ADAM_RESEARCH else (
+        linear_shapes(dit_path) if dit_path and plain else [])
     if shapes:
         ref_rank, ref_opt = getattr(desc, "train_memory_recipe", None) or TRAIN_MEMORY_RECIPE
         d = (adapter_gb(shapes, rank, opt, optimizer_args=optimizer_args) + step_gb(shapes, rank, opt)
