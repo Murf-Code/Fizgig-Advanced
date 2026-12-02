@@ -30,3 +30,12 @@ Native bitsandbytes 0.50.2 FP32 Lion and AdEMAMix are immutable mathematical con
 - No CUDA claims without CUDA evidence, no branch changes, no new optimizer proposals.
 
 After fixes and CPU reruns, the eight-arm training queue will measure actual speed, memory fit, holdout loss and previews. Production promotion remains gated on GPU evidence and review.
+
+
+## Corrective review request — December 2, 2026
+
+Review pinned code revision f82a8fe5a424c108b160914dcd5c03aecef2bfd2 against Sol's original no-go at e399109. All current Adam and general CPU checks passed: [Adam 46968019368](https://github.com/Murf-Code/Fizgig-Advanced/actions/runs/46968019368), job 143774392916 (50 focused pytest passed, 2 warnings, eight disk round trips and six live storage/suspension checks); [General 46968019297](https://github.com/Murf-Code/Fizgig-Advanced/actions/runs/46968019297), both jobs successful.
+
+Independently rerun the original fault injections and report exploits. Verify that the eight fresh-start research arms use strict transactional EMA and fenced restoration, that preview/validation/export exceptions cannot be swallowed before another update, and that the report refuses corrupt/missing samples, invalid timing, duplicated validation, missing identity, or a different realized batch digest. Inspect the full queue creation and actual trainer start paths, not just helper tests: frozen source/model/holdout hashes, pinned dependency, actual cache data, launch recipe, sample cadence, source and cache changes mid-run, no ad hoc preview or helper override. Verify negative second moment and age rejection in the native FSDP-wrapped checkpoint format as well as bounded format, and replaced live moment metadata detection. Check that strict preview guards do not accidentally change native optimizer math. Distinguish ordinary-trainer safety issues and production blockers from the eight-arm queue decision. No GPU, branch modification or new optimizer research.
+
+Known scope: ordinary nonresearch preview path remains unhardened; source/cache mapping and CUDA restoration need independent verification; hashing adds setup and training instrumentation overhead; the queue is fresh-start only and paused arms require a fresh comparison. Do not claim whole-device fit or training quality from CPU checks. Return exact reproductions, remaining blockers and explicit go/no-go for the eight-arm GPU queue.
