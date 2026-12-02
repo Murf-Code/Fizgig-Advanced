@@ -78,13 +78,15 @@ def test_report_evidence(tmp_path):
         case=v["__geometry_compare"]
         out=Path(v["LORA_OUTPUT_DIR"])
         (out/"sample").mkdir(parents=True)
+        prompts=v["SAMPLE_PROMPT"].splitlines()
         for e in range(4):
-            Image.new("RGB",(512,512)).save(out/"sample"/f"{v['LORA_NAME']}_e{e:06d}_00_20261202120000_1234.png")
+            for i in range(len(prompts)):
+                Image.new("RGB",(512,512)).save(out/"sample"/f"{v['LORA_NAME']}_e{e:06d}_{i:02d}_20261202120000_{1234+i}.png")
         log=out/"run.log"
         inp=dict(steps_per_epoch=2,holdout_keys=["a"],holdout_paths=["a.png"],buckets=[[1024,1024]],
-                 training_item_manifest="a"*64,frozen_contract=digest(contract),prompts=["test"],sample_seed=1234)
+                 training_item_manifest="a"*64,frozen_contract=digest(contract),prompts=prompts,sample_seed=1234)
         identity=dict(case=case,recipe={"id":v["OPTIMIZER_TYPE"],"bnb":"0.50.2"},
-                      initial_fingerprint="same",optimizer_class="BoundedOptimizer" if index%2 else "Lion" if "lion" in case else "AdEMAMix")
+                      initial_fingerprint="d"*64,optimizer_class="BoundedOptimizer" if index%2 else "Lion" if "lion" in case else "AdEMAMix")
         epochs=[dict(epoch=e,updates=e*2,training_seconds=2.,cuda_peaks_bytes=[3,4],realized_input_digest="b"*64) for e in range(1,4)]
         validation=[f"[validation] step {i*2} ({'baseline' if i==0 else 'epoch '+str(i)}): loss 0.5" for i in range(4)]
         if index==2: epochs[0]["training_seconds"]=-1
