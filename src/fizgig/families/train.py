@@ -2230,10 +2230,19 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         max_train_epochs = 1 if vesper_trace or vesper_block27 else vesper_expected // steps_per_epoch
         logger.info(f"[vesper] {vesper_profile}: verified {len(val_held)} held-out images, {steps_per_epoch} actual training batches/epoch, {max_train_epochs} epochs, {vesper_expected} updates")
     if adam_final:
-        if bsz!=1 or not val_held or not sample_prompts or steps_per_epoch<2:
-            raise RuntimeError("Adam validation requires batch 1, holdout and at least two updates per epoch")
+        selected = (holdout_list or {}).get("paths") or []
+        if bsz!=1 or not selected or len(val_held)!=len(selected) or not sample_prompts or steps_per_epoch<2:
+            raise RuntimeError("Adam validation requires batch 1, complete holdout cache and at least two updates per epoch")
+        actual_buckets = bucket_resolutions(group.datasets)
+        if not group.datasets or any(not ds.enable_bucket or ds.bucket_no_upscale for ds in group.datasets) or not highres_bucket_ok(actual_buckets):
+            raise RuntimeError("Adam validation requires actual 1 MP upscale buckets")
+        import hashlib
+        items = sorted((str(it.item_key), tuple(reso)) for ds in group.datasets
+                       for reso, rows in ds.batch_manager.buckets.items() for it in rows)
+        manifest = hashlib.sha256(json.dumps(items,ensure_ascii=False).encode("utf8")).hexdigest()
         logger.info("[adam-final-input] %s", json.dumps(dict(steps_per_epoch=steps_per_epoch,
-                    holdout_keys=sorted(val_held), buckets=bucket_resolutions(group.datasets),
+                    training_item_manifest=manifest,holdout_paths=sorted(map(str,selected)),
+                    holdout_keys=sorted(val_held), buckets=actual_buckets,
                     prompts=list(sample_prompts), sample_seed=int(sample_seed)), allow_nan=False))
     if soap_final:
         if bsz != 1 or not val_held or not sample_prompts or steps_per_epoch * 5 < 22:
@@ -2630,6 +2639,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         send_only = send_only_plan(send_only_swap, blocks_to_swap, precision, gradient_checkpointing, gc_off_blocks,
                                    finetune, wont_help="" if send_only_force else send_only_wont_help(blocks_to_swap, _mp))
     dit, swapped = quant.load_base(driver, dit_path, device, precision, blocks_to_swap, send_only=send_only)
+    if adam_final and type(getattr(dit,"offloader",None)).__name__!="LoRAStreamOffloader":
+        raise RuntimeError("Adam validation requires H2D-only streaming; no silent swap fallback")
     if memory_research or full_quality:
         actual_offloader = type(getattr(dit, "offloader", None)).__name__
         logger.info("[geometry-memory-config] %s", json.dumps(dict(mode=memory_mode, activation_mib=activation_mib, activation_mode=activation_mode if activation_mib else "off", activation_preflight=activation_preflight, fixed_case=fixed_case, pair_case=pair_case, full_quality_case=full_quality_case, early_gradient_clear=early_gradient_clear, suite_features=list(suite_features), host_floor_mib=host_floor_mib, offloader=actual_offloader, swap=blocks_to_swap, checkpointing=gradient_checkpointing)))
