@@ -334,6 +334,16 @@ def adjust_plan(desc, values, plan):
     if "--holdout_file" not in cmd and "holdout_file =" not in plan.dataset_toml:
         plan.problems.append("Matrix geometry comparison requires a validation holdout.")
     if case in ADAM_CASES:
+        from fizgig.web.adam_contract import plan_inputs
+        try:
+            _, held = plan_inputs(plan)
+            if not held:
+                raise ValueError("empty holdout")
+        except (ValueError,RuntimeError,KeyError) as exc:
+            plan.problems.append("Adam comparison requires planned holdout: "+str(exc))
+            return plan
+        if "--validation_holdout" not in cmd:
+            cmd.append("--validation_holdout")
         memory_benchmark.pin_training_flags(cmd)
         cmd.extend(["--family_option","geometry_adam_final="+case,
                     "--family_option","geometry_park_vae=1",
