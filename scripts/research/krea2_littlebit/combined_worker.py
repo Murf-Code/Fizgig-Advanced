@@ -100,7 +100,7 @@ def packed_loader(archive,base,expected_raw,expected_archive,metrics,speed_mode=
 class CombinedTrace:
     seed=Trace.seed
 
-    def __init__(self,reference=None,limit=0):
+    def __init__(self,reference=None,limit=0,phase11=False):
         self.reference=reference
         self.limit=limit
         self.steps=[]
@@ -108,6 +108,8 @@ class CombinedTrace:
         self.validation=[]
         self.pending=None
         self.minimum_free=None
+        self.phase11=phase11
+        self.first_update=None
 
     def start(self,net,out,seed):
         from fizgig.families.lora import TRAINABLE
@@ -117,6 +119,7 @@ class CombinedTrace:
         if set(targets)!=expected or any(len(a)!=2 or a[1].weight.count_nonzero().item()!=0 for a in targets.values()):
             raise RuntimeError("expected fresh zero-up LoRA on all 224 main projections")
         self.params=[p for a in targets.values() for p in a.parameters()]
+        if self.phase11: self.targets=targets
         if any(p.dtype!=torch.float32 for p in self.params): raise ValueError("FP32 factors required")
         self.initial=fingerprint(net.state_dict(torch.float32))
         self.modules=sorted(targets)
@@ -158,18 +161,40 @@ class CombinedTrace:
         self.minimum_free=free if self.minimum_free is None else min(self.minimum_free,free)
         self.pending.update(timestep=t,loss=v,seconds=sec,free_bytes=free,total_bytes=total)
         self.steps.append(self.pending); self.pending=None
+        if self.phase11 and self.first_update is None:
+            self.capture_first_update()
         self.write()
         print(f"[compression] update {len(self.steps)}: {sec:.2f}s, sampled free {free/2**20:.0f} MiB",flush=True)
         return bool(self.limit and len(self.steps)>=self.limit)
 
+    @torch.no_grad()
+    def capture_first_update(self):
+        # Alpha/rank=1. Compute exact low-rank Frobenius norm without forming B@A,
+        # plus a deterministic sparse coordinate panel. Outside measured step time.
+        rows={}
+        for key,adapter in sorted(self.targets.items()):
+            a=adapter[0].weight.detach().to(device="cpu",dtype=torch.float64)
+            b=adapter[1].weight.detach().to(device="cpu",dtype=torch.float64)
+            if not torch.isfinite(a).all() or not torch.isfinite(b).all():
+                raise ValueError("nonfinite first-update factors: "+key)
+            n2=float(((a@a.T)*(b.T@b)).sum())
+            if not math.isfinite(n2) or n2< -1e-12: raise ValueError("invalid update norm")
+            ii=torch.linspace(0,b.shape[0]-1,4).long()
+            jj=torch.linspace(0,a.shape[1]-1,4).long()
+            rows[key]={"frobenius":math.sqrt(max(0.,n2)),"coordinates":(b[ii]@a[:,jj]).tolist()}
+        if any(r["frobenius"]>0 for r in rows.values()):
+            self.first_update={"step":len(self.steps),"modules":rows}
+
     def write(self):
         atomic_json(self.out/"combined-trace.json",{"initial_sha256":self.initial,"modules":self.modules,
                     "steps":self.steps,"completed_updates":self.updates,"validation":self.validation,
-                    "minimum_step_end_free_bytes":self.minimum_free})
+                    "minimum_step_end_free_bytes":self.minimum_free,
+                    **({"first_update":self.first_update} if self.phase11 else {})})
 
     def finish(self):
         if not self.steps or self.pending is not None or self.updates!=len(self.steps):
             raise RuntimeError("empty/incomplete training trace")
+        if self.phase11 and self.first_update is None: raise RuntimeError("no informative adapter update")
         if self.limit and len(self.steps)!=self.limit: raise RuntimeError("probe did not reach required updates")
         if self.reference and not self.limit and len(self.steps)!=len(self.reference["steps"]):
             raise RuntimeError("paired training lengths differ")
@@ -189,6 +214,7 @@ def main():
     ap.add_argument("--result",type=Path,required=True)
     ap.add_argument("--reference",type=Path)
     ap.add_argument("--limit",type=int,default=0)
+    ap.add_argument("--phase11",action="store_true")
     argv=sys.argv[1:]; cut=argv.index("--"); a=ap.parse_args(argv[:cut]); tail=argv[cut+1:]
     sys.path.insert(0,str(a.repo.resolve()/"src"))
     from fizgig.families import train,quant
@@ -212,6 +238,8 @@ def main():
         raise ValueError("archive/base mismatch")
     if a.cache_mib<0 or (a.speed_mode and (not a.limit or a.optimizer!="muon_me" or a.base not in (execution.NAME,overlay.NAME))) or (a.base==execution.NAME and not a.speed_mode):
         raise ValueError("speed mode requires isolated Muon-ME probe and matching archive")
+    if a.phase11 and (a.limit!=32 or swap!=26 or a.optimizer!="muon_me" or a.base not in ("int8",execution.NAME) or (a.base==execution.NAME and (a.speed_mode!="reuse" or a.cache_mib!=256))):
+        raise ValueError("invalid Phase 11 worker contract")
     if a.base==overlay.NAME and a.speed_mode in speed_runtime.TILES: raise ValueError("hybrid direct unsupported")
     out.mkdir(parents=True,exist_ok=True)
     metrics={"status":"running","base":a.base,"optimizer":a.optimizer,"swaps":swap,"limit":a.limit,
@@ -227,7 +255,7 @@ def main():
     old_vae=Krea2Driver.load_vae
     old_decode=Krea2Driver.decode
     old_scope=getattr(Krea2Driver,"_littlebit_replay_scope",None)
-    trace=CombinedTrace(json.loads(a.reference.read_text(encoding="utf-8")) if a.reference else None,a.limit)
+    trace=CombinedTrace(json.loads(a.reference.read_text(encoding="utf-8")) if a.reference else None,a.limit,a.phase11)
     def collect(device=None):
         if torch.cuda.is_initialized():
             metrics["peak_allocated_bytes"]=max(metrics["peak_allocated_bytes"],torch.cuda.max_memory_allocated(device))
