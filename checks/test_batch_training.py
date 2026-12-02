@@ -444,6 +444,23 @@ def test_a_single_item_step_in_a_batched_run_trains_alone():
     from pathlib import Path
     src = (Path(__file__).resolve().parents[1] / "src" / "fizgig" / "families" / "train.py").read_text(encoding="utf-8")
     assert re.search(r"_many = bsz > 1 and len\(batch\.get\(\"item_keys\"\)", src)
-    assert "if _many:\n                    _frozen_now = _step_freeze(driver.step_frozen_blocks(batch))\n" \
-           "                    loss, _info = _batch_loss(batch, latents)" in src
+    # The forward profiler may wrap _batch_loss in a context manager. Check
+    # control flow, not adjacent source lines, and execute the single/multi
+    # decision from the actual trainer AST with stubbed loss calls.
+    import ast
+    tree = ast.parse(src)
+    def calls(nodes, name):
+        return [n for node in nodes for n in ast.walk(node)
+                if isinstance(n, ast.Call) and ast.unparse(n.func) == name]
+    route, = [n for n in ast.walk(tree) if isinstance(n, ast.If)
+              and ast.unparse(n.test) == "_many" and calls(n.body, "_batch_loss")]
+    assert len(calls(route.body, "_batch_loss")) == 1
+    assert len(calls(route.body, "_step_freeze")) == 1
+    assert not calls(route.orelse, "_batch_loss")
+    assert len(calls(route.orelse, "driver.training_loss")) == 1
+    assignment, = [n for n in ast.walk(tree) if isinstance(n, ast.Assign)
+                   and any(isinstance(t, ast.Name) and t.id == "_many" for t in n.targets)]
+    expr = compile(ast.Expression(assignment.value), "<trainer batch decision>", "eval")
+    for bsz, count, expected in [(1, 1, False), (4, 1, False), (4, 2, True), (4, 4, True)]:
+        assert bool(eval(expr, {"bsz": bsz, "batch": {"item_keys": list(range(count))}})) == expected
     assert "if bsz > 1 else None" not in src and "and bsz > 1 and _wb" not in src
