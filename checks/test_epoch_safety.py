@@ -194,3 +194,29 @@ def test_ordinary_validation_only_skips_recoverable_failure(fatal):
         assert run_or_skip(validator,driver,dit,"cpu",swapped=True)==(None,True)
         assert not dit.offloader.strict_epoch_safety
     assert dit.training and torch.equal(torch.get_rng_state(),rng)
+
+
+@pytest.mark.parametrize("fatal",[False,True])
+def test_early_stop_best_export_only_skips_recoverable_error(fatal):
+    import ast,logging
+    from pathlib import Path
+    from types import SimpleNamespace
+    from fizgig.training.epoch_safety import RestorationError
+    path=Path(__file__).resolve().parents[1]/"src/fizgig/families/train.py"
+    tree=ast.parse(path.read_text(encoding="utf8"))
+    node,=[n for n in ast.walk(tree) if isinstance(n,ast.Try)
+           and any(isinstance(x,ast.Call) and ast.unparse(x.func)=="save_lora"
+                   and x.args and ast.unparse(x.args[0])=="best_path" for x in ast.walk(n))
+           and any(isinstance(x,ast.Constant) and isinstance(x.value,str) and "[early stop] couldn't keep" in x.value
+                   for h in n.handlers for x in ast.walk(h))]
+    def save(*args):
+        raise RestorationError("uncertain EMA restoration") if fatal else OSError("disk full")
+    env=dict(save_lora=save,best_path="unused",epoch_no=1,es=SimpleNamespace(best_saved=False),
+             RestorationError=RestorationError,logger=logging.getLogger("early-stop-test"))
+    code=compile(ast.Module(body=[node],type_ignores=[]),str(path),"exec")
+    if fatal:
+        with pytest.raises(RestorationError,match="uncertain EMA"):
+            exec(code,env)
+    else:
+        exec(code,env)
+    assert not env["es"].best_saved
