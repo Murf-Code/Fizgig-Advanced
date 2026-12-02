@@ -356,6 +356,13 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
     meta["own_state"] = meta.get("architecture") == arch or (untagged_own and "architecture" not in meta)
     saved_identity = meta.get("parameter_identity")
     current_identity = parameter_identity(net, optimizer) if optimizer is not None else None
+    if getattr(optimizer, "_adam_research_recipe", None) is not None:
+        # Matched research arms require exact optimizer continuation, not the
+        # ordinary trainer's intentional weights-only fallback.
+        if (not meta["own_state"] or saved_identity is None or current_identity is None
+                or saved_identity != current_identity
+                or meta.get("optimizer") != optimizer.__class__.__name__):
+            raise RuntimeError("[resume] Adam research requires matching architecture, optimizer and parameter identity")
     if saved_identity is not None and current_identity is not None and meta["own_state"]:
         if saved_identity["adapter"] != current_identity["adapter"]:
             raise RuntimeError("[resume] adapter parameter layout differs; start a new run from LoRA weights instead")
@@ -392,6 +399,8 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
         else:
             why = ""
         if why:
+            if getattr(optimizer, "_adam_research_recipe", None) is not None:
+                raise RuntimeError("[resume] Adam research cannot resume with fresh optimizer: " + why)
             meta["fresh_optimizer"] = True
             logger.info(f"[resume] {why}: continuing from the state's LoRA weights and epoch, with a fresh "
                         f"optimizer (it settles within a few steps). To carry the optimizer on too, resume with "
