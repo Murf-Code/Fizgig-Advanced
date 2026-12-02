@@ -1075,6 +1075,12 @@ def _render_previews(driver, dit, net, vae, encoded, out_dir, epoch, *, output_n
     paths = []
     was_training = dit.training
     done = set()           # what this preview has changed, so the finally undoes exactly that, wherever it failed
+    ring = getattr(dit,"offloader",None)
+    ring_strict = getattr(ring,"strict_epoch_safety",None)
+    if swapped and ring_strict is not None:
+        # Mark partially written H2D slots invalid during previews as well as
+        # research epochs. Restore the old policy only after safe cleanup.
+        ring.strict_epoch_safety = True
     try:
         done.add("adapter")
         net.set_enabled(ADAPTER, False)
@@ -1152,7 +1158,7 @@ def _render_previews(driver, dit, net, vae, encoded, out_dir, epoch, *, output_n
         if boundary is not None:
             boundary("after-decode", epoch)
     finally:
-        if boundary is not None:
+        if boundary is not None or (swapped and ring_strict is not None):
             # Fence before any cleanup that mutates device weights. If it
             # fails, do not attempt unsafe recovery; strict caller aborts.
             guarded_transition("preview ring fence", dit.offloader.fence_epoch_ring)
@@ -1186,6 +1192,8 @@ def _render_previews(driver, dit, net, vae, encoded, out_dir, epoch, *, output_n
         actions.extend([("training mode", lambda: dit.train(was_training)),
                         ("allocator cache", torch.cuda.empty_cache)])
         restore_all(actions)
+        if swapped and ring_strict is not None:
+            ring.strict_epoch_safety = ring_strict
         _preview_vram("after preview cleanup")
     logger.info(f"[sample] epoch {epoch}: {len(paths)} preview(s) -> {out_dir}")
     return paths
@@ -1267,10 +1275,8 @@ class _CheckpointPreviews:
                     logger.warning("[sample] could not keep the preview checkpoint in RAM", exc_info=True)
                     self.cached = None
             del m, fl
-            gc.collect()
-            gc.collect()
-            torch.cuda.empty_cache()
-            actions = [("checkpoint unpark", lambda: self.driver.unpark_after_preview(dit, self.device, token)),
+            actions = [("checkpoint GC", gc.collect), ("checkpoint allocator cache", torch.cuda.empty_cache),
+                       ("checkpoint unpark", lambda: self.driver.unpark_after_preview(dit, self.device, token)),
                        ("checkpoint CPU RNG", lambda: torch.set_rng_state(rng))]
             if cuda_rng is not None:
                 actions.append(("checkpoint CUDA RNG", lambda: torch.cuda.set_rng_state_all(cuda_rng)))
@@ -2976,14 +2982,12 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     if str(ema_decay).lower().startswith("short"):
         # short-run mode (from H3): the normal ramp never reaches 0.98 on a short run, so the window is sized to the
         # run instead - decay 1 - 4/steps (about the last quarter), fast ramp
-        from fizgig.training.ema import EMAWeights
         _total = max(1, int(group.num_train_items) * max(1, int(max_train_epochs)))
         ema_decay = min(0.995, max(0.5, 1.0 - 4.0 / _total))
         ema = TransactionalEMA(net, ema_decay, ramp=2)
         logger.info(f"[ema] SHORT-RUN mode: {_total} steps -> decay {ema_decay:.3f} (window ~ a quarter of the run), "
                     f"fast ramp - checkpoints and previews use the average")
     elif ema_decay and float(ema_decay) > 0:
-        from fizgig.training.ema import EMAWeights
         ema = TransactionalEMA(net, float(ema_decay))
         logger.info(f"[ema] ON at decay {float(ema_decay):g} - checkpoints and previews use the running average")
 
