@@ -4523,6 +4523,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             try:                              # the best so far, kept: it becomes the final LoRA if the run stops
                 save_lora(best_path, epoch_no)
                 es.best_saved = True
+            except RestorationError:
+                raise
             except (OSError, RuntimeError) as e:
                 logger.warning(f"[early stop] couldn't keep the best LoRA ({e}); training goes on")
             progress.start_t += time.time() - _tb
