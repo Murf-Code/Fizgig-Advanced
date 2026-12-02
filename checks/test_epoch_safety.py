@@ -220,3 +220,64 @@ def test_early_stop_best_export_only_skips_recoverable_error(fatal):
     else:
         exec(code,env)
     assert not env["es"].best_saved
+
+
+@pytest.mark.parametrize("decay",[0.,.98,"short"])
+def test_family_trainer_ema_and_preview_in_original_lexical_scope(decay):
+    """Retain the entire actual trainer's symbol table, not a detached wrapper.
+
+    The injected early return avoids dataset/model/GPU loading. The original
+    body remains in the compiled function: even unreachable conditional
+    imports bind locals, which is precisely the bug this regression catches.
+    """
+    import ast
+    import symtable
+    from pathlib import Path
+    from types import SimpleNamespace
+    from fizgig.families import train
+    path=Path(train.__file__)
+    source=path.read_text(encoding="utf8")
+    tree=ast.parse(source)
+    fn,=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=="_train_family"]
+    symbols=next(t for t in symtable.symtable(source,str(path),"exec").get_children()
+                 if t.get_name()=="_train_family")
+    for name in ("TransactionalEMA","restore_all"):
+        assert symbols.lookup(name).is_global(), f"{name} must not be a conditional trainer local"
+    original=fn.body
+    index,=[i for i,n in enumerate(original) if isinstance(n,ast.Assign)
+            and len(n.targets)==1 and isinstance(n.targets[0],ast.Name)
+            and n.targets[0].id=="ema" and isinstance(n.value,ast.Constant) and n.value.value is None]
+    ema_branch=original[index+1]
+    assert isinstance(ema_branch,ast.If) and "ema_decay" in ast.unparse(ema_branch.test)
+    preview,=[n for n in original if isinstance(n,ast.FunctionDef) and n.name=="_run_memory_preview"]
+    before=ast.parse("""
+highres = False
+strict_epoch = False
+group = _fixture.group
+net = _fixture.net
+desc = _fixture.desc
+optimizer = None
+device = "cpu"
+previews_off = [False]
+_previews = _fixture.render
+""").body
+    after=ast.parse("""
+_run_memory_preview(1)
+return ema, previews_off[0]
+""").body
+    fn.body=before+[original[index],ema_branch,preview]+after+original
+    ast.fix_missing_locations(fn)
+    calls=[]
+    fixture=SimpleNamespace(group=SimpleNamespace(num_train_items=16),
+                            net=torch.nn.Linear(2,2),desc=SimpleNamespace(preview_park_optimizer=False),
+                            render=lambda epoch:calls.append(epoch))
+    namespace=dict(vars(train),_fixture=fixture)
+    exec(compile(ast.Module(body=[fn],type_ignores=[]),str(path),"exec"),namespace)
+    ema,disabled=namespace["_train_family"]("krea2","unused","unused","unused","unused",
+                                            ema_decay=decay,max_train_epochs=3)
+    assert calls==[1] and not disabled
+    if decay:
+        assert isinstance(ema,TransactionalEMA)
+        ema.assert_raw()
+    else:
+        assert ema is None
