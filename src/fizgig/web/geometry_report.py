@@ -67,7 +67,9 @@ def _save(root, report):
         if r.get("memory_states"):
             lines.append("Last memory inventory: " + json.dumps(r["memory_states"][-1], sort_keys=True))
         if r.get("training_seconds_per_update") is not None:
-            lines.append(f"Training loop seconds/update: {r['training_seconds_per_update']:.4f}; whole job seconds/update: {r['whole_job_seconds_per_update']:.4f}")
+            lines.append(f"Training loop seconds/update: {r['training_seconds_per_update']:.4f}" + (f"; whole job seconds/update: {r['whole_job_seconds_per_update']:.4f}" if r.get("whole_job_seconds_per_update") is not None else ""))
+        if r.get("adam_pair"):
+            lines.append("Adam comparison: "+r["adam_pair"])
         for f in r.get("logs", []):
             try:
                 lines.append((root / f).read_text(encoding="utf-8", errors="replace"))
