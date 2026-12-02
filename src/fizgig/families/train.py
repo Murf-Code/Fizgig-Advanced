@@ -45,7 +45,8 @@ from fizgig.families.registry import get as get_family  # noqa: E402
 from fizgig.training.adaptive_lr import AdaptiveLR  # noqa: E402
 from fizgig.training.resume_lr import resume_lr  # noqa: E402
 from fizgig.training.numerical_safety import NumericalError, require_finite_tensors, tensor_leaves
-from fizgig.training.epoch_safety import RestorationError, guarded_transition, restore_all, TransactionalEMA
+from fizgig.training.epoch_safety import (RestorationError, guarded_transition, restore_all, TransactionalEMA,
+                                         optimizer_stamp, verify_boundary)
 from fizgig.training.metadata import (build_metadata, training_metadata, bucket_resolutions, latest_sample_image, refresh_checkpoint_thumbnail,  # noqa: E402
                                       resolve_title, sample_for_epoch, thumbnail_data_uri)
 from fizgig.training.train_utils import LossRecorder, prune_state_dirs, validate_output_name  # noqa: E402
@@ -2467,11 +2468,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
 
     # Start sampled headroom monitoring before model/preview setup for this research queue.
     strict_epoch = bool(highres or adam_final)
-    if strict_epoch:
-        from fizgig.training.epoch_safety import optimizer_stamp, verify_boundary
     if highres:
         from fizgig.training import perf_watch as _perf_watch
-        from fizgig.training.epoch_safety import TransactionalEMA, restore_all, optimizer_stamp, verify_boundary
         _perf_watch.start(output_dir, output_name, loader.stats, getattr(device, "index", None) or 0,
                           background_loading=loader.enabled, gpu=True)
     # ---- previews: encode prompts once, keep the VAE ---------------------------------------------
