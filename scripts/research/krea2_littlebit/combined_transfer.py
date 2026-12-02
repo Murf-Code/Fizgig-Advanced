@@ -33,6 +33,11 @@ def main():
     device=torch.device("cuda")
     report={"status":"running","precision":a.precision,"raw_sha256":m["raw_sha256"],"scores":{},
             "snapshot_fingerprint":m["snapshot_fingerprint"],"holdout":list(val.wanted)}
+    previews={}
+    preview=m.get("preview",False)
+    if preview and a.precision!="bf16": raise ValueError("Phase 11 previews require common raw BF16")
+    if preview:
+        report["preview_recipe"]={"source":val.wanted[0],"seed":42,"steps":20,"width":768,"height":768,"cfg":1.0,"strength":1.0}
     try:
         model,swaps=quant.load_base(driver,m["raw"],device,a.precision,26,supports_backward=False)
         if swaps!=26: raise ValueError("unexpected deployment swaps")
@@ -42,7 +47,21 @@ def main():
             result=val.run(driver,model,device,net,swapped=True)
             if result is None or not math.isfinite(result[0]): raise ValueError("invalid transfer score")
             return {"loss":result[0],"per_timestep":result[1],"per_image":val.last_per_image,"seconds":result[2]}
+        def render(label):
+            if not preview: return
+            recipe=report["preview_recipe"]
+            cond=driver.batch_cond(val.batches[recipe["source"]],device)
+            driver.block_swap_mode(model,inference=True)
+            try:
+                model.eval(); net.eval()
+                lat=driver.generate(model,cond,recipe["width"],recipe["height"],steps=recipe["steps"],
+                                    seed=recipe["seed"],cfg=recipe["cfg"])
+                if not torch.isfinite(lat).all(): raise ValueError("nonfinite preview")
+                previews[label]=lat.detach().cpu()
+            finally:
+                driver.block_swap_mode(model,inference=False)
         report["scores"]["no_adapter"]=score()
+        render("no_adapter")
         atomic_json(a.out,report)
         for label,path in m["adapters"].items():
             read=net.read_file(path)
@@ -56,11 +75,16 @@ def main():
                 if {k for k,v in net.wrapped.items() if label in v.adapters}!=expected:
                     raise ValueError("incomplete portable adapter coverage")
                 report["scores"][label]=score()
+                render(label)
                 report["scores"][label]["adapter_sha256"]=codec.sha256(path)
                 print(a.precision,label,report["scores"][label]["loss"],flush=True)
             finally:
                 net.remove(label)
             atomic_json(a.out,report)
+        if preview:
+            target=a.out.parent/"phase11-preview-latents.pt"
+            torch.save(previews,target)
+            report["preview_latents_sha256"]=codec.sha256(target)
         report["status"]="finished"
     except BaseException as exc:
         report.update(status="error",error=str(exc)); raise
