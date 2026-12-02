@@ -1652,6 +1652,21 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 or str((family_options or {}).get("geometry_park_vae"))!="1"
                 or str((family_options or {}).get("geometry_optimizer_timing"))!="1"):
             raise ValueError("Adam validation requires exact fixed queue recipe")
+        from pathlib import Path as AdamPath
+        from fizgig.web.adam_contract import freeze,digest,update_batch_digest
+        import toml as adam_toml
+        contract_path=AdamPath(output_dir).parent/"adam-input-contract.json"
+        with contract_path.open(encoding="utf8") as stream:
+            frozen_adam=json.load(stream)
+        cfg=adam_toml.load(dataset_config)
+        from fizgig.training.holdout import read as read_holdout
+        held=read_holdout(cfg.get("general",{}).get("holdout_file"))["paths"]
+        models=dict(dit=dit_path,vae=vae_path,text_encoder=te_path,training_adapter=training_adapter,
+                    speed_lora=speed_lora,preview_lora=preview_lora,context_lora_path=context_lora_path,
+                    preview_checkpoint=preview_checkpoint)
+        if freeze(frozen_adam["folder"],models,held)!=frozen_adam:
+            raise RuntimeError("Adam frozen dataset, caption, model or holdout changed; requeue comparison")
+        adam_contract_digest=digest(frozen_adam)
     if _adam_research:
         # Initial trainer experiment: fixed placement and explicit memory settings.
         # Shared slabs must never be relocated or rebound during training.
@@ -2241,7 +2256,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                        for reso, rows in ds.batch_manager.buckets.items() for it in rows)
         manifest = hashlib.sha256(json.dumps(items,ensure_ascii=False).encode("utf8")).hexdigest()
         logger.info("[adam-final-input] %s", json.dumps(dict(steps_per_epoch=steps_per_epoch,
-                    training_item_manifest=manifest,holdout_paths=sorted(map(str,selected)),
+                    training_item_manifest=manifest,frozen_contract=adam_contract_digest,holdout_paths=sorted(map(str,selected)),
                     holdout_keys=sorted(val_held), buckets=actual_buckets,
                     prompts=list(sample_prompts), sample_seed=int(sample_seed)), allow_nan=False))
     if soap_final:
@@ -4794,6 +4809,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         _theirs = (_share_split(seed, epoch + 1, _share_keys, share_now[0]["frac"]) if share_now[0] is not None
                    else None)                       # the helper's images this epoch (both sides draw the same)
         epoch_done.clear()
+        if adam_final:
+            adam_epoch_digest=hashlib.sha256()
         warm["prev"] = None                  # an epoch's first step isn't timed against the last one's end
         for i, batch, _only in _epoch_batches(epoch):
             _cur = None
@@ -4839,6 +4856,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             if lr_boost:             # experimental: items whose name holds a pattern train at a multiple of the LR
                 _ik = " ".join(str(k) for k in batch.get("item_keys") or [])
                 _lrm *= next((m for pat, m in lr_boost if pat in _ik), 1.0)
+            if adam_final:
+                update_batch_digest(adam_epoch_digest,batch)
             lr_acc.append(_lrm)
             _t_step = time.time()
             # Research-only: move the existing zero_grad across the forward boundary.
@@ -5109,6 +5128,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                         say(logger, "[vram] Training spilled into system RAM and slowed down. It'll move back "
                                     "on its own once a little VRAM frees up, so closing other GPU apps helps.")
                 if take_request(output_dir, "reclaim"):
+                    if adam_final:
+                        raise RuntimeError("Adam research forbids manual reclaim")
                     if _cuda:
                         _reclaim_vram("Reclaim VRAM button", manual=True)
                     else:
@@ -5121,6 +5142,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     _save_and_stop(epoch, _only)
                     step_clock["dirty"] = True
                 if take_request(output_dir, "sample"):
+                    if adam_final:
+                        raise RuntimeError("Adam research forbids ad hoc previews")
                     logger.info(f"[sample now] previews at step {global_step} (epoch {epoch + 1} in progress)")
                     _tp = time.time()
                     previews(epoch + 1)
@@ -5181,6 +5204,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             inv = optimizer_inventory(optimizer)
             ages = [int(v["step"]) for v in optimizer.state.values() if "step" in v]
             inv.update(epoch=epoch+1,updates=geometry_updates,training_seconds=elapsed,
+                       realized_input_digest=adam_epoch_digest.hexdigest(),
                        cuda_peaks_bytes=list(_memory_training_peaks()),
                        minimum_moment_age=min(ages,default=0),maximum_moment_age=max(ages,default=0))
             logger.info("[adam-final-epoch] %s",json.dumps(inv,allow_nan=False))
