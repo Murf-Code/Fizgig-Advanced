@@ -4020,7 +4020,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             lr_acc.clear()
             return
         if max_grad_norm:
-            pre = torch.nn.utils.clip_grad_norm_(params, max_grad_norm)
+            # The matched Adam research arms must refuse a nonfinite norm
+            # before either native or packed optimizer mutates its state.
+            pre = torch.nn.utils.clip_grad_norm_(params, max_grad_norm, error_if_nonfinite=True) if _adam_research else torch.nn.utils.clip_grad_norm_(params, max_grad_norm)
             _later(_gn_done, gn=pre, clip=bool(adaptive is not None and adaptive.clip_signal))   # read next step
         m = sum(lr_acc) / len(lr_acc) if lr_acc else 1.0
         lr_acc.clear()
