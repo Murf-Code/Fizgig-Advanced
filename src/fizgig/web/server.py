@@ -5184,7 +5184,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not webqueue.status()["held"]:
                     webqueue.start_next(_queue_starter)
                 return self.json({"ok": True, "count": len(items), "output_dir": group})
-            if path in ("/api/queue/geometry-compare", "/api/queue/geometry-feasibility", "/api/queue/geometry-resolution", "/api/queue/geometry-tsd-fit", "/api/queue/geometry-quality", "/api/queue/geometry-round10", "/api/queue/geometry-muon-me", "/api/queue/geometry-memory", "/api/queue/geometry-memory-paired", "/api/queue/geometry-activation-async", "/api/queue/geometry-fixed-backward", "/api/queue/geometry-backward-profile", "/api/queue/geometry-backward-suite", "/api/queue/geometry-backward-swap15", "/api/queue/geometry-backward-updates", "/api/queue/geometry-quality-memory", "/api/queue/geometry-highres", "/api/queue/geometry-full-validation", "/api/queue/geometry-me-closeout", "/api/queue/geometry-soap-final"):
+            if path in ("/api/queue/geometry-compare", "/api/queue/geometry-feasibility", "/api/queue/geometry-resolution", "/api/queue/geometry-tsd-fit", "/api/queue/geometry-quality", "/api/queue/geometry-round10", "/api/queue/geometry-muon-me", "/api/queue/geometry-memory", "/api/queue/geometry-memory-paired", "/api/queue/geometry-activation-async", "/api/queue/geometry-fixed-backward", "/api/queue/geometry-backward-profile", "/api/queue/geometry-backward-suite", "/api/queue/geometry-backward-swap15", "/api/queue/geometry-backward-updates", "/api/queue/geometry-quality-memory", "/api/queue/geometry-highres", "/api/queue/geometry-full-validation", "/api/queue/geometry-me-closeout", "/api/queue/geometry-soap-final", "/api/queue/geometry-adam-final"):
                 from fizgig.web import geometry_benchmark, geometry_report
                 folder = str(b.get("image_folder") or "").strip()
                 if not os.path.isdir(folder):
@@ -5207,13 +5207,14 @@ class Handler(BaseHTTPRequestHandler):
                 full_validation = path == "/api/queue/geometry-full-validation"
                 closeout = path == "/api/queue/geometry-me-closeout"
                 soap_final = path == "/api/queue/geometry-soap-final"
+                adam_final = path == "/api/queue/geometry-adam-final"
                 highres = path == "/api/queue/geometry-highres" or full_validation or closeout
                 swap = b.get("swap",24)
                 if highres and (type(swap) is not int or swap not in (24,26)):
                     return self.json({"error":"Choose 24 or 26 blocks to swap."},400)
                 round9b_test = path == "/api/queue/geometry-quality-memory"
                 memory = paired or async_test or fixed_test or profile_test or suite_test or swap15_test or round9_test or round9b_test or path == "/api/queue/geometry-memory"
-                group = ("geometry-soap-final-" if soap_final else "geometry-me-closeout-" if closeout else "geometry-full-validation-" if full_validation else "geometry-highres-" if highres else "geometry-quality-memory-" if round9b_test else "geometry-backward-updates-" if round9_test else "geometry-backward-swap15-" if swap15_test else "geometry-backward-suite-" if suite_test else "geometry-backward-profile-" if profile_test else "geometry-fixed-backward-" if fixed_test else "geometry-activation-async-" if async_test else "geometry-memory-paired-" if paired else "geometry-memory-" if memory else "geometry-muon-me-" if muon_me else "geometry-round10-" if round10 else "geometry-tsd-fit-" if tsd_fit else "geometry-quality-" if quality else "geometry-resolution-" if resolution else "geometry-r64-fit-" if feasibility else "geometry-pilot-") + datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(3)
+                group = ("geometry-adam-final-" if adam_final else "geometry-soap-final-" if soap_final else "geometry-me-closeout-" if closeout else "geometry-full-validation-" if full_validation else "geometry-highres-" if highres else "geometry-quality-memory-" if round9b_test else "geometry-backward-updates-" if round9_test else "geometry-backward-swap15-" if swap15_test else "geometry-backward-suite-" if suite_test else "geometry-backward-profile-" if profile_test else "geometry-fixed-backward-" if fixed_test else "geometry-activation-async-" if async_test else "geometry-memory-paired-" if paired else "geometry-memory-" if memory else "geometry-muon-me-" if muon_me else "geometry-round10-" if round10 else "geometry-tsd-fit-" if tsd_fit else "geometry-quality-" if quality else "geometry-resolution-" if resolution else "geometry-r64-fit-" if feasibility else "geometry-pilot-") + datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(3)
                 root = os.path.join(default_output_dir(), "matrix_geometry_comparisons")
                 park_vae = b.get("park_vae", True)
                 if highres and type(park_vae) is not bool:
@@ -5227,7 +5228,7 @@ class Handler(BaseHTTPRequestHandler):
                         check_r13_sources()
                     except ValueError as exc:
                         return self.json({"error": str(exc)}, 400)
-                configs = (geometry_benchmark.soap_settings(group, root) if soap_final else geometry_benchmark.closeout_settings(group, root, remaining_only=remaining_only) if closeout else geometry_benchmark.full_validation_settings(group, root) if full_validation else geometry_benchmark.highres_settings(group, root, swap, park_vae) if highres else geometry_benchmark.quality_suite_settings(group, root) if round9b_test and b.get('include_quality') is True else
+                configs = (geometry_benchmark.adam_settings(group, root) if adam_final else geometry_benchmark.soap_settings(group, root) if soap_final else geometry_benchmark.closeout_settings(group, root, remaining_only=remaining_only) if closeout else geometry_benchmark.full_validation_settings(group, root) if full_validation else geometry_benchmark.highres_settings(group, root, swap, park_vae) if highres else geometry_benchmark.quality_suite_settings(group, root) if round9b_test and b.get('include_quality') is True else
                            geometry_benchmark.memory_settings(group, root, paired=paired, async_test=async_test, fixed_test=fixed_test, profile_test=profile_test, suite_test=suite_test, swap15_test=swap15_test, round9_test=round9_test, round9b_test=round9b_test) if memory else
                            geometry_benchmark.muon_me_settings(group, root) if muon_me else
                            geometry_benchmark.round10_settings(group, root) if round10 else
