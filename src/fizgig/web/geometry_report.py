@@ -67,9 +67,11 @@ def _save(root, report):
         if r.get("memory_states"):
             lines.append("Last memory inventory: " + json.dumps(r["memory_states"][-1], sort_keys=True))
         if r.get("training_seconds_per_update") is not None:
-            lines.append(f"Training loop seconds/update: {r['training_seconds_per_update']:.4f}" + (f"; whole job seconds/update: {r['whole_job_seconds_per_update']:.4f}" if r.get("whole_job_seconds_per_update") is not None else ""))
+            lines.append(f"Instrumented training seconds/update: {r['training_seconds_per_update']:.4f}" + (f"; whole job seconds/update: {r['whole_job_seconds_per_update']:.4f}" if r.get("whole_job_seconds_per_update") is not None else ""))
         if r.get("adam_pair"):
             lines.append("Adam comparison: "+r["adam_pair"])
+        if r["case"] in ADAM_CASES and r.get("optimizer_ms_mean_after_warmup") is not None:
+            lines.append(f"Synchronized optimizer ms (after warmup): {r['optimizer_ms_mean_after_warmup']:.4f}; epoch timing includes instrumentation")
         for f in r.get("logs", []):
             try:
                 lines.append((root / f).read_text(encoding="utf-8", errors="replace"))
@@ -311,6 +313,9 @@ def update(output, case, status, *, log_path=None, reason="", wall_seconds=None)
                                  [e["realized_input_digest"] for e in peer["adam_epoch"]]==[e["realized_input_digest"] for e in epochs])
                         run["adam_pair"]="matched frozen inputs, realized order and initialization" if matched else "MISMATCH: do not compare"
                         peer["adam_pair"]=run["adam_pair"]
+                        if not matched:
+                            for arm in (run,peer):
+                                arm.update(status="failed",reason="Adam comparison identity mismatch; execution completed but evidence is not comparable")
             if case in SOAP_NAMES and run["status"] == "finished":
                 inputs, identity, epochs = run.get("soap_input",[]),run.get("soap_identity",[]),run.get("soap_epoch",[])
                 updates = inputs[0].get("steps_per_epoch",0)*5 if len(inputs)==1 else 0
