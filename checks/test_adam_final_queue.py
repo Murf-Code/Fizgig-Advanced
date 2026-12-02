@@ -84,6 +84,9 @@ def test_real_launch_and_planner(tmp_path,monkeypatch):
             path.parent.mkdir(parents=True,exist_ok=True)
             path.write_text(body,encoding="utf8")
         def start(command):
+            # train_family gives back holdout on every exit, including our sentinel.
+            for filename,body in plan.files:
+                Path(filename).write_text(body,encoding="utf8")
             monkeypatch.setattr(sys,"argv",command[1:])
             train.main()
         # Exercise the real CLI parser, argument forwarding and trainer startup;
