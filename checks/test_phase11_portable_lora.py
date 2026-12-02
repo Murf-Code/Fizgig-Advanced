@@ -119,3 +119,90 @@ def test_first_update_exact_low_rank_norm_and_coordinates():
     assert torch.allclose(torch.tensor(row["coordinates"],dtype=torch.float64),full[i][:,j],atol=1e-12,rtol=1e-12)
     with torch.no_grad(): adapter[0].weight[0,0]=float("nan")
     with pytest.raises(ValueError,match="nonfinite"): trace.capture_first_update()
+
+
+@pytest.mark.parametrize("fault",[None,"short","transfer","holdout","worker_failure"])
+def test_coordinator_mocked_pipeline(tmp_path,monkeypatch,fault):
+    from types import SimpleNamespace
+    import compression_suite as suite
+    import fixed_refit_q4_confirm as confirm
+    from fizgig.families import cache_preflight
+    src=tmp_path/"src"; src.mkdir(); make_sources(src,24)
+    expanded=tmp_path/"expanded"; expanded.mkdir()
+    out=tmp_path/"out"
+    raw=tmp_path/"raw"; q4=tmp_path/"q4"; candidate=tmp_path/"candidate"; lp=expanded/"expanded-lock.json"
+    vae=tmp_path/"vae"; te=tmp_path/"te"
+    for f in (raw,q4,candidate,lp,vae,te): f.write_bytes(f.name.encode())
+    for name,f in (("RAW_SHA",raw),("Q4_SHA",q4),("REFINED_SHA",candidate),("LOCK_SHA",lp)):
+        monkeypatch.setattr(p,name,p.sha(f))
+    monkeypatch.setattr(p,"parent_plans",lambda _:[])
+    monkeypatch.setattr(confirm,"inputs",lambda _:({"controls":{"raw":p.RAW_SHA,"q4":p.Q4_SHA},"archive_sha256":p.REFINED_SHA},candidate,{}))
+    monkeypatch.setattr(cache_preflight,"scan",lambda *a,**k:{"checked":20,"latents":0,"text":0})
+    monkeypatch.setattr(p.subprocess,"check_output",lambda *a,**k:"test-revision")
+    a=SimpleNamespace(raw=raw,q4=q4,expanded=expanded,images=src,vae=vae,te=te,out=out,
+                      prepare_only=True,reviewed_fresh_originals=False)
+    assert p.run(a)==0
+    rows=p.read(out/"reviewed-sources.json")["sources"]
+    held=[Path(r["source"]).stem for r in rows if r["role"]=="holdout"]
+    train=[Path(r["source"]).stem for r in rows if r["role"]=="train"]
+    calls=[]
+    def val(cmd,key):
+        return cmd[cmd.index(key)+1]
+    def fake_stream(cmd,log,cwd):
+        log.write_text("CPU mock")
+        script=Path(cmd[2]).name
+        if script=="cache.py":
+            stage=val(cmd,"--stage"); calls.append(stage)
+            for i,r in enumerate(rows):
+                folder=out/"cache"/("_fizgig_holdout" if r["role"]=="holdout" else "")
+                folder.mkdir(exist_ok=True)
+                stem=Path(r["source"]).stem
+                path=folder/(stem+("_0100x0100_krea2drv.safetensors" if stage=="latents" else "_krea2drv_te.safetensors"))
+                path.write_bytes(f"{stage} {i}".encode())
+        elif script=="combined_worker.py":
+            target=Path(val(cmd,"--result")); label=target.parent.name
+            calls.append(label)
+            assert val(cmd,"--limit")=="32" and "--phase11" in cmd
+            if label!="native-int8":
+                assert val(cmd,"--speed-mode")==p.MODE and val(cmd,"--archive-sha")== (p.Q4_SHA if label=="original-int4" else p.REFINED_SHA)
+                assert "--reference" in cmd
+            if fault=="worker_failure" and label=="original-int4": return 1
+            trace=fake_trace()
+            for i,r in enumerate(trace["steps"]): r["items"]=[train[i%16]]
+            if fault=="short" and label=="original-int4": trace["steps"].pop()
+            p.write(target.parent/"combined-trace.json",trace)
+            wanted=held if fault!="holdout" or label!="original-int4" else [*held[:3],train[0]]
+            torch.save({"wanted":wanted,"batches":{k:{"latents":torch.zeros(1)} for k in wanted},
+                        "ts":[.125,.375,.625,.875],"seed":42},target.parent/".fizgig_val_adapter.pt")
+            adapter=target.parent/"adapter.safetensors"; adapter.write_bytes(label.encode())
+            p.write(target,{"status":"finished","completed_updates":32,"optimizer_class":"MuonME",
+                            "optimizer_groups":[],"stream":{"mode":"h2d-only"},"final_sha256":p.sha(adapter)})
+        elif script=="combined_transfer.py":
+            calls.append("transfer")
+            m=p.read(val(cmd,"--manifest")); scores={name:{"loss":.1,"per_timestep":[.1]*4,
+                "per_image":{k:[.1]*4 for k in held}} for name in ("no_adapter",*p.ARMS)}
+            for name,path in m["adapters"].items(): scores[name]["adapter_sha256"]=p.sha(path)
+            if fault=="transfer": scores.pop("refined-int4")
+            latent=out/"phase11-preview-latents.pt"; latent.write_bytes(b"mock")
+            p.write(val(cmd,"--out"),{"status":"finished","precision":"bf16","raw_sha256":p.RAW_SHA,
+                    "snapshot_fingerprint":m["snapshot_fingerprint"],"scores":scores,"holdout":held,
+                    "preview_latents_sha256":p.sha(latent)})
+        elif script=="phase11_preview_decode.py":
+            calls.append("decode")
+            folder=Path(val(cmd,"--out")); folder.mkdir()
+            for name in ("no_adapter",*p.ARMS): (folder/(name+".png")).write_bytes(b"mock preview")
+        else: raise AssertionError(script)
+        return 0
+    monkeypatch.setattr(suite,"stream",fake_stream)
+    a.prepare_only=False; a.reviewed_fresh_originals=True
+    if fault is None:
+        assert p.run(a)==0
+        assert calls==["latents","text",*p.ARMS,"transfer","decode"]
+        assert p.read(out/"phase11-report.json")["status"]=="completed"
+    else:
+        with pytest.raises((RuntimeError,ValueError)): p.run(a)
+        assert p.read(out/"phase11-report.json")["status"]=="error"
+        assert "decode" not in calls
+        if fault!="transfer": assert "refined-int4" not in calls
+    with zipfile.ZipFile(out/"phase11-results.zip") as z: assert z.testzip() is None
+    with pytest.raises(FileExistsError): p.run(a)
