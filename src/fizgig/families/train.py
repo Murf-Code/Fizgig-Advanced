@@ -1659,6 +1659,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         with contract_path.open(encoding="utf8") as stream:
             frozen_adam=json.load(stream)
         cfg=adam_toml.load(dataset_config)
+        if any(not ds.get("image_directory") or AdamPath(ds["image_directory"]).resolve()!=AdamPath(frozen_adam["folder"]).resolve() for ds in cfg.get("datasets",[])) or not cfg.get("datasets"):
+            raise RuntimeError("Adam research dataset path changed")
         from fizgig.training.holdout import read as read_holdout
         held=read_holdout(cfg.get("general",{}).get("holdout_file"))["paths"]
         models=dict(dit=dit_path,vae=vae_path,text_encoder=te_path,training_adapter=training_adapter,
@@ -4043,6 +4045,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             return
         if adam_final:
             ema.assert_raw()
+        if _adam_research:
+            for st in optimizer.state.values():
+                if st and (type(st.get("step")) is not int or not 0<=st["step"]<2**31-1):
+                    raise RuntimeError("Invalid Adam research moment age before update")
         if max_grad_norm:
             # The matched Adam research arms must refuse a nonfinite norm
             # before either native or packed optimizer mutates its state.
@@ -4639,8 +4645,12 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     # first best (epoch 1 is judged against it). Not on a resume that already has a best.
     if validator is not None and not share_worker and (not resume_state_dir or (adaptive and adaptive.best_val is None)):
         from fizgig.training.val_loss import run_or_skip
-        _baseline(validator, adaptive if adaptive_lr_on_val else None, getattr(group, "datasets", []), steplog, step_off + global_step, start_epoch,
+        baseline_ok = _baseline(validator, adaptive if adaptive_lr_on_val else None, getattr(group, "datasets", []), steplog, step_off + global_step, start_epoch,
                   _val_run)
+        if adam_final and not baseline_ok:
+            raise RuntimeError("Adam research requires complete baseline validation")
+    elif adam_final:
+        raise RuntimeError("Adam research requires a holdout validator")
     prior = _MaskPrior(driver, dit, net, mask_prior, swapped) if mask_prior else None
     # the CPU / GPU / disk readout (training/perf_watch.py): sampled on its own thread from here; train_family ends it
     from fizgig.training import perf_watch as _perf_watch
