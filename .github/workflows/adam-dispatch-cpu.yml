@@ -11,6 +11,11 @@ on:
       - 'src/fizgig/training/state_safety.py'
       - 'src/fizgig/families/train.py'
       - 'checks/test_batch_training.py'
+      - 'checks/test_adam_final_queue.py'
+      - 'src/fizgig/web/geometry_benchmark.py'
+      - 'src/fizgig/web/geometry_report.py'
+      - 'src/fizgig/web/server.py'
+      - 'src/fizgig/web/static/index.html'
       - 'src/fizgig/families/vram_plan.py'
       - 'src/fizgig/families/quant.py'
       - 'scripts/research/matrix_geometry/adam_memory_planner_test.py'
@@ -36,7 +41,7 @@ jobs:
       - run: python scripts/research/matrix_geometry/adam_dispatch_screen.py --device cpu --smoke --ranks 16 32 64 --steps 10 --output adam-dispatch-cpu.json
       - run: python scripts/research/matrix_geometry/adam_bounded_autograd_test.py --device cpu
       - run: python scripts/research/matrix_geometry/adam_memory_planner_test.py
-      - run: python -m pytest checks/test_batch_training.py -q
+      - run: python -m pytest checks/test_batch_training.py checks/test_adam_final_queue.py checks/test_geometry_queue.py checks/test_full_validation.py -q
       - run: python -m compileall -q src/fizgig/training/adam_bounded_optimizer.py src/fizgig/training/optimizers.py src/fizgig/training/state_safety.py src/fizgig/families/train.py
       - uses: actions/upload-artifact@v4
         if: always()
