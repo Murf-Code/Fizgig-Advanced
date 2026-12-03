@@ -77,6 +77,7 @@ def validate_panel(panel,inventory):
         else:
             if set(r)!={"role","id"} or r["id"] in ids: raise ValueError("duplicate/invalid sample ID")
             ids.add(r["id"])
+            if r["id"] not in inventory: raise ValueError("unknown sample ID")
             source=inventory[r["id"]]
             if source["role"]!=r["role"]: raise ValueError("sample role mismatch")
             verify(source["source"],source["source_sha256"])
@@ -88,10 +89,39 @@ def validate_panel(panel,inventory):
     if len({normalized(x) for x in prompts})!=6: raise ValueError("duplicate prompts")
     return {f"sample{i+1}":p for i,p in enumerate(prompts)}
 
-def make_review(out,inventory):
+def make_review(out,inventory,selection):
     from PIL import Image,ImageOps
     thumbs=out/"references"; thumbs.mkdir(exist_ok=True)
-    parts=['<!doctype html><html><meta charset="utf-8"><title>Caption panel review</title><style>body{font:16px system-ui;background:#17191d;color:#eee;margin:24px}main{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px}article{background:#25282d;padding:12px;border-radius:8px}img{width:100%;height:220px;object-fit:contain}p{white-space:pre-wrap;overflow-wrap:anywhere}code{color:#a7d5ff}</style><h1>Caption panel review</h1><p>Choose two train and three unused IDs in panel-selection.json. Review unused images against training references and prior sources for near duplicates. Captions are verbatim; only the custom prompt is editable.</p><main>']
+    parts=['<!doctype html><html><meta charset="utf-8"><title>Caption panel review</title><style>body{font:16px system-ui;background:#17191d;color:#eee;margin:24px}main{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px}article{background:#25282d;padding:12px;border-radius:8px}img{width:100%;height:220px;object-fit:contain}p{white-space:pre-wrap;overflow-wrap:anywhere}code{color:#a7d5ff}</style><h1>Caption panel review</h1><p>Choose two training captions and three unused captions below. Save the approved selection over panel-selection.json. Review unused images against training references and prior sources for near duplicates. Captions are verbatim; only the custom prompt is editable.</p><main>']
+    parts[0]=parts[0].removesuffix("<main>")
+    parts.append('<form id="panel"><h2>Choose samples</h2>')
+    for i,row in enumerate(selection["samples"]):
+        if row["role"]=="custom":
+            parts.append('<p><label>Unrelated custom prompt<br><textarea id="custom" rows="5" style="width:95%">'+html.escape(row["prompt"])+'</textarea></label></p>')
+            continue
+        opts=[]
+        for key,source in inventory.items():
+            if source["role"]==row["role"]:
+                selected=" selected" if key==row["id"] else ""
+                opts.append(f'<option value="{html.escape(key)}"{selected}>{html.escape(key+" - "+Path(source["source"]).name)}</option>')
+        parts.append(f'<p><label>{row["role"]} {i+1}: <select class="sample" data-role="{row["role"]}">'+ "".join(opts)+'</select></label></p>')
+    parts.append("""<p><label><input type="checkbox" id="duplicates" required> I reviewed the selected unused sources for near duplicates.</label></p>
+    <p><label><input type="checkbox" id="approved" required> I approve all six prompts.</label></p>
+    <button type="submit">Save approved selection</button> <span id="status"></span></form>
+    <script>
+    document.getElementById('panel').addEventListener('submit',function(e){
+      e.preventDefault();
+      const samples=Array.from(document.querySelectorAll('.sample'),s=>({role:s.dataset.role,id:s.value}));
+      const status=document.getElementById('status');
+      const custom=document.getElementById('custom').value;
+      if(new Set(samples.map(s=>s.id)).size!==5 || !custom.trim()){status.textContent='Choose five different references and a custom prompt.';return;}
+      samples.push({role:'custom',prompt:custom});
+      const data={approved:true,near_duplicates_reviewed:true,samples};
+      const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
+      const a=document.createElement('a');a.href=url;a.download='panel-selection.json';a.click();
+      status.textContent='Save or copy the downloaded JSON over panel-selection.json in this review folder.';
+    });
+    </script><h2>Reference gallery</h2><main>""")
     for id,row in inventory.items():
         with Image.open(row["source"]) as im:
             thumb=ImageOps.exif_transpose(im).convert("RGB"); thumb.thumbnail((480,480)); thumb.save(thumbs/(id+".jpg"),quality=90)
@@ -108,12 +138,13 @@ def prepare(parent,images,out):
     first=next(iter(inv))
     second=next((k for k,v in inv.items() if v["role"]=="train" and normalized(v["prompt"])!=normalized(inv[first]["prompt"])),None)
     if second is None: raise ValueError("Need two distinct training captions")
-    make_review(out,inv)
+    selection={"approved":False,"near_duplicates_reviewed":False,
+          "samples":[{"role":"train","id":first},{"role":"train","id":second},
+                     *[{"role":"unused","id":f"U{i:02}"} for i in range(1,4)],{"role":"custom","prompt":CUSTOM}]}
+    make_review(out,inv,selection)
     write(out/"inventory.json",{"protocol":"caption-panel-v1","parent_sha256":PARENT_SHA,"images":str(images),"sources":inv,
           "reference_hashes":{k:sha(out/"references"/(k+".jpg")) for k in inv}})
-    write(out/"panel-selection.json",{"approved":False,"near_duplicates_reviewed":False,
-          "samples":[{"role":"train","id":first},{"role":"train","id":second},
-                     *[{"role":"unused","id":f"U{i:02}"} for i in range(1,4)],{"role":"custom","prompt":CUSTOM}]})
+    write(out/"panel-selection.json",selection)
     print("Review:",out/"review.html",flush=True)
     print("Edit and approve:",out/"panel-selection.json",flush=True)
     return 0
