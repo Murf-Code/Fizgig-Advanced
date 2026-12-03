@@ -54,6 +54,11 @@ def run(parent,out):
         def save(): write(rp,report)
         save(); reference=None; reference_path=None; control_trace=None
         try:
+            parity=out/'parity.json'
+            rc=stream([sys.executable,'-u',str(Path(__file__).with_name('phase14_parity.py')),'--archive',refined,'--out',str(parity)],out/'parity.log',ROOT)
+            report['parity']=read(parity) if parity.is_file() else {}
+            save()
+            if rc or report['parity'].get('status')!='passed': raise RuntimeError('CUDA same-input parity gate failed')
             for label,mode,profile in ARMS:
                 dest=out/label; base=ex.NAME if mode else "int8"
                 args=commands(template,dest,hold,base,"muon_me",26,LIMIT)
