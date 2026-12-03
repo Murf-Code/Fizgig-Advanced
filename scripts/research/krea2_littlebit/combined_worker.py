@@ -103,7 +103,7 @@ def packed_loader(archive,base,expected_raw,expected_archive,metrics,speed_mode=
 class CombinedTrace:
     seed=Trace.seed
 
-    def __init__(self,reference=None,limit=0,phase11=False,capacity=False):
+    def __init__(self,reference=None,limit=0,phase11=False,capacity=False,rotation_study=False):
         self.reference=reference
         self.limit=limit
         self.steps=[]
@@ -113,6 +113,7 @@ class CombinedTrace:
         self.minimum_free=None
         self.phase11=phase11
         self.capacity=capacity
+        self.rotation_study=rotation_study
         self.first_update=None
 
     def start(self,net,out,seed):
@@ -145,6 +146,7 @@ class CombinedTrace:
         torch.cuda.synchronize(self.device)
         self.pending={"step":i+1,"input_sha256":sig,"pixels":pixels,
                       "items":list(map(str,batch.get("item_keys") or []))}
+        if self.rotation_study: speed_runtime.observer_snapshot()
         self.started=time.perf_counter()
 
     def pre_update(self):
@@ -164,6 +166,7 @@ class CombinedTrace:
         free,total=torch.cuda.mem_get_info(self.device)
         self.minimum_free=free if self.minimum_free is None else min(self.minimum_free,free)
         self.pending.update(timestep=t,loss=v,seconds=sec,free_bytes=free,total_bytes=total)
+        if self.rotation_study: self.pending['operations']=speed_runtime.observer_snapshot()
         self.steps.append(self.pending); self.pending=None
         if self.phase11 and self.first_update is None:
             self.capture_first_update()
@@ -226,6 +229,8 @@ def main():
     mode.add_argument("--phase11",action="store_true")
     mode.add_argument("--phase12",action="store_true")
     mode.add_argument("--capacity",action="store_true")
+    ap.add_argument("--rotation-study",action="store_true")
+    ap.add_argument("--profile-operations",action="store_true")
     argv=sys.argv[1:]; cut=argv.index("--"); a=ap.parse_args(argv[:cut]); tail=argv[cut+1:]
     sys.path.insert(0,str(a.repo.resolve()/"src"))
     from fizgig.families import train,quant
@@ -253,7 +258,9 @@ def main():
         raise ValueError("invalid Phase 11 worker contract")
     if a.phase12 and (a.limit!=250 or swap!=26 or a.optimizer!="muon_me" or a.base not in ("int8",execution.NAME) or (a.base==execution.NAME and (a.speed_mode!="reuse" or a.cache_mib!=256))):
         raise ValueError("invalid Phase 12 worker contract")
-    if a.capacity and (a.limit!=12 or swap not in (26,22,18,14) or a.optimizer!="muon_me" or a.base not in ("int8",execution.NAME) or "--validation_loss" not in tail or (a.base==execution.NAME and (a.speed_mode!="reuse" or a.cache_mib!=256))):
+    if (a.rotation_study and (not a.capacity or swap!=26 or a.base not in ("int8",execution.NAME) or (a.base==execution.NAME and a.speed_mode not in ("reuse","reuse_rotation")))) or (a.profile_operations and not a.rotation_study) or (a.speed_mode=="reuse_rotation" and not a.rotation_study):
+        raise ValueError("invalid rotation study contract")
+    if a.capacity and (a.limit!=12 or swap not in (26,22,18,14) or a.optimizer!="muon_me" or a.base not in ("int8",execution.NAME) or "--validation_loss" not in tail or (a.base==execution.NAME and (a.speed_mode not in (("reuse","reuse_rotation") if a.rotation_study else ("reuse",)) or a.cache_mib!=256))):
         raise ValueError("invalid capacity worker contract")
     if a.base==overlay.NAME and a.speed_mode in speed_runtime.TILES: raise ValueError("hybrid direct unsupported")
     out.mkdir(parents=True,exist_ok=True)
@@ -270,7 +277,9 @@ def main():
     old_vae=Krea2Driver.load_vae
     old_decode=Krea2Driver.decode
     old_scope=getattr(Krea2Driver,"_littlebit_replay_scope",None)
-    trace=CombinedTrace(json.loads(a.reference.read_text(encoding="utf-8")) if a.reference else None,a.limit,a.phase11 or a.phase12,capacity=a.capacity)
+    old_loss=Krea2Driver.training_loss
+    old_backward=Krea2Driver.backward_training_loss
+    trace=CombinedTrace(json.loads(a.reference.read_text(encoding="utf-8")) if a.reference else None,a.limit,a.phase11 or a.phase12,capacity=a.capacity,rotation_study=a.rotation_study)
     def collect(device=None):
         if torch.cuda.is_initialized():
             metrics["peak_allocated_bytes"]=max(metrics["peak_allocated_bytes"],torch.cuda.max_memory_allocated(device))
@@ -288,6 +297,10 @@ def main():
         if a.capacity:
             from phase13_capacity import residency
             metrics['residency']=residency(metrics['stream'],swap)
+        if a.speed_mode=='reuse_rotation':
+            for block in model.blocks:
+                speed_runtime.wrap_group(block.attn)
+                speed_runtime.wrap_group(block.mlp)
         def observe(module,args):
             if trace.pending is not None:
                 count=int(args[0].shape[1])
@@ -319,6 +332,12 @@ def main():
         finally:
             vae.to("cpu")
             torch.cuda.empty_cache()
+    def measured_loss(self,dit,latents,*args,**kwargs):
+        with speed_runtime.timed('loss_forward_inclusive',latents):
+            return old_loss(self,dit,latents,*args,**kwargs)
+    def measured_backward(self,dit,loss,*args,**kwargs):
+        with speed_runtime.timed('loss_backward_inclusive',loss):
+            return old_backward(self,dit,loss,*args,**kwargs)
     rc=0
     try:
         free,total=torch.cuda.mem_get_info()
@@ -334,7 +353,13 @@ def main():
         torch.cuda.reset_peak_memory_stats=reset
         FixedValidation.run=validation
         Krea2Driver.load_vae=load_vae; Krea2Driver.decode=decode
-        if a.speed_mode=="reuse":
+        if a.rotation_study:
+            speed_runtime.configure_observers(count=True,profile=a.profile_operations)
+            metrics.update(rotation_study=True,profile_operations=a.profile_operations)
+            if a.profile_operations:
+                Krea2Driver.training_loss=measured_loss
+                Krea2Driver.backward_training_loss=measured_backward
+        if a.speed_mode in ("reuse","reuse_rotation"):
             Krea2Driver._littlebit_replay_scope=lambda self: speed_runtime.replay_scope(a.cache_mib)
         train._LITTLEBIT_COMBINED=True; train._LITTLEBIT_TRACE=trace
         sys.argv=[sys.argv[0],*tail]
@@ -358,6 +383,8 @@ def main():
     finally:
         collect()
         quant.load_base=old_load; optimizers.create_optimizer=old_opt; torch.cuda.reset_peak_memory_stats=old_reset
+        speed_runtime.configure_observers()
+        Krea2Driver.training_loss=old_loss; Krea2Driver.backward_training_loss=old_backward
         FixedValidation.run=old_val; Krea2Driver.load_vae=old_vae; Krea2Driver.decode=old_decode
         if old_scope is None:
             if hasattr(Krea2Driver,"_littlebit_replay_scope"): del Krea2Driver._littlebit_replay_scope
