@@ -121,7 +121,7 @@ def test_first_update_exact_low_rank_norm_and_coordinates():
     with pytest.raises(ValueError,match="nonfinite"): trace.capture_first_update()
 
 
-@pytest.mark.parametrize("fault",[None,"short","transfer","holdout","worker_failure"])
+@pytest.mark.parametrize("fault",[None,"short","transfer","holdout","worker_failure","preview_crash"])
 def test_coordinator_mocked_pipeline(tmp_path,monkeypatch,fault):
     from types import SimpleNamespace
     import compression_suite as suite
@@ -179,11 +179,12 @@ def test_coordinator_mocked_pipeline(tmp_path,monkeypatch,fault):
                             "optimizer_groups":[],"stream":{"mode":"h2d-only"},"final_sha256":p.sha(adapter)})
         elif script=="combined_transfer.py":
             calls.append("transfer")
+            if fault=="preview_crash": return 1
             m=p.read(val(cmd,"--manifest")); scores={name:{"loss":.1,"per_timestep":[.1]*4,
                 "per_image":{k:[.1]*4 for k in held}} for name in ("no_adapter",*p.ARMS)}
             for name,path in m["adapters"].items(): scores[name]["adapter_sha256"]=p.sha(path)
             if fault=="transfer": scores.pop("refined-int4")
-            latent=out/"phase11-preview-latents.pt"; latent.write_bytes(b"mock")
+            latent=Path(val(cmd,"--out")).parent/"phase11-preview-latents.pt"; latent.write_bytes(b"mock")
             p.write(val(cmd,"--out"),{"status":"finished","precision":"bf16","raw_sha256":p.RAW_SHA,
                     "snapshot_fingerprint":m["snapshot_fingerprint"],"scores":scores,"holdout":held,
                     "preview_latents_sha256":p.sha(latent)})
@@ -203,6 +204,27 @@ def test_coordinator_mocked_pipeline(tmp_path,monkeypatch,fault):
         with pytest.raises((RuntimeError,ValueError)): p.run(a)
         assert p.read(out/"phase11-report.json")["status"]=="error"
         assert "decode" not in calls
-        if fault!="transfer": assert "refined-int4" not in calls
+        if fault not in ("transfer","preview_crash"): assert "refined-int4" not in calls
     with zipfile.ZipFile(out/"phase11-results.zip") as z: assert z.testzip() is None
     with pytest.raises(FileExistsError): p.run(a)
+
+    if fault=="preview_crash":
+        import phase11_recover_transfer as recovery
+        original_hash=p.sha(out/"phase11-report.json")
+        adapter=out/"refined-int4/adapter.safetensors"
+        saved=adapter.read_bytes()
+        adapter.write_bytes(b"changed")
+        with pytest.raises(ValueError,match="identity changed"):
+            recovery.evidence(out,vae)
+        adapter.write_bytes(saved)
+        calls.clear()
+        fault=None
+        assert recovery.recover(out,vae)==0
+        assert calls==["transfer","decode"]
+        assert p.sha(out/"phase11-report.json")==original_hash
+        dest=next(out.glob("transfer-recovery-*"))
+        assert p.read(dest/"phase11-recovery-report.json")["status"]=="completed"
+        with zipfile.ZipFile(dest/"phase11-recovery-results.zip") as z:
+            assert z.testzip() is None
+            assert "native-int8/combined-trace.json" in z.namelist()
+            assert not any("selected-images/" in k for k in z.namelist())
