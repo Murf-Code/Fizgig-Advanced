@@ -128,6 +128,7 @@ def run(a):
         for r in rows: print(r["role"],Path(r["source"]).name,flush=True)
         prompt_path=out/"panel-selection.json"
         if a.prepare_only:
+            if not (out/"review.html").is_file() or not (out/"panel-selection.json").is_file(): raise ValueError("incomplete preparation; use a new output directory")
             print("Review all split references and approve:",out/"review.html",flush=True)
             return 0
         prompts,visual_selection=approved_panel(out,rows,unused)
@@ -194,7 +195,9 @@ def run(a):
                 report["arms"][label]={**rec,"returncode":rc}; save()
                 if rc or rec.get("status")!="finished" or rec.get("completed_updates")!=LIMIT or rec.get("optimizer_class")!="MuonME":
                     raise RuntimeError("arm failed: "+label)
-                if reference and (rec["optimizer_groups"]!=report["arms"][ARMS[0]]["optimizer_groups"] or rec["stream"]!=report["arms"][ARMS[0]]["stream"]):
+                if rec["raw_sha256"]!=RAW_SHA or rec["archive_sha256"]!=({"native-int8":None,"original-int4":Q4_SHA,"refined-int4":REFINED_SHA}[label]) or rec["speed_mode"]!=(None if base=="int8" else MODE): raise ValueError("runtime identity mismatch")
+                if base!="int8" and (rec["packed_projections"]!=224 or rec["packed_bytes"]!=6457393152): raise ValueError("packed inventory mismatch")
+                if reference and (rec["optimizer_groups"]!=report["arms"][ARMS[0]]["optimizer_groups"] or rec["stream"]!=report["arms"][ARMS[0]]["stream"] or any(rec[k]!=report["arms"][ARMS[0]][k] for k in ("device_name","torch_version","physical_vram_bytes"))):
                     raise ValueError("optimizer or stream mismatch")
                 trace_path=dest/"combined-trace.json"; trace=read(trace_path)
                 check_trace(trace,reference,train_stems,held_stems,limit=LIMIT,passes=10)
@@ -214,7 +217,7 @@ def run(a):
                 report["arms"][label]["checkpoint_hashes"]={str(epoch):sha(checkpoints[epoch][label]) for epoch in checkpoints}
                 report["arms"][label].update(trace_sha256=sha(trace_path),snapshot_fingerprint=sig); save()
             report["transfer"]={}
-            # Single BF16 load, one baseline and nine saved checkpoints.
+            # Single BF16 load, one baseline and fifteen saved checkpoints.
             all_adapters={f"epoch{epoch}-{label}":path for epoch,group in checkpoints.items() for label,path in group.items()}
             for epoch,group in checkpoints.items():
                 for label,path in group.items(): verify(path,report["arms"][label]["checkpoint_hashes"][str(epoch)])
@@ -229,9 +232,9 @@ def run(a):
             if set(transfer["scores"])!={"no_adapter",*all_adapters}: raise ValueError("missing checkpoint transfer")
             for epoch,group in checkpoints.items():
                 scores={"no_adapter":transfer["scores"]["no_adapter"],**{label:transfer["scores"][f"epoch{epoch}-{label}"] for label in group}}
-                panel={**transfer,"scores":scores}
-                check_transfer(panel,group,snapshot_hash,hold=HOLD)
-                report["transfer"][str(epoch)]=panel
+                score_panel={**transfer,"scores":scores}
+                check_transfer(score_panel,group,snapshot_hash,hold=HOLD)
+                report["transfer"][str(epoch)]=score_panel
             save()
             # Common BF16 samples, same approved prompts and two fixed seeds.
             verify(prompt_path,prompt_hash); verify(out/"panel-inventory.json",inventory_hash)
@@ -264,7 +267,8 @@ def run(a):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    for key in ("raw","images","vae","te"): p.add_argument("--"+key,type=Path,required=True)
+    p.add_argument("--images",type=Path,required=True)
+    for key in ("raw","vae","te"): p.add_argument("--"+key,type=Path)
     p.add_argument("--q4",type=Path,default=ROOT/"output_loras/q4-execution-v2/q4-execution.safetensors")
     p.add_argument("--expanded",type=Path,default=BASE/"q4-expanded-v1")
     p.add_argument("--out",type=Path,default=BASE/"q4-expanded-v1/final-quality-ferwilder-v1")
@@ -272,6 +276,14 @@ def main():
     modes.add_argument("--prepare-only",action="store_true")
     modes.add_argument("--reviewed-fresh-originals",action="store_true")
     a=p.parse_args()
+    a.expanded=a.expanded.resolve()
+    from phase13_capacity import PARENT_SHA
+    from fit_queue import arg
+    parent=a.expanded/"extended-learning-v1/phase12-report.json"
+    verify(parent,PARENT_SHA)
+    template=read(parent)["template"]
+    for key,flag in (("raw","--dit"),("vae","--vae"),("te","--text_encoder")):
+        if getattr(a,key) is None: setattr(a,key,Path(arg(template,flag)))
     for key in ("raw","images","vae","te","q4","expanded","out"): setattr(a,key,getattr(a,key).resolve())
     if a.out==a.images or a.images in a.out.parents: p.error("output must be outside input image folder")
     return run(a)
