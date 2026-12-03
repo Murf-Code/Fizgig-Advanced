@@ -44,9 +44,11 @@ def main():
         net=FamilyLoRA(model,driver,device=device)
         expected={k[:-7] for k in codec.ELIGIBLE}
         model.eval()
-        def score():
+        def score(label):
+            print(f"[transfer] scoring {label}: {len(val.wanted)} images x {len(val.ts)} timesteps",flush=True)
             result=val.run(driver,model,device,net,swapped=True)
             if result is None or not math.isfinite(result[0]): raise ValueError("invalid transfer score")
+            print(f"[transfer] {label} loss {result[0]:.9f} ({result[2]:.1f}s)",flush=True)
             return {"loss":result[0],"per_timestep":result[1],"per_image":val.last_per_image,"seconds":result[2]}
         def render(label):
             if not preview: return
@@ -56,12 +58,14 @@ def main():
             try:
                 model.eval()  # FamilyLoRA manages wrappers attached to model; it is not nn.Module.
                 lat=driver.generate(model,cond,recipe["width"],recipe["height"],steps=recipe["steps"],
-                                    seed=recipe["seed"],cfg=recipe["cfg"])
+                                    seed=recipe["seed"],cfg=recipe["cfg"],
+                                    on_step=lambda i,n: print(f"[transfer preview] {label} {i+1}/{n}",flush=True))
                 if not torch.isfinite(lat).all(): raise ValueError("nonfinite preview")
                 previews[label]=lat.detach().cpu()
             finally:
                 driver.block_swap_mode(model,inference=False)
-        report["scores"]["no_adapter"]=score()
+        report["scores"]["no_adapter"]=score("no_adapter")
+        atomic_json(a.out,report)
         render("no_adapter")
         atomic_json(a.out,report)
         for label,path in m["adapters"].items():
@@ -76,7 +80,7 @@ def main():
                 if {k for k,v in net.wrapped.items() if label in v.adapters}!=expected:
                     raise ValueError("incomplete portable adapter coverage")
                 model.eval()  # newly attached frozen adapters inherit evaluation mode
-                report["scores"][label]=score()
+                report["scores"][label]=score(label)
                 render(label)
                 report["scores"][label]["adapter_sha256"]=codec.sha256(path)
                 print(a.precision,label,report["scores"][label]["loss"],flush=True)
