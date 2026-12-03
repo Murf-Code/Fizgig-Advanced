@@ -32,11 +32,11 @@ def test_descent(monkeypatch):
     assert c.next_reason(dict(base,wddm_memory={"peak_shared_bytes":1113*c.MIB}),base,22)
     assert c.next_reason(dict(base,wddm_memory={}),base,18)
 
-def test_strip_validation():
+def test_capacity_template():
     args=["--max_train_epochs","5","--validation_loss","--validation_images","10",
           "--validation_timesteps","4","--validation_seed","42","--validation_groups","1",
           "--validation_every_steps","0","--seed","43"]
-    assert c.strip_validation(args)==["--max_train_epochs","2","--seed","43"]
+    assert c.capacity_template(args)==["--max_train_epochs","2",*args[2:]]
     assert "--validation_loss" in args
 
 def test_matched_trace():
