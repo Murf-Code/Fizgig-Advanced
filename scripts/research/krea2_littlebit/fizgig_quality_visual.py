@@ -1,6 +1,5 @@
 """Common RAW BF16 visual comparison through Fizgig's actual trainer preview renderer."""
 import argparse
-import dataclasses
 from pathlib import Path
 import shutil
 import sys
@@ -85,7 +84,8 @@ def run(manifest,out):
                         key=f"{label}--{sample}--{seed}"
                         print("[Fizgig preview]",key,flush=True)
                         # One prompt per call: native seed+i rule preserves the exact common seed.
-                        paths=_render_previews(driver,model,net,vae,[cond],str(folder),10,output_name=key,
+                        with torch.no_grad():
+                            paths=_render_previews(driver,model,net,vae,[cond],str(folder),10,output_name=key,
                             steps=actual["steps"],cfg=actual["cfg"],neg=neg,width=actual["width"],height=actual["height"],
                             seed=seed,speed=speed,lowmem=lowmem,swapped=True)
                         if len(paths)!=1: raise ValueError("expected one native image")
