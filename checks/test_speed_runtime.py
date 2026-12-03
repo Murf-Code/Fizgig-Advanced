@@ -35,3 +35,62 @@ def test_replay_cache_scope_and_grad(name,monkeypatch):
     with pytest.raises(RuntimeError):
         with rt.replay_scope(1): raise RuntimeError("test")
     assert rt._budget.get() is None
+
+
+@pytest.mark.parametrize("dtype",[torch.bfloat16,torch.float32])
+@pytest.mark.parametrize("rank",[4,32,64])
+def test_shared_rotation_actual_runtime(dtype,rank):
+    from fizgig.families.lora import LoRALinear
+    torch.manual_seed(31)
+    layers=[]
+    for n in (128,64,64,128,256,256):
+        p,s=codec.encode(torch.randn(n,128).bfloat16(),"q4-had")
+        p=ex.repack(p,s); s=ex.execution_spec(s)
+        base=torch.nn.Linear(128,n,bias=False,device="meta")
+        rt.install(base,p,s,"reuse","torch")
+        layer=LoRALinear(base)
+        layer.adapters["test"]=torch.nn.Sequential(torch.nn.Linear(128,rank,bias=False),torch.nn.Linear(rank,n,bias=False))
+        layer.scales["test"]=1.
+        layers.append(layer)
+    x0=torch.randn(2,7,128).to(dtype)
+    dy=[torch.randn(2,7,l.base.out_features).bfloat16() for l in layers]
+    def run(mode):
+        rt.configure_observers(count=True)
+        x=x0.clone().requires_grad_()
+        for l in layers:
+            l.zero_grad(set_to_none=True); l.base._speed_config=(mode,"torch")
+        with rt.replay_scope(1):
+            ys=[]
+            for inds in ((0,1,2,3),(4,5)):
+                with rt.rotation_scope(),torch.autocast("cpu",dtype=torch.bfloat16):
+                    ys.extend(layers[i](x) for i in inds)
+            torch.autograd.backward(ys,dy)
+        stats=rt.observer_snapshot()
+        return [y.detach() for y in ys]+[x.grad]+[p.grad.clone() for l in layers for p in l.adapters.parameters()],stats
+    try:
+        a,sa=run("reuse"); b,sb=run("reuse_rotation")
+        assert all(torch.equal(x,y) for x,y in zip(a,b))
+        assert sa["forward_rotations"]==6
+        assert sb["forward_rotations"]==(2 if dtype==torch.bfloat16 else 6)
+        assert sb.get("rotation_hits",0)==(4 if dtype==torch.bfloat16 else 0)
+        assert sa["decode_calls"]==sb["decode_calls"]==6
+    finally: rt.configure_observers()
+
+def test_rotation_scope_mutation_exception_and_inference():
+    x=torch.randn(2,128).bfloat16()
+    rt.configure_observers(count=True)
+    try:
+        with pytest.raises(RuntimeError):
+            with rt.rotation_scope():
+                a=rt.forward_rotate(x,True)
+                assert rt.forward_rotate(x,True) is a
+                x.add_(1)
+                assert rt.forward_rotate(x,True) is not a
+                raise RuntimeError("fault")
+        assert rt._rotation.get() is None
+        with torch.inference_mode(),rt.rotation_scope():
+            y=torch.randn(2,128).bfloat16()
+            a=rt.forward_rotate(y,True)
+            assert rt.forward_rotate(y,True) is not a
+        assert rt.observer_snapshot()["rotation_hits"]==1
+    finally: rt.configure_observers()
