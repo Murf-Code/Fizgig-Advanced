@@ -21,6 +21,9 @@ from wddm_memory import WddmMemory
 
 BASES=("int8","q4-had",overlay.NAME)
 OPTIMIZERS=("muon","muon_me")
+class CapacityStop(RuntimeError):
+    pass
+
 LR=.00045
 OPT_ARGS="adjust_lr_fn=match_rms_adamw weight_decay=0.01 momentum=0.95 nesterov=True ns_steps=5"
 
@@ -100,7 +103,7 @@ def packed_loader(archive,base,expected_raw,expected_archive,metrics,speed_mode=
 class CombinedTrace:
     seed=Trace.seed
 
-    def __init__(self,reference=None,limit=0,phase11=False):
+    def __init__(self,reference=None,limit=0,phase11=False,capacity=False):
         self.reference=reference
         self.limit=limit
         self.steps=[]
@@ -109,6 +112,7 @@ class CombinedTrace:
         self.pending=None
         self.minimum_free=None
         self.phase11=phase11
+        self.capacity=capacity
         self.first_update=None
 
     def start(self,net,out,seed):
@@ -165,6 +169,10 @@ class CombinedTrace:
             self.capture_first_update()
         self.write()
         print(f"[compression] update {len(self.steps)}: {sec:.2f}s, sampled free {free/2**20:.0f} MiB",flush=True)
+        if self.capacity:
+            from phase13_capacity import step_guard
+            reason=step_guard(self.steps)
+            if reason: raise CapacityStop(reason)
         return bool(self.limit and len(self.steps)>=self.limit)
 
     @torch.no_grad()
@@ -217,6 +225,7 @@ def main():
     mode=ap.add_mutually_exclusive_group()
     mode.add_argument("--phase11",action="store_true")
     mode.add_argument("--phase12",action="store_true")
+    mode.add_argument("--capacity",action="store_true")
     argv=sys.argv[1:]; cut=argv.index("--"); a=ap.parse_args(argv[:cut]); tail=argv[cut+1:]
     sys.path.insert(0,str(a.repo.resolve()/"src"))
     from fizgig.families import train,quant
@@ -244,6 +253,8 @@ def main():
         raise ValueError("invalid Phase 11 worker contract")
     if a.phase12 and (a.limit!=250 or swap!=26 or a.optimizer!="muon_me" or a.base not in ("int8",execution.NAME) or (a.base==execution.NAME and (a.speed_mode!="reuse" or a.cache_mib!=256))):
         raise ValueError("invalid Phase 12 worker contract")
+    if a.capacity and (a.limit!=12 or swap not in (26,22,18,14) or a.optimizer!="muon_me" or a.base not in ("int8",execution.NAME) or "--validation_loss" in tail or (a.base==execution.NAME and (a.speed_mode!="reuse" or a.cache_mib!=256))):
+        raise ValueError("invalid capacity worker contract")
     if a.base==overlay.NAME and a.speed_mode in speed_runtime.TILES: raise ValueError("hybrid direct unsupported")
     out.mkdir(parents=True,exist_ok=True)
     metrics={"status":"running","base":a.base,"optimizer":a.optimizer,"swaps":swap,"limit":a.limit,
@@ -259,7 +270,7 @@ def main():
     old_vae=Krea2Driver.load_vae
     old_decode=Krea2Driver.decode
     old_scope=getattr(Krea2Driver,"_littlebit_replay_scope",None)
-    trace=CombinedTrace(json.loads(a.reference.read_text(encoding="utf-8")) if a.reference else None,a.limit,a.phase11 or a.phase12)
+    trace=CombinedTrace(json.loads(a.reference.read_text(encoding="utf-8")) if a.reference else None,a.limit,a.phase11 or a.phase12,capacity=a.capacity)
     def collect(device=None):
         if torch.cuda.is_initialized():
             metrics["peak_allocated_bytes"]=max(metrics["peak_allocated_bytes"],torch.cuda.max_memory_allocated(device))
@@ -274,6 +285,9 @@ def main():
             if codec.sha256(args[1])!=a.raw_sha: raise ValueError("stock source hash mismatch")
             model,actual=old_load(*args,**kwargs)
             metrics["stream"]=strict_stream(model,swap,actual)
+        if a.capacity:
+            from phase13_capacity import residency
+            metrics['residency']=residency(metrics['stream'],swap)
         def observe(module,args):
             if trace.pending is not None:
                 count=int(args[0].shape[1])
@@ -333,6 +347,9 @@ def main():
         timed=[r["seconds"] for r in trace.steps[2:]] or [r["seconds"] for r in trace.steps]
         metrics.update(status="finished",completed_updates=trace.updates,median_step_seconds=statistics.median(timed),
                        minimum_step_end_free_bytes=trace.minimum_free,final_sha256=codec.sha256(final))
+    except CapacityStop as exc:
+        metrics.update(status='capacity_guard',error=str(exc)); rc=87
+        traceback.print_exc()
     except torch.cuda.OutOfMemoryError as exc:
         metrics.update(status="cuda_oom",error=str(exc)); rc=OOM_EXIT
         traceback.print_exc()
