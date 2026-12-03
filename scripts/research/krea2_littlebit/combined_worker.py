@@ -214,7 +214,9 @@ def main():
     ap.add_argument("--result",type=Path,required=True)
     ap.add_argument("--reference",type=Path)
     ap.add_argument("--limit",type=int,default=0)
-    ap.add_argument("--phase11",action="store_true")
+    mode=ap.add_mutually_exclusive_group()
+    mode.add_argument("--phase11",action="store_true")
+    mode.add_argument("--phase12",action="store_true")
     argv=sys.argv[1:]; cut=argv.index("--"); a=ap.parse_args(argv[:cut]); tail=argv[cut+1:]
     sys.path.insert(0,str(a.repo.resolve()/"src"))
     from fizgig.families import train,quant
@@ -229,7 +231,7 @@ def main():
         or arg(tail,"--optimizer_args")!=OPT_ARGS+(" chunk_memory_mib=128" if a.optimizer=="muon_me" else "")
         or float(arg(tail,"--learning_rate"))!=LR or float(arg(tail,"--ema_decay"))!=.98
         or int(arg(tail,"--network_dim"))!=32 or float(arg(tail,"--network_alpha"))!=32
-        or arg(tail,"--max_train_epochs")!="2" or not 0<=swap<=26 or a.limit<0
+        or arg(tail,"--max_train_epochs")!=("5" if a.phase12 else "2") or not 0<=swap<=26 or a.limit<0
         or [tail[i+1] for i,x in enumerate(tail) if x=="--family_option"]!=["training_method=global_replay"]
         or any(x in tail for x in ("--resume","--finetune","--train_blocks","--adaptive_lr","--batch_size_auto",
             "--training_adapter","--context_lora_path","--slider_pairs","--slider_prompts","--stage_dataset_config","--share_worker"))):
@@ -240,6 +242,8 @@ def main():
         raise ValueError("speed mode requires isolated Muon-ME probe and matching archive")
     if a.phase11 and (a.limit!=32 or swap!=26 or a.optimizer!="muon_me" or a.base not in ("int8",execution.NAME) or (a.base==execution.NAME and (a.speed_mode!="reuse" or a.cache_mib!=256))):
         raise ValueError("invalid Phase 11 worker contract")
+    if a.phase12 and (a.limit!=80 or swap!=26 or a.optimizer!="muon_me" or a.base not in ("int8",execution.NAME) or (a.base==execution.NAME and (a.speed_mode!="reuse" or a.cache_mib!=256))):
+        raise ValueError("invalid Phase 12 worker contract")
     if a.base==overlay.NAME and a.speed_mode in speed_runtime.TILES: raise ValueError("hybrid direct unsupported")
     out.mkdir(parents=True,exist_ok=True)
     metrics={"status":"running","base":a.base,"optimizer":a.optimizer,"swaps":swap,"limit":a.limit,
@@ -255,7 +259,7 @@ def main():
     old_vae=Krea2Driver.load_vae
     old_decode=Krea2Driver.decode
     old_scope=getattr(Krea2Driver,"_littlebit_replay_scope",None)
-    trace=CombinedTrace(json.loads(a.reference.read_text(encoding="utf-8")) if a.reference else None,a.limit,a.phase11)
+    trace=CombinedTrace(json.loads(a.reference.read_text(encoding="utf-8")) if a.reference else None,a.limit,a.phase11 or a.phase12)
     def collect(device=None):
         if torch.cuda.is_initialized():
             metrics["peak_allocated_bytes"]=max(metrics["peak_allocated_bytes"],torch.cuda.max_memory_allocated(device))
