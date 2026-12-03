@@ -103,7 +103,7 @@ def packed_loader(archive,base,expected_raw,expected_archive,metrics,speed_mode=
 class CombinedTrace:
     seed=Trace.seed
 
-    def __init__(self,reference=None,limit=0,phase11=False,capacity=False,rotation_study=False,grid_side=1024,grid_rank=32):
+    def __init__(self,reference=None,limit=0,phase11=False,capacity=False,rotation_study=False,grid_side=1024,grid_rank=32,quality=False):
         self.reference=reference
         self.limit=limit
         self.steps=[]
@@ -113,6 +113,7 @@ class CombinedTrace:
         self.minimum_free=None
         self.phase11=phase11
         self.capacity=capacity
+        self.quality=quality
         self.rotation_study=rotation_study
         self.grid_side=grid_side
         self.grid_rank=grid_rank
@@ -177,7 +178,7 @@ class CombinedTrace:
             self.capture_first_update()
         self.write()
         print(f"[compression] update {len(self.steps)}: {sec:.2f}s, sampled free {free/2**20:.0f} MiB",flush=True)
-        if self.capacity:
+        if self.capacity or self.quality:
             from phase13_capacity import step_guard
             reason=step_guard(self.steps)
             if reason: raise CapacityStop(reason)
@@ -233,6 +234,7 @@ def main():
     mode=ap.add_mutually_exclusive_group()
     mode.add_argument("--phase11",action="store_true")
     mode.add_argument("--phase12",action="store_true")
+    mode.add_argument("--final-quality",action="store_true")
     mode.add_argument("--capacity",action="store_true")
     ap.add_argument("--rotation-study",action="store_true")
     ap.add_argument("--profile-operations",action="store_true")
@@ -258,7 +260,7 @@ def main():
         or arg(tail,"--optimizer_args")!=OPT_ARGS+(" chunk_memory_mib=128" if a.optimizer=="muon_me" else "")
         or float(arg(tail,"--learning_rate"))!=LR or float(arg(tail,"--ema_decay"))!=.98
         or int(arg(tail,"--network_dim"))!=a.grid_rank or float(arg(tail,"--network_alpha"))!=a.grid_rank
-        or arg(tail,"--max_train_epochs")!=("5" if a.phase12 else "2") or not 0<=swap<=26 or a.limit<0
+        or arg(tail,"--max_train_epochs")!=("10" if a.final_quality else "5" if a.phase12 else "2") or not 0<=swap<=26 or a.limit<0
         or [tail[i+1] for i,x in enumerate(tail) if x=="--family_option"]!=["training_method=global_replay"]
         or any(x in tail for x in ("--resume","--finetune","--train_blocks","--adaptive_lr","--batch_size_auto",
             "--training_adapter","--context_lora_path","--slider_pairs","--slider_prompts","--stage_dataset_config","--share_worker"))):
@@ -271,7 +273,9 @@ def main():
         raise ValueError("invalid Phase 11 worker contract")
     if a.phase12 and (a.limit!=250 or swap!=26 or a.optimizer!="muon_me" or a.base not in ("int8",execution.NAME) or (a.base==execution.NAME and (a.speed_mode!="reuse" or a.cache_mib!=256))):
         raise ValueError("invalid Phase 12 worker contract")
-    if (a.rotation_study and (not a.capacity or swap!=26 or a.base not in ("int8",execution.NAME) or (a.base==execution.NAME and a.speed_mode not in ("reuse","reuse_rotation")))) or (a.profile_operations and not a.rotation_study) or (a.speed_mode=="reuse_rotation" and not a.rotation_study):
+    if a.final_quality and (a.limit!=500 or swap!=26 or a.optimizer!="muon_me" or a.base not in ("int8",execution.NAME) or "--validation_loss" not in tail or arg(tail,"--validation_images")!="10" or (a.base==execution.NAME and (a.speed_mode!="reuse_rotation" or a.cache_mib!=256)) or a.rotation_study or a.profile_operations):
+        raise ValueError("invalid final quality worker contract")
+    if (a.rotation_study and (not a.capacity or swap!=26 or a.base not in ("int8",execution.NAME) or (a.base==execution.NAME and a.speed_mode not in ("reuse","reuse_rotation")))) or (a.profile_operations and not a.rotation_study) or (a.speed_mode=="reuse_rotation" and not (a.rotation_study or a.final_quality)):
         raise ValueError("invalid rotation study contract")
     if a.capacity and (a.limit!=12 or swap not in (26,22,18,14) or a.optimizer!="muon_me" or a.base not in ("int8",execution.NAME) or "--validation_loss" not in tail or (a.base==execution.NAME and (a.speed_mode not in (("reuse","reuse_rotation") if a.rotation_study else ("reuse",)) or a.cache_mib!=256))):
         raise ValueError("invalid capacity worker contract")
@@ -293,7 +297,7 @@ def main():
     old_scope=getattr(Krea2Driver,"_littlebit_replay_scope",None)
     old_loss=Krea2Driver.training_loss
     old_backward=Krea2Driver.backward_training_loss
-    trace=CombinedTrace(json.loads(a.reference.read_text(encoding="utf-8")) if a.reference else None,a.limit,a.phase11 or a.phase12,capacity=a.capacity,rotation_study=a.rotation_study,grid_side=a.grid_side,grid_rank=a.grid_rank)
+    trace=CombinedTrace(json.loads(a.reference.read_text(encoding="utf-8")) if a.reference else None,a.limit,a.phase11 or a.phase12 or a.final_quality,capacity=a.capacity,rotation_study=a.rotation_study,grid_side=a.grid_side,grid_rank=a.grid_rank,quality=a.final_quality)
     def collect(device=None):
         if torch.cuda.is_initialized():
             metrics["peak_allocated_bytes"]=max(metrics["peak_allocated_bytes"],torch.cuda.max_memory_allocated(device))
