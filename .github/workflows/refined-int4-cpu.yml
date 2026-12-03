@@ -8,6 +8,8 @@ on:
     paths:
       - 'src/fizgig/krea2/refined_int4_*.py'
       - 'checks/test_refined_int4_*.py'
+      - 'src/fizgig/families/hardware_plan.py'
+      - 'checks/test_hardware_plan.py'
       - '.github/workflows/refined-int4-cpu.yml'
 
 jobs:
@@ -28,4 +30,4 @@ jobs:
           PYTHONPATH: src
         run: |
           python -m py_compile src/fizgig/krea2/refined_int4_*.py
-          python -m pytest -q checks/test_refined_int4_archive.py checks/test_refined_int4_runtime.py
+          python -m pytest -q checks/test_refined_int4_archive.py checks/test_refined_int4_runtime.py checks/test_hardware_plan.py
