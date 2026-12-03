@@ -335,9 +335,11 @@ def main():
     def measured_loss(self,dit,latents,*args,**kwargs):
         with speed_runtime.timed('loss_forward_inclusive',latents):
             return old_loss(self,dit,latents,*args,**kwargs)
-    def measured_backward(self,dit,loss,*args,**kwargs):
-        with speed_runtime.timed('loss_backward_inclusive',loss):
-            return old_backward(self,dit,loss,*args,**kwargs)
+    def measured_backward(self,*args,**kwargs):
+        # Replay state is internal; the public API takes only scale.
+        marker=torch.empty(0,device='cuda')
+        with speed_runtime.timed('loss_backward_inclusive',marker):
+            return old_backward(self,*args,**kwargs)
     rc=0
     try:
         free,total=torch.cuda.mem_get_info()
