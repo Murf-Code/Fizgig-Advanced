@@ -42,22 +42,22 @@ def write(p,v):
 def verify(p,h):
     if sha(p)!=h: raise ValueError("identity changed: "+str(p))
 
-def select_sources(folder,excluded):
+def select_sources(folder,excluded,*,train=TRAIN,hold=HOLD,domain="phase11-v1"):
     seen=set(excluded); stems=set(); rows=[]
-    for p in sorted(Path(folder).iterdir(),key=lambda x:(digest(["phase11-v1",x.name]),x.name)):
+    for p in sorted(Path(folder).iterdir(),key=lambda x:(digest([domain,x.name]),x.name)):
         cap=p.with_suffix(".txt")
         if not p.is_file() or p.suffix.lower() not in SUFFIXES or not cap.is_file() or p.stem.casefold() in stems: continue
         h=sha(p)
         if h in seen: continue
         seen.add(h); stems.add(p.stem.casefold())
         rows.append({"source":str(p.resolve()),"source_sha256":h,"caption_sha256":sha(cap),
-                     "role":"holdout" if len(rows)<HOLD else "train"})
-        if len(rows)==TRAIN+HOLD: break
-    if len(rows)!=TRAIN+HOLD: raise ValueError("Need 20 distinct fresh captioned originals, found "+str(len(rows)))
+                     "role":"holdout" if len(rows)<hold else "train"})
+        if len(rows)==train+hold: break
+    if len(rows)!=train+hold: raise ValueError(f"Need {train+hold} distinct fresh captioned originals, found {len(rows)}")
     return rows
 
-def validate_sources(rows,old):
-    if len(rows)!=TRAIN+HOLD or sum(r["role"]=="holdout" for r in rows)!=HOLD or sum(r["role"]=="train" for r in rows)!=TRAIN:
+def validate_sources(rows,old,*,train=TRAIN,hold=HOLD):
+    if len(rows)!=train+hold or sum(r["role"]=="holdout" for r in rows)!=hold or sum(r["role"]=="train" for r in rows)!=train:
         raise ValueError("wrong source split")
     for k in ("source_sha256",):
         values=[r[k] for r in rows]
@@ -113,12 +113,12 @@ def item_stem(key,stems):
     name=Path(str(key)).name.casefold()
     return name if name in stems else Path(name).stem
 
-def check_trace(trace,reference,train_stems,hold_stems):
+def check_trace(trace,reference,train_stems,hold_stems,*,limit=LIMIT,passes=2):
     steps=trace["steps"]
-    if trace["completed_updates"]!=LIMIT or len(steps)!=LIMIT or len(set(trace["modules"]))!=224:
+    if trace["completed_updates"]!=limit or len(steps)!=limit or len(set(trace["modules"]))!=224:
         raise ValueError("incomplete trace")
     first=trace.get("first_update")
-    if not trace.get("initial_sha256") or not first or not 1<=first["step"]<=LIMIT or set(first["modules"])!=set(trace["modules"]):
+    if not trace.get("initial_sha256") or not first or not 1<=first["step"]<=limit or set(first["modules"])!=set(trace["modules"]):
         raise ValueError("missing first update diagnostic")
     if not any(v["frobenius"]>0 for v in first["modules"].values()) or any(not math.isfinite(v["frobenius"]) or v["frobenius"]<0 or len(v["coordinates"])!=4 or any(len(x)!=4 or not all(math.isfinite(y) for y in x) for x in v["coordinates"]) for v in first["modules"].values()):
         raise ValueError("invalid first update diagnostic")
@@ -135,18 +135,18 @@ def check_trace(trace,reference,train_stems,hold_stems):
             b=reference["steps"][i]
             if any(r[k]!=b[k] for k in ("input_sha256","items","timestep","pixels","tokens")):
                 raise ValueError("realized input mismatch at "+str(i+1))
-    if set(counts.values())!={2}: raise ValueError("expected exactly two passes through training images")
+    if set(counts.values())!={passes}: raise ValueError("unexpected number of passes through training images")
     if reference and any(trace[k]!=reference[k] for k in ("initial_sha256","modules")):
         raise ValueError("initial adapter mismatch")
     if not trace["validation"]: raise ValueError("missing on-base validation")
 
-def check_transfer(row,adapters,snapshot_hash):
+def check_transfer(row,adapters,snapshot_hash,*,hold=HOLD):
     if row["status"]!="finished" or row["precision"]!="bf16" or row["snapshot_fingerprint"]!=snapshot_hash or row["raw_sha256"]!=RAW_SHA:
         raise ValueError("invalid transfer identity")
     scores=row["scores"]
     if set(scores)!={"no_adapter",*ARMS}: raise ValueError("missing transfer arm")
     for name,v in scores.items():
-        if not math.isfinite(v["loss"]) or len(v["per_timestep"])!=4 or len(v["per_image"])!=HOLD or set(v["per_image"])!=set(row["holdout"]):
+        if not math.isfinite(v["loss"]) or len(v["per_timestep"])!=4 or len(v["per_image"])!=hold or set(v["per_image"])!=set(row["holdout"]):
             raise ValueError("invalid holdout score")
         if not all(len(x)==4 and all(math.isfinite(y) for y in x) for x in v["per_image"].values()) or not all(math.isfinite(x) for x in v["per_timestep"]):
             raise ValueError("invalid per-image/timestep score")
@@ -161,18 +161,18 @@ def bundle(out):
     os.replace(tmp,target)
     return target
 
-def trainer_args(a,cfg,out):
+def trainer_args(a,cfg,out,*,epochs=2,seed=42,hold=HOLD):
     from combined_worker import OPT_ARGS
     return ["--family","krea2","--dit",str(a.raw),"--dataset_config",str(cfg),
             "--output_dir",str(out),"--output_name","adapter","--precision","int8",
             "--network_type","lora","--network_dim","32","--network_alpha","32",
             "--optimizer_type","muon_me","--optimizer_args",OPT_ARGS+" chunk_memory_mib=128",
-            "--learning_rate","0.00045","--ema_decay","0.98","--seed","42",
-            "--max_train_epochs","2","--blocks_to_swap","26","--gradient_accumulation_steps","1",
+            "--learning_rate","0.00045","--ema_decay","0.98","--seed",str(seed),
+            "--max_train_epochs",str(epochs),"--blocks_to_swap","26","--gradient_accumulation_steps","1",
             "--gradient_checkpointing","on","--compile_blocks","off","--lr_scheduler","constant",
             "--family_option","training_method=global_replay","--send_only_force","--send_only_swap",
             "--no-auto_reclaim_vram","--no-background_loading","--validation_loss",
-            "--validation_images","4","--validation_timesteps","4","--validation_seed","42",
+            "--validation_images",str(hold),"--validation_timesteps","4","--validation_seed","42",
             "--validation_groups","1","--validation_every_steps","0",
             "--vae",str(a.vae),"--text_encoder",str(a.te)]
 
