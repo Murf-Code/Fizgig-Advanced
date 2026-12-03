@@ -171,6 +171,7 @@ def run(a):
         inventory_hash=sha(out/"panel-inventory.json")
         if not a.reviewed_fresh_originals: raise ValueError("Review selected originals for near duplicates; then pass --reviewed-fresh-originals")
         rp=out/"final-quality-report.json"
+        if a.expected_inputs and json.loads(a.expected_inputs)!={"reviewed-sources.json":sha(selection),"panel-selection.json":prompt_hash,"panel-inventory.json":inventory_hash}: raise ValueError("queued approved selection changed")
         previous=read(rp) if rp.exists() else None
         if previous is not None and not a.continue_completed: raise FileExistsError("Final quality already started; choose Continue verified arms")
         turbo_hash=sha(a.turbo) if a.turbo else None
@@ -193,6 +194,9 @@ def run(a):
                 "prior_compression_gate":"failed","numerical_gate":"pending_review","limit":LIMIT,"mode":MODE,"cache_mib":CACHE_MIB,"arms":{},
                 "source_review_attested":True,"source_policy":policy,"development_overlap":overlap,"independent_compression_confirmation":False,"selection_sha256":sha(selection),"prompt_sha256":prompt_hash,"epochs":10,"train_seed":43,"checkpoint_epochs":EPOCHS,"inventory_sha256":inventory_hash}
         report.update(preview_mode=a.preview_mode,turbo_sha256=turbo_hash,reused_arms=[])
+        if previous is not None:
+            for k in ("model_hashes","template","arms"):
+                if k in previous: report[k]=previous[k]
         if previous is not None: report["prior_attempt"]=str(attempt)
         start=time.monotonic()
         def save():
@@ -264,7 +268,7 @@ def run(a):
                     print("[Final quality] "+label,flush=True)
                     rc=stream([*cmd,"--",*args],dest/"run.log",ROOT)
                     rec=read(result) if result.is_file() else {}
-                report["arms"][label]={**rec,"returncode":rc}; save()
+                report["arms"][label]={**(prior if reuse else {}),**rec,"returncode":rc}; save()
                 if rc or rec.get("status")!="finished" or rec.get("completed_updates")!=LIMIT or rec.get("optimizer_class")!="MuonME":
                     raise RuntimeError("arm failed: "+label)
                 if rec["raw_sha256"]!=RAW_SHA or rec["archive_sha256"]!=({"native-int8":None,"original-int4":Q4_SHA,"refined-int4":REFINED_SHA}[label]) or rec["speed_mode"]!=(None if base=="int8" else MODE): raise ValueError("runtime identity mismatch")
@@ -352,6 +356,7 @@ def main():
     p.add_argument("--q4",type=Path,default=ROOT/"output_loras/q4-execution-v2/q4-execution.safetensors")
     p.add_argument("--expanded",type=Path,default=BASE/"q4-expanded-v1")
     p.add_argument("--out",type=Path,default=BASE/"q4-expanded-v1/final-quality-ferwilder-v1")
+    p.add_argument("--expected-inputs",help="JSON map of queued approved source and prompt identities")
     p.add_argument("--continue-completed",action="store_true",help="Reuse verified completed arms only; archive interrupted arm and restart it")
     p.add_argument("--preview-mode",choices=("raw","turbo"),default="raw")
     p.add_argument("--turbo",type=Path)
