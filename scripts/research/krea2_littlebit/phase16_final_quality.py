@@ -139,7 +139,7 @@ def run(a):
         rp=out/"final-quality-report.json"
         if rp.exists(): raise FileExistsError("Final quality already started; use a new explicit output for a separately declared run")
         report={"protocol":"q4-final-quality-v1","status":"running","promotion_allowed":False,
-                "numerical_gate":"failed","limit":LIMIT,"mode":MODE,"cache_mib":CACHE_MIB,"arms":{},
+                "prior_compression_gate":"failed","numerical_gate":"pending_review","limit":LIMIT,"mode":MODE,"cache_mib":CACHE_MIB,"arms":{},
                 "source_review_attested":True,"selection_sha256":sha(selection),"prompt_sha256":prompt_hash,"epochs":10,"train_seed":43,"checkpoint_epochs":EPOCHS,"inventory_sha256":inventory_hash}
         start=time.monotonic()
         def save():
@@ -198,6 +198,8 @@ def run(a):
                     raise RuntimeError("arm failed: "+label)
                 if rec["raw_sha256"]!=RAW_SHA or rec["archive_sha256"]!=({"native-int8":None,"original-int4":Q4_SHA,"refined-int4":REFINED_SHA}[label]) or rec["speed_mode"]!=(None if base=="int8" else MODE): raise ValueError("runtime identity mismatch")
                 if base!="int8" and (rec["packed_projections"]!=224 or rec["packed_bytes"]!=6457393152): raise ValueError("packed inventory mismatch")
+                from phase13_capacity import residency
+                residency(rec["stream"],26)
                 if reference and (rec["optimizer_groups"]!=report["arms"][ARMS[0]]["optimizer_groups"] or rec["stream"]!=report["arms"][ARMS[0]]["stream"] or any(rec[k]!=report["arms"][ARMS[0]][k] for k in ("device_name","torch_version","physical_vram_bytes"))):
                     raise ValueError("optimizer or stream mismatch")
                 trace_path=dest/"combined-trace.json"; trace=read(trace_path)
@@ -268,7 +270,7 @@ def run(a):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--images",type=Path,default=Path(r"C:\Users\godce\Desktop\Grabber\ferwildir\Small test dataset"))
+    p.add_argument("--images",type=Path,required=True)
     for key in ("raw","vae","te"): p.add_argument("--"+key,type=Path)
     p.add_argument("--q4",type=Path,default=ROOT/"output_loras/q4-execution-v2/q4-execution.safetensors")
     p.add_argument("--expanded",type=Path,default=BASE/"q4-expanded-v1")
