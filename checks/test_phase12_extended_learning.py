@@ -7,6 +7,7 @@ import pytest
 import torch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"scripts/research/krea2_littlebit"))
 import phase12_extended_learning as p
+import phase11_portable_lora as shared
 import phase12_visual as visual
 from test_phase11_portable_lora import make_sources,fake_trace
 
@@ -34,6 +35,7 @@ def test_phase12_mocked_pipeline(tmp_path,monkeypatch,fault):
     for f in (raw,q4,candidate,lp,vae,te): f.write_bytes(f.name.encode())
     for name,f in (("RAW_SHA",raw),("Q4_SHA",q4),("REFINED_SHA",candidate),("LOCK_SHA",lp)):
         monkeypatch.setattr(p,name,p.sha(f))
+        monkeypatch.setattr(shared,name,p.sha(f))
     monkeypatch.setattr(p,"parent_plans",lambda _:[])
     monkeypatch.setattr(confirm,"inputs",lambda _:({"controls":{"raw":p.RAW_SHA,"q4":p.Q4_SHA},"archive_sha256":p.REFINED_SHA},candidate,{}))
     monkeypatch.setattr(cache_preflight,"scan",lambda *a,**k:{"checked":60,"latents":0,"text":0})
