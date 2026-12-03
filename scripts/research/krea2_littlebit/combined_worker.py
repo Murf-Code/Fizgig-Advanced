@@ -253,7 +253,7 @@ def main():
         raise ValueError("invalid Phase 11 worker contract")
     if a.phase12 and (a.limit!=250 or swap!=26 or a.optimizer!="muon_me" or a.base not in ("int8",execution.NAME) or (a.base==execution.NAME and (a.speed_mode!="reuse" or a.cache_mib!=256))):
         raise ValueError("invalid Phase 12 worker contract")
-    if a.capacity and (a.limit!=12 or swap not in (26,22,18,14) or a.optimizer!="muon_me" or a.base not in ("int8",execution.NAME) or "--validation_loss" in tail or (a.base==execution.NAME and (a.speed_mode!="reuse" or a.cache_mib!=256))):
+    if a.capacity and (a.limit!=12 or swap not in (26,22,18,14) or a.optimizer!="muon_me" or a.base not in ("int8",execution.NAME) or "--validation_loss" not in tail or (a.base==execution.NAME and (a.speed_mode!="reuse" or a.cache_mib!=256))):
         raise ValueError("invalid capacity worker contract")
     if a.base==overlay.NAME and a.speed_mode in speed_runtime.TILES: raise ValueError("hybrid direct unsupported")
     out.mkdir(parents=True,exist_ok=True)
