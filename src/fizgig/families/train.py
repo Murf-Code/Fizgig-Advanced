@@ -4043,8 +4043,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     if _LITTLEBIT_TRACE is not None:
         if validator is None or not val_held or not validator.ready or not os.path.isfile(validator.snapshot_path):
             raise RuntimeError("research needs a complete actual holdout snapshot")
-        if not _LITTLEBIT_COMBINED:
-            validator = None  # legacy paired transfer keeps confirmation unscored
+        if not _LITTLEBIT_COMBINED or getattr(_LITTLEBIT_TRACE, 'capacity', False):
+            validator = None  # capacity and legacy paired transfer keep confirmation unscored
     if calibration_active and calibration_info and not calibration_info.get("resume"):
         image_check = {
             "accepted": False,
