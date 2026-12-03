@@ -57,11 +57,10 @@ def next_reason(rec,baseline,swap):
         return "14-swap probe needs 2 GiB free and Windows shared-memory evidence"
     return None
 
-def strip_validation(args):
+def capacity_template(args):
+    # Preserve holdout snapshot construction; worker disables its scoring afterward.
     args=list(args)
-    args.remove("--validation_loss")
-    for flag in ("--validation_images","--validation_timesteps","--validation_seed","--validation_groups","--validation_every_steps"):
-        i=args.index(flag); del args[i:i+2]
+    if "--validation_loss" not in args: raise ValueError("holdout snapshot required")
     i=args.index("--max_train_epochs"); args[i+1]="2"
     return args
 
@@ -93,7 +92,7 @@ def run(parent,out):
     if parent==out or parent in out.parents or out in parent.parents: raise ValueError("use separate capacity output")
     with FileLock(str(parent/"phase12.lock"),timeout=0):
         r,train,held=parent_inputs(parent)
-        template=strip_validation(r["template"])
+        template=capacity_template(r["template"])
         if Path(arg(template,"--dataset_config")).resolve()!=parent/"dataset.toml": raise ValueError("parent path mismatch")
         hold=(parent/"holdout.json").read_bytes()
         raw=Path(arg(template,"--dit")); verify(raw,RAW_SHA)
