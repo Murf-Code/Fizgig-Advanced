@@ -242,7 +242,7 @@ def main():
         raise ValueError("speed mode requires isolated Muon-ME probe and matching archive")
     if a.phase11 and (a.limit!=32 or swap!=26 or a.optimizer!="muon_me" or a.base not in ("int8",execution.NAME) or (a.base==execution.NAME and (a.speed_mode!="reuse" or a.cache_mib!=256))):
         raise ValueError("invalid Phase 11 worker contract")
-    if a.phase12 and (a.limit!=80 or swap!=26 or a.optimizer!="muon_me" or a.base not in ("int8",execution.NAME) or (a.base==execution.NAME and (a.speed_mode!="reuse" or a.cache_mib!=256))):
+    if a.phase12 and (a.limit!=250 or swap!=26 or a.optimizer!="muon_me" or a.base not in ("int8",execution.NAME) or (a.base==execution.NAME and (a.speed_mode!="reuse" or a.cache_mib!=256))):
         raise ValueError("invalid Phase 12 worker contract")
     if a.base==overlay.NAME and a.speed_mode in speed_runtime.TILES: raise ValueError("hybrid direct unsupported")
     out.mkdir(parents=True,exist_ok=True)
