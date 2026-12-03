@@ -427,3 +427,33 @@ def test_compact_cache_uses_full_factor_rank():
     r = 64
     assert p.step_gb(shapes,r,"lora_tsd",optimizer_args=args)*1024**3 >= 2*(24*r*r+16*r)
     assert p.adapter_gb(shapes,r,"lora_tsd",optimizer_args=args)*1024**3 == 12*2*r*32+16
+
+
+def test_auto_precision_respects_pinned_swap_when_comparing_candidates():
+    desc = SimpleNamespace(train_memory={"bf16": (((0.25, 20.0), (1.0, 20.0)), 0.5), "int8": (((0.25, 16.0), (1.0, 16.0)), 0.5),
+                                         "nf4": (((0.25, 12.0), (1.0, 12.0)), 0.0)},
+                           precisions=("bf16", "int8", "nf4"), auto_precisions=(),
+                           batch_gb=(0.0, 0.0), display_name="test", train_memory_small={})
+    drv = SimpleNamespace(max_blocks_to_swap=lambda: 26)
+    # BF16 would fit only if more blocks were swapped; INT8 fits at exactly eight.
+    p, n, reason = quant.plan(desc, drv, "auto", 8, free_gb=14.0)
+    assert (p, n) == ("int8", 8) and "fits" in reason
+    # With zero explicitly selected, NF4 is eligible; with nonzero it is not.
+    assert quant.plan(desc, drv, "auto", 0, free_gb=14.0)[:2] == ("nf4", 0)
+    p, n, reason = quant.plan(desc, drv, "auto", 2, free_gb=14.0)
+    assert (p, n) == ("int8", 2) and "nothing fits" in reason
+
+
+def test_auto_pinned_swap_filters_incompatible_precision():
+    import pytest
+    desc = SimpleNamespace(train_memory={"bf16": (((0.25, 20.0), (1.0, 20.0)), 0.5), "int8": (((0.25, 16.0), (1.0, 16.0)), 0.5)},
+                           precisions=("bf16", "int8"), auto_precisions=(),
+                           batch_gb=(0.0, 0.0), display_name="test", train_memory_small={})
+    drv = SimpleNamespace(max_blocks_to_swap=lambda: 26,
+                          precision_problem=lambda p, path: "unsupported" if p == "bf16" else "")
+    assert quant.plan(desc, drv, "auto", 8, free_gb=30.0, dit_path="model")[:2] == ("int8", 8)
+    drv.precision_problem = lambda p, path: "unsupported"
+    with pytest.raises(ValueError, match="No compatible base precision"):
+        quant.plan(desc, drv, "auto", 8, free_gb=30.0, dit_path="model")
+    with pytest.raises(ValueError, match="supported maximum"):
+        quant.plan(desc, drv, "auto", 27, free_gb=30.0)
