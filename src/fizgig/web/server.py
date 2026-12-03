@@ -1237,6 +1237,9 @@ def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=
         raise ValueError(f"Unknown family: {family_key}")
     prefs = load_prefs()
     values = dict(values or {})
+    if values.get("__littlebit_impl")=="ferwilder-native-preview-v1":
+        from fizgig.web import final_quality_plan
+        return final_quality_plan.plan(desc,values,image_folder,BASE_DIR,bool(resume or ft_continue))
     if resume:
         values["RESUME_TRAINING"] = resume
     trig = folder_trigger(image_folder)
@@ -2267,6 +2270,18 @@ def _littlebit_run_ended(result, lora, starter):
     values=_run.get("values") or {}
     if values.get("__littlebit_case"):
         from fizgig.web import littlebit_benchmark
+        if values.get("__littlebit_impl")=="ferwilder-native-preview-v1":
+            from fizgig.web import final_quality_plan
+            try:
+                result=final_quality_plan.completion(values,BASE_DIR,result)
+            except Exception:
+                logger.exception("Final quality evidence check failed")
+                result="failed"
+            if result=="failed":
+                webqueue.hold("Final quality evidence missing or failed. Inspect the run log before continuing.")
+                return
+            webqueue.on_run_ended(result,lora,starter)
+            return
         precision=values.get("__littlebit_impl") in (littlebit_benchmark.PRECISION_IMPLEMENTATION,littlebit_benchmark.COMBINED_IMPLEMENTATION,littlebit_benchmark.ACCURACY_IMPLEMENTATION)
         try:
             recorded=littlebit_benchmark.update(values, result, _run_log.get("path"))
@@ -5035,6 +5050,31 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json({"error": "Disable shared training helpers for the comparison."}, 400)
                 group = "littlebit-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(3)
                 root = os.path.join(default_output_dir(), "littlebit_comparisons", group)
+                final_quality=b.get("final_quality",False)
+                if type(final_quality) is not bool:
+                    return self.json({"error":"Invalid final quality mode."},400)
+                if final_quality:
+                    from fizgig.web import final_quality_plan as fq
+                    if any(b.get(k) for k in ("capture_bank","qh_mp","precision_retest","combined","accuracy","accuracy_confirm")):
+                        return self.json({"error":"Choose only the final learning comparison."},400)
+                    if any((i.get("values") or {}).get("__littlebit_impl")==fq.IMPLEMENTATION for i in webqueue.status()["items"]):
+                        return self.json({"error":"Final quality is already in the queue."},400)
+                    with _lock:
+                        active=(_run.get("values") or {}).get("__littlebit_impl")==fq.IMPLEMENTATION and _run["state"] in ("starting","running","paused")
+                    if active: return self.json({"error":"Final quality is already active. Stop it before requeueing."},400)
+                    try:
+                        vals=fq.settings(BASE_DIR,root,folder,b.get("preview_mode","turbo"),pref_path(load_prefs(),"krea2_turbo_lora"))
+                        _,inputs,plan=_plan("krea2",vals,folder)
+                        if plan.problems: return self.json({"problems":plan.problems},400)
+                        if os.path.exists(root) or webqueue.clashes(root,inputs["LORA_NAME"]):
+                            return self.json({"error":"Queue history folder already exists."},400)
+                    except (OSError,ValueError,TypeError,KeyError) as exc:
+                        return self.json({"error":str(exc)},400)
+                    items=webqueue.add_many([("krea2",vals,folder,inputs["LORA_NAME"],root)])
+                    with _lock:
+                        idle=not (_run["proc"] is not None and _run["proc"].poll() is None) and _run["state"] not in ("starting","running","paused")
+                    if idle and not webqueue.status()["held"]: webqueue.start_next(_queue_starter)
+                    return self.json({"ok":True,"ids":[i["id"] for i in items],"output":str(fq.experiment(BASE_DIR)),"report":str(fq.experiment(BASE_DIR)/"final-quality-report.json")})
                 capture_bank = b.get("capture_bank", False)
                 if type(capture_bank) is not bool:
                     return self.json({"error": "Invalid calibration bank mode."}, 400)
