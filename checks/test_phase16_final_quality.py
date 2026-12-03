@@ -46,3 +46,27 @@ def test_review_and_frozen_identity(tmp_path):
     with pytest.raises(ValueError):v.validate(bad)
     Path(unused[0]["source"]).with_suffix(".txt").write_text("changed")
     with pytest.raises(ValueError):q.approved_panel(out,rows,unused)
+
+
+def test_explicit_development_reuse_only(tmp_path):
+    populate(tmp_path,32)
+    initial,_=q.select_split(tmp_path,[])
+    all_items=[{"source_sha256":q.sha(p),"latent_sha256":"latent-"+p.stem} for p in sorted(tmp_path.glob("*.png"))]
+    dev={"plan_sha256":"pinned","items":all_items}
+    old=[dev,{"items":[]},{"items":[]},{"items":[]},{"items":[]}]
+    with pytest.raises(ValueError,match="only 0 eligible"):
+        q.select_split(tmp_path,q.source_policy(old,False))
+    rows,unused=q.select_split(tmp_path,q.source_policy(old,True))
+    assert q.overlap_report(rows,unused,old)=={"train":22,"holdout":5,"unused":3}
+    # Even a development source must remain excluded if it is also in a protected prior plan.
+    old[1]["items"]=all_items[:3]
+    with pytest.raises(ValueError,match="only 29 eligible"):
+        q.select_split(tmp_path,q.source_policy(old,True))
+
+def test_duplicate_captions_are_not_duplicate_images(tmp_path):
+    populate(tmp_path)
+    (tmp_path/"image-00.txt").write_text("Repeated caption",encoding="utf-8")
+    (tmp_path/"image-01.txt").write_text("Repeated caption",encoding="utf-8")
+    rows,unused=q.select_split(tmp_path,[])
+    assert len(rows)==27 and len(unused)==3
+    assert all(r["prompt"]!="Repeated caption" for r in unused)
