@@ -1,0 +1,79 @@
+"""Synthetic hardware cases; these are not actual device calibration results."""
+import pytest
+
+from fizgig.families.hardware_plan import Budget, Candidate, PhasePeak, assess, choose
+
+
+def recipe(precision, swap, gpu, host, *, seconds=None, group="", unavailable=""):
+    return Candidate(precision, swap, tuple(PhasePeak(gpu, host) for _ in range(3)),
+                     unavailable, seconds, group)
+
+
+@pytest.mark.parametrize("vram", [8, 12, 16, 24, 32, 48])
+@pytest.mark.parametrize("ram", [16, 32, 64, 128])
+@pytest.mark.parametrize("fraction", [0.5, 0.8, 1.0])
+def test_synthetic_hardware_matrix(vram, ram, fraction):
+    candidates = [recipe("int8", 26, 8, 25), recipe("int8", 10, 16, 14),
+                  recipe("refined_int4", 22, 8.5, 16), recipe("bf16", 0, 30, 24)]
+    budget = Budget(vram*fraction, ram*fraction, 1, 2)
+    chosen, all_results = choose(candidates, budget)
+    assert bool(chosen) == any(a.status == "fits" for a in all_results)
+    if chosen:
+        assert chosen.gpu_peak_gib + 1 <= budget.gpu_free_gib
+        assert chosen.host_peak_gib + 2 <= budget.host_available_gib
+    # More availability cannot make a fixed candidate infeasible.
+    larger = Budget(vram, ram, 1, 2)
+    for a in all_results:
+        if a.status == "fits":
+            assert assess(a.candidate, larger).status == "fits"
+
+
+def test_same_gpu_different_host_memory():
+    native = recipe("int8", 26, 9, 29)
+    refined = recipe("refined_int4", 22, 9, 17)
+    assert choose([native, refined], Budget(12, 24, 1, 2))[0].candidate == refined
+    assert choose([native, refined], Budget(12, 48, 1, 2))[0].candidate == native
+
+
+def test_overrides_no_silent_substitution():
+    native = recipe("int8", 26, 9, 29)
+    refined = recipe("refined_int4", 22, 9, 17)
+    budget = Budget(12, 24, 1, 2)
+    for kwargs in ({"precision": "int8"}, {"swap": 26}):
+        selected, results = choose([native, refined], budget, **kwargs)
+        assert selected is None and len(results) == 1
+        assert "system RAM" in results[0].reason
+    assert choose([native, refined], budget, swap=22)[0].candidate == refined
+
+
+def test_phase_peaks_and_unknown_are_not_fit():
+    candidate = Candidate("refined_int4", 22,
+                          (PhasePeak(6, 24), PhasePeak(9, 12), PhasePeak(11, 16)))
+    result = assess(candidate, Budget(12, 25, 2, 2))
+    assert result.status == "no_fit" and "VRAM" in result.reason and "system RAM" in result.reason
+    assert assess(candidate, Budget(13, 26, 2, 2)).status == "fits"
+    assert assess(candidate, Budget(13, None, 2, 2)).status == "unknown"
+    assert assess(Candidate("int8", 0, None), Budget(48, 64, 1, 2)).status == "unknown"
+    assert assess(Candidate("refined_int4", 0, None, "archive missing"),
+                  Budget(48, 64, 1, 2)).status == "unavailable"
+
+
+def test_timing_calibration_and_deterministic_preference():
+    budget = Budget(24, 64, 1, 2)
+    native = recipe("int8", 26, 9, 24, seconds=8, group="matched")
+    faster = recipe("refined_int4", 22, 9, 16, seconds=7, group="matched")
+    near = recipe("refined_int4", 22, 9, 16, seconds=7.9, group="matched")
+    foreign = recipe("refined_int4", 22, 9, 16, seconds=4, group="other")
+    for a, expected in [(faster, faster), (near, native), (foreign, native)]:
+        assert choose([native, a], budget)[0].candidate == expected
+        assert choose([a, native], budget)[0].candidate == expected
+
+
+def test_invalid_and_duplicate_inputs_rejected():
+    with pytest.raises(ValueError):
+        PhasePeak(float("nan"), 1)
+    with pytest.raises(ValueError):
+        Budget(12, 32, -1, 2)
+    c = recipe("int8", 0, 9, 10)
+    with pytest.raises(ValueError):
+        choose([c, c], Budget(12, 32, 1, 2))
