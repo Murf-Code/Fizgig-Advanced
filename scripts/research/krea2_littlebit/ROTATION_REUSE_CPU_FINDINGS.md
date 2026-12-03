@@ -1,0 +1,25 @@
+# CPU investigation — Q4 execution overhead after Phase 13
+
+## Evidence and scope
+
+Phase 13 report SHA256: `1770f6d7427fca7d7e384a42d6df78ace4d8e86ac9ba82f0e3fb8993bbfb0426`.
+Expanded lock SHA256: `f92b42e76462faa8bb080a410dad5883d1ebbd18bdc6bd97bc4621c8efd4ae97`.
+Inspected current research implementations in speed_runtime.py, q4_execution.py, q4_fast.py, Krea2 model.py/driver.py, LoRALinear and modules/int8_train.py. No GPU profiling performed. The trace has synchronized whole-update timings, not component timings. 11/12 inputs have 4352 padded tokens, 1/12 has 4608. Lowering swaps did not improve observed time. This does not establish a causal kernel bottleneck.
+
+## Static accounting (assuming all eight main projections execute on each forward and replay)
+
+Each Q4 element occupies 0.53125 bytes including one BF16 scale per 64 weights. The locked inventory implies dense BF16 matrix sizes per block: wq 72 MiB, wk 18, wv 18, attention gate 72, wo 72, MLP gate/up/down 192 each; total 828 MiB. Current 256 MiB greedy replay cache admits 252 MiB of attention weights and no MLP weights. It is byte-optimal for this fixed budget among whole-matrix subsets. Assuming grad-eligible replay inputs, 8 initial decode calls + 8 replay decode calls + 3 uncached backward decode calls per block = 532 calls per update; 61.03125 GiB total decoded output volume across 28 blocks. This is logical materialization volume, not measured HBM bandwidth or concurrent memory. Native INT8 forward uses W8A8, backward uses BF16 dequantization; current Q4 reuse forward and input backward use decoded BF16 weights and a Hadamard rotation. Both candidates have identical execution shapes.
+
+Cache budget vs greedy retained MiB vs best whole-matrix subset: 128:108/108; 192:180/192; 256:252/252; 320:252/300; 384:252/384; 448:444/444; 512:444/492; 640:636/636; 828:828/828. Increasing 256 to 320 or 384 without changing admission achieves nothing. 448 adds one 192 MiB MLP matrix, theoretically reduces decoded output to 55.78125 GiB/update, but increases live memory, which must be measured. No default increase recommended.
+
+## Rotation reuse candidate
+
+Attention wq/wk/wv/gate consume the same input; SwiGLU gate/up share another. LoRALinear forwards the input unchanged to its base. Reuse only the forward BF16 rotation, under an explicit short scope spanning a single attention or MLP invocation, keyed by exact tensor object and version, never a ring pointer or storage address alone. Keep the original custom backward per projection, including its FP32 inverse rotation and gradient rounding; do not move rotation into a shared differentiable graph, which could change gradient accumulation rounding. Never reuse across steps, scopes or in-place input mutation. Bypass caching if version unavailable or BF16 conversion produces different objects. Release cache before backward, including exceptions. Preserve LoRA inputs, frozen weight decode, archive bytes, GEMM order and optimizer.
+
+If all eight inputs are eligible BF16, 8 forward rotation calls become 4, in each of the no-grad and replay forwards; 224 fewer forward calls per update across 28 blocks, leaving 224 backward rotations unchanged. This is a maximum call-count reduction, not measured throughput. One rotated 4352x6144 activation is 51 MiB, 4608x6144 is 54 MiB; extra live memory must be measured. FP32-to-BF16 conversion may prevent hits; collect actual eligible/hit counts on CUDA.
+
+Local CPU synthetic prototype (PyTorch 2.10.0+cpu): 96 cases across 4 seeds, 3 small shapes, ranks 4/16/32/64, BF16 and separately converted FP32 inputs. Compared independent per-projection custom backward against scoped rotation reuse, using synthetic groupwise Q4-decoded BF16 weights and separate FP32 LoRA factors cast for BF16 matmul. All outputs, input grads and LoRA factor grads bitwise equal. 576 reference forward rotations vs 384 candidate over all cases; BF16 cases alone 6->2 per paired attention/MLP group, FP32 conversion cases unchanged. In-place mutation invalidates cache; scope reset tested. This is a mathematical/prototype CPU check, not an integrated test of the production driver or real CUDA kernels.
+
+## Next bounded experiment
+
+First profile matched 26-swap native INT8 and refined Q4 at rank32/1MP with CUDA events for activation rotation, decode, GEMM, forward/replay/backward, copy/wait and optimizer (avoid synchronization per projection; separate diagnostic runs from uninstrumented timing). Count cache hits, measure allocation and WDDM. Then compare current Q4 reuse vs opt-in rotation-sharing candidate with identical archive and matched inputs, CPU parity and GPU forward/input/adapter gradient checks before timing. Only consider a 448 MiB cache or budget-aware allocation if measured headroom allows and decode is a significant measured cost. Do not use W4A8 as a drop-in exact optimization: activation rounding changes the numerical path and needs separate quality qualification. No new GPU launch, no refitting, no changes to default training execution.
