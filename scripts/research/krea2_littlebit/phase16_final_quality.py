@@ -13,7 +13,7 @@ from phase11_portable_lora import (ROOT,BASE,RAW_SHA,Q4_SHA,LOCK_SHA,REFINED_SHA
 from phase12_extended_learning import parent_plans as prior_plans
 from phase13_capacity import parent_inputs
 import caption_panel as panel
-TRAIN,HOLD,LIMIT=50,10,500
+TRAIN,HOLD,LIMIT=22,5,220
 EPOCHS=(1,3,5,7,10)
 MODE="reuse_rotation"
 SEEDS=(42,314)
@@ -50,7 +50,7 @@ def select_split(images,old):
         rows.append({k:v for k,v in row.items() if k!="prompt"})
         excluded.add(row["source_sha256"]); stems.add(p.stem.casefold()); captions.add(c)
     print(f"[Ferwilder] {len(rows)} eligible distinct training/holdout candidates after reserving three visual sources",flush=True)
-    if len(rows)<TRAIN+HOLD: raise ValueError(f"Need {TRAIN+HOLD+3} fresh distinct captioned images; only {len(rows)+3} eligible. Use full Ferwilder folder; no silent split reduction.")
+    if len(rows)<TRAIN+HOLD: raise ValueError(f"Need {TRAIN+HOLD+3} fresh distinct captioned images; only {len(rows)+3} eligible. Use the intended Small test dataset; no silent split reduction.")
     return rows[:TRAIN+HOLD],unused
 
 def prepare_panel(out,rows,unused):
@@ -73,7 +73,7 @@ def prepare_panel(out,rows,unused):
 def approved_panel(out,rows,unused):
     inv=read(out/"panel-inventory.json"); sel=read(out/"panel-selection.json"); sources=inv["sources"]
     expected={r["source_sha256"]:r for r in [*rows,*unused]}
-    if len(sources)!=63 or {r["source_sha256"] for r in sources.values()}!=set(expected): raise ValueError("visual inventory changed")
+    if len(sources)!=TRAIN+HOLD+3 or {r["source_sha256"] for r in sources.values()}!=set(expected): raise ValueError("visual inventory changed")
     for key,row in sources.items():
         r=expected[row["source_sha256"]]
         if any(row[k]!=r[k] for k in ("source","source_sha256","caption_sha256","role")): raise ValueError("visual source identity changed")
@@ -106,8 +106,9 @@ def run(a):
     from fizgig.families.registry import get
     from fizgig.families.cache_preflight import scan
     out=a.out
+    if os.environ.get("FIZGIG_EXPERIMENTAL_STREAM_RING") is not None: raise ValueError("unset experimental ring override")
     out.mkdir(parents=True,exist_ok=True)
-    with FileLock(str(out/"phase12.lock"),timeout=0):
+    with FileLock(str(out/"final-quality.lock"),timeout=0):
         old=parent_plans(a.expanded)
         selection=out/"reviewed-sources.json"
         if not selection.exists():
@@ -124,7 +125,7 @@ def run(a):
         excluded={v["source_sha256"] for p in old for v in p["items"]}|{v["source_sha256"] for v in rows}
         if len(unused)!=3 or len({v["source_sha256"] for v in unused})!=3 or any(v["source_sha256"] in excluded or Path(v["source"]).parent!=a.images or v!=panel.entry(Path(v["source"]),"unused") for v in unused): raise ValueError("invalid sample-only inventory")
         folder=stage_sources(out,rows)
-        print("Selected 50 training + 10 held-out originals:",folder,flush=True)
+        print("Selected 22 training + 5 held-out originals:",folder,flush=True)
         for r in rows: print(r["role"],Path(r["source"]).name,flush=True)
         prompt_path=out/"panel-selection.json"
         if a.prepare_only:
@@ -267,7 +268,7 @@ def run(a):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--images",type=Path,required=True)
+    p.add_argument("--images",type=Path,default=Path(r"C:\Users\godce\Desktop\Grabber\ferwildir\Small test dataset"))
     for key in ("raw","vae","te"): p.add_argument("--"+key,type=Path)
     p.add_argument("--q4",type=Path,default=ROOT/"output_loras/q4-execution-v2/q4-execution.safetensors")
     p.add_argument("--expanded",type=Path,default=BASE/"q4-expanded-v1")
@@ -285,6 +286,7 @@ def main():
     for key,flag in (("raw","--dit"),("vae","--vae"),("te","--text_encoder")):
         if getattr(a,key) is None: setattr(a,key,Path(arg(template,flag)))
     for key in ("raw","images","vae","te","q4","expanded","out"): setattr(a,key,getattr(a,key).resolve())
+    if a.out==a.expanded or a.out in a.expanded.parents or any(a.out==a.expanded/n or a.expanded/n in a.out.parents for n in ("archive","confirmation-v1","extended-learning-v1","portable-lora-v1","caption-panel-v1")): p.error("output must not overwrite prior experiment")
     if a.out==a.images or a.images in a.out.parents: p.error("output must be outside input image folder")
     return run(a)
 
