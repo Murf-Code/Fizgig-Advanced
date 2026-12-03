@@ -105,11 +105,15 @@ def prepare(parent,images,out):
     if len(unused)<3: raise ValueError("Need at least three unused unique captioned images")
     inv={**{f"T{i+1:02}":v for i,v in enumerate(training)},**{f"U{i+1:02}":v for i,v in enumerate(unused)}}
     out.mkdir(parents=True,exist_ok=False)
-    write(out/"inventory.json",{"protocol":"caption-panel-v1","parent_sha256":PARENT_SHA,"images":str(images),"sources":inv})
-    write(out/"panel-selection.json",{"approved":False,"near_duplicates_reviewed":False,
-          "samples":[{"role":"train","id":"T01"},{"role":"train","id":"T02"},
-                     *[{"role":"unused","id":f"U{i:02}"} for i in range(1,4)],{"role":"custom","prompt":CUSTOM}]})
+    first=next(iter(inv))
+    second=next((k for k,v in inv.items() if v["role"]=="train" and normalized(v["prompt"])!=normalized(inv[first]["prompt"])),None)
+    if second is None: raise ValueError("Need two distinct training captions")
     make_review(out,inv)
+    write(out/"inventory.json",{"protocol":"caption-panel-v1","parent_sha256":PARENT_SHA,"images":str(images),"sources":inv,
+          "reference_hashes":{k:sha(out/"references"/(k+".jpg")) for k in inv}})
+    write(out/"panel-selection.json",{"approved":False,"near_duplicates_reviewed":False,
+          "samples":[{"role":"train","id":first},{"role":"train","id":second},
+                     *[{"role":"unused","id":f"U{i:02}"} for i in range(1,4)],{"role":"custom","prompt":CUSTOM}]})
     print("Review:",out/"review.html",flush=True)
     print("Edit and approve:",out/"panel-selection.json",flush=True)
     return 0
@@ -198,6 +202,9 @@ def render(parent,out):
             if v["source_sha256"] in excluded or Path(v["source"]).parent!=Path(inv["images"]) or normalized(v["prompt"]) in {normalized(t["prompt"]) for t in training}: raise ValueError("unused reference overlap")
         else: raise ValueError("unknown role")
     prompts=validate_panel(sel,sources)
+    if set(inv["reference_hashes"])!=set(sources): raise ValueError("reference inventory mismatch")
+    for row in sel["samples"]:
+        if row["role"]!="custom": verify(out/"references"/(row["id"]+".jpg"),inv["reference_hashes"][row["id"]])
     if len({sources[row["id"]]["source_sha256"] for row in sel["samples"] if row["role"]!="custom"})!=5: raise ValueError("duplicate selected source")
     from fit_queue import arg
     template=r["template"]; raw=arg(template,"--dit"); vae=arg(template,"--vae"); te=arg(template,"--text_encoder")
@@ -224,6 +231,8 @@ def render(parent,out):
         verify(out/"panel-selection.json",report["selection_sha256"]); verify(out/"inventory.json",report["inventory_sha256"])
         validate_panel(sel,sources)
         for k,p in adapters.items(): verify(p,hashes[k])
+        for row in sel["samples"]:
+            if row["role"]!="custom": verify(out/"references"/(row["id"]+".jpg"),inv["reference_hashes"][row["id"]])
         comparison(dest,m)
         report.update(status="completed",recipe=m,manifest_sha256=sha(manifest))
     except BaseException as e:
