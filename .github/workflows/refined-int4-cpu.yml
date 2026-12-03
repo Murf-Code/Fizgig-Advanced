@@ -1,0 +1,31 @@
+name: Refined INT4 CPU integration
+
+on:
+  push:
+    branches: [test/refined-int4-integration]
+  pull_request:
+    branches: [WIP]
+    paths:
+      - 'src/fizgig/krea2/refined_int4_*.py'
+      - 'checks/test_refined_int4_*.py'
+      - '.github/workflows/refined-int4-cpu.yml'
+
+jobs:
+  cpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install CPU dependencies
+        run: |
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install pytest safetensors
+      - name: Check selected archive and runtime
+        env:
+          PYTHONPATH: src
+        run: |
+          python -m py_compile src/fizgig/krea2/refined_int4_*.py
+          python -m pytest -q checks/test_refined_int4_archive.py checks/test_refined_int4_runtime.py
