@@ -1,4 +1,5 @@
 """Queue the existing approved Ferwilder comparison without rebuilding a separate GUI trainer plan."""
+import json
 from pathlib import Path
 import sys
 from fizgig.families.launch import LaunchPlan,Stage
@@ -47,7 +48,8 @@ def plan(desc,values,folder,repo,resume=False):
         if out==target or target in out.parents or out in target.parents: raise ValueError("Queue history folder must be separate from experiment")
         cmd=[sys.executable,"-u",str(Path(repo)/"scripts/research/krea2_littlebit/phase16_final_quality.py"),
              "--images",str(Path(folder).resolve()),"--out",str(target),"--reuse-development-sources",
-             "--reviewed-fresh-originals","--continue-completed","--preview-mode",values["__final_quality_preview"]]
+             "--reviewed-fresh-originals","--continue-completed","--preview-mode",values["__final_quality_preview"],
+             "--expected-inputs",json.dumps(values["__final_quality_inputs"],sort_keys=True)]
         if values["__final_quality_turbo"]: cmd+=["--turbo",values["__final_quality_turbo"]]
         p.dirs.append(str(out))
         p.stages.append(Stage("Training",cmd))
