@@ -88,6 +88,10 @@ def run(parent,out):
     from compression_suite import commands,stream
     from fit_queue import OOM_EXIT,arg
     import q4_execution as ex
+    import torch
+    from research_trace import fingerprint
+    if os.environ.get('FIZGIG_EXPERIMENTAL_STREAM_RING') is not None:
+        raise ValueError('unset FIZGIG_EXPERIMENTAL_STREAM_RING for the fixed two-slot sweep')
     parent=parent.resolve(); out=out.resolve()
     if parent==out or parent in out.parents or out in parent.parents: raise ValueError("use separate capacity output")
     with FileLock(str(parent/"phase12.lock"),timeout=0):
@@ -135,6 +139,17 @@ def run(parent,out):
                     if rc or rec.get("status")!="finished" or rec.get("completed_updates")!=LIMIT or rec.get("optimizer_class")!="MuonME":
                         raise RuntimeError("unexpected arm failure: "+name)
                     if rec["residency"]!=residency(rec["stream"],swap): raise ValueError("residency mismatch")
+                    native=report["arms"]["native-int8-swap26"]
+                    if any(rec[k]!=native[k] for k in ("optimizer_groups","device_name","torch_version","physical_vram_bytes")):
+                        raise ValueError("paired runtime mismatch")
+                    if rec["raw_sha256"]!=RAW_SHA or rec["archive_sha256"]!=({"native-int8":None,"original-int4":Q4_SHA,"refined-int4":REFINED_SHA}[label]):
+                        raise ValueError("base identity mismatch")
+                    if label!=ARMS[0] and (rec["packed_projections"]!=224 or rec["packed_bytes"]!=6457393152):
+                        raise ValueError("packed inventory mismatch")
+                    snapshot=torch.load(dest/".fizgig_val_adapter.pt",map_location="cpu",weights_only=True)
+                    sig=fingerprint(snapshot)
+                    if sig!=r["arms"]["native-int8"]["snapshot_fingerprint"]: raise ValueError("holdout snapshot differs from Phase 12")
+                    report["arms"][name]["snapshot_fingerprint"]=sig
                     tp=dest/"combined-trace.json"; t=read(tp)
                     check_trace(t,reference,train,held)
                     verify(dest/"adapter.safetensors",rec["final_sha256"])
