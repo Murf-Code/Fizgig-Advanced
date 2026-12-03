@@ -273,7 +273,7 @@ def main():
         raise ValueError("invalid Phase 11 worker contract")
     if a.phase12 and (a.limit!=250 or swap!=26 or a.optimizer!="muon_me" or a.base not in ("int8",execution.NAME) or (a.base==execution.NAME and (a.speed_mode!="reuse" or a.cache_mib!=256))):
         raise ValueError("invalid Phase 12 worker contract")
-    if a.final_quality and (a.limit!=500 or swap!=26 or a.optimizer!="muon_me" or a.base not in ("int8",execution.NAME) or "--validation_loss" not in tail or arg(tail,"--validation_images")!="10" or (a.base==execution.NAME and (a.speed_mode!="reuse_rotation" or a.cache_mib!=256)) or a.rotation_study or a.profile_operations):
+    if a.final_quality and (a.limit!=220 or swap!=26 or a.optimizer!="muon_me" or a.base not in ("int8",execution.NAME) or "--validation_loss" not in tail or arg(tail,"--validation_images")!="5" or (a.base==execution.NAME and (a.speed_mode!="reuse_rotation" or a.cache_mib!=256)) or a.rotation_study or a.profile_operations):
         raise ValueError("invalid final quality worker contract")
     if (a.rotation_study and (not a.capacity or swap!=26 or a.base not in ("int8",execution.NAME) or (a.base==execution.NAME and a.speed_mode not in ("reuse","reuse_rotation")))) or (a.profile_operations and not a.rotation_study) or (a.speed_mode=="reuse_rotation" and not (a.rotation_study or a.final_quality)):
         raise ValueError("invalid rotation study contract")
