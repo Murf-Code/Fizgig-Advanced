@@ -43,6 +43,7 @@ def main():
         if swaps!=26: raise ValueError("unexpected deployment swaps")
         net=FamilyLoRA(model,driver,device=device)
         expected={k[:-7] for k in codec.ELIGIBLE}
+        model.eval()
         def score():
             result=val.run(driver,model,device,net,swapped=True)
             if result is None or not math.isfinite(result[0]): raise ValueError("invalid transfer score")
@@ -53,7 +54,7 @@ def main():
             cond=driver.batch_cond(val.batches[recipe["source"]],device)
             driver.block_swap_mode(model,inference=True)
             try:
-                model.eval(); net.eval()
+                model.eval()  # FamilyLoRA manages wrappers attached to model; it is not nn.Module.
                 lat=driver.generate(model,cond,recipe["width"],recipe["height"],steps=recipe["steps"],
                                     seed=recipe["seed"],cfg=recipe["cfg"])
                 if not torch.isfinite(lat).all(): raise ValueError("nonfinite preview")
@@ -74,6 +75,7 @@ def main():
             try:
                 if {k for k,v in net.wrapped.items() if label in v.adapters}!=expected:
                     raise ValueError("incomplete portable adapter coverage")
+                model.eval()  # newly attached frozen adapters inherit evaluation mode
                 report["scores"][label]=score()
                 render(label)
                 report["scores"][label]["adapter_sha256"]=codec.sha256(path)
