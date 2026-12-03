@@ -103,7 +103,7 @@ def packed_loader(archive,base,expected_raw,expected_archive,metrics,speed_mode=
 class CombinedTrace:
     seed=Trace.seed
 
-    def __init__(self,reference=None,limit=0,phase11=False,capacity=False,rotation_study=False):
+    def __init__(self,reference=None,limit=0,phase11=False,capacity=False,rotation_study=False,grid_side=1024,grid_rank=32):
         self.reference=reference
         self.limit=limit
         self.steps=[]
@@ -114,6 +114,8 @@ class CombinedTrace:
         self.phase11=phase11
         self.capacity=capacity
         self.rotation_study=rotation_study
+        self.grid_side=grid_side
+        self.grid_rank=grid_rank
         self.first_update=None
 
     def start(self,net,out,seed):
@@ -123,6 +125,8 @@ class CombinedTrace:
         expected={k[:-7] for k in codec.ELIGIBLE}
         if set(targets)!=expected or any(len(a)!=2 or a[1].weight.count_nonzero().item()!=0 for a in targets.values()):
             raise RuntimeError("expected fresh zero-up LoRA on all 224 main projections")
+        if any(a[0].weight.shape[0]!=self.grid_rank or a[1].weight.shape[1]!=self.grid_rank for a in targets.values()):
+            raise ValueError("actual LoRA rank mismatch")
         self.params=[p for a in targets.values() for p in a.parameters()]
         if self.phase11: self.targets=targets
         if any(p.dtype!=torch.float32 for p in self.params): raise ValueError("FP32 factors required")
@@ -141,8 +145,9 @@ class CombinedTrace:
             raise RuntimeError("paired input mismatch at "+str(i+1))
         # Latent spatial size * 8x8 (Krea2 VAE); reject silent small buckets.
         pixels=int(latents.shape[-1]*latents.shape[-2]*64)
-        if not 800000<=pixels<=1200000:
-            raise ValueError(f"expected 1 MP bucket, got {pixels} pixels")
+        lo,hi=(800000,1200000) if self.grid_side==1024 else (self.grid_side**2*.8,self.grid_side**2*1.2)
+        if not lo<=pixels<=hi:
+            raise ValueError(f"unexpected realized {self.grid_side}px target bucket: {pixels} pixels")
         torch.cuda.synchronize(self.device)
         self.pending={"step":i+1,"input_sha256":sig,"pixels":pixels,
                       "items":list(map(str,batch.get("item_keys") or []))}
@@ -231,6 +236,9 @@ def main():
     mode.add_argument("--capacity",action="store_true")
     ap.add_argument("--rotation-study",action="store_true")
     ap.add_argument("--profile-operations",action="store_true")
+    ap.add_argument("--capacity-grid",action="store_true")
+    ap.add_argument("--grid-rank",type=int,default=32)
+    ap.add_argument("--grid-side",type=int,default=1024)
     argv=sys.argv[1:]; cut=argv.index("--"); a=ap.parse_args(argv[:cut]); tail=argv[cut+1:]
     sys.path.insert(0,str(a.repo.resolve()/"src"))
     from fizgig.families import train,quant
@@ -241,10 +249,15 @@ def main():
     from fizgig.krea2.driver import Krea2Driver
     out=Path(arg(tail,"--output_dir"))
     swap=int(arg(tail,"--blocks_to_swap"))
+    if a.capacity_grid:
+        from phase15_combined_capacity import CONFIGS
+        if not a.capacity or not a.rotation_study or a.profile_operations or (a.grid_rank,a.grid_side) not in CONFIGS or swap!=26 or (a.base==execution.NAME and a.speed_mode!="reuse_rotation"):
+            raise ValueError("invalid combined capacity grid contract")
+    elif (a.grid_rank,a.grid_side)!=(32,1024): raise ValueError("grid settings require explicit capacity grid")
     if (arg(tail,"--family")!="krea2" or arg(tail,"--precision")!="int8" or arg(tail,"--optimizer_type")!=a.optimizer
         or arg(tail,"--optimizer_args")!=OPT_ARGS+(" chunk_memory_mib=128" if a.optimizer=="muon_me" else "")
         or float(arg(tail,"--learning_rate"))!=LR or float(arg(tail,"--ema_decay"))!=.98
-        or int(arg(tail,"--network_dim"))!=32 or float(arg(tail,"--network_alpha"))!=32
+        or int(arg(tail,"--network_dim"))!=a.grid_rank or float(arg(tail,"--network_alpha"))!=a.grid_rank
         or arg(tail,"--max_train_epochs")!=("5" if a.phase12 else "2") or not 0<=swap<=26 or a.limit<0
         or [tail[i+1] for i,x in enumerate(tail) if x=="--family_option"]!=["training_method=global_replay"]
         or any(x in tail for x in ("--resume","--finetune","--train_blocks","--adaptive_lr","--batch_size_auto",
@@ -268,6 +281,7 @@ def main():
              "speed_mode":a.speed_mode,"cache_mib":a.cache_mib,
              "raw_sha256":a.raw_sha,"archive_sha256":a.archive_sha,
              "peak_allocated_bytes":0,"peak_reserved_bytes":0}
+    if a.capacity_grid: metrics.update(grid_rank=a.grid_rank,grid_side=a.grid_side)
     start=time.monotonic()
     monitor=None
     old_load=quant.load_base
@@ -279,7 +293,7 @@ def main():
     old_scope=getattr(Krea2Driver,"_littlebit_replay_scope",None)
     old_loss=Krea2Driver.training_loss
     old_backward=Krea2Driver.backward_training_loss
-    trace=CombinedTrace(json.loads(a.reference.read_text(encoding="utf-8")) if a.reference else None,a.limit,a.phase11 or a.phase12,capacity=a.capacity,rotation_study=a.rotation_study)
+    trace=CombinedTrace(json.loads(a.reference.read_text(encoding="utf-8")) if a.reference else None,a.limit,a.phase11 or a.phase12,capacity=a.capacity,rotation_study=a.rotation_study,grid_side=a.grid_side,grid_rank=a.grid_rank)
     def collect(device=None):
         if torch.cuda.is_initialized():
             metrics["peak_allocated_bytes"]=max(metrics["peak_allocated_bytes"],torch.cuda.max_memory_allocated(device))
