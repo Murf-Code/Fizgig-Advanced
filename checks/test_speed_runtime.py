@@ -94,3 +94,15 @@ def test_rotation_scope_mutation_exception_and_inference():
             assert rt.forward_rotate(y,True) is not a
         assert rt.observer_snapshot()["rotation_hits"]==1
     finally: rt.configure_observers()
+
+
+def test_rotation_report_distinguishes_timing_and_profile():
+    from phase14_rotation import summarize
+    row={"forward_requests":8,"forward_rotations":4,"rotation_hits":4,"decode_calls":8}
+    trace={"steps":[{"operations":dict(row)} for _ in range(12)]}
+    assert summarize(trace,"reuse_rotation",False)["rotation_hits"]==4
+    with pytest.raises(ValueError): summarize(trace,"reuse",False)
+    with pytest.raises(ValueError): summarize(trace,"reuse_rotation",True)
+    for step in trace["steps"]: step["operations"]["cuda_event_ms"]={"decode":5.}
+    assert summarize(trace,"reuse_rotation",True)["median_cuda_event_ms"]["decode"]==5.
+    with pytest.raises(ValueError): summarize(trace,"reuse_rotation",False)
