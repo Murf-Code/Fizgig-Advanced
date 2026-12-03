@@ -12,7 +12,8 @@ import packed_wide as wide
 import qh_overlay_runtime as overlay
 import native_codec as codec
 
-MODES=("wide","reuse","direct32","direct64","direct128","reuse_rotation")
+MODES=("wide","reuse","direct32","direct64","direct128")
+EXECUTION_MODES=(*MODES,"reuse_rotation")
 TILES={"direct32":(32,64,64,4),"direct64":(64,64,64,4),"direct128":(128,64,64,8)}
 _budget=ContextVar("packed_replay_budget",default=None)
 
@@ -117,7 +118,7 @@ def dense(p,s,backend):
 
 
 def action(x,p,s,mode,back=False,backend="triton",cached=None):
-    if mode not in MODES: raise ValueError("invalid speed mode")
+    if mode not in EXECUTION_MODES: raise ValueError("invalid speed mode")
     if mode in TILES:
         if s["codec"]!=ex.NAME: raise ValueError("direct requires execution Q4")
         return ex.action(x,p,s,back=back,backend=backend,tile=TILES[mode])
@@ -155,7 +156,7 @@ def _forward(self,x):
 
 
 def install(mod,p,s,mode,backend="triton"):
-    if mode not in MODES: raise ValueError("unsupported speed mode")
+    if mode not in EXECUTION_MODES: raise ValueError("unsupported speed mode")
     if s["shape"]!=[mod.out_features,mod.in_features]: raise ValueError("shape mismatch")
     if s["codec"]==ex.NAME: ex.parts(p,s)
     elif s["codec"]==overlay.NAME and mode in ("wide","reuse"): overlay.validate(p,s,codec._unpack)
