@@ -33,25 +33,51 @@ def parent_plans(expanded):
         items.append({"source_sha256":row["source_sha256"],"latent_sha256":found[0][1]})
     return [*old,{"items":items}]
 
+def source_policy(old,reuse_development):
+    if not reuse_development: return old
+    # prior_plans order is pinned: development, Phase7 confirmation,
+    # Phase10 confirmation, Phase11, Phase12. Only development may overlap.
+    if len(old)!=5 or old[0].get("plan_sha256") is None or len(old[0].get("items",[]))!=32:
+        raise ValueError("expected pinned 32-source development plan")
+    return old[1:]
+
+def overlap_report(rows,unused,old):
+    development={v["source_sha256"] for v in old[0]["items"]}
+    return {role:sum(r["role"]==role and r["source_sha256"] in development for r in [*rows,*unused])
+            for role in ("train","holdout","unused")}
+
 def select_split(images,old):
     excluded={v["source_sha256"] for p in old for v in p["items"]}
-    unused=panel.pool(images,[],excluded,limit=3)
-    if len(unused)!=3: raise ValueError("Need three fresh sample-only sources")
-    excluded.update(v["source_sha256"] for v in unused)
-    captions={panel.normalized(v["prompt"]) for v in unused}
-    rows=[]; stems=set()
+    if not images.is_dir(): raise ValueError("Dataset folder not found: "+str(images))
+    candidates=[]; stems=set(); counts={"images":0,"missing_caption":0,"prior_overlap":0,"duplicate_source":0,"empty_or_invalid_caption":0,"stem_collision":0}
+    seen=set()
     for p in sorted(images.iterdir(),key=lambda p:(digest(["ferwilder-quality-v1",p.name]),p.name)):
-        if not p.is_file() or p.suffix.lower() not in panel.SUFFIXES or not p.with_suffix(".txt").is_file() or p.stem.casefold() in stems: continue
-        if sha(p) in excluded: continue
-        try: row=panel.entry(p,"holdout" if len(rows)<HOLD else "train")
-        except (ValueError,UnicodeError): continue
-        c=panel.normalized(row["prompt"])
-        if c in captions: continue
-        rows.append({k:v for k,v in row.items() if k!="prompt"})
-        excluded.add(row["source_sha256"]); stems.add(p.stem.casefold()); captions.add(c)
-    print(f"[Ferwilder] {len(rows)} eligible distinct training/holdout candidates after reserving three visual sources",flush=True)
-    if len(rows)<TRAIN+HOLD: raise ValueError(f"Need {TRAIN+HOLD+3} fresh distinct captioned images; only {len(rows)+3} eligible. Use the intended Small test dataset; no silent split reduction.")
-    return rows[:TRAIN+HOLD],unused
+        if not p.is_file() or p.suffix.lower() not in panel.SUFFIXES: continue
+        counts["images"]+=1
+        if not p.with_suffix(".txt").is_file(): counts["missing_caption"]+=1; continue
+        h=sha(p)
+        if h in excluded: counts["prior_overlap"]+=1; continue
+        if h in seen: counts["duplicate_source"]+=1; continue
+        if p.stem.casefold() in stems: counts["stem_collision"]+=1; continue
+        try: row=panel.entry(p,"train")
+        except (ValueError,UnicodeError): counts["empty_or_invalid_caption"]+=1; continue
+        if row["source_sha256"]!=h: raise ValueError("source changed during scan")
+        candidates.append(row); seen.add(h); stems.add(p.stem.casefold())
+    print(f"[Ferwilder] eligible={len(candidates)}; exclusions={counts}",flush=True)
+    if len(candidates)<TRAIN+HOLD+3: raise ValueError(f"Need {TRAIN+HOLD+3} distinct captioned images; only {len(candidates)} eligible. See exclusions above.")
+    # Repeated captions in training are legitimate. Reserve three unique captions
+    # for sample-only images, avoiding duplicate captions in the training split.
+    from collections import Counter
+    freq=Counter(panel.normalized(r["prompt"]) for r in candidates)
+    unused=[{**r,"role":"unused"} for r in candidates if freq[panel.normalized(r["prompt"])]==1][:3]
+    if len(unused)!=3: raise ValueError("Need three distinct sample-only captions not shared with training")
+    reserved={r["source_sha256"] for r in unused}
+    rows=[]
+    for r in candidates:
+        if r["source_sha256"] in reserved: continue
+        rows.append({**{k:v for k,v in r.items() if k!="prompt"},"role":"holdout" if len(rows)<HOLD else "train"})
+        if len(rows)==TRAIN+HOLD: break
+    return rows,unused
 
 def prepare_panel(out,rows,unused):
     inv={}
@@ -59,8 +85,10 @@ def prepare_panel(out,rows,unused):
         for i,row in enumerate([r for r in rows if r["role"]==role]):
             inv[f"{prefix}{i+1:02}"]=panel.entry(Path(row["source"]),role)
     inv.update({f"U{i+1:02}":v for i,v in enumerate(unused)})
+    first="T01"; second=next((k for k,v in inv.items() if v["role"]=="train" and panel.normalized(v["prompt"])!=panel.normalized(inv[first]["prompt"])),None)
+    if second is None: raise ValueError("Need two distinct training sample captions")
     selection={"approved":False,"near_duplicates_reviewed":False,
-               "samples":[{"role":"train","id":"T01"},{"role":"train","id":"T02"},
+               "samples":[{"role":"train","id":first},{"role":"train","id":second},
                           *[{"role":"unused","id":f"U{i:02}"} for i in range(1,4)],
                           {"role":"custom","prompt":"A stylized animal character in a colorful city street, expressive illustration."}]}
     panel.make_review(out,inv,selection)
@@ -109,21 +137,25 @@ def run(a):
     if os.environ.get("FIZGIG_EXPERIMENTAL_STREAM_RING") is not None: raise ValueError("unset experimental ring override")
     out.mkdir(parents=True,exist_ok=True)
     with FileLock(str(out/"final-quality.lock"),timeout=0):
-        old=parent_plans(a.expanded)
+        all_old=parent_plans(a.expanded)
+        old=source_policy(all_old,a.reuse_development_sources)
+        policy="development-reuse" if a.reuse_development_sources else "fresh-only"
         selection=out/"reviewed-sources.json"
         if not selection.exists():
             if not a.prepare_only: raise ValueError("Run --prepare-only and review the staged subset first")
             rows,unused=select_split(a.images,old)
-            write(selection,{"sources":rows,"unused":unused,"protocol":"ferwilder-quality-v1"})
+            write(selection,{"sources":rows,"unused":unused,"protocol":"ferwilder-quality-v1","source_policy":policy,"development_overlap":overlap_report(rows,unused,all_old)})
             prepare_panel(out,rows,unused)
         else:
             frozen=read(selection)
             rows,unused=frozen["sources"],frozen["unused"]
-            if frozen["protocol"]!="ferwilder-quality-v1": raise ValueError("wrong source protocol")
+            if frozen["protocol"]!="ferwilder-quality-v1" or frozen.get("source_policy","fresh-only")!=policy: raise ValueError("wrong frozen source policy; use a new output directory")
         if any(Path(r["source"]).parent!=a.images for r in rows): raise ValueError("source folder changed")
         validate_sources(rows,old,train=TRAIN,hold=HOLD)
         excluded={v["source_sha256"] for p in old for v in p["items"]}|{v["source_sha256"] for v in rows}
         if len(unused)!=3 or len({v["source_sha256"] for v in unused})!=3 or any(v["source_sha256"] in excluded or Path(v["source"]).parent!=a.images or v!=panel.entry(Path(v["source"]),"unused") for v in unused): raise ValueError("invalid sample-only inventory")
+        overlap=overlap_report(rows,unused,all_old)
+        print("[Ferwilder] source policy:",policy,"development overlap:",overlap,flush=True)
         folder=stage_sources(out,rows)
         print("Selected 22 training + 5 held-out originals:",folder,flush=True)
         for r in rows: print(r["role"],Path(r["source"]).name,flush=True)
@@ -140,7 +172,7 @@ def run(a):
         if rp.exists(): raise FileExistsError("Final quality already started; use a new explicit output for a separately declared run")
         report={"protocol":"q4-final-quality-v1","status":"running","promotion_allowed":False,
                 "prior_compression_gate":"failed","numerical_gate":"pending_review","limit":LIMIT,"mode":MODE,"cache_mib":CACHE_MIB,"arms":{},
-                "source_review_attested":True,"selection_sha256":sha(selection),"prompt_sha256":prompt_hash,"epochs":10,"train_seed":43,"checkpoint_epochs":EPOCHS,"inventory_sha256":inventory_hash}
+                "source_review_attested":True,"source_policy":policy,"development_overlap":overlap,"independent_compression_confirmation":False,"selection_sha256":sha(selection),"prompt_sha256":prompt_hash,"epochs":10,"train_seed":43,"checkpoint_epochs":EPOCHS,"inventory_sha256":inventory_hash}
         start=time.monotonic()
         def save():
             report["seconds"]=time.monotonic()-start; write(rp,report)
@@ -275,6 +307,7 @@ def main():
     p.add_argument("--q4",type=Path,default=ROOT/"output_loras/q4-execution-v2/q4-execution.safetensors")
     p.add_argument("--expanded",type=Path,default=BASE/"q4-expanded-v1")
     p.add_argument("--out",type=Path,default=BASE/"q4-expanded-v1/final-quality-ferwilder-v1")
+    p.add_argument("--reuse-development-sources",action="store_true",help="Allow overlap only with pinned compression development sources; no independent qualification claim")
     modes=p.add_mutually_exclusive_group(required=True)
     modes.add_argument("--prepare-only",action="store_true")
     modes.add_argument("--reviewed-fresh-originals",action="store_true")
