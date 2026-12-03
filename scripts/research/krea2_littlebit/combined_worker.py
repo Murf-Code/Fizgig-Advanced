@@ -216,7 +216,7 @@ def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--repo",type=Path,required=True)
     ap.add_argument("--base",choices=(*BASES,execution.NAME),required=True)
-    ap.add_argument("--speed-mode",choices=speed_runtime.MODES)
+    ap.add_argument("--speed-mode",choices=speed_runtime.EXECUTION_MODES)
     ap.add_argument("--cache-mib",type=int,default=256)
     ap.add_argument("--optimizer",choices=OPTIMIZERS,required=True)
     ap.add_argument("--raw-sha",required=True)
