@@ -11,7 +11,7 @@ from phase11_portable_lora import (ROOT,BASE,RAW_SHA,Q4_SHA,LOCK_SHA,REFINED_SHA
     sha,digest,read,write,verify,select_sources,validate_sources,stage_sources,cache_inventory,item_stem,
     check_trace,check_transfer,trainer_args,parent_plans as phase11_parents)
 from phase12_visual import PROMPT_TEMPLATE,validate_prompts
-TRAIN,HOLD,LIMIT=16,8,80
+TRAIN,HOLD,LIMIT=50,10,250
 PHASE11_REPORT_SHA="893540da42fac73b43cada2695f0273fbc7deff12aae0a71d1fc0729addd3794"
 
 def parent_plans(expanded):
@@ -66,7 +66,7 @@ def run(a):
         if any(Path(r["source"]).parent!=a.images for r in rows): raise ValueError("source folder changed")
         validate_sources(rows,old,train=TRAIN,hold=HOLD)
         folder=stage_sources(out,rows)
-        print("Selected 16 training + 8 held-out originals:",folder,flush=True)
+        print("Selected 50 training + 10 held-out originals:",folder,flush=True)
         for r in rows: print(r["role"],Path(r["source"]).name,flush=True)
         prompt_path=out/"visual-prompts.json"
         if a.prepare_only:
@@ -140,7 +140,7 @@ def run(a):
                     raise ValueError("optimizer or stream mismatch")
                 trace_path=dest/"combined-trace.json"; trace=read(trace_path)
                 check_trace(trace,reference,train_stems,held_stems,limit=LIMIT,passes=5)
-                if [v['update'] for v in trace['validation']]!=[0,16,32,48,64]: raise ValueError('missing epoch validation')
+                if [v['update'] for v in trace['validation']]!=[0,50,100,150,200]: raise ValueError('missing epoch validation')
                 snap_path=dest/".fizgig_val_adapter.pt"; snap=torch.load(snap_path,map_location="cpu",weights_only=True)
                 if len(snap["wanted"])!=HOLD or {item_stem(x,held_stems) for x in snap["wanted"]}!=held_stems or set(snap["wanted"])!=set(snap["batches"]) or snap["ts"]!=[.125,.375,.625,.875] or snap["seed"]!=42:
                     raise ValueError("invalid actual held-out snapshot")
