@@ -2141,8 +2141,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     if slider:
         driver.slider_setup(group)           # e.g. H3: still previews unless the pairs are clips
     bsz = max((int(getattr(ds, "batch_size", 1) or 1) for ds in group.datasets), default=1)   # a prompt slider has none
-    if refined_base is not None:
-        # Do not rely on the requested MP alone: actual cached buckets may differ.
+    bucket_areas = []
+    if refined_base is not None or auto_joint_resolved:
+        # Recheck the actual worst cached bucket for either resolved base.
         bucket_areas = [k[-2]*k[-1]/1e6 for ds in group.datasets
                         for k in ds.batch_manager.bucket_resos]
         if not bucket_areas or stage_dataset_config:
@@ -2332,6 +2333,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     from fizgig.families import vram_plan
     _res = user_config.get("general", {}).get("resolution") or [1024, 1024]
     _vram_mp = (_res[0] * _res[1] if isinstance(_res, (list, tuple)) else _res * _res) / 1e6
+    if bucket_areas:
+        _vram_mp = max(_vram_mp, max(bucket_areas))
     # this run's LoRA rank and optimizer past the figures' recipe, and what past runs measured (vram_plan); a
     # fine-tune trains no LoRA and plans its windows itself
     _vram_learn = not finetune and bool(getattr(desc, "train_memory", None))
@@ -2384,7 +2387,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             if desc.key == "krea2":
                 from fizgig.families.hardware_plan import enforce_launch_assessment
                 enforce_launch_assessment(planned, qualification=refined_base is not None and
-                                          requested_precision != "auto")
+                                          requested_precision != "auto"
+                                          and network_dim == 32 and _vram_mp <= 1.048576)
                 if auto_joint_resolved and not (planned.get("provisional") and planned.get("fits")):
                     raise RuntimeError("Memory preflight: resolved Auto plan cannot be confirmed on current budgets")
             _vram_adapter, _vram_why = planned["extra_gb"], planned["extra_why"]
