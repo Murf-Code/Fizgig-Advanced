@@ -67,8 +67,8 @@ def test_refined_manual_form_command_and_native_auto(setup):
     {"KREA2_SELECTIVE_BLOCK_CHECK": True},
     {"OPTIMIZER_TYPE": "adamw"},
     {"BATCH_SIZE": "2"},
-    {"NETWORK_DIM": "128", "NETWORK_ALPHA": "128"},
-    {"DATASET_MEGAPIXELS": "2.0"},
+    {"NETWORK_DIM": "0", "NETWORK_ALPHA": "32"},
+    {"DATASET_MEGAPIXELS": "0"},
 ])
 def test_refined_incompatible_form_is_rejected(setup, changes):
     desc, packed, inputs = setup
@@ -195,3 +195,13 @@ def test_auto_web_preview_matches_launcher_recipe(setup):
     assert run["refined_archive"] == str(packed)
     assert not run_for(desc, {**values, "vram_reclaim": {"auto_reclaim_vram": "1"}},
                        st["models"])["refined_auto"]
+
+
+@pytest.mark.parametrize("rank,alpha,mp", [(64,64,1.0),(32,16,1.5),(128,64,2.0)])
+def test_refined_workload_launch_not_fixed_to_research_rank(setup, rank, alpha, mp):
+    desc, packed, inputs = setup
+    st = inputs(NETWORK_DIM=str(rank), NETWORK_ALPHA=str(alpha), DATASET_MEGAPIXELS=str(mp))
+    assert launch.precision_problems(desc, st) == []
+    cmd = launch.train_command(desc, st, launch.LaunchPlan())
+    assert cmd[cmd.index("--network_dim")+1] == str(rank)
+    assert float(cmd[cmd.index("--network_alpha")+1]) == alpha
