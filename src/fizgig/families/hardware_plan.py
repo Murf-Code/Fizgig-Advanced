@@ -245,11 +245,14 @@ def storage_shortfalls(components, gpu_free_gib, host_available_gib):
     return out
 
 
-def enforce_launch_assessment(plan, *, qualification=False, require_auto_budget=False):
+def enforce_launch_assessment(plan, *, qualification=False, require_auto_budget=False,
+                              manual_vram=False):
     """Reject a known budget shortfall, without calling an unknown peak a fit.
 
     Qualification is explicitly allowed to collect missing peak evidence.
     Legacy native estimates without an exact census remain advisory.
+    Explicit manual precision and swap may accept a soft GPU estimate
+    shortfall; Auto, compatibility, exact storage and host guards remain strict.
     """
     if plan.get("eligibility_reason"):
         raise RuntimeError("Memory preflight: " + plan["eligibility_reason"])
@@ -260,6 +263,10 @@ def enforce_launch_assessment(plan, *, qualification=False, require_auto_budget=
     if plan.get("host_fit") is False:
         raise RuntimeError("Memory preflight: " + plan["reason"])
     total, free = plan.get("total_gb"), plan.get("free_gb")
+    manual = (manual_vram and not require_auto_budget and not plan.get("auto_no_fit")
+              and plan.get("manual_vram_advisory") is True)
+    if manual and total is not None and free is not None and total > free:
+        return "manual_vram_warning"
     if (plan.get("exact_targets") or require_auto_budget or plan.get("auto_no_fit")) and total is not None and free is not None and total > free:
         raise RuntimeError(f"Memory preflight: estimated {total:.2f} GiB VRAM including margin; "
                            f"only {free:.2f} GiB free. Reduce workload or free memory.")

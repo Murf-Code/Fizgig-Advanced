@@ -674,6 +674,8 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
         assert abs(sum(v for _,v in result["breakdown"])-result["total_gb"])<1e-8
     assert all(a["total_gb"]>b["total_gb"] for a,b in zip(results,results[1:]))
     assert not results[15]["fits"]
+    assert results[15]["manual_vram_advisory"]
+    assert hardware_plan.enforce_launch_assessment(results[15], manual_vram=True) == "manual_vram_warning"
     # The physical visualization responds to the actual optimizer, without
     # weakening the provisional conservative launch/Auto estimate.
     def variant(opt, rank=32, args="", ema=.98):
@@ -877,3 +879,20 @@ def test_memory_preview_token_polling(monkeypatch):
     assert result["precision"]=="int8" and result["swap"]==2
     assert not result.get("pending")
     assert bp.poll_preview("missing")=={"expired":True}
+
+
+def test_optimizer_panel_components_manual_vram_launch_warning():
+    import pytest
+    from fizgig.families.hardware_plan import enforce_launch_assessment
+    plan = dict(precision="refined_int4", total_gb=13.76, free_gb=10.80,
+                exact_targets=True, host_fit=True, fits=False,
+                manual_vram_advisory=True, provisional=True)
+    assert enforce_launch_assessment(plan, manual_vram=True) == "manual_vram_warning"
+    for options in ({}, {"manual_vram": True, "require_auto_budget": True}):
+        with pytest.raises(RuntimeError, match="Memory preflight"):
+            enforce_launch_assessment(plan, **options)
+    for extra in ({"host_fit": False}, {"gpu_storage_fit": False},
+                  {"eligibility_reason": "unsupported"}, {"optimizer_unqualified": True},
+                  {"auto_no_fit": True}, {"manual_vram_advisory": False}):
+        with pytest.raises(RuntimeError, match="Memory preflight"):
+            enforce_launch_assessment({**plan, **extra, "reason": "test"}, manual_vram=True)

@@ -2389,10 +2389,18 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     state_arch += ":refined-int4-v1"
             if desc.key == "krea2":
                 from fizgig.families.hardware_plan import enforce_launch_assessment
-                enforce_launch_assessment(planned, qualification=refined_base is not None and
+                gate = enforce_launch_assessment(planned, qualification=refined_base is not None and
                                           requested_precision != "auto" and requested_swap >= 0
                                           and network_dim == 32 and _vram_mp <= 1.048576,
-                                          require_auto_budget=requested_precision == "auto" or requested_swap == -1)
+                                          require_auto_budget=requested_precision == "auto" or requested_swap == -1
+                                              or auto_joint_resolved,
+                                          manual_vram=requested_precision != "auto" and requested_swap >= 0
+                                              and not auto_joint_resolved and not batch_size_auto)
+                if gate == "manual_vram_warning":
+                    logger.warning("[vram] Manual precision/block swap: conservative launch budget %.2f GiB "
+                                   "exceeds %.2f GiB free. Continuing at requested settings; dedicated-memory "
+                                   "spillover, severe slowdown or CUDA OOM are possible.",
+                                   planned["total_gb"], planned["free_gb"])
                 if auto_joint_resolved and not (planned.get("provisional") and planned.get("fits")):
                     raise RuntimeError("Memory preflight: resolved Auto plan cannot be confirmed on current budgets")
             _vram_adapter, _vram_why = planned["extra_gb"], planned["extra_why"]

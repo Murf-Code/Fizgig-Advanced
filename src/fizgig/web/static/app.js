@@ -1390,7 +1390,8 @@ function showVramPlan(note, plan) {
   const fitText = plan.host_fit === false ? "system RAM shortfall" :
     plan.gpu_storage_fit === false ? "GPU weight-storage shortfall" :
     !plan.exact_targets ? "target map unverified" : !knownVram ? "peak fit unknown" :
-    plan.fits ? (plan.provisional ? "estimated RAM and VRAM fit" : "estimated VRAM fit") : "launch budget not met";
+    plan.fits ? (plan.provisional ? "estimated RAM and VRAM fit" : "estimated VRAM fit") :
+    plan.manual_vram_advisory ? "manual · conservative VRAM warning" : "launch budget not met";
   panel.append(el("div", {text: vramPlanLabel(plan) + " · " + fitText}));
   if (plan.conditional_preview) panel.append(el("div",{text:"Global replay preview only — current settings are incompatible."}));
   if (plan.optimizer_unqualified) panel.append(el("div",{text:"Optimizer estimate only — Refined INT4 optimizer has no supported LoRA memory model."}));
@@ -1676,7 +1677,9 @@ function vramSpillStatus(plan, c) {
   if (plan?.eligibility_reason || plan?.host_fit === false)
     return {tone:"muted",text:"Training blocked · see launch details"};
   if (c.launchOver > 0 || plan?.auto_no_fit)
-    return {tone:"caution",text:"Estimated to fit in VRAM · launch safety budget not met"};
+    return {tone:"caution",text:plan?.manual_vram_advisory ?
+      "Estimated to fit in VRAM · manual launch warning" :
+      "Estimated to fit in VRAM · launch safety budget not met"};
   if (c.freeHeadroom < .5)
     return {tone:"caution",text:"Tight VRAM fit · spill risk if usage increases"};
   return {tone:"good",text:"Estimated to fit in dedicated VRAM"};
@@ -1798,7 +1801,8 @@ function renderTotalVram(host, plan) {
       el("b",{text:fmt(Math.abs(c.freeHeadroom))+(c.freeHeadroom>=0?" headroom":" short")})));
   }
   if (c.launchOver > 0) summary.append(el("div",{class:"optimizer-vram-sub",
-    text:fmt(c.launchOver)+" over launch budget (includes safety allowances)"}));
+    text:fmt(c.launchOver)+" over launch budget (includes safety allowances)"+
+      (plan.manual_vram_advisory ? " · manual launch allowed" : "")}));
   summary.append(el("div",{class:"optimizer-vram-sub",text:vramPlanLabel({...plan,auto_no_fit:false})+
     (plan.auto_no_fit?" · candidate only":"")}));
   if (Number.isInteger(plan.pictures) && plan.pictures >= 1) {

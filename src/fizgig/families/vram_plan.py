@@ -858,6 +858,16 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
             host_fit = False
             reason += f"; system RAM: master weights and Selective anchors need at least {minimum:.2f} GiB"
     auto_requested = precision == "auto" or swap == -1
+    # A manual choice may accept an estimated GPU peak shortfall only with
+    # verified storage, known budgets and no compatibility/host blockers.
+    # Preserve Auto (including previously resolved Auto) and batch policies.
+    manual_storage = storage_shortfalls(display_storage, free_gb, host["host_available_gib"])
+    manual_vram_advisory = bool(desc.key == "krea2" and p in ("int8", "refined_int4")
+        and not auto_requested and not run.get("refined_auto_resolved") and not run.get("auto_batch")
+        and exact and display_storage and not manual_storage
+        and not eligibility_reason and host_fit is not False
+        and total is not None and free_gb is not None
+        and (p != "refined_int4" or (estimated is not None and host_fit is True)))
     over_budget = ((total is not None and free_gb is not None and total > free_gb)
                    or host_fit is False or gpu_storage_fit is False)
     optimizer_inventory = (optimizer_components(desc, shapes, rank, opt, optimizer_args=args, exact=exact)
@@ -866,7 +876,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     # display peak by the UI. Never add these a second time to a peak.
     ema_storage = (optimizer_inventory["weights_gib"] if ema else 0.) if optimizer_inventory and exact else None
     from fizgig.families.hardware_plan import REPLAY_DEVICE_ALLOWANCE_GIB
-    return dict(ema_storage_gib=ema_storage,
+    return dict(ema_storage_gib=ema_storage, manual_vram_advisory=manual_vram_advisory,
                 runtime_allowance_gib=REPLAY_DEVICE_ALLOWANCE_GIB if estimated is not None else None,
                 display_runtime_allowance_gib=(0. if display_calibration else
                     REPLAY_DEVICE_ALLOWANCE_GIB if estimated is not None else None),
