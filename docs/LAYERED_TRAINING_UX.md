@@ -28,3 +28,7 @@ No schema row or value is replaced. The existing renderSections/renderRow/render
 - [ ] Right sidebar and other tabs are unchanged; test local WebView2 and browser.
 
 Initial implementation validated by whole-file JavaScript parsing and static original-ID inventory. `checks/test_layered_training_workspace.cjs` verifies placement of all original IDs, initial leaf, focus, scroll restoration, and retention of state. A branch-specific Node-only workflow also runs the existing VRAM and timestep UI regressions. Interactive browser and trainer checks still required before merging.
+
+## Information motion
+
+Inspired by the supplied partnership-dashboard animation: visible-only staggered bar entrance, progressive loss reveal, compact circular run-progress indicator, eased VRAM geometry and progress updates, stable metric tiles and one-time summary/log entrances. The exact figures, chart axes, sampler distribution and memory planner remain authoritative. Numeric updates use a brief emphasis rather than inventing intermediate loss or memory measurements. The live chart avoids replacing focused/hovered controls and skips identical payloads; its old ResizeObserver is disconnected when replaced. Reduced motion disables motion. No sidebar styling or trainer code changed.

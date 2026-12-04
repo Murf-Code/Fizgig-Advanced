@@ -1076,8 +1076,15 @@
           <div class="section-card accent-card run-card">
             <div class="card-title"><span>Run</span><span class="run-badge" id="runCardBadge"></span></div>
             <div class="card-content">
-              <div class="run-head"><span class="run-name" id="runName"></span>
+              <div class="run-head training-run-heading">
+                <div id="trainingProgressRing" class="training-progress-ring" role="img" aria-label="Run progress: 0%">
+                  <svg viewBox="0 0 64 64" aria-hidden="true"><circle class="training-progress-track" cx="32" cy="32" r="27"/>
+                    <circle class="training-progress-arc" cx="32" cy="32" r="27" pathLength="100"/>
+                    <text class="training-progress-number" x="32" y="33" text-anchor="middle" dominant-baseline="middle">0%</text></svg>
+                </div>
+                <div class="training-run-ident"><span class="run-name" id="runName"></span>
                 <span class="field-hint" id="runWhen"></span></div>
+              </div>
               <div class="run-bar run-bar-lg"><span id="runBar"></span></div>
               <div class="run-tiles" id="runTiles"></div>
               <div class="run-perf" id="runPerf"></div>

@@ -275,6 +275,104 @@ function triggerCheckBlock() {
  * Two persistent surfaces over the original schema-driven form. No form values,
  * run data, or trainer API behavior belong to this presentation layer.
  */
+
+/* TRAINING_MOTION_BEGIN
+ * Presentation only. Animate once on real exposure, never on each poll.
+ * The underlying chart data and accessible values always stay authoritative.
+ */
+function trainingMotionAllowed(node) {
+  if (!node?.isConnected || document.hidden || typeof node.animate !== "function" ||
+      typeof window.matchMedia !== "function" || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return false;
+  const leaf = node.closest(".training-leaf");
+  return !!leaf && !leaf.inert && $("tab-training")?.classList.contains("active") &&
+    !!node.getClientRects().length;
+}
+function trainingAnimate(node, frames, options) {
+  if (!trainingMotionAllowed(node)) return;
+  // An update interrupts the previous value transition rather than stacking animations.
+  node._trainingAnimation?.cancel();
+  node._trainingAnimation = node.animate(frames,{duration:420,easing:"cubic-bezier(.22,.75,.22,1)",...options});
+}
+function trainingMotionEntrance(node, kind) {
+  if (!trainingMotionAllowed(node) || node._trainingEntered) return false;
+  const r = node.getBoundingClientRect();
+  if (r.bottom <= 0 || r.top >= window.innerHeight || r.right <= 0 || r.left >= window.innerWidth) return false;
+  // Avoid an empty entrance before a graph or run has received valid data.
+  if (kind==="timestep" && !node.querySelector('.tm-bar[height]:not([height="0"])')) return false;
+  if (kind==="memory" && !node._valid) return false;
+  if (kind==="loss" && !node.querySelector("svg")) return false;
+  if (kind==="progress" && !node.dataset.percent) return false;
+  if (kind==="tiles" && !node.children.length) return false;
+  node._trainingEntered = true;
+  if (kind==="timestep") {
+    [...node.querySelectorAll(".tm-bar")].forEach((bar,i)=>trainingAnimate(bar,
+      [{transform:"scaleY(0)"},{transform:"scaleY(1)"}],{duration:380,delay:Math.min(i,19)*12,fill:"backwards"}));
+  } else if (kind==="memory") {
+    // Reveal only colored segments. Black headroom, capacity boundary and overflow remain truthful.
+    [...node.querySelectorAll(".total-vram-segment:not(.vram-color-headroom)")].filter(n=>parseFloat(n.style.width)>0)
+      .sort((a,b)=>parseFloat(a.style.left)-parseFloat(b.style.left)).forEach((segment,i)=>trainingAnimate(segment,
+        [{transform:"scaleX(0)"},{transform:"scaleX(1)"}],{duration:400,delay:Math.min(i,8)*18,fill:"backwards"}));
+  } else if (kind==="loss") {
+    trainingAnimate(node.querySelector("svg"),[{clipPath:"inset(0 100% 0 0)"},{clipPath:"inset(0 0 0 0)"}],{duration:580});
+  } else if (kind==="progress") {
+    const arc = node.querySelector(".training-progress-arc");
+    if (arc) trainingAnimate(arc,[{strokeDashoffset:"100"},{strokeDashoffset:arc.style.strokeDashoffset}],{duration:560});
+  } else if (kind==="tiles") {
+    [...node.children].forEach((tile,i)=>trainingAnimate(tile,[{opacity:.25,transform:"translateY(7px)"},{opacity:1,transform:"translateY(0)"}],
+      {duration:360,delay:Math.min(i,7)*45,fill:"backwards"}));
+  } else {
+    trainingAnimate(node,[{opacity:.45,transform:"translateY(8px)"},{opacity:1,transform:"translateY(0)"}],{duration:420});
+  }
+  return true;
+}
+let trainingMotionObserver;
+function trainingMotionWatch(node, kind) {
+  if (!node?.isConnected || node._trainingEntered) return;
+  node.dataset.trainingMotion = kind;
+  if (trainingMotionEntrance(node,kind)) { trainingMotionObserver?.unobserve(node); return; }
+  if (typeof IntersectionObserver !== "function") return;
+  if (!trainingMotionObserver) trainingMotionObserver = new IntersectionObserver(entries=>{
+    for (const entry of entries) if (!entry.target.isConnected ||
+      (entry.isIntersecting && trainingMotionEntrance(entry.target,entry.target.dataset.trainingMotion)))
+      trainingMotionObserver.unobserve(entry.target);
+  },{threshold:.05});
+  // Hidden leaves are still mounted and may geometrically intersect. Explicitly
+  // rescan when they come forward; no animation is consumed while inactive.
+  trainingMotionObserver.observe(node);
+}
+function trainingMotionScan() {
+  const leaf = $("trainingLeaves")?.dataset.leaf;
+  const front = $(leaf==="training"?"trainingMonitorLeaf":"trainingSettingsLeaf");
+  if (!front || !$("tab-training").classList.contains("active")) return;
+  for (const node of front.querySelectorAll("[data-training-motion], .timestep-map, .total-vram-bar, .training-progress-ring, #runTiles, #runSummary, .training-log-card")) {
+    const kind = node.dataset.trainingMotion || (node.matches(".timestep-map")?"timestep":node.matches(".total-vram-bar")?"memory":
+      node.matches(".training-progress-ring")?"progress":node.id==="runTiles"?"tiles":"card");
+    trainingMotionWatch(node,kind);
+  }
+}
+function trainingValue(node,value) {
+  const next = String(value);
+  if (node.textContent===next) return false;
+  const previous = node.textContent;
+  node.textContent = next;
+  if (previous) trainingAnimate(node,[{opacity:.58,transform:"translateY(2px)"},{opacity:1,transform:"translateY(0)"}],{duration:260});
+  return true;
+}
+function trainingKeyedTiles(host, rows) {
+  const cache = host._trainingTiles || (host._trainingTiles = new Map());
+  const wanted = new Set(rows.map(r=>r[0]));
+  for(const [key,node] of cache) if(!wanted.has(key)){node.remove();cache.delete(key);}
+  rows.forEach(([key,value,title],i)=>{
+    let node = cache.get(key);
+    if(!node){node=el("div",{class:"run-tile"},el("span",{text:key}),el("b",{text:String(value)}));cache.set(key,node);}
+    node.title=title||"";
+    trainingValue(node.lastElementChild,value);
+    if(host.children[i]!==node) host.insertBefore(node,host.children[i]||null);
+  });
+  trainingMotionWatch(host,"tiles");
+}
+/* TRAINING_MOTION_END */
+
 function trainingLeaf(page, {focus = false, restore = true} = {}) {
   const stage = $("trainingLeaves");
   if (!stage || !["settings", "training"].includes(page)) return;
@@ -303,6 +401,7 @@ function trainingLeaf(page, {focus = false, restore = true} = {}) {
     const [py, wy] = restore ? positions[page] || [0,0] : [0,0];
     if (pane) pane.scrollTop = py;
     window.scrollTo(0,wy);
+    if (typeof trainingMotionScan === "function") requestAnimationFrame(trainingMotionScan);
   }
 }
 function trainingReveal(node, target = null) {
@@ -488,6 +587,7 @@ function renderSections(tab, host) {
     if ($("trainingSectionLinks")) {
       $("trainingSectionLinks").dataset.signature = "";
       trainingSettingsLinks(); trainingSearch();
+      trainingMotionScan();
     }
   }
 }
@@ -666,7 +766,10 @@ function buildTimestepMap(spec) {
   return root;
 }
 function updateTimestepMap() {
-  document.querySelectorAll(".timestep-map").forEach(map => map._update && map._update(S.values));
+  document.querySelectorAll(".timestep-map").forEach(map => {
+    if (map._update) map._update(S.values);
+    if (typeof trainingMotionWatch === "function") trainingMotionWatch(map,"timestep");
+  });
 }
 
 // Rows the form places outside their card (place): Include sub-folders sits under the Start tab's training folder
@@ -2284,6 +2387,7 @@ async function refreshState() {
   if (planner && plannerHome && !plannerHome.contains(planner)) plannerHome.querySelector(":scope > .card-content")?.append(planner);
   trainingSettingsLinks();
   if (!$("trainingSearchResults").contains(document.activeElement)) trainingSearch();
+  trainingMotionScan();
   document.querySelectorAll(".extras-divider").forEach((d) => {    // no divider over nothing
     const extras = [...d.parentNode.querySelectorAll(".section-card.sec-extra")];
     d.style.display = extras.some((c) => c.style.display !== "none") ? "" : "none";
@@ -4046,6 +4150,7 @@ function runSummary() {
   box.replaceChildren(el("div", {class: "card-title"}, el("span", {text: `Run summary: ${r.lora}`})),
     el("div", {class: "card-content rs-body"}, time, learning, setup, ...(full ? [full] : [])));
   box.style.display = "";
+  trainingMotionWatch(box,"card");
 }
 
 // the sidebar run card's loss line: the run card's own loss, smoothed, about 60 points
@@ -4093,13 +4198,23 @@ function showProgress(p, state, name, extraNote) {
   for (const id of ["runBar", "sideRunBar"]) $(id).parentElement.dataset.state = state;
   $("runName").textContent = name || "";
   const progress = ["running","starting","pausing","paused"].includes(state) ? Math.round(pct)+"%" : "";
+  const ring = $("trainingProgressRing");
+  if (ring) {
+    const percent = Number.isFinite(pct) ? Math.min(100,Math.max(0,pct)) : 0;
+    const display = Math.round(percent)+"%";
+    const arc = ring.querySelector(".training-progress-arc");
+    const label = ring.querySelector(".training-progress-number");
+    ring.dataset.percent = String(percent);
+    ring.setAttribute("aria-label","Run progress: "+display);
+    arc.style.strokeDashoffset = String(100-percent);
+    if (label.textContent !== display) label.textContent=display;
+    trainingMotionWatch(ring,"progress");
+  }
   if ($("trainingTabProgress")) $("trainingTabProgress").textContent = progress;
   if ($("trainingEdgeProgress")) $("trainingEdgeProgress").textContent = progress;
   $("sideRunName").textContent = name || "No run yet";
-  const tiles = $("runTiles");
-  tiles.innerHTML = "";
-  const tile = (k, v, title) => v ? tiles.append(el("div", {class: "run-tile", title: title || ""},
-    el("span", {text: k}), el("b", {text: v}))) : null;
+  const tiles = $("runTiles"), tileRows = [];
+  const tile = (k,v,title) => { if(v !== null && v !== undefined && v !== "") tileRows.push([k,v,title]); };
   if (p) {
     tile("Epoch", p.epoch ? `${p.epoch} / ${p.total_epochs}` : "");
     tile("Step", p.total_steps ? `${p.step} / ${p.total_steps}` : "");
@@ -4109,6 +4224,7 @@ function showProgress(p, state, name, extraNote) {
     tile("Loss", p.loss);
     tile("Time left", p.eta);
   }
+  trainingKeyedTiles(tiles,tileRows);
   const live = ["running", "starting", "pausing"].includes(state);
   // the epoch and time left once training shows them; the stage (caching, a preview) until then
   $("sideRunText").textContent = (p && p.note) ||
@@ -7194,7 +7310,7 @@ function vgSwatch(gi) {
 const polFactorHidden = (line) => typeof line === "string" && line.includes("[polora] step ") && lgSet().pf === false;
 
 let lgClipN = 0;
-function lossGraph(data) {
+function lossGraph(data, {trainingMotion = false, reveal = false} = {}) {
   const box = el("div", {class: "loss-graph"});
   const pts = (data && data.points || []).filter((p) => isFinite(p[2]));
   if (pts.length < 2) {
@@ -7482,28 +7598,65 @@ function lossGraph(data) {
       say(i);
     });
     svg.addEventListener("pointerleave", () => { cursor.style.display = "none"; base(); });
+    const firstDraw = !svgHost.firstChild;
     svgHost.replaceChildren(svg);
+    if (trainingMotion && firstDraw) {
+      if (reveal) trainingMotionWatch(svgHost,"loss");
+      else trainingAnimate(svg,[{opacity:.72},{opacity:1}],{duration:260});
+    }
     base();
   }
-  requestAnimationFrame(draw);               // once it is on the page and has a width
+  let disposed = false;
+  const drawIfMounted = () => { if (!disposed && box.isConnected) draw(); };
+  requestAnimationFrame(drawIfMounted);     // once it is on the page and has a width
   let lastW = 0;
-  new ResizeObserver(() => { const w = svgHost.clientWidth; if (w && Math.abs(w - lastW) > 8) { lastW = w; draw(); } })
-    .observe(svgHost);
+  const observer = new ResizeObserver(() => {
+    if (!box.isConnected) { if(disposed) observer.disconnect(); return; }
+    const w = svgHost.clientWidth;
+    if (w && Math.abs(w-lastW)>8) { lastW=w; draw(); }
+  });
+  observer.observe(svgHost);
+  box._disposeLoss = () => {
+    disposed=true; observer.disconnect();
+    if (trainingMotion && typeof trainingMotionObserver !== "undefined") trainingMotionObserver?.unobserve(svgHost);
+  };
   return box;
 }
 
 // the run card's graph: the run training now (here or in the desktop app), every 10 s while it trains
+function drawTrainingLoss(d) {
+  if (activeTab() !== "training" || document.hidden) return;
+  const host = $("runLoss");
+  const graph = host.firstElementChild;
+  // Don't replace a graph control while the user is adjusting it.
+  if (graph?.contains(document.activeElement) || graph?.matches(":hover")) return;
+  if (!d || !d.points || d.points.length < 2) {
+    graph?._disposeLoss?.(); host.replaceChildren(); host._lossSignature = null; host._lossRevealed=false; return;
+  }
+  const signature = JSON.stringify(d);
+  if (host._lossSignature === signature && graph) return;
+  // The new series is rendered using its own real axes. Do not tween data
+  // coordinates across a changed scale or fabricate intermediate loss values.
+  const oldPlot = graph?.querySelector(".loss-graph-plot");
+  if (oldPlot?._trainingEntered) host._lossRevealed = true;
+  const reveal = !host._lossRevealed;
+  graph?._disposeLoss?.();
+  host.replaceChildren(lossGraph(d,{trainingMotion:true,reveal}));
+  host._lossSignature = signature;
+}
 async function runLossTick(training) {
   const now = Date.now();
-  if (!training && S.lossDone) return;
-  if (training && now - (S.lossAt || 0) < 10000) return;
+  // Render cached results on return even for a completed run or throttled poll.
+  if ((!training && S.lossDone) || (training && now - (S.lossAt || 0) < 10000)) {
+    if (S.trainingLossData) drawTrainingLoss(S.trainingLossData);
+    return;
+  }
   S.lossAt = now; S.lossDone = !training;
   const d = await api("/api/runs/loss?live=1").catch(() => null);
   sideSpark(d); // the sidebar sparkline stays current even when Training is not open
-  if (activeTab() !== "training" || document.hidden) return;
-  const host = $("runLoss");
-  if (!d || !d.points || d.points.length < 2) { host.replaceChildren(); return; }
-  host.replaceChildren(lossGraph(d));
+  if (!d) return; // keep the last valid chart through a transient network failure
+  S.trainingLossData = d;
+  drawTrainingLoss(d);
 }
 
 // a form value as the tab shows it: the row's default while it's never been set
@@ -19156,7 +19309,10 @@ function showTab(name) {
   if (name === "refmod") refmodOpen();
   if (name === "metadata") mdWire();
   if (name === "samples") loadGallery();
-  if (name === "training") { runSummary(); runLossTick(!!(S.run && (S.run.running || S.run.state === "starting"))); loadCheckpoints(); }
+  if (name === "training") {
+    runSummary(); runLossTick(!!(S.run && (S.run.running || S.run.state === "starting"))); loadCheckpoints();
+    requestAnimationFrame(trainingMotionScan);
+  }
   if (name === "outputs") { loadRuns(); if (S.outputsOpen) loadOutputs(); }
   if (S.pods.confirmDel) { S.pods.confirmDel = null; podsDraw(); }   // a Delete pod left open: gone, not waiting
   if (name === "pods") { podsLoad(); pickLoad(); }
