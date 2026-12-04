@@ -1625,6 +1625,9 @@ function renderTotalVram(host, plan) {
       plan && plan.optimizer_only ? "Auto batch resolved at Start. Batch-one candidate: "+vramPlanLabel(plan)+"." :
       plan && plan.reason ? plan.reason :
       "Total VRAM estimate unavailable for this configuration.";
+    if (!pending && refinedInt4NeedsSetup(S.family,S.values,S.prefs,plan)) {
+      notice.append(el("button",{type:"button",class:"btn btn-sm",text:"Set up Refined INT4",onclick:openRefinedInt4Preferences}));
+    }
     if (plan && plan.action && !pending) {
       const action = plan.action;
       notice.append(el("div",{},el("button",{type:"button",class:"btn btn-sm",text:action.label,onclick:()=>{
@@ -1848,6 +1851,10 @@ async function refreshState() {
         }));
       } else n.textContent = S.state.notes[k] || "";
       if (k === "BLOCKS_SWAP") showVramPlan(n, S.state.vram_plan);
+      if (k === "FAMILY_PRECISION" && refinedInt4NeedsSetup(S.family,S.values,S.prefs,S.state.vram_plan)) {
+        n.append(el("div",{class:"field-hint",text:"First use: Refined INT4 needs its verified 6.46 GB archive, in addition to the RAW model."}),
+          el("button",{type:"button",class:"btn btn-sm",text:"Set up Refined INT4",onclick:openRefinedInt4Preferences}));
+      }
       const act = (S.state.actions || {})[k];      // a hint's one-click change (the desktop's: Use 1e-4)
       if (act) n.append(" ", el("button", {class: "btn btn-sm", text: act.label, onclick: () => {
         Object.assign(S.values, act.values); syncInputs(Object.keys(act.values)); refreshStateSoon(); saveStateSoon(); }}));
@@ -2063,6 +2070,7 @@ function renderPrefs() {
   const gpuCard = gpuPickCard();
   if (gpuCard) host.append(gpuCard);
   S.fetchRows = {};
+  S.refinedFetchButton = null;
   for (const f of S.schema.families) {
     if (f.prefs_skip) continue;              // RefMod: MiniMax H3's files, on H3's card
     // a model's card stays as you left it, open or shut, when the tab redraws (a download finishing); they all start
@@ -2096,8 +2104,13 @@ function renderPrefs() {
       const hint = m.hint || m.note;
       const dl = [m.repo && m.path ? (m.download_note || `~${m.size_gb || "?"} GB - ${m.repo} → ${m.path.split("/").pop()}`) : "",
         m.alt_repo && m.alt_path ? m.alt_note : ""].filter(Boolean).join(" · ");
-      body.append(el("div", {class: "pref-file"}, row, hint ? el("div", {class: "field-hint", text: hint}) : null,
-        dl ? el("div", {class: "field-hint", text: dl}) : null));
+      const fileBox = el("div", {class: "pref-file"}, row, hint ? el("div", {class: "field-hint", text: hint}) : null,
+        dl ? el("div", {class: "field-hint", text: dl}) : null);
+      if (key === "krea2_refined_int4") {
+        fileBox.id = "refinedInt4File";
+        fileBox.append(refinedInt4FetchRow(f));
+      }
+      body.append(fileBox);
     }
     if (f.prefs_note) body.append(el("div", {class: "field-hint prefs-note", text: f.prefs_note}));
     const fetchBox = fetchRow(f);
@@ -2370,9 +2383,46 @@ function inferenceCard() {
 const loraStart = () => S.set.input_lora_dir || S.outputDefault;
 const refStart = () => S.set.input_ref_dir || S.imageFolder;
 
+// Refined INT4 is deliberately separate from bulk Krea 2 setup.
+function openRefinedInt4Preferences() {
+  S.prefsOpen = S.prefsOpen || new Set();
+  S.prefsOpen.add("krea2");
+  showTab("prefs");
+  renderPrefs();
+  $("refinedInt4File")?.scrollIntoView({block:"center",behavior:"smooth"});
+}
+function refinedInt4FetchRow(f) {
+  const accepted = el("input",{type:"checkbox"});
+  const token = el("input",{type:"password",class:"w-path",placeholder:"hf_… (optional if already signed in)",autocomplete:"off"});
+  const btn = el("button",{class:"btn btn-accent",text:"Download / find Refined INT4",onclick:async()=>{
+    btn.disabled = true;
+    try {
+      await api("/api/fetch",{family:f.key,refined:true,accepted:accepted.checked,token:token.value.trim()});
+      token.value = "";
+      S.fetchError = null;
+      S.fetch = {family:f.key,state:"running"};
+      watchFetch();
+    } catch(e) {
+      S.fetchError = {family:f.key,text:e.message};
+      paintFetch();
+    }
+  }});
+  S.refinedFetchButton = btn;
+  return el("div",{class:"fetch-row"},
+    el("div",{class:"field-hint",text:"Finds a verified local copy in Fizgig's models folder before downloading. The 6.46 GB download is optional."}),
+    el("label",{class:"fetch-opt"},accepted," I have accepted the Krea 2 Community License on the model page."),
+    el("div",{class:"field-row"},el("span",{class:"field-label",text:"Read token:"}),token,btn),
+    el("div",{class:"field-hint",text:"For a download, sign in and accept the model licence first. The token is used only for this download; a cached Hugging Face login or HF_TOKEN also works."}),
+    el("div",{class:"field-hint",text:"Download progress and errors are shown below in the Krea 2 download status."}));
+}
+function refinedInt4NeedsSetup(family, values, prefs, plan) {
+  return family === "krea2" && /^refined int4$/i.test(String(values?.FAMILY_PRECISION || "").trim()) &&
+    (!String(prefs?.krea2_refined_int4 || "").trim() || plan?.archive_download_required === true);
+}
+
 // "Download models for me": the family's files + the helper models, paths filled in when they land
 function fetchRow(f) {
-  const files = f.model_files.filter((m) => m.repo && m.path);
+  const files = f.model_files.filter((m) => m.repo && m.path && m.bulk_fetch !== false);
   if (!files.length) return null;
   const total = files.reduce((a, m) => a + (m.size_gb || 0), 0);
   const gated = files.filter((m) => m.gated);
@@ -2438,6 +2488,7 @@ function fetchLine(st) {
 function paintFetch() {
   const st = S.fetch || {};
   const busy = st.state === "running";
+  if (S.refinedFetchButton) S.refinedFetchButton.disabled = busy;
   const gb = (n) => (n / 1024 ** 3).toFixed(1);
   // Start pressed before the model was downloaded: the Training tab shows the download, and the run starts after it
   if (busy && st.then_start) S.fetchStart = true;

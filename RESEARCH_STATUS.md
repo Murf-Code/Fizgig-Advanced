@@ -30,6 +30,8 @@ Last reconciled: 2026-11-30 (local). Canonical ledger: [WIP/RESEARCH_STATUS.md](
 
 **2026-12-03 — Total VRAM physical-capacity view:** Keep Total VRAM / Optimizer tabs and animated segments; Total VRAM now shows training estimates against installed GPU capacity, omitting explicit small-card and safety reserves and unrelated occupancy. Launch-budget checks remain unchanged. Offer explicit lower-rank (proportional alpha), fixed batch-one and eligible Krea 2 Global replay actions when GPU capacity or launch budget is exceeded. Combined provisional runtime allowances remain inseparable; no GPU calibration or fit guarantee introduced.
 
+**2026-12-03 — Refined INT4 download integration:** Add optional Murf-Codes/Krea-2-RAW-Refined-INT4 release archive to Krea 2 Preferences; first explicit selection prompts setup if missing. Dedicated download checks known local names and locked SHA256, requires licence acceptance before network transfer, stages then verifies before publishing and linking. Normal INT8/bulk downloads remain unchanged. Hosting availability, gated access and real transfer verification pending.
+
 ## How to use this ledger
 
 - This is a cross-chat index, not a substitute for protocols, raw results or source inspection.

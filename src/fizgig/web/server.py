@@ -3315,7 +3315,7 @@ _fetch = {"proc": None, "state": "idle", "family": "", "file": "", "done": 0, "t
 def _only_downloads(desc, problems):
     """True when everything stopping a Start is this model's files not downloaded yet, all of which Download models
     for me fetches."""
-    labels = [f.label for f in desc.model_files if f.repo and f.path]
+    labels = [f.label for f in desc.model_files if f.repo and f.path and f.bulk_fetch]
     return bool(problems) and all(any(p.startswith((f"{lab} path is empty", f"{lab} file does not exist"))
                                       for lab in labels) for p in problems)
 
@@ -3327,7 +3327,7 @@ def _fetch_then_start(desc, family, values, image_folder, problems):
         going = _run["proc"] is not None and _run["proc"].poll() is None or _run["state"] in ("starting", "running")
     if going:
         return {"error": "A run is already going. Stop or pause it first."}
-    if any(f.gated and f.repo for f in desc.model_files) and not os.environ.get("HF_TOKEN", "").strip():
+    if any(f.gated and f.repo and f.bulk_fetch for f in desc.model_files) and not os.environ.get("HF_TOKEN", "").strip():
         return {"problems": problems + [f"{desc.display_name}'s files need a Hugging Face token: download them on the "
                                         "Preferences tab (its Download models for me, with the token box there)."]}
     try:
@@ -3349,7 +3349,7 @@ def _fetch_status() -> dict:
     return out
 
 
-def _start_fetch(family, token="", optional=False, choices=None):
+def _start_fetch(family, token="", optional=False, choices=None, *, refined=False, accepted=False):
     """The family's model files plus the helper models, into <repo>/models (a pod links that to its volume), paths
     written to Preferences by the fetcher. A token is passed to that one download only, never written to disk."""
     desc = _files_family(family)
@@ -3357,16 +3357,24 @@ def _start_fetch(family, token="", optional=False, choices=None):
     if desc is None:
         raise ValueError(f"Unknown family: {family}")
     token = (token or "").strip() or os.environ.get("HF_TOKEN", "").strip()
-    if any(f.gated and f.repo for f in desc.model_files) and not token:
+    if refined and family != "krea2":
+        raise ValueError("Refined INT4 is only available for Krea 2.")
+    if not refined and any(f.gated and f.repo and f.bulk_fetch for f in desc.model_files) and not token:
         raise ValueError(f"{desc.display_name}'s files need a Hugging Face token.")
     with _lock:
         if _fetch["proc"] is not None and _fetch["proc"].poll() is None:
             raise ValueError("A model download is already running.")
-    cmd = [sys.executable, "-m", "fizgig.scripts.fetch_models", "--progress", "--family", "tools", "--family", family]
-    if optional or not desc.fetch_optional_label:
-        cmd.append("--include-optional")          # no optional tick on the family: its whole list, as the desktop
+    cmd = [sys.executable, "-m", "fizgig.scripts.fetch_models", "--progress"]
+    if refined:
+        cmd += ["--refined-int4", "--models-dir", user_data.MODELS_DIR]
+        if accepted:
+            cmd.append("--accept-refined-license")
+    else:
+        cmd += ["--family", "tools", "--family", family]
+        if optional or not desc.fetch_optional_label:
+            cmd.append("--include-optional")
     offered = {f.pref_key for f in desc.model_files if f.fetch_choice}
-    for key, pick in (choices or {}).items():   # the card's pick for a file offered with another build
+    for key, pick in ({} if refined else (choices or {})).items():   # the card's pick for a file offered with another build
         if key in offered and pick in ("main", "alt"):
             cmd += ["--choose", f"{key}={pick}"]
     env = os.environ.copy()
@@ -5420,7 +5428,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json({"ok": True})
             if path == "/api/fetch":
                 _start_fetch(b.get("family", ""), b.get("token", ""), bool(b.get("optional")),
-                             b.get("choices") if isinstance(b.get("choices"), dict) else None)
+                             b.get("choices") if isinstance(b.get("choices"), dict) else None,
+                             refined=b.get("refined") is True, accepted=b.get("accepted") is True)
                 return self.json({"ok": True})
             if path == "/api/fetch/cancel":
                 return self.json({"ok": _cancel_fetch()})
