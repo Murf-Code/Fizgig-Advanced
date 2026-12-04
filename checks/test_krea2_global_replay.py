@@ -270,9 +270,9 @@ def test_selective_global_replay_state_round_trips():
     driver.configure_selective_global_replay(dit, net, warmup_updates=1, reactivate_every=3, score_decay=0.5)
     driver._selective_scores = [0.2, -0.1]
     driver._selective_active = {0}
-    driver._selective_optimizer_steps = 9
+    driver._selective_optimizer_steps = 8
     driver._set_selective_active_parameters()
-    state = driver.selective_state_dict()
+    state = driver.selective_state_dict(include_anchors=True)
 
     restored_dit, restored_net = _selective_tiny_dit(layers=2)
     restored = Krea2Driver()
@@ -281,7 +281,12 @@ def test_selective_global_replay_state_round_trips():
                                                score_decay=0.5)
     restored.load_selective_state_dict(state)
 
-    assert restored.selective_state_dict() == state
+    actual = restored.selective_state_dict(include_anchors=True)
+    expected_anchors = state.pop("anchors")
+    actual_anchors = actual.pop("anchors")
+    assert actual == state
+    for key in expected_anchors:
+        assert torch.equal(expected_anchors[key], actual_anchors[key])
     assert all(p.requires_grad for p in restored._selective_params_by_block[0])
     assert all(not p.requires_grad for p in restored._selective_params_by_block[1])
 
@@ -633,8 +638,7 @@ def test_me_optimizer_replay_lifecycle(optimizer_id, selective):
     """Actual Krea2 replay, real factory, bounded updates and disk-format continuation.
 
     Selective is an engineering test, not yet enabled at the trainer boundary.
-    Resume is tested between probes; exact probe-anchor continuation needs the
-    existing Selective research branch's separate state-safety port.
+    Resume covers the suspended window and the next scheduled probe.
     """
     import copy
     import io
@@ -714,7 +718,7 @@ def test_me_optimizer_replay_lifecycle(optimizer_id, selective):
 
     stream = io.BytesIO()
     torch.save({"model": dit.state_dict(), "optimizer": opt.state_dict(),
-                "selective": driver.selective_state_dict()}, stream)
+                "selective": driver.selective_state_dict(include_anchors=True)}, stream)
     stream.seek(0)
     saved = torch.load(stream, weights_only=True)
     other, restored_driver, restored_pairs, restored_opt = build()
@@ -737,7 +741,15 @@ def test_me_optimizer_replay_lifecycle(optimizer_id, selective):
     if selective:
         assert driver.selective_active_blocks() == restored_driver.selective_active_blocks() == list(range(len(pairs)))
         before = [[p.detach().clone() for p in pair] for pair in restored_pairs]
+        update(dit, driver, pairs, opt, latents, cond, 104)
         update(other, restored_driver, restored_pairs, restored_opt, latents, cond, 104)
+        assert driver.selective_state_dict() == restored_driver.selective_state_dict()
         for i, pair in enumerate(restored_pairs):
             assert any(not torch.equal(p, q) for p, q in zip(pair, before[i]))
+            for p, q in zip(pair, pairs[i]):
+                torch.testing.assert_close(p, q, rtol=0, atol=0)
+            now, then = local_state(opt, pairs, i), local_state(restored_opt, restored_pairs, i)
+            for key in now:
+                torch.testing.assert_close(now[key], then[key], rtol=0, atol=0)
+
 
