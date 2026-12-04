@@ -95,7 +95,12 @@ def run_for(desc, values, files, *, margin_gb=None):
                   and not values.get("INT8_ROTATED_BACKWARD")
                   and str(values.get("STAGE_MP") or "Off") == "Off"
                   and not values.get("FAMILY_DOP")))
+    try:
+        preview_mp = float(values.get("SAMPLE_WIDTH") or desc.preview_width) * float(values.get("SAMPLE_HEIGHT") or desc.preview_height) / 1e6
+    except (TypeError, ValueError):
+        preview_mp = 1.
     return {"dit_path": dit, "network_type": "lokr" if lokr else "lora",
+            "preview_mp": preview_mp,
             "refined_auto": refined_auto, "refined_archive": (files or {}).get("krea2_refined_int4", ""),
             "train_blocks": blocks, "family_options": options,
             "global_replay": desc.key=="krea2" and options.get("training_method")=="global_replay",
