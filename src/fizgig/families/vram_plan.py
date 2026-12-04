@@ -559,7 +559,12 @@ def recipe_key(desc_key, precision, run, inventory, *, megapixels, pictures):
         rank=run.get("network_dim"), ema=run.get("ema_decay"),
         targets=inventory, blocks=sorted(run.get("train_blocks") or ()),
         options=run.get("family_options") or {}, global_replay=bool(run.get("global_replay")),
+        selective=bool(run.get("selective_global_replay")),
+        reclaim=bool(run.get("auto_reclaim")),
+        checkpointing=run.get("gradient_checkpointing"),
+        accumulation=run.get("gradient_accumulation_steps", 1),
         model=file_identity(run.get("dit_path")),
+        archive=file_identity(run.get("refined_archive")) if precision == "refined_int4" else None,
         frozen=[file_identity(run.get(k)) for k in ("training_adapter", "context_lora_path")],
         mp=round(float(megapixels), 6), pictures=int(pictures))
     token = hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()[:24]
@@ -662,14 +667,21 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 delta = max(0.,ref_extra-anchor_extra,extra-anchor_extra-optimizer_growth)
             def native_peak(n):
                 native = quant.predicted_gb(desc, "int8", n, megapixels, pictures)
-                return None if native is None else native + max(0., extra + corr.get("int8", (0., ""))[0])
+                return None if native is None else native + max(0., extra)
+            def refined_native_peak(n):
+                native = quant.predicted_gb(desc, "int8", n, megapixels, pictures)
+                # The measured packed anchor uses Muon-ME with EMA. A lighter
+                # requested optimizer cannot lower the conservative native floor.
+                floor = max(extra, anchor_extra, ref_extra if include_adapter else 0.)
+                return None if native is None else native + max(0., floor)
             candidates = krea2_estimated_candidates(full_joint_inventory, raw_gib, megapixels,
                 native_peak=native_peak, global_replay=bool(run.get("global_replay")),
                 refined_available=True, adjustment_gib=delta, rank=int(rank),
                 optimizer_growth_gib=optimizer_growth,
                 selective_host_gib=selector_anchor+3*selector_block,
                 selective_gpu_gib=2*selector_block,
-                history_gib=max(0., corr.get("refined_int4", (0., ""))[0]),
+                refined_native_peak=refined_native_peak,
+                history_by_precision={p: c for p, (c, _) in corr.items()},
                 previews=previews, host_available_gib=host["host_available_gib"],
                 host_total_gib=host["host_total_gib"], direct_pin=quant.pin_swap_requested(),
                 preview_mp=run.get("preview_mp", 1.))
@@ -719,13 +731,14 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     else:
         p, n, reason = quant.plan(desc, driver, precision, swap, free_gb=free_gb,
                                   margin_gb=safety, megapixels=megapixels, pictures=pictures,
-                                  extra_gb={p: extra + c for p, (c, _) in corr.items()} or extra, dit_path=dit)
+                                  extra_gb={p: extra + 2*selector_block + c for p, (c, _) in corr.items()}
+                                  or (extra + 2*selector_block), dit_path=dit)
     correction_value = corr.get(p, (0.0, ""))[0]
     # The trainer preserves explicit swap; Auto NF4 on non-streaming families uses zero.
     base = quant.predicted_gb(desc, p, n, megapixels, pictures)
     census = bool(shapes)
     exact = inventory is not None
-    peak = base + extra + correction_value if base is not None else None
+    peak = base + extra + correction_value + 2*selector_block if base is not None else None
     total = peak + safety if peak is not None else None
     # Display the calibrated batch increment separately, without changing the peak.
     batch_extra = quant.batch_extra(desc, megapixels, pictures)
@@ -734,6 +747,8 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     if split_batch:
         breakdown.append(["Additional batch memory", batch_extra])
     breakdown.extend([label, value] for label, value in terms)
+    if selector_block:
+        breakdown.append(["Selective probe allowance", 2*selector_block])
     if correction_value:
         breakdown.append(["Learned upward adjustment", correction_value])
     breakdown.append(["Safety margin", safety])
@@ -765,9 +780,9 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     # A definite persistent-storage shortfall can reject a candidate, but
     # having room for the weights is not a complete phase memory estimate.
     from fizgig.families.hardware_plan import storage_shortfalls
-    shortfalls = storage_shortfalls(components, free_gb, host["host_available_gib"])
+    shortfalls = storage_shortfalls(components or display_storage, free_gb, host["host_available_gib"])
     host_fit = False if "system RAM" in shortfalls else None
-    gpu_storage_fit = False if p == "refined_int4" and "VRAM" in shortfalls else None
+    gpu_storage_fit = False if "VRAM" in shortfalls else None
     for label in ("system RAM", "VRAM"):
         if label in shortfalls and (label != "VRAM" or gpu_storage_fit is False):
             needed, available = shortfalls[label]
@@ -777,7 +792,8 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     if estimated is not None:
         peak = estimated.gpu_peak_gib
         total = peak + safety
-        host_fit = (estimated.host_peak_gib + REPLAY_HOST_MARGIN_GIB <= host["host_available_gib"]
+        host_fit = (False if "system RAM" in shortfalls else
+                    estimated.host_peak_gib + REPLAY_HOST_MARGIN_GIB <= host["host_available_gib"]
                     if host["host_available_gib"] is not None else None)
         breakdown = [["Provisional estimated peak (including runtime allowances)", peak],
                      ["Safety margin", safety]]
@@ -899,6 +915,22 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                    or host_fit is False or gpu_storage_fit is False)
     optimizer_inventory = (optimizer_components(desc, shapes, rank, opt, optimizer_args=args, exact=exact)
                            if include_adapter and str(network).lower()=="lora" else None)
+    # Learning compares allocator-reserved observations to the uncorrected
+    # reference, never to the previous learned estimate or launch margin.
+    # For unmatched packed Standard use its conservative train phase; it is
+    # not a measured physical peak and cannot justify lowering the budget.
+    train_reference = None
+    preview_reference = None
+    if display_calibration and display_peak is not None:
+        train_reference = display_peak - correction_value
+    elif phase_peaks is not None:
+        train_reference = phase_peaks["train"]["gpu_gib"] - correction_value
+    elif base is not None:
+        train_reference = base + extra - reserve_gb(desc, card_gb) + 2*selector_block
+    if phase_peaks is not None:
+        preview_reference = phase_peaks["preview"]["gpu_gib"] - correction_value
+    elif train_reference is not None:
+        preview_reference = train_reference
     # Absolute modeled tensor inventory, partitioned out of the existing
     # display peak by the UI. Never add these a second time to a peak.
     ema_storage = (optimizer_inventory["weights_gib"] if ema else 0.) if optimizer_inventory and exact else None
@@ -927,6 +959,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 peak_gb=peak, total_gb=total, free_gb=free_gb, card_gb=card_gb,
                 margin_gb=safety, breakdown=breakdown, census=census, exact_targets=exact,
                 history_keys=keys, target_inventory=inventory,
+                training_reference_gib=train_reference, preview_reference_gib=preview_reference,
                 fits=bool(not eligibility_reason and exact and census and total is not None and free_gb is not None and total <= free_gb and host_fit is not False and gpu_storage_fit is not False and (estimated is None or estimated.status == "fits")))
 
 
@@ -1042,6 +1075,22 @@ def _offset(r, precision, desc, previews):
     if "measured" not in r or int(r.get("v", 1) or 1) < LEARN_VERSION:
         return None
     peak = float(r["measured"])
+    if "training_reference_gib" in r:
+        # New joint-plan entries use their frozen uncorrected phase references.
+        # Do not recompute them from an unrelated legacy precision table.
+        try:
+            reference = float(r["training_reference_gib"])
+            if not math.isfinite(peak) or not math.isfinite(reference) or reference < 0:
+                return None
+            offset = peak - reference
+            if previews and r.get("preview") is not None and r.get("preview_reference_gib") is not None:
+                pr, pv = float(r["preview_reference_gib"]), float(r["preview"])
+                if math.isfinite(pr) and math.isfinite(pv) and pr >= 0:
+                    offset = max(offset, pv-pr)
+            # Phase-reference history is upward-only, including explicit callers.
+            return max(0., offset)
+        except (TypeError, ValueError, OverflowError):
+            return None
     unseen = previews and not r.get("preview")   # a run without measured previews can only raise the plan
     if previews and not unseen:
         peak = max(peak, float(r["preview"]))
@@ -1089,10 +1138,8 @@ def learned(k, *, path=None, desc=None, previews=False, card_gb=None, gpu=None, 
     d = _read(path)
     parts = k.split("|")
     fam, prec = parts[0], (parts[1] if len(parts) > 1 else "")
-    tiers = (("past runs like this one", lambda kk: kk == k, 1.0),
-             ("past runs of this model at this precision", lambda kk: kk.startswith(f"{fam}|{prec}|"), 1.0),
-             ("past runs of this model at another precision",
-              lambda kk: kk.startswith(f"{fam}|") and not kk.startswith(f"{fam}|{prec}|"), OTHER_PRECISION_SHARE))
+    # Never import a correction from another precision, optimizer or recipe.
+    tiers = (("past runs like this one", lambda kk: kk == k, 1.0),)
     for where, match, share in tiers:
         deltas, here = [], False
         for kk, v in d.items():
@@ -1100,7 +1147,13 @@ def learned(k, *, path=None, desc=None, previews=False, card_gb=None, gpu=None, 
                 continue
             p = kk.split("|")[1] if "|" in kk else prec
             for r in v.values():
-                o = _offset(r, p, desc, previews) if isinstance(r, dict) else None
+                if not isinstance(r, dict):
+                    continue
+                # Real fingerprinted recipes only use observations on matching
+                # hardware. Keep the explicit legacy diagnostic API compatible.
+                if len(parts) >= 5 and card_gb and not same_card(r, card_gb, gpu):
+                    continue
+                o = _offset(r, p, desc, previews)
                 # Downward correction is opt-in and exact-key only. The trainer
                 # leaves it disabled until recipe/target identity is complete.
                 if o is not None and (o >= 0 or (allow_lower and kk == k)):

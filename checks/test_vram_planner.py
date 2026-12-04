@@ -707,6 +707,7 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
         assert abs(packed_plan["display_peak_gb"]-native["display_peak_gb"]-relative)<1e-8
         assert abs(native_joint["display_peak_gb"]-native["display_peak_gb"])<1e-8
         assert packed_plan["display_runtime_allowance_gib"]==0.
+        assert packed_plan["training_reference_gib"] == packed_plan["display_peak_gb"]
         assert native_joint["display_runtime_allowance_gib"]==0.
     assert abs(hardware_plan.replay_precision_delta(census,26,1024**2/1e6,32)+90/1024)<1e-9
     assert abs(hardware_plan.replay_precision_delta(census,26,1024**2/1e6,64)+152/1024)<1e-9
@@ -795,6 +796,8 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
             megapixels=1.,free_gb=48.,card_gb=48.,margin_gb=1.,use_history=False)
         assert ordinary["training_method"] == "global_replay"
         assert selective["training_method"] == "selective_global_replay"
+        assert selective["total_gb"] > ordinary["total_gb"]
+        assert abs(sum(v for _,v in selective["breakdown"])-selective["total_gb"]) < 1e-8
         assert ordinary["optimizer_components"]["optimizer"] == selective["optimizer_components"]["optimizer"] == opt
         assert abs(selective["host_components"]["selective_anchor_gib"] - selective["optimizer_components"]["weights_gib"]) < 1e-10
         assert selective["host_components"]["selective_probe_cpu_gib"] > 0
@@ -917,3 +920,26 @@ def test_catalog_optimizer_memory_inventory_recipe_edges_and_measurement_scope()
     v = c("lora_tsd",32,"research_r13=compact")
     assert v["optimizer_variant"] == "Vesper-ME" and "89.26" in v["workspace_reference"]
     assert c("lora_tsd",32)["optimizer_variant"] is None
+
+
+def test_joint_history_uses_frozen_phase_reference_and_exact_recipe(tmp_path):
+    from fizgig.families import vram_plan as p
+    h = str(tmp_path / "joint.json")
+    run = dict(network_type="lora", optimizer_type="puresoap", network_dim=32)
+    inv = [("blocks.0.a",(32,64))]
+    def key(precision="refined_int4", **changes):
+        return p.recipe_key("krea2",precision,{**run,**changes},inv,megapixels=1.,pictures=1)
+    k = key()
+    info = dict(training_reference_gib=9.,preview_reference_gib=12.,preview=12.5,
+                card=12.,gpu="RTX 4070 Ti")
+    p.record(k,"r",10.,10.,path=h,info=info)
+    assert p.learned(k,path=h,card_gb=12.,gpu="RTX 4070 Ti")[0] == 1.
+    assert p.learned(k,path=h,card_gb=12.,gpu="RTX 4070 Ti",previews=True)[0] == 1.
+    for other in (key("int8"),key(optimizer_type="muon_me"),key(selective_global_replay=True),
+                  key(network_dim=64),key(optimizer_args="max_precond_dim=1024")):
+        assert p.learned(other,path=h,card_gb=12.,gpu="RTX 4070 Ti")[0] == 0.
+    assert p.learned(k,path=h,card_gb=24.,gpu="RTX 3090")[0] == 0.
+    p.record(k,"r",11.,10.,path=h,info=info)  # previous correction must not ratchet
+    assert p.learned(k,path=h)[0] == 1.
+    p.record(k,"r",11.,8.,path=h,info={**info,"preview":10.})
+    assert p.learned(k,path=h,allow_lower=True)[0] == 0.

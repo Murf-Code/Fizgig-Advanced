@@ -244,3 +244,11 @@ def test_native_load_mode_does_not_regress_when_more_ram_is_available():
         c = candidates[0]
         assert c.native_load_mode == ("full" if 24.48+6e9/2**30+REPLAY_HOST_MARGIN_GIB <= available else "stream")
         assert assess(c,Budget(24.,available,1.5,REPLAY_HOST_MARGIN_GIB)).status == "fits"
+
+
+def test_auto_budget_unknown_is_not_launch_permission():
+    import pytest
+    from fizgig.families.hardware_plan import enforce_launch_assessment
+    with pytest.raises(RuntimeError,match="Auto requires"):
+        enforce_launch_assessment(dict(precision="int8",total_gb=None,free_gb=10.,fits=False),
+                                  require_auto_budget=True)

@@ -270,6 +270,8 @@ def enforce_launch_assessment(plan, *, qualification=False, require_auto_budget=
     if (plan.get("exact_targets") or require_auto_budget or plan.get("auto_no_fit")) and total is not None and free is not None and total > free:
         raise RuntimeError(f"Memory preflight: estimated {total:.2f} GiB VRAM including margin; "
                            f"only {free:.2f} GiB free. Reduce workload or free memory.")
+    if require_auto_budget and (total is None or free is None or plan.get("auto_no_fit")):
+        raise RuntimeError("Memory preflight: Auto requires a known fitting GPU budget")
     if plan.get("precision") == "refined_int4" and not qualification:
         if not plan.get("fits") or plan.get("host_fit") is not True:
             raise RuntimeError("Refined INT4 Auto requires qualified GPU and host peak estimates")
@@ -340,7 +342,8 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
                                adjustment_gib=0., previews=False, host_available_gib=None,
                                host_total_gib=None, direct_pin=False, preview_mp=1., rank=32, history_gib=0.,
                                global_replay=True, optimizer_growth_gib=0.,
-                               selective_host_gib=0., selective_gpu_gib=0.):
+                               selective_host_gib=0., selective_gpu_gib=0.,
+                               refined_native_peak=None, history_by_precision=None):
     """Provisional joint planner for ordinary replay, including higher rank/MP.
 
     The measured anchor is at 26 swaps, not a zero-swap calibration.
@@ -366,7 +369,8 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
         if p == "refined_int4" and not refined_available:
             continue
         adjustment, resolution_growth = replay_workload_growth(p, rank, megapixels, adjustment_gib)
-        adjustment += max(0., history_gib) + max(0., optimizer_growth_gib)
+        history = max(0., (history_by_precision or {}).get(p, history_gib))
+        adjustment += max(0., optimizer_growth_gib)
         anchor = krea2_replay_storage(inventory, p, 26, megapixels)
         if anchor is None:
             continue
@@ -383,7 +387,8 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
                 # Standard measurement. Charge modeled boundary storage and
                 # keep the legacy native training estimate as a floor.
                 gpu += c["host_replay_modeled_gib"]
-            legacy = native_peak(n)
+            legacy = (refined_native_peak(n) if p == "refined_int4" and refined_native_peak is not None
+                      else native_peak(n))
             if legacy is not None:
                 if p == "int8" or not global_replay:
                     gpu = max(gpu, legacy)
@@ -395,7 +400,7 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
                         # conservative packed anchor or Standard floor.
                         gpu = max(gpu, legacy + relative)
             # Preview overhead is an estimate, not a measured packed peak.
-            gpu += max(0., selective_gpu_gib)
+            gpu += max(0., selective_gpu_gib) + history
             preview_gpu = gpu + (1.0 + 4.*preview_growth if previews else 0.)
             host_train = (c["host_masters_gib"] + c["host_staging_max_gib"]
                           + (c["host_replay_modeled_gib"] if global_replay else 0.) + aux

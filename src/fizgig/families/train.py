@@ -2431,7 +2431,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     raise SystemExit(f"[share] This GPU can't train the lead's {desc.precision_labels.get(precision, precision)} "
                                      f"base: {short}. The lead trains every image itself. To share with this GPU, "
                                      "train on the lead with a smaller base (Auto, int8 or 4-bit).")
-        logger.info(f"[precision] Auto plan: {precision}, block swap {blocks_to_swap} ({why}); asked {req}")
+        plan_label = "Auto" if requested_precision == "auto" or requested_swap == -1 else "Manual"
+        logger.info(f"[precision] {plan_label} plan: {precision}, block swap {blocks_to_swap} ({why}); asked {req}")
 
     # ---- torch.compile (Krea 2's rule), decided here on the empty card as the original does - the free VRAM its
     # checks read would be the loaded DiT's leftovers later - and applied last, after every LoRA has patched the
@@ -3410,18 +3411,20 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             return
         try:
             _swap = max(0, blocks_to_swap) if precision != "nf4" else 0
-            _pred = quant.predicted_gb(desc, precision, _swap, _vram_mp, bsz)
-            if _pred is not None:
-                if planned is None or not planned.get("exact_targets"):
-                    return  # do not learn from unverified census or manual/own-plan estimates
-                vram_plan.record(planned["history_keys"][precision], output_name,
-                                 _pred + _vram_adapter + _vram_corr.get(precision, 0.0), _train_peak[0],
-                                 info={"rank": int(network_dim), "mp": round(_vram_mp, 3), "swap": _swap,
-                                       "batch": bsz, "base": round(_pred, 3),
-                                       "extra": round(_vram_adapter - _vram_reserve, 3),
-                                       "previews": _vram_previews, "card": round(quant.card_gb(), 1),
-                                       **({"gpu": _vram_gpu} if _vram_gpu else {}),
-                                       **({"preview": round(PREVIEW_PEAK_GB[0], 3)} if PREVIEW_PEAK_GB[0] else {})})
+            if planned is None or not planned.get("exact_targets"):
+                return
+            reference = planned.get("training_reference_gib")
+            if reference is None or planned.get("swap") != _swap or planned.get("precision") != precision:
+                return
+            vram_plan.record(planned["history_keys"][precision], output_name,
+                             reference + _vram_corr.get(precision, 0.0), _train_peak[0],
+                             info={"rank": int(network_dim), "mp": round(_vram_mp, 3), "swap": _swap,
+                                   "batch": bsz, "training_reference_gib": reference,
+                                   "preview_reference_gib": planned.get("preview_reference_gib"),
+                                   "measurement": "torch_reserved_not_dedicated",
+                                   "previews": _vram_previews, "card": round(quant.card_gb(), 1),
+                                   **({"gpu": _vram_gpu} if _vram_gpu else {}),
+                                   **({"preview": round(PREVIEW_PEAK_GB[0], 3)} if PREVIEW_PEAK_GB[0] else {})})
         except Exception:
             logger.debug("[vram] couldn't record this run's peak", exc_info=True)
 
