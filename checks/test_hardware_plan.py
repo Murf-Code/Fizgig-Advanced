@@ -215,3 +215,17 @@ def test_provisional_replay_hardware_matrix(vram, ram, fraction):
         if pinned:
             assert pinned.candidate.swap == n
     assert choose_replay_estimate(candidates, Budget(vram, None, 1.5, 2))[0] is None
+
+
+def test_phase15_rank_resolution_growth_never_understates_measured_points():
+    from fizgig.families.hardware_plan import (replay_workload_growth,
+        REPLAY_RESERVED_ANCHOR_GIB, REPLAY_R64_RESERVED_MIB, REPLAY_1248_RESERVED_MIB)
+    for p in ("int8", "refined_int4"):
+        base = REPLAY_RESERVED_ANCHOR_GIB[p]
+        rank64, res = replay_workload_growth(p, 64, 1024**2/1e6, 0.)
+        assert base + rank64 + res >= REPLAY_R64_RESERVED_MIB[p]/1024
+        rank32, res = replay_workload_growth(p, 32, 1248**2/1e6, 0.)
+        assert base + rank32 + res >= REPLAY_1248_RESERVED_MIB[p]/1024
+        rank128, highres = replay_workload_growth(p, 128, 2., 0.)
+        assert rank128 > rank64 and highres > res
+        assert replay_workload_growth(p, 64, 1., 5.)[0] == 5.
