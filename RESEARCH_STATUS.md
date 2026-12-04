@@ -26,6 +26,8 @@ Last reconciled: 2026-11-30 (local). Canonical ledger: [WIP/RESEARCH_STATUS.md](
 
 **2026-12-03 — Custom swap input validation:** Reject malformed and out-of-range custom Krea 2 values in preview and launch validation, including negative and fractional values; preserve historical labeled presets and Auto. Added regressions to the VRAM CPU suite.
 
+**2026-12-03 — Auto over-budget audit:** Explicit precision Auto swap could report a fit even after hitting the swap cap. Correct wording; disable the legacy reduced-margin NF4 shortcut for Krea 2; label known no-fit Auto candidates as diagnostic and block them at Krea 2 trainer preflight even with an approximate census. Explicit Refined INT4 Standard mode now offers a labeled prospective Global replay graph if all other preview prerequisites pass, with the existing opt-in correction; do not silently change the training method or treat conditional estimates as valid launch settings. Earlier broad Checks passed; ME optimizer regression failure requires separate triage. CI and local GUI verification pending.
+
 ## How to use this ledger
 
 - This is a cross-chat index, not a substitute for protocols, raw results or source inspection.

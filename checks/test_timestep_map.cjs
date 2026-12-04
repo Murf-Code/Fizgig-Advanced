@@ -125,3 +125,5 @@ assert.equal(batchBudget.rows.find(r=>r.color==="batch").value,2);
 assert.ok(Math.abs(slide(batchBudget.rows,batchBudget.scale).find(r=>r.color==="batch").width-100/6)<1e-10);
 assert.equal(batchBudget.rows.reduce((s,r)=>s+r.value,0),12);
 console.log("VRAM batch memory: separate animated segment conserves total budget.");
+
+assert.equal(planLabel({precision:"int8",swap:26,swap_auto:true,auto_no_fit:true}),"INT8 · Block swap: Auto (no fit; 26-block candidate)");

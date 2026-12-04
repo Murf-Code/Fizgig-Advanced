@@ -687,3 +687,22 @@ def test_optimizer_panel_components_custom_swap_validation():
         assert not launch.krea2_swap_problem(value)
     for value in ("-1", "27", "15.5", "15abc", "foo"):
         assert launch.krea2_swap_problem(value)
+
+
+def test_optimizer_panel_components_auto_no_fit_cannot_launch(monkeypatch):
+    import pytest
+    from fizgig.families import quant, hardware_plan
+    shapes = [(3072,1536)] * 12
+    monkeypatch.setattr(vram_plan,"linear_shapes",lambda path:shapes)
+    desc = SimpleNamespace(key="krea2",train_memory={"int8": (((.25,16.),(1.,16.)), .1)},
+                           train_memory_small={},precisions=("int8",),auto_precisions=(),
+                           batch_gb=(0.,0.),display_name="test")
+    driver = SimpleNamespace(max_blocks_to_swap=lambda:26,precision_problem=lambda p,path:None)
+    p,n,why = quant.plan(desc,driver,"int8",-1,free_gb=8.,margin_gb=1.)
+    assert n==26 and "No swap count fits" in why
+    result = vram_plan.shared_plan(desc,driver,"int8",-1,
+        run=dict(dit_path="mock",network_dim=32,network_type="lora",optimizer_type="muon_me"),
+        megapixels=1.,free_gb=8.,card_gb=12.,margin_gb=1.,use_history=False)
+    assert result["auto_no_fit"] and not result["fits"] and result["total_gb"]>8.
+    with pytest.raises(RuntimeError,match="Memory preflight"):
+        hardware_plan.enforce_launch_assessment(result,require_auto_budget=True)

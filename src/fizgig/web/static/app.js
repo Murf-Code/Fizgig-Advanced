@@ -1387,6 +1387,7 @@ function showVramPlan(note, plan) {
     !plan.exact_targets ? "target map unverified" : !knownVram ? "peak fit unknown" :
     plan.fits ? (plan.provisional ? "estimated RAM and VRAM fit" : "estimated VRAM fit") : "may exceed available VRAM";
   panel.append(el("div", {text: vramPlanLabel(plan) + " · " + fitText}));
+  if (plan.conditional_preview) panel.append(el("div",{text:"Global replay preview only — current settings are incompatible."}));
   if (Number.isFinite(plan.host_available_gib) && Number.isFinite(plan.host_total_gib)) {
     const estimate = Number.isFinite(plan.host_peak_gib) ? "Estimated RAM: " + fmt(plan.host_peak_gib) + " · " : "";
     panel.append(el("div", {text: estimate + "System RAM: " + fmt(plan.host_available_gib) +
@@ -1565,7 +1566,8 @@ function vramPlanLabel(plan) {
   const precision = plan.precision === "refined_int4" ? "Refined INT4" :
     typeof plan.precision === "string" ? plan.precision.toUpperCase() : "";
   const resolved = Number.isInteger(plan.swap) && plan.swap >= 0;
-  const swap = resolved ? "Block swap: "+(plan.swap_auto ? "Auto ("+plan.swap+" blocks)" : plan.swap+" blocks") :
+  const swap = resolved ? "Block swap: "+(plan.swap_auto ?
+    (plan.auto_no_fit ? "Auto (no fit; "+plan.swap+"-block candidate)" : "Auto ("+plan.swap+" blocks)") : plan.swap+" blocks") :
     plan.swap_auto ? "Block swap: Auto (unresolved)" : "Block swap unresolved";
   return [precision && (plan.precision_auto ? "Auto: "+precision : precision),swap].filter(Boolean).join(" · ");
 }
@@ -1606,7 +1608,16 @@ function renderTotalVram(host, plan) {
     if (!previous) { summary.replaceChildren(); lower.replaceChildren(); if (!pending) bar._valid = false; }
     return;
   }
-  notice.hidden = true;
+  notice.hidden = !(plan.conditional_preview || plan.auto_no_fit || plan.host_fit === false);
+  notice.replaceChildren();
+  if (plan.conditional_preview) {
+    notice.append(el("div",{text:"Preview with Global replay — current training method is incompatible."}));
+    if (plan.action) notice.append(el("button",{type:"button",class:"btn btn-sm",text:plan.action.label,onclick:()=>{
+      Object.assign(S.values,plan.action.values); syncInputs(Object.keys(plan.action.values)); refreshStateSoon(); saveStateSoon();
+    }}));
+  }
+  if (plan.auto_no_fit) notice.append(el("div",{class:"total-vram-over",text:"Auto: no fitting configuration. Showing closest candidate only; training blocked."}));
+  else if (plan.host_fit === false) notice.append(el("div",{class:"total-vram-over",text:"System RAM over budget."}));
   summary.hidden = bar.hidden = lower.hidden = false;
   host.classList.remove("vram-updating");
   summary.replaceChildren();

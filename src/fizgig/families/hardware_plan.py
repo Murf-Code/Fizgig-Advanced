@@ -244,7 +244,7 @@ def storage_shortfalls(components, gpu_free_gib, host_available_gib):
     return out
 
 
-def enforce_launch_assessment(plan, *, qualification=False):
+def enforce_launch_assessment(plan, *, qualification=False, require_auto_budget=False):
     """Reject a known budget shortfall, without calling an unknown peak a fit.
 
     Qualification is explicitly allowed to collect missing peak evidence.
@@ -255,7 +255,7 @@ def enforce_launch_assessment(plan, *, qualification=False):
     if plan.get("host_fit") is False:
         raise RuntimeError("Memory preflight: " + plan["reason"])
     total, free = plan.get("total_gb"), plan.get("free_gb")
-    if plan.get("exact_targets") and total is not None and free is not None and total > free:
+    if (plan.get("exact_targets") or require_auto_budget or plan.get("auto_no_fit")) and total is not None and free is not None and total > free:
         raise RuntimeError(f"Memory preflight: estimated {total:.2f} GiB VRAM including margin; "
                            f"only {free:.2f} GiB free. Reduce workload or free memory.")
     if plan.get("precision") == "refined_int4" and not qualification:

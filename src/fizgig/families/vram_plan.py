@@ -685,7 +685,10 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                     if host["host_available_gib"] is not None else None)
         breakdown = [["Provisional estimated peak (including runtime allowances)", peak],
                      ["Safety margin", safety]]
-    return dict(**host, host_peak_gib=(estimated.host_peak_gib + REPLAY_HOST_MARGIN_GIB
+    auto_requested = precision == "auto" or swap == -1
+    over_budget = ((total is not None and free_gb is not None and total > free_gb)
+                   or host_fit is False or gpu_storage_fit is False)
+    return dict(auto_no_fit=bool(auto_requested and over_budget), **host, host_peak_gib=(estimated.host_peak_gib + REPLAY_HOST_MARGIN_GIB
                 if estimated is not None else None), host_fit=host_fit, gpu_storage_fit=gpu_storage_fit,
                 provisional=estimated is not None,
                 storage_components=components,

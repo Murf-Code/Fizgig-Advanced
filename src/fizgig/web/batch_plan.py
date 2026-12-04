@@ -239,7 +239,15 @@ def preview(desc, values, env, busy=False, files=None, margin_gb=None):
     if run is None:
         return {"unavailable": True, "reason": "Check the RAW model path, rank and adapter settings."}, False
     issue = refined_preview_issue(desc, values, req, run)
-    if issue:
+    conditional = None
+    # Prospective estimate for the supported method; never mutate the form.
+    if issue and issue.get("action", {}).get("values") == {"KREA2_TRAINING_METHOD":"Global replay"}:
+        prospective = {**values, "KREA2_TRAINING_METHOD":"Global replay"}
+        candidate = run_for(desc, prospective, files, margin_gb=margin_gb)
+        if candidate is not None and not refined_preview_issue(desc, prospective, req, candidate):
+            conditional = issue
+            run = candidate
+    if issue and not conditional:
         return issue, False
     if run["network_type"] != "lora":
         return None, False
@@ -266,7 +274,11 @@ def preview(desc, values, env, busy=False, files=None, margin_gb=None):
     if not got.get("census"):
         return {**preview_display(desc, req, got, auto_batch=False), "unavailable": True,
                 "reason": got.get("reason") if req[0] == "refined_int4" else "Could not read the model's adapter target inventory."}, False
-    return preview_display(desc, req, got, auto_batch=auto_batch), False
+    display = preview_display(desc, req, got, auto_batch=auto_batch)
+    if conditional:
+        display.update(conditional_preview=True, compatibility_reason=conditional["reason"],
+                       action=conditional["action"])
+    return display, False
 
 
 def fit(desc, values, env, files=None):

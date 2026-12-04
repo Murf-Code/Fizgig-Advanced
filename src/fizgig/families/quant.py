@@ -383,7 +383,7 @@ def plan(desc, driver, precision="auto", blocks_to_swap=-1, free_gb=None, margin
                 n = swapped_fit(p)
                 if n is not None and n <= max(1, round(cap * MODEST_SWAP_SHARE)):
                     return p, keep(n), f"{p} + {n} swapped blocks fit {free_gb:.1f} GB (a few, so not nf4)"
-        if "nf4" in offered and "nf4" in mem and mem["nf4"][0] <= free_gb - TIGHT_MARGIN_GB:
+        if getattr(desc, "key", "") != "krea2" and "nf4" in offered and "nf4" in mem and mem["nf4"][0] <= free_gb - TIGHT_MARGIN_GB:
             return "nf4", keep(0), (f"nf4 fits {free_gb:.1f} GB free, closely "
                                     "(block swap would be far slower)")
         if swappable:
@@ -416,6 +416,12 @@ def plan(desc, driver, precision="auto", blocks_to_swap=-1, free_gb=None, margin
         raise ValueError(f"{desc.display_name} offers {offered}, not {precision!r}")
     if blocks_to_swap < 0:
         n = swap_for(precision)
+        if precision not in mem:
+            return precision, n, "No calibrated memory figure; fit unknown"
+        need = mem[precision][0] - n * mem[precision][1]
+        if need > budget:
+            return precision, n, (f"No swap count fits {free_gb:.1f} GB free: "
+                                  f"{n} blocks needs ~{need + margin_gb:.1f} GB including margin")
         return precision, n, (f"{n} swapped blocks to fit {free_gb:.1f} GB" if n else f"fits {free_gb:.1f} GB")
     return precision, blocks_to_swap, "as set"
 

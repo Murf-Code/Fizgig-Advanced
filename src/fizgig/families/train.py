@@ -1731,7 +1731,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 previews=bool(sample_prompts and (sample_every_n_epochs or sample_at_first)))
             if _planned.get("provisional"):
                 from fizgig.families.hardware_plan import enforce_launch_assessment
-                enforce_launch_assessment(_planned)
+                enforce_launch_assessment(_planned, require_auto_budget=True)
                 precision, blocks_to_swap = _planned["precision"], _planned["swap"]
                 auto_joint_resolved = True
                 logger.info("[precision] Auto resolved %s, %s swaps: %s",
@@ -2392,8 +2392,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             if desc.key == "krea2":
                 from fizgig.families.hardware_plan import enforce_launch_assessment
                 enforce_launch_assessment(planned, qualification=refined_base is not None and
-                                          requested_precision != "auto"
-                                          and network_dim == 32 and _vram_mp <= 1.048576)
+                                          requested_precision != "auto" and requested_swap >= 0
+                                          and network_dim == 32 and _vram_mp <= 1.048576,
+                                          require_auto_budget=requested_precision == "auto" or requested_swap == -1)
                 if auto_joint_resolved and not (planned.get("provisional") and planned.get("fits")):
                     raise RuntimeError("Memory preflight: resolved Auto plan cannot be confirmed on current budgets")
             _vram_adapter, _vram_why = planned["extra_gb"], planned["extra_why"]
