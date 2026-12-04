@@ -85,6 +85,8 @@ def load_refined_base(driver, raw_path, archive_path, device, blocks_to_swap,
     def file_identity(path):
         st = os.stat(path)
         return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+    archive_path = os.path.realpath(os.path.expanduser(os.fspath(archive_path)))
+    raw_path = os.path.realpath(os.path.expanduser(os.fspath(raw_path)))
     archive_before = file_identity(archive_path)
     raw_before = file_identity(raw_path)
     archive = verify_refined_archive(archive_path)
