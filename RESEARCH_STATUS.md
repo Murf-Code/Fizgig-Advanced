@@ -549,3 +549,11 @@ User requested review of Selective and Matrix VRAM planning before audited WIP i
 ### 2026-12-03 — ME replay handoff
 
 User clarified staging-only ME restriction and requests actual compatibility engineering, followed by audited WIP promotion. Matrix trainer paths lack blanket guard. Integration branch permits unrestricted Global Replay (f13e0b0/a56e12a) and tests both Muon-ME/Polaris-ME lifecycle (7dbc1a0); Selective still gated because WIP v1 resume drops anchors. Reuse this branch's existing exact anchor checkpoint serialization and validation in targeted integration, not wholesale policy/optimizer merge. Preserve native compensation restrictions and current research. No GPU or independent audit result yet.
+
+### 2026-12-03 — Matrix closeout and ME replay coordination
+
+User reports Matrix research is very nearly complete. Treat that as closeout direction, not blanket release certification. Preserve completed optimizer mathematics and evidence; do not reopen Muon-ME, Polaris-ME, Vesper-ME or PureSOAP research or add unrelated work. Coordinate targeted WIP integration with Matrix owner, preserve the approved Adam GPU comparison pin 601329c, and keep new Refined INT4/Auto and replay compatibility engineering on test/refined-int4-integration. No bulk branch merge or premature production promotion.
+
+Verified recorded pending runs at 48615fc: general Checks 46976818822 succeeded; Adam CPU 46976818712/job143806539211 failed 3 lexical-scope regression cases (65 passed, 2 warnings) at checks/test_epoch_safety.py:245, symtable lookup KeyError restore_all for EMA off/.98/short. This is a test-scope failure; actual later EMA/preview behavior was not reached by those cases, do not claim underlying fix verified. No changes to Matrix runtime in this handoff.
+
+Verified at 5ba7a33: Refined INT4 CPU 47243121543 passed; ME CPU 47243121446/job144738579300 failed all four new lifecycle cases at factory label assertion because explicit args are included in label (e.g. muon_me(chunk_memory_mib=0.001)); actual replay assertions not reached. Fixed test at f4671f9 to check canonical label prefix, no fallback, concrete optimizer class and Polaris chunk configuration. Rerun not yet verified. Retain Selective anchor persistence gate and independent audit; WIP runtime untouched.
