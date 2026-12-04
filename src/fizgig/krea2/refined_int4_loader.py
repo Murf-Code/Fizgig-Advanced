@@ -61,6 +61,13 @@ def archive_manifest(packed):
     return specs, raw_sha
 
 
+def check_device(device):
+    """Reject unsupported hardware before dataset/model preparation."""
+    if (runtime.triton is None or not torch.cuda.is_available()
+            or torch.version.hip is not None or torch.cuda.get_device_capability(device)[0] < 8):
+        raise RuntimeError("Refined INT4 qualification requires NVIDIA CUDA with BF16 support and Triton")
+
+
 @torch.no_grad()
 def load_refined_base(driver, raw_path, archive_path, device, blocks_to_swap,
                       *, supports_backward=True, send_only=True):
@@ -79,9 +86,7 @@ def load_refined_base(driver, raw_path, archive_path, device, blocks_to_swap,
             or not 0 <= swap <= driver.max_blocks_to_swap()
             or (swap and not send_only)):
         raise ValueError("Refined INT4 requires CUDA, unrestricted Krea 2 Global Replay and H2D-only swapping")
-    if (runtime.triton is None or not torch.cuda.is_available()
-            or torch.version.hip is not None or torch.cuda.get_device_capability(device)[0] < 8):
-        raise RuntimeError("Refined INT4 qualification requires NVIDIA CUDA with BF16 support and Triton")
+    check_device(device)
     def file_identity(path):
         st = os.stat(path)
         return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
