@@ -663,6 +663,24 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
         assert abs(sum(v for _,v in result["breakdown"])-result["total_gb"])<1e-8
     assert all(a["total_gb"]>b["total_gb"] for a,b in zip(results,results[1:]))
     assert not results[15]["fits"]
+    # The physical visualization responds to the actual optimizer, without
+    # weakening the provisional conservative launch/Auto estimate.
+    def variant(opt, rank=32, args="", ema=.98):
+        return vram_plan.shared_plan(desc,driver,"refined_int4",15,
+            run={**run,"optimizer_type":opt,"network_dim":rank,"optimizer_args":args,"ema_decay":ema},
+            megapixels=1.,free_gb=10.8,card_gb=12.,margin_gb=1.0,use_history=False)
+    ref = variant("muon_me")
+    low = variant("adamw8bit")
+    high = variant("muon")
+    rank16 = variant("muon_me",rank=16)
+    assert low["display_peak_gb"] < ref["display_peak_gb"] < high["display_peak_gb"]
+    assert rank16["display_peak_gb"] < ref["display_peak_gb"]
+    assert low["total_gb"] >= ref["total_gb"] - 1e-9
+    assert low["optimizer_unqualified"] and high["optimizer_unqualified"]
+    assert not ref["optimizer_unqualified"]
+    for item in (ref,low,high,rank16):
+        assert abs(sum(v for _,v in item["display_breakdown"])-item["display_peak_gb"])<1e-8
+        assert abs(sum(v for _,v in item["breakdown"])-item["total_gb"])<1e-8
     auto = estimate(-1)
     assert auto["provisional"] and 0<=auto["swap"]<=26
     valid = [r["swap"] for r in results if r["fits"]]

@@ -70,6 +70,14 @@ assert.equal(capacity({...memory,card_gb:12,free_gb:null}).card,12);
 budget = capacity({total_gb:5,free_gb:8,card_gb:12,provisional:true,breakdown:[["Provisional estimated peak (including runtime allowances)",4],["Safety margin",1]]});
 assert.equal(budget.rows.find(r=>r.color==="base").value,4);
 assert.ok(!budget.rows.some(r=>r.color==="margin"));
+const modeled = capacity({total_gb:14,free_gb:11,card_gb:12,margin_gb:1,provisional:true,
+  display_peak_gb:11.5,display_breakdown:[["Provisional reference training peak",13],["LoRA, gradients and optimizer state adjustment",-1],["Optimizer workspace adjustment",-.5]]});
+assert.equal(modeled.total,11.5);
+assert.equal(modeled.launchOver,3);
+assert.equal(modeled.over,0);
+assert.equal(modeled.reductions.length,2);
+assert.equal(modeled.rows.find(r=>r.color==="base").value,11.5);
+assert.ok(source.includes("Refined INT4 currently requires Muon-ME"));
 const example={total_gb:10.99,free_gb:10.8,card_gb:11.99,margin_gb:.75,
   breakdown:[["Measured family baseline",8.12],["LoRA, gradients and optimizer state adjustment",.76],["Optimizer workspace adjustment",.12],["EMA",.44],["12 GB card reserve",.8],["Safety margin",.75]]};
 const shown=capacity(example);

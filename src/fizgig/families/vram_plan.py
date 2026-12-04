@@ -571,11 +571,13 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     # Same provisional estimates for UI and trainer. A compatible Auto
     # request considers joint budgets before resolving precision or swap.
     from fizgig.families.hardware_plan import (host_memory_snapshot, krea2_replay_storage,
-        krea2_estimated_candidates, choose_replay_estimate, Budget, REPLAY_HOST_MARGIN_GIB)
+        krea2_estimated_candidates, choose_replay_estimate, replay_workload_growth,
+        Budget, REPLAY_HOST_MARGIN_GIB)
     host = host_memory_snapshot()
     estimated = None
     assessed = ()
     raw_gib = 0.
+    delta = 0.
     if (desc.key == "krea2" and inventory is not None and pictures == 1
             and math.isfinite(megapixels) and megapixels > 0 and run.get("global_replay")
             and (precision == "refined_int4" or (precision == "auto" and run.get("refined_auto"))
@@ -678,6 +680,8 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         if label in shortfalls and (label != "VRAM" or gpu_storage_fit is False):
             needed, available = shortfalls[label]
             reason += f"; {label}: main-block weight storage needs {needed:.2f} GiB, {available:.2f} GiB available"
+    display_peak = None
+    display_breakdown = None
     if estimated is not None:
         peak = estimated.gpu_peak_gib
         total = peak + safety
@@ -685,12 +689,48 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                     if host["host_available_gib"] is not None else None)
         breakdown = [["Provisional estimated peak (including runtime allowances)", peak],
                      ["Safety margin", safety]]
+        if p == "refined_int4" and include_adapter and exact and shapes:
+            # Keep the conservative launch/Auto budget unchanged. For the visual
+            # estimate only, replace its positive-only workload allowance with
+            # signed changes relative to the measured rank32 Muon-ME + EMA recipe.
+            # Separate the optimizer delta at the SAME rank so a rank floor does
+            # not swallow optimizer changes. All figures remain provisional.
+            rank = int(rank)
+            anchor = optimizer_components(desc, shapes, 32, "muon_me", exact=True)
+            reference = optimizer_components(desc, shapes, rank, "muon_me", exact=True)
+            current = optimizer_components(desc, shapes, rank, opt, optimizer_args=args, exact=True)
+            def training_tensors(c):
+                return c["resident_gib"] + c["workspace_gib"] + c["compile_gib"] + c["weights_gib"]
+            modeled_rank = training_tensors(reference) - training_tensors(anchor)
+            measured_rank, _ = replay_workload_growth(p, rank, megapixels, 0.)
+            rank_change = max(modeled_rank, measured_rank) if rank >= 32 else modeled_rank
+            previous_growth, _ = replay_workload_growth(p, rank, megapixels, delta)
+            base_display = peak - previous_growth
+            # Rank change includes the reference EMA shadow; account for turning it off separately.
+            changes = [
+                ["Provisional rank adjustment (reference Muon-ME + EMA)", rank_change],
+                ["LoRA, gradients and optimizer state adjustment", current["resident_gib"] - reference["resident_gib"]],
+                ["Optimizer workspace adjustment", current["workspace_gib"] - reference["workspace_gib"]],
+                ["Optimizer compile adjustment", current["compile_gib"] - reference["compile_gib"]],
+                ["EMA adjustment", 0. if ema else -reference["weights_gib"]],
+            ]
+            for label, amount in terms:
+                if label not in ("LoRA, gradients and optimizer state adjustment", "Optimizer workspace adjustment",
+                                 "Conservative adapter floor", "EMA") and not label.endswith(" card reserve") and not label.endswith(" compile"):
+                    changes.append([label, amount])
+            candidate = [["Provisional reference training peak (includes runtime allowances)", base_display]]
+            candidate.extend([label, amount] for label, amount in changes if abs(amount) > 1e-12)
+            modeled_peak = sum(amount for _, amount in candidate)
+            if math.isfinite(modeled_peak) and modeled_peak >= 0:
+                display_peak, display_breakdown = modeled_peak, candidate
     auto_requested = precision == "auto" or swap == -1
     over_budget = ((total is not None and free_gb is not None and total > free_gb)
                    or host_fit is False or gpu_storage_fit is False)
     return dict(auto_no_fit=bool(auto_requested and over_budget), **host, host_peak_gib=(estimated.host_peak_gib + REPLAY_HOST_MARGIN_GIB
                 if estimated is not None else None), host_fit=host_fit, gpu_storage_fit=gpu_storage_fit,
                 provisional=estimated is not None,
+                display_peak_gb=display_peak, display_breakdown=display_breakdown,
+                optimizer_unqualified=(p == "refined_int4" and str(opt).strip().lower() != "muon_me"),
                 storage_components=components,
                 optimizer_components=optimizer_components(desc, shapes, rank, opt, optimizer_args=args, exact=exact)
                     if include_adapter and str(network).lower()=="lora" else None,

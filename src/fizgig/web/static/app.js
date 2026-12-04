@@ -1388,6 +1388,8 @@ function showVramPlan(note, plan) {
     plan.fits ? (plan.provisional ? "estimated RAM and VRAM fit" : "estimated VRAM fit") : "may exceed available VRAM";
   panel.append(el("div", {text: vramPlanLabel(plan) + " · " + fitText}));
   if (plan.conditional_preview) panel.append(el("div",{text:"Global replay preview only — current settings are incompatible."}));
+  if (plan.optimizer_unqualified) panel.append(el("div",{text:"Optimizer estimate only — Refined INT4 currently requires Muon-ME."}));
+  if (Number.isFinite(plan.display_peak_gb)) panel.append(el("div",{class:"field-hint",text:"Conservative launch budget; Total VRAM shows modeled configuration changes."}));
   if (Number.isFinite(plan.host_available_gib) && Number.isFinite(plan.host_total_gib)) {
     const estimate = Number.isFinite(plan.host_peak_gib) ? "Estimated RAM: " + fmt(plan.host_peak_gib) + " · " : "";
     panel.append(el("div", {text: estimate + "System RAM: " + fmt(plan.host_available_gib) +
@@ -1432,15 +1434,18 @@ function vramCapacityBreakdown(plan) {
     if (/additional batch memory/i.test(label)) return "batch";
     if (/workspace/i.test(label)) return "workspace";
     if (/compile/i.test(label)) return "compile";
-    if (/^EMA$/i.test(label)) return "ema";
+    if (/^EMA(?: adjustment)?$/i.test(label)) return "ema";
+    if (/rank adjustment/i.test(label)) return "adapter";
     if (/LoRA, gradients and optimizer state/i.test(label)) return "adapter";
     if (/floor|learned upward/i.test(label)) return "reserve";
     return "other";
   };
-  const b = plan.breakdown;
+  const modeled = Number.isFinite(plan.display_peak_gb) && plan.display_peak_gb >= 0 && Array.isArray(plan.display_breakdown);
+  const b = modeled ? plan.display_breakdown : plan.breakdown;
+  const displayBudget = modeled ? plan.display_peak_gb : budget;
   let rows = [], reductions = [], adjusted = false, aggregate = true;
   const valid = Array.isArray(b) && b.length && b.every(r => Array.isArray(r) && typeof r[0] === "string" && Number.isFinite(r[1])) &&
-    Math.abs(b.reduce((sum, r) => sum + r[1], 0) - budget) < 1e-6 && b[0][1] >= 0 && !excluded(b[0][0]);
+    Math.abs(b.reduce((sum, r) => sum + r[1], 0) - displayBudget) < 1e-6 && b[0][1] >= 0 && !excluded(b[0][0]);
   const margin = Number.isFinite(plan.margin_gb) && plan.margin_gb >= 0 && plan.margin_gb <= budget ? plan.margin_gb : 0;
   const terms = valid ? b.filter(r => !excluded(r[0])) : [];
   const total = valid ? Math.max(0, terms.reduce((sum,r)=>sum+r[1],0)) : Math.max(0,budget-margin);
@@ -1641,7 +1646,7 @@ function renderTotalVram(host, plan) {
     if (!previous) { summary.replaceChildren(); lower.replaceChildren(); if (!pending) bar._valid = false; }
     return;
   }
-  notice.hidden = !(plan.conditional_preview || plan.auto_no_fit || plan.host_fit === false);
+  notice.hidden = !(plan.conditional_preview || plan.auto_no_fit || plan.host_fit === false || plan.optimizer_unqualified);
   notice.replaceChildren();
   if (plan.conditional_preview) {
     notice.append(el("div",{text:"Preview with Global replay — current training method is incompatible."}));
@@ -1649,6 +1654,7 @@ function renderTotalVram(host, plan) {
       Object.assign(S.values,plan.action.values); syncInputs(Object.keys(plan.action.values)); refreshStateSoon(); saveStateSoon();
     }}));
   }
+  if (plan.optimizer_unqualified) notice.append(el("div",{class:"total-vram-over",text:"Optimizer estimate only — Refined INT4 currently requires Muon-ME to train."}));
   if (plan.auto_no_fit) notice.append(el("div",{class:"total-vram-over",text:"Auto: no fitting configuration. Showing closest candidate only; training blocked."}));
   else if (plan.host_fit === false) notice.append(el("div",{class:"total-vram-over",text:"System RAM over budget."}));
   summary.hidden = bar.hidden = lower.hidden = false;
@@ -1680,7 +1686,8 @@ function renderTotalVram(host, plan) {
   updateVramResidency(residency,plan);
   bar._valid = true;
   const legend = el("div",{class:"total-vram-legend"});
-  const shortLabels = {base:plan.provisional || c.aggregate ? "Combined training peak" :
+  const shortLabels = {base:Number.isFinite(plan.display_peak_gb) ? "Reference training peak"+(c.adjusted?" (net)":"") :
+    plan.provisional || c.aggregate ? "Combined training peak" :
     "Model + reference training"+(c.adjusted ? " (net)" : ""),
     batch:"Additional batch memory",adapter:"Adapter adjustment",workspace:"Workspace adjustment",compile:"Compile allowance",
     ema:"EMA",headroom:"Remaining capacity"};
@@ -1712,7 +1719,8 @@ function renderTotalVram(host, plan) {
   const detail = el("details",{class:"total-vram-detail"},el("summary",{text:"About this estimate"}));
   detail.open = wasOpen;
   detail.append(el("div",{class:"optimizer-vram-sub",text:plan.provisional ?
-    "Provisional combined phase estimate; component allocations are not separately calibrated." :
+    (Number.isFinite(plan.display_peak_gb) ? "Provisional measured reference plus modeled rank, optimizer and EMA changes. Reductions are not validated peak savings; the conservative launch budget is unchanged." :
+     "Provisional combined phase estimate; component allocations are not separately calibrated.") :
     c.aggregate ? "Combined estimate; detailed allocation breakdown unavailable." :
     "Baseline includes model and reference training. Adjustments are relative, not separate absolute allocations."}));
   if (c.adjusted) detail.append(el("div",{class:"optimizer-vram-sub",text:"Reductions are already subtracted from the baseline segment."}));

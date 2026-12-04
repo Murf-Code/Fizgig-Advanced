@@ -34,6 +34,8 @@ Last reconciled: 2026-11-30 (local). Canonical ledger: [WIP/RESEARCH_STATUS.md](
 
 **2026-12-03 — Refined INT4 Preferences polish:** User requested parity with other model-path rows and removal of the licence button. Use the existing path field, Choose and ordinary Download buttons; no separate licence or authentication UI, no duplicate download block. Download still discovers local files and verifies locked SHA256, and optional cached HF auth works. Route progress/error/cancellation status directly under the Refined INT4 row, separate from bulk Krea 2 fetch. Short LoRA-training purpose and RAW dependency retained. Licence/attribution remain distribution documentation responsibilities.
 
+**2026-12-03 — Refined INT4 visualizer optimizer sensitivity:** The provisional replay anchor was rank32 Muon-ME + EMA and the positive-only workload growth hid lighter optimizer/rank choices. Add signed modeled display-only adjustments for rank, optimizer residency/workspace/compile and EMA relative to that anchor; keep conservative shared launch/Auto budgets and existing qualification unchanged. Explicitly mark non-Muon-ME previews as unqualified. No claim of measured savings or expanded runtime support. Added backend and JS regressions; JS assertions exercised, Python CI pending.
+
 ## How to use this ledger
 
 - This is a cross-chat index, not a substitute for protocols, raw results or source inspection.
