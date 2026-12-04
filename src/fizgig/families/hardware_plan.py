@@ -222,3 +222,20 @@ def krea2_replay_storage(inventory, precision, swap, megapixels, pictures=1):
         "ring_slots": ring,
     }
 
+def enforce_launch_assessment(plan, *, qualification=False):
+    """Reject a known budget shortfall, without calling an unknown peak a fit.
+
+    Qualification is explicitly allowed to collect missing peak evidence.
+    Legacy native estimates without an exact census remain advisory.
+    """
+    if plan.get("host_fit") is False:
+        raise RuntimeError("Memory preflight: " + plan["reason"])
+    total, free = plan.get("total_gb"), plan.get("free_gb")
+    if plan.get("exact_targets") and total is not None and free is not None and total > free:
+        raise RuntimeError(f"Memory preflight: estimated {total:.2f} GiB VRAM including margin; "
+                           f"only {free:.2f} GiB free. Reduce workload or free memory.")
+    if plan.get("precision") == "refined_int4" and not qualification:
+        if not plan.get("fits") or plan.get("host_fit") is not True:
+            raise RuntimeError("Refined INT4 Auto requires qualified GPU and host peak estimates")
+    return "estimated_fit" if plan.get("fits") else "unknown"
+
