@@ -1,6 +1,16 @@
 # Refined INT4 integration gate
 
-Selected by the user on 2026-12-03. This branch starts from WIP, not the diverged LittleBit research tree. It is not ready to merge. The integration branch now exposes only an explicit, guarded qualification UI; do not promote it yet.
+Selected by the user on 2026-12-03. This branch starts from WIP, not the diverged LittleBit research tree. The guarded manual Refined INT4 option is the WIP candidate. See the current merge scope immediately below; older gate descriptions are retained as historical context, not additional research requirements.
+
+## Current WIP merge scope (user decision, 2026-12-03)
+
+- Refined INT4 research is closed for this merge. The existing matched research runs are accepted as the GPU evidence for WIP integration; no additional native-versus-packed smoke run or optimizer-by-base CUDA qualification is required by the user. This does not certify the ordinary trainer on every CUDA path.
+- Existing ME/Selective work stays with WIP. The actual WIP base still contains the temporary ME/Global Replay guard; PR #7 removes it with its already-passing CPU lifecycle and checkpoint tests. No new optimizer research.
+- Finish CPU queue and checkpoint identity/continuation verification, shared memory planner corrections, and a focused independent defect review. Do not change production or reopen sample-refresh or Hybrid research.
+- Preserve the selected archive and the failed independent 5% reconstruction gate. Native INT8 remains the existing default. Do not invent a complete host/dedicated GPU phase profile from allocator peaks or shared memory.
+- Manual packed selection reports exact known weight storage, modeled replay/staging components and live memory availability; impossible storage fits are rejected. Complete peak estimates and positive Refined INT4 Auto dispatch still require evidence or a defensible model; until then Auto must retain native behavior. This is an explicit limitation, not a claim that the planner is finished.
+- CPU checks at the reconciled pin 9e0cf5c: Refined INT4 47253585400, ME 47253585529, broad Checks 47253585372 all passed. New CPU disk-state tests cover both epoch and mid-epoch save, sealed resolved base identity, mismatch rejection and next-update continuation; new tests cover definite GPU/host weight-storage shortages and unknown availability. New CI has not yet been verified at this documentation update.
+- The prior independent audit was against 85ca4edd and identified actionable defects; the corrected revision still needs focused independent review. Do not claim a new Sol verdict without one.
 
 ## Implemented in this branch
 - Exact selected archive identity, size and SHA256 check.
