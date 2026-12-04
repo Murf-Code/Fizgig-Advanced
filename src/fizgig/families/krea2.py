@@ -114,12 +114,6 @@ KREA2 = FamilyDescription(
     model_files=(
         ModelFile("krea2_raw_dit", "Krea 2 RAW DiT", True, _COMFY, "diffusion_models/krea2_raw_bf16.safetensors",
                   25.9, "The undistilled base the LoRA trains on.", role="dit"),
-        ModelFile("krea2_refined_int4", "Refined INT4", False,
-                  ARCHIVE_REPO, ARCHIVE_FILENAME, ARCHIVE_BYTES / 2**30,
-                  role="refined_int4_archive", bulk_fetch=False,
-                  download_note=f"~6.46 GB - {ARCHIVE_REPO} → {ARCHIVE_FILENAME}",
-                  note="Purpose-built for LoRA training in Fizgig. Requires the matching RAW BF16 DiT; "
-                       "not a standalone inference checkpoint."),
         ModelFile("krea2_vae", "Qwen-Image VAE", True, _COMFY, "vae/qwen_image_vae.safetensors", 0.25,
                   "16 latent channels, 8x.", role="vae"),
         ModelFile("krea2_text_encoder", "Qwen3-VL-4B text encoder", True, _COMFY,
@@ -133,6 +127,12 @@ KREA2 = FamilyDescription(
                   "diffusion_models/krea2_turbo_fp8_scaled.safetensors", 13.1,
                   "Optional: Repair Studio and LoRA Royale preview on it by default (8-step, "
                   "CFG-free); without it they use the Turbo LoRA on the RAW model.", role="preview_dit"),
+        ModelFile("krea2_refined_int4", "Refined INT4", False,
+                  ARCHIVE_REPO, ARCHIVE_FILENAME, ARCHIVE_BYTES / 2**30,
+                  role="refined_int4_archive", bulk_fetch=False,
+                  download_note=f"~6.46 GB - {ARCHIVE_REPO} → {ARCHIVE_FILENAME}",
+                  note="Purpose-built for LoRA training in Fizgig. Requires the matching RAW BF16 DiT; "
+                       "not a standalone inference checkpoint."),
     ),
     prefs_note=("💡 Already have these files for ComfyUI? Filling the paths in by hand works perfectly — the download "
                 "button is a convenience, not a requirement. The first time you caption or train while online, Fizgig "
