@@ -577,13 +577,14 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     assessed = ()
     if (desc.key == "krea2" and inventory is not None and pictures == 1
             and 0 < megapixels <= 1.048576 and run.get("global_replay")
-            and (precision == "refined_int4" or (precision == "auto" and run.get("refined_auto")))):
+            and (precision == "refined_int4" or (precision == "auto" and run.get("refined_auto"))
+                 or (precision == "int8" and run.get("refined_auto_resolved")))):
         from fizgig.krea2.refined_int4_archive import available_archive, auto_device_supported
         try:
             raw_gib = os.path.getsize(dit)/2**30
         except OSError:
             raw_gib = 0.
-        refined_ok = (precision == "refined_int4" or
+        refined_ok = (precision in ("int8", "refined_int4") or
                       (available_archive(run.get("refined_archive")) and auto_device_supported()))
         if refined_ok and raw_gib > 0:
             # The empirical anchor already includes rank32 Muon-ME and EMA.
