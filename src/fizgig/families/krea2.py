@@ -127,7 +127,7 @@ KREA2 = FamilyDescription(
                   "diffusion_models/krea2_turbo_fp8_scaled.safetensors", 13.1,
                   "Optional: Repair Studio and LoRA Royale preview on it by default (8-step, "
                   "CFG-free); without it they use the Turbo LoRA on the RAW model.", role="preview_dit"),
-        ModelFile("krea2_refined_int4", "Refined INT4", False,
+        ModelFile("krea2_refined_int4", "Refined INT4 DiT", False,
                   ARCHIVE_REPO, ARCHIVE_FILENAME, ARCHIVE_BYTES / 2**30,
                   role="refined_int4_archive", bulk_fetch=False,
                   download_note=f"~6.46 GB - {ARCHIVE_REPO} → {ARCHIVE_FILENAME}",
