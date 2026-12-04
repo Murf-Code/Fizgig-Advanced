@@ -5026,7 +5026,8 @@ class Handler(BaseHTTPRequestHandler):
                     with _lock:
                         busy = _run["proc"] is not None and _run["proc"].poll() is None
                     st["vram_plan"], vpending = batch_plan.preview(
-                        desc, {**vals, **st.get("force", {})},
+                        desc, {**vals, **st.get("force", {}),
+                               "vram_reclaim": {k: prefs.get(k, d) for k, d in launch.RECLAIM_PREF_DEFAULTS.items()}},
                         gpu_env(dict(os.environ, PYTHONPATH=os.path.join(BASE_DIR, "src")), prefs),
                         busy=busy, files=batch_plan.models(desc, lambda k: pref_path(prefs, k)),
                         margin_gb=prefs.get("vram_margin_gb"))
@@ -5035,7 +5036,9 @@ class Handler(BaseHTTPRequestHandler):
                     from fizgig.web import batch_plan
                     with _lock:
                         busy = _run["proc"] is not None and _run["proc"].poll() is None
-                    bn, bpend = batch_plan.line(desc, vals, gpu_env(dict(os.environ, PYTHONPATH=os.path.join(
+                    bn, bpend = batch_plan.line(desc, {**vals, "vram_reclaim": {
+                        k: prefs.get(k, d) for k, d in launch.RECLAIM_PREF_DEFAULTS.items()}},
+                        gpu_env(dict(os.environ, PYTHONPATH=os.path.join(
                         BASE_DIR, "src")), prefs), busy=busy,
                         files=batch_plan.models(desc, lambda k: pref_path(prefs, k)), margin_gb=prefs.get("vram_margin_gb"))
                     if bn:
