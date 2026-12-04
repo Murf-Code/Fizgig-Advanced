@@ -1211,16 +1211,16 @@ function showVramPlan(note, plan) {
   const fitText = plan.host_fit === false ? "system RAM shortfall" :
     plan.gpu_storage_fit === false ? "GPU weight-storage shortfall" :
     !plan.exact_targets ? "target map unverified" : !knownVram ? "peak fit unknown" :
-    plan.fits ? "estimated VRAM fit" : "may exceed available VRAM";
+    plan.fits ? (plan.provisional ? "estimated RAM and VRAM fit" : "estimated VRAM fit") : "may exceed available VRAM";
   panel.append(el("div", {text: precisionName + " · " + (plan.swap < 0 ? "Auto swap" : plan.swap + " blocks swapped") +
     " · " + fitText}));
   if (Number.isFinite(plan.host_available_gib) && Number.isFinite(plan.host_total_gib)) {
     const estimate = Number.isFinite(plan.host_peak_gib) ? "Estimated RAM: " + fmt(plan.host_peak_gib) + " · " : "";
     panel.append(el("div", {text: estimate + "System RAM: " + fmt(plan.host_available_gib) +
       " available / " + fmt(plan.host_total_gib) + " total" +
-      (plan.host_fit === true ? " · estimated fit" : plan.host_fit === false ? " · insufficient for known weights" : " · peak estimate unavailable")}));
+      (plan.host_fit === true ? " · estimated fit" : plan.host_fit === false ? (plan.provisional ? " · estimated RAM shortfall" : " · insufficient for known weights") : " · peak estimate unavailable")}));
   }
-  if (plan.precision === "refined_int4" && plan.reason) panel.append(el("div", {class: "field-hint", text: plan.reason}));
+  if ((plan.precision === "refined_int4" || plan.provisional) && plan.reason) panel.append(el("div", {class: "field-hint", text: plan.reason}));
   const detail = el("details", {});
   detail.open = !!S._vramDetailsOpen;
   detail.addEventListener("toggle", () => { S._vramDetailsOpen = detail.open; });
@@ -1229,7 +1229,7 @@ function showVramPlan(note, plan) {
     for (const [label, value] of plan.breakdown || []) {
       if (Number.isFinite(value)) detail.append(el("div", {text: label + ": " + fmt(value)}));
     }
-    detail.append(el("div", {class: "field-hint", text: "Measured baseline plus configuration adjustments; actual peak may vary."}));
+    detail.append(el("div", {class: "field-hint", text: plan.provisional ? "Provisional estimates from research measurements, exact block sizes and engineering allowances. Actual peaks may vary." : "Measured baseline plus configuration adjustments; actual peak may vary."}));
   }
   const storage = plan.storage_components;
   if (storage) {
