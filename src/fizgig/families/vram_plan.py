@@ -597,20 +597,25 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     components = None
     if desc.key == "krea2" and run.get("global_replay") and inventory is not None:
         components = krea2_replay_storage(inventory, p, n, megapixels, pictures)
-    # Weight masters are only one part of host memory. A known shortfall
-    # can reject a candidate; having room for this component is NOT a fit.
-    host_fit = False if (components and host["host_available_gib"] is not None
-                         and components["host_masters_gib"] > host["host_available_gib"]) else None
-    if host_fit is False:
-        reason += "; system RAM cannot hold the streamed main-block weights"
-    return dict(**host, host_peak_gib=None, host_fit=host_fit, storage_components=components,
+    # A definite persistent-storage shortfall can reject a candidate, but
+    # having room for the weights is not a complete phase memory estimate.
+    from fizgig.families.hardware_plan import storage_shortfalls
+    shortfalls = storage_shortfalls(components, free_gb, host["host_available_gib"])
+    host_fit = False if "system RAM" in shortfalls else None
+    gpu_storage_fit = False if p == "refined_int4" and "VRAM" in shortfalls else None
+    for label in ("system RAM", "VRAM"):
+        if label in shortfalls and (label != "VRAM" or gpu_storage_fit is False):
+            needed, available = shortfalls[label]
+            reason += f"; {label}: main-block weight storage needs {needed:.2f} GiB, {available:.2f} GiB available"
+    return dict(**host, host_peak_gib=None, host_fit=host_fit, gpu_storage_fit=gpu_storage_fit,
+                storage_components=components,
                 precision=p, swap=n, reason=reason, extra_gb=extra, extra_why=why,
                 corrections={p: c for p, (c, _) in corr.items()},
                 correction_notes=sorted({w for _, w in corr.values() if w}),
                 peak_gb=peak, total_gb=total, free_gb=free_gb, card_gb=card_gb,
                 margin_gb=safety, breakdown=breakdown, census=census, exact_targets=exact,
                 history_keys=keys, target_inventory=inventory,
-                fits=bool(exact and census and total is not None and total <= free_gb and host_fit is not False))
+                fits=bool(exact and census and total is not None and free_gb is not None and total <= free_gb and host_fit is not False and gpu_storage_fit is not False))
 
 
 def reserve_gb(desc, card_gb) -> float:
