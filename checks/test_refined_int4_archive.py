@@ -74,3 +74,23 @@ def test_fixed_qualification_and_resume_identity():
             require_resume_base(saved, requested)
     assert qualification_recipe(**{**kwargs, "precision": "int8", "archive_path": None}) is None
 
+def test_pinned_queue_and_resume_paths_survive_preferences_changes(tmp_path):
+    import json
+    from fizgig.krea2.refined_int4_archive import pin_launch, pinned_models, PIN_KEY
+    values = {"FAMILY_PRECISION": "Refined INT4", "BLOCKS_SWAP": "26"}
+    models = {"krea2_raw_dit": str(tmp_path/"raw.safetensors"),
+              "krea2_refined_int4": str(tmp_path/"locked.safetensors")}
+    pinned = json.loads(json.dumps(pin_launch(values, models)))
+    assert PIN_KEY not in values
+    new_prefs = {k: str(tmp_path/"different.safetensors") for k in models}
+    resolved = {**new_prefs, **pinned_models("krea2", pinned)}
+    assert resolved == models
+    wrong = dict(pinned, FAMILY_PRECISION="INT8 (8-bit, fastest)")
+    with pytest.raises(ValueError, match="differs"):
+        pinned_models("krea2", wrong)
+    corrupt = dict(pinned)
+    corrupt[PIN_KEY] = dict(pinned[PIN_KEY], archive_sha256="0"*64)
+    with pytest.raises(ValueError, match="differs"):
+        pinned_models("krea2", corrupt)
+    assert PIN_KEY not in pin_launch(wrong, models)
+
