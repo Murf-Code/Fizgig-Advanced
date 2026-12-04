@@ -1974,7 +1974,7 @@ function renderOptimizerVram(plan, kind) {
     const footer = el("div",{class:"optimizer-vram-sub"});
     host.append(notice,subtitle,rows,footer);
     host._view = {notice,subtitle,rows,footer,items:{},valid:false};
-    for (const [label,color] of [["Optimizer state","state"],["Temporary workspace","workspace"],
+    for (const [label,color] of [["Optimizer state","state"],["Estimated workspace","workspace"],
       ["LoRA weights","weights"],["Gradients","gradients"],["Compile allowance","compile"]]) {
       const fill = el("div",{class:"optimizer-vram-fill vram-color-"+color});
       fill.style.width = "0%";
@@ -2010,7 +2010,7 @@ function renderOptimizerVram(plan, kind) {
   const largest = Math.max(1,...Object.values(values));
   view.scale = Math.max(view.scale || 1, 2**Math.ceil(Math.log2(largest)));
   const max = view.scale;
-  const optName = ({muon_me:"Muon-ME",polaris_me:"Polaris-ME",puresoap:"PureSOAP",lora_tsd:"LoRA-TSD",
+  const optName = c.optimizer_variant || ({muon_me:"Muon-ME",polaris_me:"Polaris-ME",puresoap:"PureSOAP",lora_tsd:"LoRA-TSD",
     adamw:"AdamW",adamw8bit:"AdamW8bit",pagedadamw8bit:"Paged AdamW8bit"})[c.optimizer] || c.optimizer || "Optimizer";
   view.subtitle.textContent = optName+" · Rank "+c.rank+" · "+(c.exact_targets?"Matched targets":"Approximate targets")+" · 0–"+max+" GiB scale";
   for (const [color,value] of Object.entries(values)) {
@@ -2020,8 +2020,10 @@ function renderOptimizerVram(plan, kind) {
     item.value.textContent = fmt(value);
   }
   view.footer.textContent = "LoRA + gradients + state: "+fmt(c.resident_gib)+(c.generic_optimizer?" · generic estimate":"")+
-    (plan.eligibility_reason || plan.unavailable ? " · estimate only, not a launch approval" : "");
-  host.title = "Workspace is temporary; these values are already accounted for in the shared memory planner. Excludes model, activations, EMA and allocator overhead. Paged state is charged as resident.";
+    (plan.eligibility_reason || plan.unavailable ? " · estimate only, not a launch approval" : "")+
+    (c.workspace_reference ? "\n"+c.workspace_reference : "");
+  view.footer.style.whiteSpace = "pre-line";
+  host.title = "Workspace is a conservative temporary allocation estimate, not measured use; these values are already accounted for in the shared memory planner. Excludes model, activations, EMA and allocator overhead. Paged state is charged as resident.";
 }
 
 // The form response validates/normalizes settings. After that, poll only

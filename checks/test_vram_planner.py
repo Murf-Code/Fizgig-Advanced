@@ -896,3 +896,24 @@ def test_optimizer_panel_components_manual_vram_launch_warning():
                   {"auto_no_fit": True}, {"manual_vram_advisory": False}):
         with pytest.raises(RuntimeError, match="Memory preflight"):
             enforce_launch_assessment({**plan, **extra, "reason": "test"}, manual_vram=True)
+
+
+def test_catalog_optimizer_memory_inventory_recipe_edges_and_measurement_scope():
+    from fizgig.families import vram_plan as p
+    from types import SimpleNamespace
+    factors = [(16, 64)]
+    assert p._state_inventory(factors, "prodigy", {"betas": (0., .999)}) == 12*1024
+    assert p._state_inventory(factors, "prodigy", {}) == 16*1024
+    shapes = [(16, 16)]
+    ordinary = p.adapter_gb(shapes, 4, "soap", optimizer_args="max_precond_dim=64")
+    merged = p.adapter_gb(shapes, 4, "soap", optimizer_args="max_precond_dim=64 merge_dims=True")
+    assert (merged-ordinary)*2**30 == 16*(64**2-4**2-16**2)
+    assert p.step_gb(shapes, 4, "soap", optimizer_args="max_precond_dim=64 merge_dims=True") > p.step_gb(shapes, 4, "soap", optimizer_args="max_precond_dim=64")
+    def c(opt, rank, args=""):
+        return p.optimizer_components(SimpleNamespace(), [(6144,6144)], rank, opt, optimizer_args=args, exact=True)
+    assert "0 MiB" in c("adamw",64)["workspace_reference"]
+    assert "907.72" in c("adamw",64,"fused=False foreach=True")["workspace_reference"]
+    assert not c("adamw",32)["workspace_reference"]
+    v = c("lora_tsd",32,"research_r13=compact")
+    assert v["optimizer_variant"] == "Vesper-ME" and "89.26" in v["workspace_reference"]
+    assert c("lora_tsd",32)["optimizer_variant"] is None

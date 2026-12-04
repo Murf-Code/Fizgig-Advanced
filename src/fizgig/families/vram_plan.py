@@ -94,6 +94,26 @@ def _factor_shapes(shapes, rank):
     return [(a, b) for o, i in shapes for a, b in ((rank, i), (o, rank))]
 
 
+def _soap_axes(a, b, cap, args):
+    """SOAP's actual merged 2-D geometry (legacy opt-in only)."""
+    if not args.get("merge_dims", False):
+        return (a, b)
+    axes, current = [], 1
+    for dim in (a, b):
+        if current * dim > cap:
+            if current > 1:
+                axes.append(current)
+                current = dim
+            else:
+                axes.append(dim)
+                current = 1
+        else:
+            current *= dim
+    if current > 1 or not axes:
+        axes.append(current)
+    return tuple(axes)
+
+
 def _int_arg(args, key, default, minimum=1):
     value = args.get(key, default)
     return value if type(value) is int and value >= minimum else default
@@ -124,7 +144,10 @@ def _state_inventory(factors, opt, args):
             stride = _int_arg(args, "slice_p", 1)
             sliced = (n+stride-1)//stride
             # p0 and s; p0 is scalar when the initial factor is zero (worst case charged).
-            total += 8*n + 8*sliced
+            # Prodigy does not allocate the first moment when beta1 is zero.
+            betas = args.get("betas", (0.9, 0.999))
+            first = not (isinstance(betas, (tuple, list)) and len(betas) == 2 and betas[0] == 0)
+            total += (8 if first else 4)*n + 8*sliced
         elif opt in ("automagic3", "automagic4"):
             window = min(64, max(2, _int_arg(args, "polarity_history", 8, 0)))
             total += window*((n+7)//8) + 4*(a+b+1)
@@ -156,7 +179,9 @@ def adapter_gb(shapes, rank, optimizer, *, optimizer_args="") -> float:
             # FP32 momentum + per-channel Q/P + two warm-start vectors per factor.
             total += 4 * (i + o + 2 * min(rank, i) + 2 * min(rank, o))
         if soap:                                   # GG and Q per side (fp32) of the down (r, i) and up (o, r)
-            total += 8 * sum(d * d for d in (rank, i, o, rank) if d <= cap)
+            soap_args = args if opt == "soap" else {}
+            total += 8 * sum(d*d for a,b in ((rank,i),(o,rank))
+                             for d in _soap_axes(a,b,cap,soap_args) if d <= cap)
     return total / 1024 ** 3
 
 
@@ -242,7 +267,9 @@ def step_gb(shapes, rank, optimizer, *, optimizer_args="") -> float:
         # workspace and FP64 eigensolver fallback still require qualification.
         # Eigh initialization may retry in FP64. Count input, eye/add and output/cast
         # conservatively as 32 bytes per enabled axis element; backend workspace remains unknown.
-        peak = max(16*a*b + 32*sum(d*d for d in (a,b) if d <= cap) for a,b in factors)
+        soap_args = args if opt == "soap" else {}
+        peak = max(16*a*b + 32*sum(d*d for d in _soap_axes(a,b,cap,soap_args)
+                                  if d <= cap) for a,b in factors)
         return peak / 1024**3
     if opt == "lora_tsd" and args.get("research_r13") == "compact":
         # Two FP64 eigenvector matrices, two FP64 inverse-root vectors,
@@ -903,6 +930,31 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 fits=bool(not eligibility_reason and exact and census and total is not None and free_gb is not None and total <= free_gb and host_fit is not False and gpu_storage_fit is not False and (estimated is None or estimated.status == "fits")))
 
 
+def optimizer_workspace_reference(opt, rank, args):
+    """Historical warm-allocation observations, not substituted for launch scratch.
+
+    Matrix branch measurements use specific hardware, factor inventories and
+    backends. Zero extra allocator allocation is not zero device workspace.
+    """
+    if opt == "muon_me" and rank == 64 and args.get("chunk_memory_mib",128) == 128:
+        return "Matrix rank64 isolated CUDA: ~60 MiB warm scratch; 128 MiB is the estimated chunk ceiling."
+    if opt == "lora_tsd" and args.get("research_r13") == "compact" and rank == 32:
+        return "Matrix compact rank32 training: ~89.26 MiB warm extra allocation (264 pairs). Current workspace estimate is conservative."
+    if rank != 64:
+        return ""
+    if opt == "adamw":
+        if args.get("fused") is not False and args.get("foreach") is not True:
+            return "Matrix rank64 fused CUDA AdamW: 0 MiB warm extra PyTorch allocation."
+        if args.get("foreach") is False:
+            return "Matrix rank64 single-tensor AdamW: 18.06 MiB warm extra PyTorch allocation."
+        return "Matrix rank64 foreach AdamW: 907.72 MiB warm extra PyTorch allocation."
+    if opt in ("adamw8bit", "pagedadamw8bit", "ademamix8bit", "pagedademamix8bit", "lion8bit"):
+        return "Matrix rank64 bitsandbytes 0.50.2: 0 MiB warm extra PyTorch allocation; paging does not guarantee lower device use."
+    if opt == "adafactor":
+        return "Matrix rank64 Adafactor: 19.02 MiB warm extra PyTorch allocation."
+    return ""
+
+
 def optimizer_components(desc, shapes, rank, optimizer, *, optimizer_args="", exact=False):
     """Absolute modeled FP32 LoRA tensor inventory, not an extra charge to peak VRAM.
 
@@ -926,6 +978,9 @@ def optimizer_components(desc, shapes, rank, optimizer, *, optimizer_args="", ex
                 weights_gib=weights, gradients_gib=weights,
                 state_gib=max(0., resident-2*weights), workspace_gib=workspace,
                 compile_gib=compile_gb, resident_gib=resident,
+                optimizer_variant=("Vesper-ME" if opt == "lora_tsd" and
+                    _args(args).get("research_r13") == "compact" else None),
+                workspace_reference=optimizer_workspace_reference(opt, rank, _args(args)),
                 generic_optimizer=opt not in STATE_BYTES)
 
 def reserve_gb(desc, card_gb) -> float:
