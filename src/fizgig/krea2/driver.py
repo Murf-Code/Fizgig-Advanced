@@ -677,13 +677,20 @@ class Krea2Driver(FamilyDriver):
 
             # Recompute one block at a time in reverse order. Each replay receives the downstream gradient, so the
             # LoRA gradients are the same chain-rule gradients as an ordinary full-model backward pass.
+            from contextlib import nullcontext
+            scope = nullcontext
+            if getattr(dit, "_refined_int4", False):
+                from fizgig.krea2.refined_int4_runtime import replay_scope
+                scope = replay_scope
             for index in range(n - 1, -1, -1):
                 if dit.blocks_to_swap:
                     dit.offloader.wait_for_block(index)
                 x = inputs[index].to(state["device"], non_blocking=True).detach().requires_grad_(True)
-                with torch.autocast(device_type=state["device"].type, dtype=DTYPE):
-                    hidden = dit.blocks[index](x, state["tvec"], state["freqs"], state["attn_params"])
-                torch.autograd.backward(hidden, grad)
+                # A fresh bounded cache for this block only, spanning forward and backward.
+                with scope():
+                    with torch.autocast(device_type=state["device"].type, dtype=DTYPE):
+                        hidden = dit.blocks[index](x, state["tvec"], state["freqs"], state["attn_params"])
+                    torch.autograd.backward(hidden, grad)
                 grad = x.grad
                 if grad is None:
                     raise RuntimeError(f"Krea 2 block {index} did not propagate a gradient to its input.")
