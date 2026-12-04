@@ -268,7 +268,7 @@ def enforce_launch_assessment(plan, *, qualification=False):
 # Provisional model: Phase 13/15/16 4070 Ti training reserved peaks, exact
 # packed main-block bytes, legacy native family estimates, and explicit
 # engineering allowances. Not measured full-phase or dedicated-GPU peaks.
-# The largest completed 1 MP rank32 reserved observation was 7916 MiB native
+# The Phase 15 26-swap rank32/1 MP reserved observation was 7916 MiB native
 # and 7826 MiB refined (Phase 15); allow 2 GiB beyond the allocator.
 REPLAY_RESERVED_ANCHOR_GIB = {"int8": 7916/1024, "refined_int4": 7826/1024}
 REPLAY_DEVICE_ALLOWANCE_GIB = 2.0
@@ -278,7 +278,8 @@ REPLAY_HOST_MARGIN_GIB = 2.0
 
 def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
                                swaps=range(27), refined_available=False,
-                               adjustment_gib=0., previews=False, host_available_gib=None):
+                               adjustment_gib=0., previews=False, host_available_gib=None,
+                               host_total_gib=None, direct_pin=False, preview_mp=1.):
     """Provisional joint planner for ordinary rank32, <=1 MP replay.
 
     The measured anchor is at 26 swaps, not a zero-swap calibration.
@@ -297,6 +298,7 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
     aux = max(0., raw_gib - 2*native_full["main_weights_gib"])
     # Never credit lower resolution with unmeasured activation savings.
     adjustment = max(0., adjustment_gib)
+    preview_growth = max(0., preview_mp - 1.) if previews else 0.
     candidates = []
     for p in ("int8", "refined_int4"):
         if p == "refined_int4" and not refined_available:
@@ -316,7 +318,7 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
                 if legacy is not None:
                     gpu = max(gpu, legacy)
             # Preview overhead is an estimate, not a measured packed peak.
-            preview_gpu = gpu + (1.0 if previews else 0.)
+            preview_gpu = gpu + (1.0 + 4.*preview_growth if previews else 0.)
             host_train = (c["host_masters_gib"] + c["host_staging_max_gib"]
                           + c["host_replay_modeled_gib"] + aux
                           + REPLAY_HOST_ALLOWANCE_GIB + adjustment)
@@ -331,7 +333,23 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
                 # the streaming path's packed CPU-model estimate applies.
                 if host_available_gib >= raw_gib + 6e9/2**30:
                     host_load = max(host_load, raw_gib + 6e9/2**30)
-            host_preview = host_train + (1.0 if previews else 0.)
+            if direct_pin and n and host_available_gib is not None and host_total_gib is not None:
+                # The offloader preallocates pinned masters while original
+                # CPU weights still exist, but only when its own reserve fits.
+                # Account for that optional transient; staged fallback does not
+                # duplicate every master.
+                existing = c["main_weights_gib"] + aux
+                duplicate = existing + c["host_masters_gib"]
+                reserve = max(6., host_total_gib*.15)
+                if duplicate + reserve + c["main_weights_gib"]/28 <= host_available_gib:
+                    host_load = max(host_load, duplicate + REPLAY_HOST_ALLOWANCE_GIB + adjustment)
+            host_preview = host_train
+            if previews:
+                # Small-card decode may park the DiT and optimizer tensors on
+                # CPU. Charge the full main-weight footprint, not only masters.
+                host_preview = max(host_train, c["main_weights_gib"] + aux
+                                   + REPLAY_HOST_ALLOWANCE_GIB + adjustment)
+                host_preview += 1. + 2.*preview_growth
             candidates.append(Candidate(p, n, (
                 PhasePeak(gpu, host_load), PhasePeak(gpu, host_train),
                 PhasePeak(preview_gpu, host_preview))))
