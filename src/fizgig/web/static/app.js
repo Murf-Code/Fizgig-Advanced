@@ -424,9 +424,9 @@ function buildTimestepMap(spec) {
     if (text) n.textContent = text;
     return n;
   };
-  const svg = svgNode("svg", {viewBox: "0 0 420 52", class: "timestep-map-plot", tabindex: "0",
+  const svg = svgNode("svg", {viewBox: "0 0 420 86", class: "timestep-map-plot", tabindex: "0",
     role: "group", "aria-label": "Timestep probability chart. Use left and right arrows to explore bins; Enter pins, Escape clears."});
-  const x = 34, y = 8, w = 376, h = 26, n = 20, bw = w / n;
+  const x = 29, y = 9, w = 381, h = 58, n = 20, bw = w / n;
   const window = svgNode("rect", {x, y, width: w, height: h, class: "tm-window"});
   svg.append(window);
   for (const frac of [0, .5, 1]) svg.append(svgNode("line", {x1: x, x2: x+w, y1: y+h*(1-frac), y2: y+h*(1-frac), class: "tm-grid"}));
@@ -437,7 +437,7 @@ function buildTimestepMap(spec) {
   const baseline = svgNode("path", {class:"tm-baseline", fill:"none"});
   const marker = svgNode("rect", {x, y, width:bw, height:h, class:"tm-marker", visibility:"hidden"});
   svg.append(baseline, marker);
-  for (const t of [0,250,500,750,1000]) svg.append(svgNode("text", {x:x+w*t/1000, y:48,
+  for (const t of [0,250,500,750,1000]) svg.append(svgNode("text", {x:x+w*t/1000, y:80,
     "text-anchor": t === 0 ? "start" : t === 1000 ? "end" : "middle", class:"tm-tick"}, String(t)));
   const legend = el("div", {class:"timestep-map-legend"},
     el("span", {class:"tm-selected-key", text:"Selected focus"}),
