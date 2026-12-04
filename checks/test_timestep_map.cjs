@@ -40,22 +40,23 @@ assert.ok(source.includes('timestepMapKeys.includes(r.key)'));
 assert.ok(source.includes('keys.some(k => timestepMapKeys.includes(k))'));
 console.log("Timestep map: sampling distributions, windows, resolution, invalid inputs and UI wiring passed.");
 
- // Total VRAM visualization: budget conservation, signed deltas, and Auto/unknown handling.
+// Total VRAM uses physical capacity, not the launch budget.
 const capacityMath = source.split("// VRAM_CAPACITY_MATH_BEGIN")[1].split("// VRAM_CAPACITY_MATH_END")[0];
 const capacity = vm.runInNewContext(capacityMath + "\nvramCapacityBreakdown");
 const memory = {total_gb:10,free_gb:11,card_gb:12,exact_targets:true,
   breakdown:[["Measured family baseline (includes reference LoRA)",9],["Optimizer workspace adjustment",-1],["EMA",1],["Safety margin",1]]};
 let budget = capacity(memory);
+assert.equal(budget.total,9);
 assert.equal(budget.rows.find(r=>r.color==="base").value,8);
 assert.equal(budget.reductions.length,1);
-assert.equal(budget.rows.find(r=>r.color==="existing").value,1);
-assert.equal(budget.rows.find(r=>r.color==="headroom").value,1);
+assert.ok(!budget.rows.some(r=>["existing","margin"].includes(r.color)));
+assert.equal(budget.rows.find(r=>r.color==="headroom").value,3);
 assert.equal(budget.rows.reduce((s,r)=>s+r.value,0),budget.scale);
 budget = capacity({...memory,free_gb:8});
-assert.equal(budget.over,2);
-assert.equal(budget.scale,14);
-assert.ok(!budget.rows.some(r=>r.color==="headroom"));
-assert.equal(budget.rows.reduce((s,r)=>s+r.value,0),budget.scale);
+assert.equal(budget.over,0);
+assert.equal(budget.launchOver,2);
+assert.equal(budget.scale,12);
+assert.equal(budget.rows.find(r=>r.color==="headroom").value,3);
 assert.equal(capacity({optimizer_only:true,total_gb:2}),null);
 assert.equal(capacity({pending:true}),null);
 assert.equal(capacity({total_gb:null}),null);
@@ -63,12 +64,38 @@ budget = capacity({total_gb:4,free_gb:null,breakdown:[["baseline",1],["negative"
 assert.equal(budget.aggregate,true);
 assert.equal(budget.scale,4);
 assert.equal(budget.over,null);
-assert.equal(capacity({...memory,card_gb:8}).card,null);
+assert.equal(capacity({...memory,card_gb:8}).over,1);
+assert.equal(capacity({...memory,card_gb:8}).scale,9);
+assert.equal(capacity({...memory,card_gb:12,free_gb:null}).card,12);
 budget = capacity({total_gb:5,free_gb:8,card_gb:12,provisional:true,breakdown:[["Provisional estimated peak (including runtime allowances)",4],["Safety margin",1]]});
 assert.equal(budget.rows.find(r=>r.color==="base").value,4);
-assert.equal(budget.rows.find(r=>r.color==="margin").value,1);
+assert.ok(!budget.rows.some(r=>r.color==="margin"));
+const example={total_gb:10.99,free_gb:10.8,card_gb:11.99,margin_gb:.75,
+  breakdown:[["Measured family baseline",8.12],["LoRA, gradients and optimizer state adjustment",.76],["Optimizer workspace adjustment",.12],["EMA",.44],["12 GB card reserve",.8],["Safety margin",.75]]};
+const shown=capacity(example);
+assert.ok(Math.abs(shown.total-9.44)<1e-9);
+assert.ok(Math.abs(shown.rows.find(r=>r.color==="headroom").value-2.55)<1e-9);
+assert.ok(Math.abs(shown.launchOver-.19)<1e-9);
+assert.equal(shown.over,0);
+assert.ok(!shown.rows.some(r=>/card reserve|Safety margin|Already occupied/i.test(r.label)));
 assert.ok(source.includes('renderTotalVram(panel.querySelector(".total-vram-content"), plan)'));
-console.log("Total VRAM budget: signed breakdown, overflow, Auto and provisional cases passed.");
+console.log("Total VRAM: physical capacity, signed adjustments, separate launch budget and provisional cases passed.");
+
+const actionMath=source.split("// VRAM_RECOMMENDATIONS_BEGIN")[1].split("// VRAM_RECOMMENDATIONS_END")[0];
+const recommend=vm.runInNewContext(actionMath+"\nvramReductionActions");
+const keys=["NETWORK_DIM","NETWORK_ALPHA","BATCH_SIZE","KREA2_TRAINING_METHOD"];
+const values={NETWORK_DIM:"32",NETWORK_ALPHA:"16",KREA2_TRAINING_METHOD:"Standard",NETWORK_TYPE:"LoRA (standard)"};
+const labels=(plan,c,v=values,k=keys)=>recommend(plan,c,v,k).map(a=>a.label).join("|");
+assert.equal(labels({pictures:1},shown),"Use Global replay|Lower rank to 16");
+assert.equal(recommend({pictures:1},shown,values,keys)[1].values.NETWORK_ALPHA,"8");
+assert.equal(labels({pictures:4},shown),"Lower rank to 16|Lower batch to 1");
+assert.equal(labels({pictures:1},shown,{...values,KREA2_TRAINING_METHOD:"Global replay"}),"Lower rank to 16");
+assert.equal(labels({pictures:1},shown,{...values,RESUME_TRAINING:"checkpoint"}),"");
+assert.equal(labels({pictures:1},shown,values,["NETWORK_DIM"]),"Lower rank to 16");
+assert.equal(labels({pictures:1},{over:0,launchOver:0}),"");
+assert.equal(labels({pictures:1},shown,{...values,NETWORK_DIM:"4"}),"Use Global replay");
+assert.equal(labels({pictures:1,batch_auto:true},shown),"Lower rank to 16");
+console.log("VRAM suggestions: eligible replay, rank/alpha, fixed batch, resume and fit gates passed.");
 
 const slideMath = source.split("// VRAM_SLIDE_MATH_BEGIN")[1].split("// VRAM_SLIDE_MATH_END")[0];
 const slide = vm.runInNewContext(slideMath + "\nvramSlideSegments");

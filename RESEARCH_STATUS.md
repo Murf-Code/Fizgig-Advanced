@@ -28,6 +28,8 @@ Last reconciled: 2026-11-30 (local). Canonical ledger: [WIP/RESEARCH_STATUS.md](
 
 **2026-12-03 — Auto over-budget audit:** Explicit precision Auto swap could report a fit even after hitting the swap cap. Correct wording; disable the legacy reduced-margin NF4 shortcut for Krea 2; label known no-fit Auto candidates as diagnostic and block them at Krea 2 trainer preflight even with an approximate census. Explicit Refined INT4 Standard mode now offers a labeled prospective Global replay graph if all other preview prerequisites pass, with the existing opt-in correction; do not silently change the training method or treat conditional estimates as valid launch settings. Earlier broad Checks passed; ME optimizer regression failure requires separate triage. CI and local GUI verification pending.
 
+**2026-12-03 — Total VRAM physical-capacity view:** Keep Total VRAM / Optimizer tabs and animated segments; Total VRAM now shows training estimates against installed GPU capacity, omitting explicit small-card and safety reserves and unrelated occupancy. Launch-budget checks remain unchanged. Offer explicit lower-rank (proportional alpha), fixed batch-one and eligible Krea 2 Global replay actions when GPU capacity or launch budget is exceeded. Combined provisional runtime allowances remain inseparable; no GPU calibration or fit guarantee introduced.
+
 ## How to use this ledger
 
 - This is a cross-chat index, not a substitute for protocols, raw results or source inspection.

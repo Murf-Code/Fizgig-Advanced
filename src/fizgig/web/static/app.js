@@ -1423,45 +1423,45 @@ function showVramPlan(note, plan) {
 // VRAM_CAPACITY_MATH_BEGIN
 function vramCapacityBreakdown(plan) {
   if (!plan || plan.pending || plan.unavailable || plan.optimizer_only || !Number.isFinite(plan.total_gb) || plan.total_gb < 0) return null;
-  const total = plan.total_gb;
+  const budget = plan.total_gb;
   const free = Number.isFinite(plan.free_gb) && plan.free_gb >= 0 ? plan.free_gb : null;
-  const card = free !== null && Number.isFinite(plan.card_gb) && plan.card_gb > 0 && plan.card_gb >= free ? plan.card_gb : null;
-  const existing = card === null ? 0 : card - free;
-  const capacity = card === null ? free : card;
-  const scale = Math.max(capacity || 0, existing + total, 0.000001);
+  const card = Number.isFinite(plan.card_gb) && plan.card_gb > 0 ? plan.card_gb : null;
+  // Physical capacity is independent of free VRAM and launch-only reserves.
+  const excluded = label => /^(?:Safety margin|\d+ GB card reserve)$/i.test(label);
   const category = label => {
-    if (/safety margin/i.test(label)) return "margin";
     if (/additional batch memory/i.test(label)) return "batch";
     if (/workspace/i.test(label)) return "workspace";
     if (/compile/i.test(label)) return "compile";
     if (/^EMA$/i.test(label)) return "ema";
     if (/LoRA, gradients and optimizer state/i.test(label)) return "adapter";
-    if (/reserve|floor|learned upward/i.test(label)) return "reserve";
+    if (/floor|learned upward/i.test(label)) return "reserve";
     return "other";
   };
   const b = plan.breakdown;
   let rows = [], reductions = [], adjusted = false, aggregate = true;
-  if (Array.isArray(b) && b.length && b.every(r => Array.isArray(r) && typeof r[0] === "string" && Number.isFinite(r[1])) &&
-      Math.abs(b.reduce((sum, r) => sum + r[1], 0) - total) < 1e-6 && b[0][1] >= 0) {
-    reductions = b.slice(1).filter(r => r[1] < 0);
-    const netBase = b[0][1] + reductions.reduce((sum, r) => sum + r[1], 0);
+  const valid = Array.isArray(b) && b.length && b.every(r => Array.isArray(r) && typeof r[0] === "string" && Number.isFinite(r[1])) &&
+    Math.abs(b.reduce((sum, r) => sum + r[1], 0) - budget) < 1e-6 && b[0][1] >= 0 && !excluded(b[0][0]);
+  const margin = Number.isFinite(plan.margin_gb) && plan.margin_gb >= 0 && plan.margin_gb <= budget ? plan.margin_gb : 0;
+  const terms = valid ? b.filter(r => !excluded(r[0])) : [];
+  const total = valid ? Math.max(0, terms.reduce((sum,r)=>sum+r[1],0)) : Math.max(0,budget-margin);
+  if (valid) {
+    reductions = terms.slice(1).filter(r => r[1] < 0);
+    const netBase = terms[0][1] + reductions.reduce((sum, r) => sum + r[1], 0);
     if (netBase >= 0) {
       adjusted = reductions.length > 0;
       aggregate = false;
-      rows = [{label: b[0][0] + (adjusted ? " (net of reductions)" : ""), value: netBase, color:"base"}];
-      rows.push(...b.slice(1).filter(r => r[1] > 0).map(r => ({label:r[0], value:r[1], color:category(r[0])})));
+      rows = [{label:terms[0][0] + (adjusted ? " (net of reductions)" : ""),value:netBase,color:"base"}];
+      rows.push(...terms.slice(1).filter(r => r[1] > 0).map(r => ({label:r[0],value:r[1],color:category(r[0])})));
     }
   }
   if (aggregate) {
     reductions = [];
-    const margin = Number.isFinite(plan.margin_gb) && plan.margin_gb >= 0 && plan.margin_gb <= total ? plan.margin_gb : 0;
-    rows = [{label:"Estimated training peak (combined)",value:total-margin,color:"base"}];
-    if (margin > 0) rows.push({label:"Safety margin",value:margin,color:"margin"});
+    rows = [{label:"Estimated training peak (combined)",value:total,color:"base"}];
   }
-  if (card !== null && existing > 0) rows.unshift({label:"Already occupied (before training)",value:existing,color:"existing"});
-  if (free !== null && free > total) rows.push({label:"Remaining headroom",value:free-total,color:"headroom"});
-  return {rows, reductions, adjusted, aggregate, total, free, card, capacity, scale,
-    over:free === null ? null : Math.max(0,total-free)};
+  if (card !== null && card > total) rows.push({label:"Remaining capacity",value:card-total,color:"headroom"});
+  return {rows,reductions,adjusted,aggregate,total,card,capacity:card,scale:Math.max(card || 0,total,0.000001),
+    over:card === null ? null : Math.max(0,total-card),
+    launchOver:free === null ? null : Math.max(0,budget-free)};
 }
 // VRAM_CAPACITY_MATH_END
 
@@ -1573,6 +1573,36 @@ function vramPlanLabel(plan) {
 }
 // VRAM_LABEL_MATH_END
 
+// VRAM_RECOMMENDATIONS_BEGIN
+function vramReductionActions(plan, capacity, values, keys) {
+  if (!plan || !capacity || !values || !((capacity.over > 0) || (capacity.launchOver > 0) || plan.gpu_storage_fit === false)) return [];
+  // Do not change the architecture or training method of a resumed checkpoint.
+  const resumed = !!String(values.RESUME_TRAINING || "").trim();
+  const actions = [];
+  const batch = Number(plan.pictures);
+  const rank = Number(values.NETWORK_DIM);
+  const alpha = Number(values.NETWORK_ALPHA);
+  const standardLora = !String(values.NETWORK_TYPE || "").startsWith("LoKR");
+  if (!resumed && standardLora && keys.includes("KREA2_TRAINING_METHOD") &&
+      String(values.KREA2_TRAINING_METHOD || "Standard") === "Standard" && !plan.conditional_preview &&
+      batch === 1 && !plan.batch_auto) {
+    actions.push({label:"Use Global replay",hint:"Use a lighter block-by-block training method; recheck compatibility.",values:{KREA2_TRAINING_METHOD:"Global replay"}});
+  }
+  if (!resumed && standardLora && keys.includes("NETWORK_DIM") && Number.isInteger(rank) && rank > 4) {
+    const next = [64,32,16,8,4].find(n=>n<rank);
+    if (next && Number.isFinite(alpha) && alpha > 0) {
+      const nextAlpha = Number((alpha*next/rank).toPrecision(8));
+      if (nextAlpha > 0) actions.push({label:"Lower rank to "+next,hint:"Reduces adapter memory and capacity; scales alpha proportionally.",
+        values:{NETWORK_DIM:String(next),NETWORK_ALPHA:String(nextAlpha)}});
+    }
+  }
+  if (keys.includes("BATCH_SIZE") && !plan.batch_auto && batch > 1) {
+    actions.push({label:"Lower batch to 1",hint:"Reduces per-step activation memory.",values:{BATCH_SIZE:"1"}});
+  }
+  return actions;
+}
+// VRAM_RECOMMENDATIONS_END
+
 function renderTotalVram(host, plan) {
   if (!host) return;
   if (!host._view) {
@@ -1622,13 +1652,13 @@ function renderTotalVram(host, plan) {
   host.classList.remove("vram-updating");
   summary.replaceChildren();
   lower.replaceChildren();
-  const budget = c.card !== null ? fmt(c.card) + " GPU" : c.free !== null ? fmt(c.free) + " available" : "capacity unknown";
-  const headroom = c.free === null ? "Headroom unknown" : c.over > 0 ?
-    fmt(c.over)+" over budget" : fmt(c.free-c.total)+" headroom";
+  const budget = c.card !== null ? fmt(c.card) + " GPU" : "capacity unknown";
+  const headroom = c.card === null ? "Capacity unknown" : c.over > 0 ?
+    fmt(c.over)+" exceeds card" : fmt(c.card-c.total)+" remaining";
   summary.append(el("div",{class:"total-vram-summary"},
     el("b",{text:fmt(c.total)}),el("span",{text:budget})));
   summary.append(el("div",{class:"total-vram-status"},
-    el("span",{text:"Training budget · incl. margin"}),
+    el("span",{text:"Estimated training usage"}),
     el("b",{class:c.over > 0 ? "total-vram-over" : "",text:headroom})));
   summary.append(el("div",{class:"optimizer-vram-sub",text:vramPlanLabel(plan)}));
   if (Number.isInteger(plan.pictures) && plan.pictures >= 1) {
@@ -1638,7 +1668,7 @@ function renderTotalVram(host, plan) {
   }
   const adapter = plan.optimizer_components;
   if (adapter && Number.isFinite(adapter.weights_gib) && adapter.weights_gib >= 0) {
-    summary.append(el("div",{class:"total-vram-status",title:"Absolute LoRA weights, already included in the training budget; not an additional charge."},
+    summary.append(el("div",{class:"total-vram-status",title:"Absolute LoRA weights, already included in the training estimate; not an additional charge."},
       el("span",{class:"optimizer-vram-name"},el("span",{class:"total-vram-swatch vram-color-weights","aria-hidden":"true"}),
         el("span",{text:"Rank "+adapter.rank+" · LoRA weights"+(adapter.exact_targets ? "" : " (approx.)")})),
       el("b",{text:fmt(adapter.weights_gib)})));
@@ -1650,7 +1680,7 @@ function renderTotalVram(host, plan) {
   const shortLabels = {base:plan.provisional || c.aggregate ? "Combined training peak" :
     "Model + reference training"+(c.adjusted ? " (net)" : ""),
     batch:"Additional batch memory",adapter:"Adapter adjustment",workspace:"Workspace adjustment",compile:"Compile allowance",
-    ema:"EMA",margin:"Safety margin",existing:"Already occupied",headroom:"Headroom"};
+    ema:"EMA",headroom:"Remaining capacity"};
   for (const r of c.rows) {
     if (r.value <= 0) continue;
     legend.append(el("div",{class:"total-vram-item",title:r.label+": "+fmt(r.value)},
@@ -1658,6 +1688,22 @@ function renderTotalVram(host, plan) {
       el("span",{text:shortLabels[r.color] || r.label}),el("b",{text:fmt(r.value)})));
   }
   lower.append(legend);
+  if (!plan.auto_no_fit && c.launchOver > 0 && !(c.over > 0)) {
+    lower.append(el("div",{class:"optimizer-vram-sub",text:"Launch planner: current safety budget is not met."}));
+  }
+  const keys = (S.fam?.form?.sections || []).flatMap(s=>s.rows || []).filter(Boolean).map(r=>r.key);
+  const actions = vramReductionActions(plan,c,S.values,keys);
+  if (actions.length) {
+    const help = el("div",{class:"optimizer-vram-content"},el("b",{text:"Reduce VRAM usage"}),
+      el("div",{class:"optimizer-vram-sub",text:"Try one change to recalculate the estimate; savings are not guaranteed."}));
+    for (const action of actions) {
+      help.append(el("button",{type:"button",class:"btn btn-sm",text:action.label,title:action.hint,onclick:()=>{
+        Object.assign(S.values,action.values); syncInputs(Object.keys(action.values)); refreshStateSoon(); saveStateSoon();
+        help.querySelectorAll("button").forEach(b=>b.disabled=true);
+      }}));
+    }
+    lower.append(help);
+  }
   if (!plan.exact_targets || plan.provisional) lower.append(el("div",{class:"optimizer-vram-sub",text:
     [plan.provisional ? "Provisional estimate" : "",!plan.exact_targets ? "Target inventory unverified" : ""].filter(Boolean).join(" · ")}));
   const detail = el("details",{class:"total-vram-detail"},el("summary",{text:"About this estimate"}));
@@ -1675,7 +1721,7 @@ function renderTotalVram(host, plan) {
   if (weights && weights.hostMasters !== null) detail.append(el("div",{class:"optimizer-vram-sub",
     text:"CPU master weight copies: "+fmt(weights.hostMasters)+" (includes overlapping ring copies; not additive to GPU storage)."}));
   detail.append(el("div",{class:"optimizer-vram-sub",text:"Block swap is already included in the training peak. The weight-residency bar is a separate storage view, not an additional allocation."}));
-  detail.append(el("div",{class:"optimizer-vram-sub",text:"Estimated pre-launch budget, not live allocation. Actual peaks may vary."}));
+  detail.append(el("div",{class:"optimizer-vram-sub",text:"Physical GPU capacity; explicit safety margins, desktop use and small-card reserves are excluded. Actual peaks may vary; combined provisional estimates may retain inseparable runtime allowances. Launch checks are separate."}));
   lower.append(detail);
 }
 
