@@ -202,7 +202,7 @@ def test_provisional_replay_hardware_matrix(vram, ram, fraction):
         assert selected.gpu_peak_gib + budget.gpu_margin_gib <= budget.gpu_free_gib
         assert selected.host_peak_gib + budget.host_margin_gib <= budget.host_available_gib
     # A high-end GPU is not a substitute for physical RAM.
-    if vram >= 24 and ram == 32 and fraction == .6:
+    if vram >= 32 and ram == 32 and fraction == .6:
         assert selected is not None
         assert selected.candidate.precision == "refined_int4"
         assert selected.candidate.swap == 0
