@@ -254,7 +254,7 @@ def enforce_launch_assessment(plan, *, qualification=False, require_auto_budget=
     if plan.get("eligibility_reason"):
         raise RuntimeError("Memory preflight: " + plan["eligibility_reason"])
     if plan.get("optimizer_unqualified"):
-        raise RuntimeError("Memory preflight: Refined INT4 currently requires Muon-ME")
+        raise RuntimeError("Memory preflight: Refined INT4 optimizer has no supported LoRA memory model")
     if plan.get("gpu_storage_fit") is False:
         raise RuntimeError("Memory preflight: " + plan["reason"])
     if plan.get("host_fit") is False:
@@ -304,7 +304,8 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
                                swaps=range(27), refined_available=False,
                                adjustment_gib=0., previews=False, host_available_gib=None,
                                host_total_gib=None, direct_pin=False, preview_mp=1., rank=32, history_gib=0.,
-                               global_replay=True):
+                               global_replay=True, optimizer_growth_gib=0.,
+                               selective_host_gib=0., selective_gpu_gib=0.):
     """Provisional joint planner for ordinary replay, including higher rank/MP.
 
     The measured anchor is at 26 swaps, not a zero-swap calibration.
@@ -315,7 +316,8 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
     RAW load separately. These estimates are deliberately conservative and
     are not validated peak guarantees on other hardware.
     """
-    if (not all(math.isfinite(v) for v in (raw_gib, rank, megapixels, adjustment_gib, history_gib, preview_mp))
+    if (not all(math.isfinite(v) for v in (raw_gib, rank, megapixels, adjustment_gib, history_gib, preview_mp,
+                                                optimizer_growth_gib, selective_host_gib, selective_gpu_gib))
             or raw_gib <= 0 or rank < 1 or megapixels <= 0 or preview_mp <= 0):
         return ()
     native_full = krea2_replay_storage(inventory, "int8", 26, megapixels)
@@ -329,7 +331,7 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
         if p == "refined_int4" and not refined_available:
             continue
         adjustment, resolution_growth = replay_workload_growth(p, rank, megapixels, adjustment_gib)
-        adjustment += max(0., history_gib)
+        adjustment += max(0., history_gib) + max(0., optimizer_growth_gib)
         anchor = krea2_replay_storage(inventory, p, 26, megapixels)
         if anchor is None:
             continue
@@ -351,10 +353,11 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
                 if legacy is not None:
                     gpu = max(gpu, legacy)
             # Preview overhead is an estimate, not a measured packed peak.
+            gpu += max(0., selective_gpu_gib)
             preview_gpu = gpu + (1.0 + 4.*preview_growth if previews else 0.)
             host_train = (c["host_masters_gib"] + c["host_staging_max_gib"]
                           + (c["host_replay_modeled_gib"] if global_replay else 0.) + aux
-                          + REPLAY_HOST_ALLOWANCE_GIB + adjustment)
+                          + REPLAY_HOST_ALLOWANCE_GIB + adjustment + max(0., selective_host_gib))
             # Loader builds a CPU model before moving unswapped blocks.
             # Native can stream RAW on low RAM; include the RAW full-load
             # estimate only when modeling that optional path separately.
@@ -392,7 +395,7 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
                 # Small-card decode may park the DiT and optimizer tensors on
                 # CPU. Charge the full main-weight footprint, not only masters.
                 host_preview = max(host_train, c["main_weights_gib"] + aux
-                                   + REPLAY_HOST_ALLOWANCE_GIB + adjustment)
+                                   + REPLAY_HOST_ALLOWANCE_GIB + adjustment + max(0., selective_host_gib))
                 host_preview += 1. + 2.*preview_growth
             candidates.append(Candidate(p, n, (
                 PhasePeak(gpu, host_load), PhasePeak(gpu, host_train),

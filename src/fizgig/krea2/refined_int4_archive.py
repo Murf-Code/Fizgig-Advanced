@@ -42,6 +42,13 @@ def verify_refined_archive(path: str | Path) -> Path:
         raise ValueError("Refined INT4 archive SHA256 mismatch")
     return archive
 
+def packed_optimizer_supported(optimizer):
+    """Known LoRA memory models, independent of frozen base precision."""
+    from fizgig.families.vram_plan import STATE_BYTES
+    key = str(optimizer or "").strip().lower()
+    return key in STATE_BYTES and key != "cmuon"
+
+
 def qualification_recipe(*, family, precision, archive_path, global_replay,
                          selective, optimizer, swap, auto_batch, auto_reclaim,
                          allow_auto_swap=False):
@@ -53,10 +60,10 @@ def qualification_recipe(*, family, precision, archive_path, global_replay,
     problems = []
     if family != "krea2":
         problems.append("requires Krea 2")
-    if selective:
-        problems.append("Selective block check is not supported yet")
-    if str(optimizer).strip().lower() != "muon_me":
-        problems.append("select Muon-ME (other optimizers are not yet qualified)")
+    if selective and not global_replay:
+        problems.append("Selective block check requires Global Replay")
+    if not packed_optimizer_supported(optimizer):
+        problems.append("optimizer has no supported LoRA memory model")
     if type(swap) is not int or not (0 <= swap <= 26 or (allow_auto_swap and swap == -1)):
         problems.append("block swap must be within 0–26" + (" or Auto" if allow_auto_swap else ""))
     if auto_batch:
@@ -218,8 +225,8 @@ def available_archive(path):
 def auto_recipe(*, global_replay, selective, optimizer, rank, alpha,
                 auto_batch, auto_reclaim, ordinary=True):
     """Shared cheap Auto eligibility; no CUDA or file access."""
-    if (not ordinary or selective or auto_batch
-            or str(optimizer).strip().lower() != "muon_me"):
+    if (not ordinary or (selective and not global_replay) or auto_batch
+            or not packed_optimizer_supported(optimizer)):
         return False
     try:
         qualify_workload(rank, alpha, 1.0)

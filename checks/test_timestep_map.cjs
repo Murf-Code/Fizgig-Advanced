@@ -77,7 +77,7 @@ assert.equal(modeled.launchOver,3);
 assert.equal(modeled.over,0);
 assert.equal(modeled.reductions.length,2);
 assert.equal(modeled.rows.find(r=>r.color==="base").value,11.5);
-assert.ok(source.includes("Refined INT4 currently requires Muon-ME"));
+assert.ok(source.includes("Refined INT4 optimizer has no supported LoRA memory model"));
 const packed = capacity({total_gb:12.45,free_gb:10.8,card_gb:11.99,margin_gb:.75,provisional:true,
   breakdown:[["Provisional estimated peak",11.7],["Safety margin",.75]],
   display_storage_components:{main_weights_gib:6.02,gpu_main_weights_gib:1.29}});

@@ -62,8 +62,9 @@ def test_fixed_qualification_and_resume_identity():
                   auto_batch=False, auto_reclaim=False)
     base = qualification_recipe(**kwargs)
     assert qualification_recipe(**{**kwargs, "swap": -1}, allow_auto_swap=True) == base
+    assert qualification_recipe(**{**kwargs, "swap": -1, "selective": True}, allow_auto_swap=True) == base
     with pytest.raises(ValueError):
-        qualification_recipe(**{**kwargs, "swap": -1, "selective": True}, allow_auto_swap=True)
+        qualification_recipe(**{**kwargs, "global_replay": False, "selective": True})
     with pytest.raises(ValueError):
         qualification_recipe(**{**kwargs, "swap": -2}, allow_auto_swap=True)
     assert qualification_recipe(**{**kwargs, "global_replay": False}) == base
@@ -74,7 +75,7 @@ def test_fixed_qualification_and_resume_identity():
     assert base["archive_sha256"] == ARCHIVE_SHA256
     require_resume_base(base, dict(base))
     for key, value in (("family", "zimage"), ("precision", "auto"), ("archive_path", None),
-                       ("selective", True), ("optimizer", "adamw"),
+                       ("optimizer", "unknown.CustomOptimizer"),
                        ("swap", -1), ("auto_batch", True)):
         with pytest.raises(ValueError):
             qualification_recipe(**{**kwargs, key: value})
@@ -178,3 +179,15 @@ def test_auto_queue_pins_candidate_presence_and_manual_swap(tmp_path, monkeypatc
             optimizer="muon_me", swap=n, auto_batch=False, auto_reclaim=False)
         archive.require_resume_base(base, base)
         assert archive.resolve_saved_base("auto", -1, {"precision": "refined_int4", "swap": n}) == ("refined_int4", n)
+
+
+def test_catalog_optimizers_are_not_precision_restricted():
+    from fizgig.training.optimizers import _CATALOG
+    for opt in _CATALOG:
+        for replay,selective in ((False,False),(True,False),(True,True)):
+            assert archive.packed_optimizer_supported(opt)
+            assert archive.auto_recipe(global_replay=replay,selective=selective,optimizer=opt,
+                rank=32,alpha=32,auto_batch=False,auto_reclaim=True)
+            assert archive.qualification_recipe(family="krea2",precision="refined_int4",
+                archive_path="locked",global_replay=replay,selective=selective,optimizer=opt,
+                swap=26,auto_batch=False,auto_reclaim=True)

@@ -806,7 +806,8 @@ def test_exact_selective_state_rejects_bad_anchor_and_probe_phase():
             assert torch.equal(anchor, state["anchors"][str(i)])
 
 @pytest.mark.parametrize("reclaim", [False, True])
-def test_packed_q4_lora_with_real_global_replay_and_muon_me(reclaim):
+@pytest.mark.parametrize("selective", [False, True])
+def test_packed_q4_lora_with_real_global_replay_and_muon_me(reclaim, selective):
     """Small real Krea2 driver graph using the packed CPU reference backend."""
     from fizgig.krea2 import refined_int4_runtime as rt
     from fizgig.families.lora import LoRALinear, TRAINABLE
@@ -837,7 +838,12 @@ def test_packed_q4_lora_with_real_global_replay_and_muon_me(reclaim):
     opt, label = create_optimizer("muon_me", params, .00045, "chunk_memory_mib=.01")
     assert label.startswith("muon_me")
     driver = Krea2Driver()
-    driver.set_options({"training_method": "global_replay"})
+    driver.set_options({"training_method": "global_replay",
+                        "selective_block_check":"1" if selective else "0"})
+    if selective:
+        from types import SimpleNamespace
+        net = SimpleNamespace(wrapped={f"blocks.{i}.mlp.gate":b.mlp.gate for i,b in enumerate(dit.blocks)})
+        driver.configure_selective_global_replay(dit,net,warmup_updates=1,reactivate_every=3)
     latents = torch.randn(1, 2, 4, 4)
     cond = {"hidden_states": torch.randn(1, 3, 1, 64),
             "attention_mask": torch.tensor([[True, True, True]])}
@@ -847,9 +853,14 @@ def test_packed_q4_lora_with_real_global_replay_and_muon_me(reclaim):
         loss, info = driver.training_loss(dit, latents, cond, torch.Generator().manual_seed(seed))
         assert info["block_local"] and torch.isfinite(loss)
         driver.backward_training_loss()
-        assert all(p.grad is not None and torch.isfinite(p.grad).all() for p in params)
+        active = [p.requires_grad for p in params]
+        assert all((p.grad is not None)==a for p,a in zip(params,active))
+        assert all(torch.isfinite(p.grad).all() for p in params if p.grad is not None)
+        snapshot = driver.selective_snapshot_before_step()
         opt.step()
-        assert all(torch.isfinite(p).all() and not torch.equal(p, q) for p, q in zip(params, before))
+        driver.finish_selective_optimizer_step(snapshot)
+        assert all(torch.isfinite(p).all() and (not torch.equal(p,q) if a else torch.equal(p,q))
+                   for p,q,a in zip(params,before,active))
         for base, expected in packed:
             assert base.weight.grad is None and torch.equal(base.weight, expected)
         assert rt._budget.get() is None and rt._rotation.get() is None

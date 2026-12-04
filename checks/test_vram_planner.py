@@ -687,24 +687,21 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
     assert low["display_peak_gb"] < ref["display_peak_gb"] < high["display_peak_gb"]
     assert rank16["display_peak_gb"] < ref["display_peak_gb"]
     assert low["total_gb"] >= ref["total_gb"] - 1e-9
-    assert low["optimizer_unqualified"] and high["optimizer_unqualified"]
+    assert not low["optimizer_unqualified"] and not high["optimizer_unqualified"]
     assert not low["fits"] and not high["fits"]
     assert not ref["optimizer_unqualified"]
     from fizgig.training.optimizers import _CATALOG
     for name in _CATALOG:
         result = variant(name)
-        if name != "muon_me":
-            assert not result["fits"], name
-        else:
-            assert not result["eligibility_reason"], result["eligibility_reason"]
-        assert bool(result["eligibility_reason"]) == (name != "muon_me")
+        assert not result["eligibility_reason"], (name,result["eligibility_reason"])
+        assert not result["optimizer_unqualified"]
         assert result["optimizer_components"]["optimizer"] == name
         assert result["display_peak_gb"] >= 0
         assert set(result["phase_peaks"]) == {"load", "train", "preview"}
     for item in (ref,low,high,rank16):
         assert abs(sum(v for _,v in item["display_breakdown"])-item["display_peak_gb"])<1e-8
         assert abs(sum(v for _,v in item["breakdown"])-item["total_gb"])<1e-8
-    for invalid in ({"selective_global_replay":True}, {"auto_batch":True},
+    for invalid in ({"optimizer_type":"unknown.CustomOptimizer"}, {"auto_batch":True},
                     {"refined_archive":""}):
         rejected = vram_plan.shared_plan(desc,driver,"refined_int4",26,
             run={**run,**invalid}, megapixels=1.,free_gb=48.,card_gb=48.,margin_gb=1.,use_history=False)
@@ -725,6 +722,16 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
     reclaim = vram_plan.shared_plan(desc,driver,"refined_int4",26,run={**run,"auto_reclaim":True},
         megapixels=1.,free_gb=48.,card_gb=48.,margin_gb=1.,use_history=False)
     assert reclaim["fits"] and not reclaim["eligibility_reason"]
+    for name in _CATALOG:
+        ordinary = vram_plan.shared_plan(desc,driver,"refined_int4",26,
+            run={**run,"optimizer_type":name},megapixels=1.,free_gb=128.,card_gb=128.,
+            margin_gb=1.,use_history=False)
+        selective_plan = vram_plan.shared_plan(desc,driver,"refined_int4",26,
+            run={**run,"optimizer_type":name,"selective_global_replay":True},
+            megapixels=1.,free_gb=128.,card_gb=128.,margin_gb=1.,use_history=False)
+        assert not selective_plan["eligibility_reason"]
+        assert selective_plan["phase_peaks"]["train"]["gpu_gib"] >= ordinary["phase_peaks"]["train"]["gpu_gib"]
+        assert selective_plan["phase_peaks"]["train"]["host_gib"] > ordinary["phase_peaks"]["train"]["host_gib"]
     standard = batch_plan.run_for(desc,{**values,"KREA2_TRAINING_METHOD":"Standard"},files)
     issue = batch_plan.refined_preview_issue(desc,values,("refined_int4",15,1.,1),standard)
     assert issue is None

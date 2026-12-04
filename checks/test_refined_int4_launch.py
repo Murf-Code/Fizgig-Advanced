@@ -65,8 +65,7 @@ def test_refined_manual_form_command_and_native_auto(setup):
 
 @pytest.mark.parametrize("changes", [
     {"BLOCKS_SWAP": "27"},
-    {"KREA2_SELECTIVE_BLOCK_CHECK": True},
-    {"OPTIMIZER_TYPE": "adamw"},
+    {"OPTIMIZER_TYPE": "unknown.CustomOptimizer"},
     {"BATCH_SIZE": "2"},
     {"NETWORK_DIM": "0", "NETWORK_ALPHA": "32"},
     {"DATASET_MEGAPIXELS": "0"},
@@ -252,8 +251,8 @@ def test_standard_refined_form_and_auto_recipe(setup, swap):
 
 def test_refined_specific_eligibility_messages(setup):
     desc, packed, inputs = setup
-    errors = launch.precision_problems(desc, inputs(OPTIMIZER_TYPE="adamw"))
-    assert any("select Muon-ME" in e for e in errors)
+    errors = launch.precision_problems(desc, inputs(OPTIMIZER_TYPE="unknown.CustomOptimizer"))
+    assert any("no supported LoRA memory model" in e for e in errors)
     assert all("requires Global" not in e for e in errors)
 
 
@@ -270,3 +269,12 @@ def test_refined_reclaim_enabled_launch(setup, method, precision):
     cmd = launch.train_command(desc,st,launch.LaunchPlan())
     assert "--no-auto_reclaim_vram" not in cmd
     assert "--refined_int4_archive" in cmd
+
+
+def test_refined_all_catalog_optimizer_launches(setup):
+    from fizgig.training.optimizers import _CATALOG
+    desc,packed,inputs=setup
+    for opt in _CATALOG:
+        for selective in (False,True):
+            st=inputs(OPTIMIZER_TYPE=opt,KREA2_SELECTIVE_BLOCK_CHECK=selective)
+            assert not launch.precision_problems(desc,st), (opt,selective)

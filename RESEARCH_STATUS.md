@@ -52,6 +52,8 @@ Last reconciled: 2026-11-30 (local). Canonical ledger: [WIP/RESEARCH_STATUS.md](
 
 **2026-12-04 — Refined INT4 automatic reclaim:** Remove stale qualification/Auto rejection without changing the actual between-step reclaim trigger or turning the preference off. Reclaim settles transfers and relocates packed uint8 resident weights and flat ring storage preserving Parameter identities and byte offsets. Add packed-ring backward, Standard swapped Muon-ME trajectory with/without reclaim, Global Replay Muon-ME reclaim and launch/Auto eligibility regressions. The previous Standard Auto test failure left host telemetry unknown after intentionally testing unknown budgets; restore known host telemetry before positive Standard checks. GPU execution, performance benefit and new CI remain unverified.
 
+**2026-12-04 — Redundant Refined INT4 restrictions audit:** Replace Muon-ME-only qualification with existing known LoRA optimizer memory inventory; unknown custom optimizers and full-finetune-only cMuon remain outside packed Auto. Allow Selective through the same packed frozen backward; selector operates on LoRA factors. Joint budget separates positive optimizer growth from rank growth and includes FP32 Selective anchors and modeled probe buffers. Tests cover all catalog optimizer launch/planner eligibility and small packed Selective replay. Fixed batch 1, supported CUDA/Triton, frozen ordinary LoRA, archive identity, safe H2D swapping and full Standard checkpointing retained. Vesper-specific recipe guards and compensation unchanged. Estimates remain provisional; no GPU validation or all-optimizer quality experiment claimed.
+
 ## How to use this ledger
 
 - This is a cross-chat index, not a substitute for protocols, raw results or source inspection.

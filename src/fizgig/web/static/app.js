@@ -1388,7 +1388,7 @@ function showVramPlan(note, plan) {
     plan.fits ? (plan.provisional ? "estimated RAM and VRAM fit" : "estimated VRAM fit") : "may exceed available VRAM";
   panel.append(el("div", {text: vramPlanLabel(plan) + " · " + fitText}));
   if (plan.conditional_preview) panel.append(el("div",{text:"Global replay preview only — current settings are incompatible."}));
-  if (plan.optimizer_unqualified) panel.append(el("div",{text:"Optimizer estimate only — Refined INT4 currently requires Muon-ME."}));
+  if (plan.optimizer_unqualified) panel.append(el("div",{text:"Optimizer estimate only — Refined INT4 optimizer has no supported LoRA memory model."}));
   if (Number.isFinite(plan.display_peak_gb)) panel.append(el("div",{class:"field-hint",text:"Conservative launch budget; Total VRAM shows modeled configuration changes."}));
   if (Number.isFinite(plan.host_available_gib) && Number.isFinite(plan.host_total_gib)) {
     const estimate = Number.isFinite(plan.host_peak_gib) ? "Estimated RAM: " + fmt(plan.host_peak_gib) + " · " : "";
@@ -1702,7 +1702,7 @@ function renderTotalVram(host, plan) {
     }}));
   }
   if (plan.eligibility_reason) notice.append(el("div",{class:"total-vram-over",text:plan.eligibility_reason}));
-  else if (plan.optimizer_unqualified) notice.append(el("div",{class:"total-vram-over",text:"Optimizer estimate only — Refined INT4 currently requires Muon-ME to train."}));
+  else if (plan.optimizer_unqualified) notice.append(el("div",{class:"total-vram-over",text:"Optimizer estimate only — Refined INT4 optimizer has no supported LoRA memory model to train."}));
   if (launchWarning) notice.append(el("div",{class:"total-vram-over",text:launchWarning}));
   summary.hidden = bar.hidden = lower.hidden = false;
   host.classList.remove("vram-updating");

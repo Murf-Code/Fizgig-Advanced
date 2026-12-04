@@ -578,7 +578,17 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     assessed = ()
     raw_gib = 0.
     delta = 0.
+    optimizer_growth = 0.
     selective = bool(run.get("selective_global_replay", getattr(driver, "selective_global_replay", False)))
+    from fizgig.krea2.refined_int4_archive import packed_optimizer_supported
+    selector_anchor = selector_block = 0.
+    if selective and inventory is not None:
+        per_block = {}
+        for name,(o,i) in inventory:
+            key = name.split(".")[1]
+            per_block[key] = per_block.get(key,0.) + 4*int(rank)*(o+i)/2**30
+        selector_anchor = sum(per_block.values())
+        selector_block = max(per_block.values(), default=0.)
     packed_problem = ""
     if desc.key == "krea2" and precision in ("auto", "refined_int4"):
         from fizgig.krea2.refined_int4_archive import qualification_recipe, available_archive
@@ -613,13 +623,25 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
             # Only charge additional workspace/residency above that recipe.
             anchor_extra, _ = extra_gb(desc, dit, "lora", 32, "muon_me", ema=True,
                 card_gb=card_gb, megapixels=megapixels, pictures=pictures, shapes=shapes)
-            delta = max(0., extra-anchor_extra) if include_adapter else 0.
+            if include_adapter:
+                # Rank growth and optimizer growth are independent. Do not
+                # let an empirical rank floor swallow a heavier optimizer.
+                ref_extra,_ = extra_gb(desc,dit,"lora",rank,"muon_me",ema=True,
+                    card_gb=card_gb,megapixels=megapixels,pictures=pictures,shapes=shapes)
+                reference = optimizer_components(desc,shapes,rank,"muon_me",exact=True)
+                current = optimizer_components(desc,shapes,rank,opt,optimizer_args=args,exact=True)
+                optimizer_growth = max(0.,sum(current[k]-reference[k] for k in
+                    ("resident_gib","workspace_gib","compile_gib")))
+                delta = max(0.,ref_extra-anchor_extra,extra-anchor_extra-optimizer_growth)
             def native_peak(n):
                 native = quant.predicted_gb(desc, "int8", n, megapixels, pictures)
                 return None if native is None else native + max(0., extra + corr.get("int8", (0., ""))[0])
             candidates = krea2_estimated_candidates(full_joint_inventory, raw_gib, megapixels,
                 native_peak=native_peak, global_replay=bool(run.get("global_replay")),
                 refined_available=True, adjustment_gib=delta, rank=int(rank),
+                optimizer_growth_gib=optimizer_growth,
+                selective_host_gib=selector_anchor+3*selector_block,
+                selective_gpu_gib=2*selector_block,
                 history_gib=max(0., corr.get("refined_int4", (0., ""))[0]),
                 previews=previews, host_available_gib=host["host_available_gib"],
                 host_total_gib=host["host_total_gib"], direct_pin=quant.pin_swap_requested(),
@@ -747,7 +769,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
             measured_rank, _ = replay_workload_growth(p, rank, megapixels, 0.)
             rank_change = max(modeled_rank, measured_rank) if rank >= 32 else modeled_rank
             previous_growth, _ = replay_workload_growth(p, rank, megapixels, delta)
-            base_display = peak - previous_growth
+            base_display = peak - previous_growth - optimizer_growth
             # Rank change includes the reference EMA shadow; account for turning it off separately.
             changes = [
                 ["Provisional rank adjustment (reference Muon-ME + EMA)", rank_change],
@@ -819,7 +841,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 host_margin_gib=REPLAY_HOST_MARGIN_GIB if estimated is not None else None,
                 native_load_mode=(estimated.candidate.native_load_mode if estimated is not None else None),
                 display_peak_gb=display_peak, display_breakdown=display_breakdown,
-                optimizer_unqualified=(p == "refined_int4" and str(opt).strip().lower() != "muon_me"),
+                optimizer_unqualified=(p == "refined_int4" and not packed_optimizer_supported(opt)),
                 storage_components=components,
                 display_storage_components=display_storage,
                 optimizer_components=optimizer_components(desc, shapes, rank, opt, optimizer_args=args, exact=exact)
