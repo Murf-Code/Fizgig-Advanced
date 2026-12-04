@@ -180,6 +180,22 @@ def line(desc, values, env, busy=False, files=None, margin_gb=None):
     return note(desc, tuple(got[0]), tuple(got[1]), req[3]), False
 
 
+def preview_display(desc, req, got, *, auto_batch=False):
+    """Expose requested Auto modes alongside the planner's actual resolved candidate."""
+    precision, swap, mp, batch = req
+    mode = dict(precision_auto=precision == "auto", swap_auto=swap == -1)
+    from fizgig.families import launch
+    # Trainer guarantees batch one on smaller cards or if the measured optimum is one.
+    # Otherwise this candidate is conditional on batch one, not a final Auto batch fit.
+    card = got.get("card_gb")
+    batch_unresolved = (auto_batch and desc.auto_batch(mp) > 1
+                        and (card is None or card <= 0 or card >= launch.BATCH_AUTO_MIN_CARD_GB))
+    if batch_unresolved:
+        return dict(optimizer_only=True, precision=got.get("precision"), swap=got.get("swap"),
+                    optimizer_components=got.get("optimizer_components"), **mode)
+    return {**{k: v for k, v in got.items() if k not in ("target_inventory", "history_keys", "corrections")}, **mode}
+
+
 def preview(desc, values, env, busy=False, files=None, margin_gb=None):
     """Cached shared-planner estimate, also for batch one and manual swap."""
     global _preview_running
@@ -188,7 +204,8 @@ def preview(desc, values, env, busy=False, files=None, margin_gb=None):
     req = request(desc, values, preview=True)
     if req is None:
         return None, False
-    auto_batch = str(values.get("BATCH_SIZE") or "").strip().lower() == "auto"  # optimizer tensors do not depend on batch
+    from fizgig.families import launch
+    auto_batch = launch.batch_auto(desc, values)
     run = run_for(desc, values, files, margin_gb=margin_gb)
     if run is None or run["network_type"] != "lora":
         return None, False
@@ -212,12 +229,7 @@ def preview(desc, values, env, busy=False, files=None, margin_gb=None):
         return {"pending": True}, True
     if not isinstance(got, dict) or not got.get("census"):
         return None, False
-    # Auto batch is resolved at Start. Only the batch-independent optimizer
-    # inventory is usable; never present the batch-one whole-run fit as Auto.
-    if auto_batch:
-        return {"optimizer_only": True, "optimizer_components": got.get("optimizer_components")}, False
-    # Internal inventory and history keys are not browser display data.
-    return {k: v for k, v in got.items() if k not in ("target_inventory", "history_keys", "corrections")}, False
+    return preview_display(desc, req, got, auto_batch=auto_batch), False
 
 
 def fit(desc, values, env, files=None):

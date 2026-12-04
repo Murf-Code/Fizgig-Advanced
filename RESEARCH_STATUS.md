@@ -16,6 +16,8 @@ Last reconciled: 2026-11-30 (local). Canonical ledger: [WIP/RESEARCH_STATUS.md](
 
 **2026-12-03 — VRAM block-swap visibility:** Display resolved precision and swap count in the total view; show an animated separate GPU/offloaded main-block weight residency bar when the shared planner provides exact Krea 2 replay storage. CPU master overlap is disclosed, and the planner peak remains untouched (swap already included). Unsupported storage maps are not fabricated. Regression coverage added; browser verification pending.
 
+**2026-12-03 — VRAM rank and Auto labels:** Display the absolute LoRA weights and rank in the total view without adding to its already accounted budget. Explicit requested Auto precision/swap metadata accompanies resolved counts. True Auto batch on small cards or measured single-picture optimum retains the batch-one total; unresolved large-card Auto batch displays only a conditional batch-one candidate and optimizer inventory. Rank doubling and mode labeling regressions added; no trainer changes. CI/browser verification pending.
+
 ## How to use this ledger
 
 - This is a cross-chat index, not a substitute for protocols, raw results or source inspection.

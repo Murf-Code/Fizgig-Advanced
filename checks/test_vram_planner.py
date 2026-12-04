@@ -573,3 +573,24 @@ def test_optimizer_panel_components_reuse_planner_inventory():
         assert c["workspace_gib"] == vram_plan.step_gb(shapes, rank, opt, optimizer_args=args)
     assert components("puresoap", "max_precond_dim=3072")["state_gib"] > components("puresoap", "max_precond_dim=512")["state_gib"]
     assert vram_plan.optimizer_components(desc, [], rank, "muon_me") is None
+
+
+def test_optimizer_panel_components_rank_and_auto_labels():
+    from fizgig.web.batch_plan import preview_display
+    desc = SimpleNamespace(auto_batch=lambda mp: 4)
+    shapes = [(1536, 6144)] * 20
+    low = vram_plan.optimizer_components(desc, shapes, 32, "muon_me", exact=True)
+    high = vram_plan.optimizer_components(desc, shapes, 64, "muon_me", exact=True)
+    assert high["weights_gib"] == 2 * low["weights_gib"]
+    assert high["gradients_gib"] == 2 * low["gradients_gib"]
+    assert high["state_gib"] == 2 * low["state_gib"]
+    got = dict(precision="refined_int4", swap=22, card_gb=12., total_gb=10.,
+               optimizer_components=high, target_inventory=shapes)
+    auto = preview_display(desc, ("auto", -1, 1., 1), got, auto_batch=True)
+    assert auto["swap_auto"] and auto["precision_auto"] and auto["swap"] == 22
+    assert auto["total_gb"] == 10. and "target_inventory" not in auto
+    manual = preview_display(desc, ("refined_int4", 22, 1., 1), got)
+    assert not manual["swap_auto"] and not manual["precision_auto"]
+    unresolved = preview_display(desc, ("auto", -1, 1., 1), {**got, "card_gb": 48.}, auto_batch=True)
+    assert unresolved["optimizer_only"] and unresolved["swap"] == 22
+    assert unresolved["swap_auto"] and "total_gb" not in unresolved

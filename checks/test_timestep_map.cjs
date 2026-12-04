@@ -109,3 +109,11 @@ assert.equal(residency({storage_components:{main_weights_gib:2,gpu_main_weights_
 assert.equal(residency({}),null);
 assert.ok(source.includes("updateVramResidency(residency,plan)"));
 console.log("VRAM block swap: separate storage view and unchanged planner total passed.");
+
+const labelMath=source.split("// VRAM_LABEL_MATH_BEGIN")[1].split("// VRAM_LABEL_MATH_END")[0];
+const planLabel=vm.runInNewContext(labelMath+"\nvramPlanLabel");
+assert.equal(planLabel({precision:"refined_int4",swap:22,swap_auto:true,precision_auto:true}),"Auto: Refined INT4 · Block swap: Auto (22 blocks)");
+assert.equal(planLabel({precision:"int8",swap:0,swap_auto:true}),"INT8 · Block swap: Auto (0 blocks)");
+assert.equal(planLabel({precision:"int8",swap:26,swap_auto:false}),"INT8 · Block swap: 26 blocks");
+assert.equal(planLabel({precision:"int8",swap:-1,swap_auto:true}),"INT8 · Block swap: Auto (unresolved)");
+console.log("VRAM labels: resolved Auto and manual swap counts passed.");

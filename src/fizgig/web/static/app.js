@@ -1558,6 +1558,18 @@ function updateVramResidency(host, plan) {
   host.title = "Main-block storage only, already included in the training estimate. Offloaded weight size is not total system RAM usage; CPU master copies may overlap GPU ring weights.";
 }
 
+// VRAM_LABEL_MATH_BEGIN
+function vramPlanLabel(plan) {
+  if (!plan) return "";
+  const precision = plan.precision === "refined_int4" ? "Refined INT4" :
+    typeof plan.precision === "string" ? plan.precision.toUpperCase() : "";
+  const resolved = Number.isInteger(plan.swap) && plan.swap >= 0;
+  const swap = resolved ? "Block swap: "+(plan.swap_auto ? "Auto ("+plan.swap+" blocks)" : plan.swap+" blocks") :
+    plan.swap_auto ? "Block swap: Auto (unresolved)" : "Block swap unresolved";
+  return [precision && (plan.precision_auto ? "Auto: "+precision : precision),swap].filter(Boolean).join(" · ");
+}
+// VRAM_LABEL_MATH_END
+
 function renderTotalVram(host, plan) {
   if (!host) return;
   if (!host._view) {
@@ -1577,7 +1589,7 @@ function renderTotalVram(host, plan) {
     const pending = !!(plan && plan.pending);
     const previous = pending && !!bar._valid;
     notice.textContent = pending ? (previous ? "Updating · previous estimate" : "Estimating total VRAM…") :
-      plan && plan.optimizer_only ? "Total VRAM depends on Auto batch, resolved at Start." :
+      plan && plan.optimizer_only ? "Auto batch resolved at Start. Batch-one candidate: "+vramPlanLabel(plan)+"." :
       "Total VRAM estimate unavailable for this configuration.";
     notice.hidden = false;
     summary.hidden = bar.hidden = lower.hidden = !previous;
@@ -1599,10 +1611,14 @@ function renderTotalVram(host, plan) {
   summary.append(el("div",{class:"total-vram-status"},
     el("span",{text:"Training budget · incl. margin"}),
     el("b",{class:c.over > 0 ? "total-vram-over" : "",text:headroom})));
-  const precision = plan.precision === "refined_int4" ? "Refined INT4" :
-    typeof plan.precision === "string" ? plan.precision.toUpperCase() : "";
-  const swap = Number.isInteger(plan.swap) && plan.swap >= 0 ? plan.swap+" blocks swapped" : "Swap unresolved";
-  summary.append(el("div",{class:"optimizer-vram-sub",text:[precision,swap].filter(Boolean).join(" · ")}));
+  summary.append(el("div",{class:"optimizer-vram-sub",text:vramPlanLabel(plan)}));
+  const adapter = plan.optimizer_components;
+  if (adapter && Number.isFinite(adapter.weights_gib) && adapter.weights_gib >= 0) {
+    summary.append(el("div",{class:"total-vram-status",title:"Absolute LoRA weights, already included in the training budget; not an additional charge."},
+      el("span",{class:"optimizer-vram-name"},el("span",{class:"total-vram-swatch vram-color-weights","aria-hidden":"true"}),
+        el("span",{text:"Rank "+adapter.rank+" · LoRA weights"+(adapter.exact_targets ? "" : " (approx.)")})),
+      el("b",{text:fmt(adapter.weights_gib)})));
+  }
   updateVramStack(bar,c.rows,c.scale,c.capacity,c.over);
   updateVramResidency(residency,plan);
   bar._valid = true;
