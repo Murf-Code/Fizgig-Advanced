@@ -263,3 +263,80 @@ def enforce_launch_assessment(plan, *, qualification=False):
             raise RuntimeError("Refined INT4 Auto requires qualified GPU and host peak estimates")
     return "estimated_fit" if plan.get("fits") else "unknown"
 
+
+
+# Provisional model: Phase 13/15/16 4070 Ti training reserved peaks, exact
+# packed main-block bytes, legacy native family estimates, and explicit
+# engineering allowances. Not measured full-phase or dedicated-GPU peaks.
+# The largest completed 1 MP rank32 reserved observation was 7916 MiB native
+# and 7826 MiB refined (Phase 15); allow 2 GiB beyond the allocator.
+REPLAY_RESERVED_ANCHOR_GIB = {"int8": 7916/1024, "refined_int4": 7826/1024}
+REPLAY_DEVICE_ALLOWANCE_GIB = 2.0
+REPLAY_HOST_ALLOWANCE_GIB = 8.0
+REPLAY_HOST_MARGIN_GIB = 2.0
+
+
+def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
+                               swaps=range(27), refined_available=False,
+                               adjustment_gib=0., previews=False):
+    """Provisional joint planner for ordinary rank32, <=1 MP replay.
+
+    The measured anchor is at 26 swaps, not a zero-swap calibration.
+    Extrapolate with exact resident main-block bytes, never shared GPU RAM.
+    Host estimates include masters, ring staging, replay, non-main weights
+    and an explicit allowance for load/cache/runtime overhead. Native full
+    RAW loading can use more RAM than its streamed path; budget the full
+    RAW load separately. These estimates are deliberately conservative and
+    are not validated peak guarantees on other hardware.
+    """
+    if not math.isfinite(raw_gib) or raw_gib <= 0:
+        return ()
+    native_full = krea2_replay_storage(inventory, "int8", 26, megapixels)
+    if native_full is None:
+        return ()
+    aux = max(0., raw_gib - 2*native_full["main_weights_gib"])
+    # Never credit lower resolution with unmeasured activation savings.
+    adjustment = max(0., adjustment_gib)
+    candidates = []
+    for p in ("int8", "refined_int4"):
+        if p == "refined_int4" and not refined_available:
+            continue
+        anchor = krea2_replay_storage(inventory, p, 26, megapixels)
+        if anchor is None:
+            continue
+        for n in swaps:
+            c = krea2_replay_storage(inventory, p, n, megapixels)
+            if c is None:
+                continue
+            gpu = (REPLAY_RESERVED_ANCHOR_GIB[p] + REPLAY_DEVICE_ALLOWANCE_GIB
+                   + c["gpu_main_weights_gib"] - anchor["gpu_main_weights_gib"]
+                   + adjustment)
+            if p == "int8":
+                legacy = native_peak(n)
+                if legacy is not None:
+                    gpu = max(gpu, legacy)
+            # Preview overhead is an estimate, not a measured packed peak.
+            preview_gpu = gpu + (1.0 if previews else 0.)
+            host_train = (c["host_masters_gib"] + c["host_staging_max_gib"]
+                          + c["host_replay_modeled_gib"] + aux
+                          + REPLAY_HOST_ALLOWANCE_GIB + adjustment)
+            # Loader builds a CPU model before moving unswapped blocks.
+            # Native can stream RAW on low RAM; include the RAW full-load
+            # estimate only when modeling that optional path separately.
+            host_load = (c["main_weights_gib"] + c["host_staging_max_gib"]
+                         + aux + REPLAY_HOST_ALLOWANCE_GIB + adjustment)
+            host_preview = host_train + (1.0 if previews else 0.)
+            candidates.append(Candidate(p, n, (
+                PhasePeak(gpu, host_load), PhasePeak(gpu, host_train),
+                PhasePeak(preview_gpu, host_preview))))
+    return tuple(candidates)
+
+
+def choose_replay_estimate(candidates, budget, *, precision="auto", swap=-1):
+    """Keep native preference where it fits both budgets.
+
+    No comparable speed model for different GPUs/swap counts. Prefer the
+    existing native base, then fewer transfers within each fitting precision.
+    """
+    return choose(candidates, budget, precision=precision, swap=swap,
+                  preferred=("int8", "refined_int4"))
