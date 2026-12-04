@@ -6335,3 +6335,11 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 .vram-color-margin { background:#8490a2; }
 .vram-color-existing { background:#71717a; }
 .vram-color-headroom { background:var(--bg-hover); outline:1px solid var(--border); outline-offset:-1px; }
+
+/* Keep the capacity readout concise at the same width as optimizer estimates. */
+.total-vram-status { display:flex; justify-content:space-between; align-items:baseline; gap:6px; flex-wrap:wrap;
+  font-size:11px; color:var(--text-secondary); }
+.total-vram-status b { font-size:11px; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.total-vram-detail { font-size:11px; color:var(--text-secondary); }
+.total-vram-detail summary { cursor:pointer; }
+.total-vram-detail[open] > div { margin-top:4px; }

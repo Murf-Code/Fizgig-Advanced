@@ -1468,6 +1468,7 @@ function vramCapacityBreakdown(plan) {
 
 function renderTotalVram(host, plan) {
   if (!host) return;
+  const wasOpen = host.querySelector("details")?.open || false;
   host.replaceChildren();
   const c = vramCapacityBreakdown(plan);
   const fmt = n => n.toFixed(2) + " GiB";
@@ -1478,9 +1479,13 @@ function renderTotalVram(host, plan) {
     return;
   }
   const budget = c.card !== null ? fmt(c.card) + " GPU" : c.free !== null ? fmt(c.free) + " available" : "capacity unknown";
+  const headroom = c.free === null ? "Headroom unknown" : c.over > 0 ?
+    fmt(c.over)+" over budget" : fmt(c.free-c.total)+" headroom";
   host.append(el("div",{class:"total-vram-summary"},
     el("b",{text:fmt(c.total)}),el("span",{text:budget})));
-  host.append(el("div",{class:"optimizer-vram-sub",text:"Estimated training budget, including safety margin"}));
+  host.append(el("div",{class:"total-vram-status"},
+    el("span",{text:"Training budget · incl. margin"}),
+    el("b",{class:c.over > 0 ? "total-vram-over" : "",text:headroom})));
   const bar = el("div",{class:"total-vram-bar",role:"img","aria-label":c.rows.map(r=>r.label+": "+fmt(r.value)).join("; ")});
   for (const r of c.rows) {
     if (r.value <= 0) continue;
@@ -1495,25 +1500,33 @@ function renderTotalVram(host, plan) {
     bar.append(mark);
   }
   host.append(bar);
-  if (c.over > 0) host.append(el("div",{class:"total-vram-over",text:fmt(c.over)+" over available VRAM"}));
   const legend = el("div",{class:"total-vram-legend"});
+  const shortLabels = {base:plan.provisional || c.aggregate ? "Combined training peak" :
+    "Model + reference training"+(c.adjusted ? " (net)" : ""),
+    adapter:"Adapter adjustment",workspace:"Workspace adjustment",compile:"Compile allowance",
+    ema:"EMA",margin:"Safety margin",existing:"Already occupied",headroom:"Headroom"};
   for (const r of c.rows) {
     if (r.value <= 0) continue;
     legend.append(el("div",{class:"total-vram-item",title:r.label+": "+fmt(r.value)},
       el("span",{class:"total-vram-swatch vram-color-"+r.color,"aria-hidden":"true"}),
-      el("span",{text:r.label}),el("b",{text:fmt(r.value)})));
-  }
-  for (const [label,value] of c.reductions) {
-    legend.append(el("div",{class:"total-vram-item total-vram-reduction"},
-      el("span",{text:"−","aria-hidden":"true"}),el("span",{text:label+" (reduction)"}),el("b",{text:"−"+fmt(-value)})));
+      el("span",{text:shortLabels[r.color] || r.label}),el("b",{text:fmt(r.value)})));
   }
   host.append(legend);
-  host.append(el("div",{class:"optimizer-vram-sub",text:plan.provisional ?
+  if (!plan.exact_targets || plan.provisional) host.append(el("div",{class:"optimizer-vram-sub",text:
+    [plan.provisional ? "Provisional estimate" : "",!plan.exact_targets ? "Target inventory unverified" : ""].filter(Boolean).join(" · ")}));
+  const detail = el("details",{class:"total-vram-detail"},el("summary",{text:"About this estimate"}));
+  detail.open = wasOpen;
+  detail.append(el("div",{class:"optimizer-vram-sub",text:plan.provisional ?
     "Provisional combined phase estimate; component allocations are not separately calibrated." :
     c.aggregate ? "Combined estimate; detailed allocation breakdown unavailable." :
     "Baseline includes model and reference training. Adjustments are relative, not separate absolute allocations."}));
-  if (c.adjusted) host.append(el("div",{class:"optimizer-vram-sub",text:"Reductions are already subtracted from the baseline segment."}));
-  if (!plan.exact_targets) host.append(el("div",{class:"optimizer-vram-sub",text:"Target inventory unverified; fit is not guaranteed."}));
+  if (c.adjusted) detail.append(el("div",{class:"optimizer-vram-sub",text:"Reductions are already subtracted from the baseline segment."}));
+  for (const [label,value] of c.reductions) {
+    detail.append(el("div",{class:"total-vram-item total-vram-reduction"},
+      el("span",{text:"−","aria-hidden":"true"}),el("span",{text:label}),el("b",{text:"−"+fmt(-value)})));
+  }
+  detail.append(el("div",{class:"optimizer-vram-sub",text:"Estimated pre-launch budget, not live allocation. Actual peaks may vary."}));
+  host.append(detail);
 }
 
 function renderOptimizerVram(plan, kind) {
