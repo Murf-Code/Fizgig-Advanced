@@ -41,16 +41,16 @@ def verify_refined_archive(path: str | Path) -> Path:
 
 def qualification_recipe(*, family, precision, archive_path, global_replay,
                          selective, optimizer, swap, auto_batch, auto_reclaim):
-    """Initial fixed-config runtime gate, not the eventual Auto policy."""
+    """Guard the supported workload and resolved swap layout."""
     if precision != "refined_int4":
         if archive_path:
             raise ValueError("Refined INT4 archive supplied without Refined INT4 precision")
         return None
     if (family != "krea2" or not global_replay or selective
-            or optimizer.strip().lower() != "muon_me" or swap != 26
+            or optimizer.strip().lower() != "muon_me" or type(swap) is not int or not 0 <= swap <= 26
             or auto_batch or auto_reclaim):
         raise ValueError("Refined INT4 qualification requires Krea 2 unrestricted Global Replay, "
-                         "Muon-ME, 26 fixed swaps, fixed batch size and automatic VRAM reclaim off")
+                         "Muon-ME, resolved 0–26 swaps, fixed batch size and automatic VRAM reclaim off")
     if not archive_path:
         raise ValueError("Refined INT4 qualification requires the locked local archive")
     return {"precision": "refined_int4", "archive_sha256": ARCHIVE_SHA256,
@@ -74,16 +74,27 @@ def pin_launch(values, models):
     calculated from an untrusted preference file.
     """
     values = dict(values)
-    if values.get("FAMILY_PRECISION") != "Refined INT4":
+    label = str(values.get("FAMILY_PRECISION") or "").strip()
+    manual = label == "Refined INT4"
+    automatic = label.startswith("Auto")
+    if not manual and not automatic:
         values.pop(PIN_KEY, None)
         return values
+    # Auto pins the available candidate sources before deferred selection.
+    # A job queued while another run is busy resolves against live budgets
+    # at its own trainer startup, not the other run's free memory.
+    if automatic and not available_archive(models.get(MODEL_KEYS[1])):
+        if PIN_KEY not in values:
+            return values
     paths = {}
     for key in MODEL_KEYS:
         path = str(models.get(key) or "").strip()
         if not path:
             raise ValueError("Refined INT4 launch requires RAW and packed archive paths")
         paths[key] = str(Path(path).expanduser().resolve())
-    values[PIN_KEY] = {"precision": "refined_int4", "swap": 26,
+    from fizgig.families.launch import swap_blocks
+    swap = swap_blocks(values.get("BLOCKS_SWAP"))
+    values[PIN_KEY] = {"precision": "refined_int4" if manual else "auto", "swap": swap,
                        "archive_sha256": ARCHIVE_SHA256, "protocol": ARCHIVE_PROTOCOL,
                        "models": paths}
     return values
@@ -94,9 +105,13 @@ def pinned_models(family, values):
     pin = values.get(PIN_KEY)
     if pin is None:
         return {}
+    from fizgig.families.launch import swap_blocks
+    label = str(values.get("FAMILY_PRECISION") or "")
+    p = "refined_int4" if label == "Refined INT4" else "auto" if label.startswith("Auto") else None
     if (family != "krea2" or not isinstance(pin, dict)
-            or values.get("FAMILY_PRECISION") != "Refined INT4"
-            or pin.get("precision") != "refined_int4" or pin.get("swap") != 26
+            or p is None or pin.get("precision") != p
+            or type(pin.get("swap")) is not int or not -1 <= pin["swap"] <= 26
+            or pin["swap"] != swap_blocks(values.get("BLOCKS_SWAP"))
             or pin.get("archive_sha256") != ARCHIVE_SHA256
             or pin.get("protocol") != ARCHIVE_PROTOCOL):
         raise ValueError("Queued Refined INT4 selection differs from the pinned base")
@@ -117,8 +132,8 @@ def preserve_edit_pin(family, values, previous, *, history_values=None):
             raise ValueError("Queued Continue base differs from saved run")
         pin = saved
     if pin is not None:
-        if family != "krea2" or out.get("FAMILY_PRECISION") != "Refined INT4":
-            raise ValueError("Keep the queued Refined INT4 base; add a new job to change precision")
+        if family != "krea2":
+            raise ValueError("Keep the queued Krea 2 base; add a new job to change precision")
         out[PIN_KEY] = pin
         pinned_models(family, out)
     return out
@@ -161,3 +176,35 @@ def resolve_saved_base(requested_precision, requested_swap, saved):
         raise ValueError("Resume requires the saved Krea2 precision and swap; start fresh to change the base")
     return p, n
 
+
+
+def available_archive(path):
+    """Cheap eligibility check; the loader still verifies exact SHA256."""
+    import os
+    try:
+        return bool(path and os.path.isfile(path) and os.path.getsize(path) == ARCHIVE_BYTES)
+    except OSError:
+        return False
+
+
+def auto_recipe(*, global_replay, selective, optimizer, rank, alpha,
+                auto_batch, auto_reclaim, ordinary=True):
+    """Shared cheap Auto eligibility; no CUDA or file access."""
+    if (not ordinary or not global_replay or selective or auto_batch or auto_reclaim
+            or str(optimizer).strip().lower() != "muon_me"):
+        return False
+    try:
+        qualify_workload(rank, alpha, 1.0)
+    except ValueError:
+        return False
+    return True
+
+
+def auto_device_supported():
+    try:
+        import torch
+        from .refined_int4_loader import check_device
+        check_device(torch.device("cuda"))
+        return True
+    except (ImportError, RuntimeError, OSError, ValueError, AssertionError):
+        return False
