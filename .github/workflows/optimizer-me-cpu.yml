@@ -3,7 +3,7 @@ name: ME optimizer CPU checks
 on:
   workflow_dispatch:
   push:
-    branches: [WIP]
+    branches: [WIP, test/refined-int4-integration]
     paths:
       - '.github/workflows/optimizer-me-cpu.yml'
       - 'src/fizgig/training/muon*.py'
@@ -17,6 +17,7 @@ on:
       - 'checks/test_*polora*.py'
       - 'checks/test_*polaris*.py'
       - 'checks/test_memory_budget.py'
+      - 'checks/test_krea2_global_replay.py'
       - 'checks/test_optimizers*.py'
   pull_request:
     branches: [WIP]
@@ -46,6 +47,8 @@ jobs:
         run: |
           python -c "import torch; print(torch.__version__); assert not torch.cuda.is_available()"
           python -m pytest -v checks/test_muon_me_integration.py checks/test_polaris_me_integration.py checks/test_memory_budget.py
+      - name: Krea 2 ME replay lifecycle
+        run: python -m pytest -q checks/test_krea2_global_replay.py -k me_optimizer_replay_lifecycle
       - name: Existing optimizer regression checks
         run: |
           python -m pytest -q checks/test_muon_batched_lerp.py checks/test_polora_skip.py checks/test_polora_stacked.py checks/test_polora_adaptive.py checks/test_optimizers.py checks/test_optimizers_upstream.py checks/test_polora_boxes.py checks/test_optimizer_tooltips.py
