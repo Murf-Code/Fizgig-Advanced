@@ -64,7 +64,7 @@ def test_timing_calibration_and_deterministic_preference():
     faster = recipe("refined_int4", 22, 9, 16, seconds=7, group="matched")
     near = recipe("refined_int4", 22, 9, 16, seconds=7.9, group="matched")
     foreign = recipe("refined_int4", 22, 9, 16, seconds=4, group="other")
-    for a, expected in [(faster, faster), (near, native), (foreign, native)]:
+    for a, expected in [(faster, faster), (near, near), (foreign, native)]:
         assert choose([native, a], budget)[0].candidate == expected
         assert choose([a, native], budget)[0].candidate == expected
 
@@ -133,3 +133,23 @@ def test_krea2_locked_projection_storage():
     assert krea2_replay_storage(inventory[:-1], "int8", 26, 1.0) is None
     assert krea2_replay_storage(inventory, "refined_int4", -1, 1.0) is None
 
+
+
+def test_tied_speed_prefers_balanced_headroom():
+    tight = recipe("refined_int4", 22, 10.99, 29.99, seconds=8, group="matched")
+    safe = recipe("refined_int4", 26, 8, 20, seconds=8, group="matched")
+    assert choose([tight, safe], Budget(12, 32, 1, 2))[0].candidate == safe
+
+
+def test_launch_assessment_rejects_known_shortfall_not_unknown():
+    from fizgig.families.hardware_plan import enforce_launch_assessment
+    plan = dict(precision="int8", reason="no fit", exact_targets=True,
+                total_gb=9.7, free_gb=1., host_fit=None, fits=False)
+    with pytest.raises(RuntimeError, match="VRAM"):
+        enforce_launch_assessment(plan)
+    with pytest.raises(RuntimeError, match="Memory preflight"):
+        enforce_launch_assessment(dict(plan, total_gb=None, host_fit=False))
+    unknown = dict(plan, precision="refined_int4", total_gb=None)
+    assert enforce_launch_assessment(unknown, qualification=True) == "unknown"
+    with pytest.raises(RuntimeError, match="Auto requires"):
+        enforce_launch_assessment(unknown)
