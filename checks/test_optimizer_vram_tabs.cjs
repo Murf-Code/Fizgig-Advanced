@@ -90,3 +90,15 @@ assert.match(style,/\.total-vram-bar\s*\{[^}]*width:85%[^}]*overflow:visible/);
 assert.match(style,/\.total-vram-track\s*\{[^}]*background:#000[^}]*overflow:hidden/);
 assert.match(style,/\.total-vram-viewport\s*\{[^}]*overflow-x:auto/);
 console.log("Fixed-capacity VRAM stack, black headroom, literal spillover, and retained nodes passed.");
+
+// Shared memory is an exception row, not a permanent sidebar meter.
+const sharedVisible=vm.runInNewContext(extract("function showSharedGpuRam(", "async function pollStats(")+"\nshowSharedGpuRam");
+const GiB=2**30;
+assert.equal(sharedVisible({vram:[11*GiB,12*GiB],shared_gpu_bytes:1.1*GiB}),true);
+assert.equal(sharedVisible({vram:[6*GiB,12*GiB],shared_gpu_bytes:1.1*GiB}),false);
+assert.equal(sharedVisible({vram:[11.8*GiB,12*GiB],shared_gpu_bytes:0}),false);
+assert.equal(sharedVisible({vram:[11.8*GiB,12*GiB],shared_gpu_bytes:.2*GiB}),false);
+assert.equal(sharedVisible({vram:[11.8*GiB,12*GiB],shared_gpu_bytes:null}),false);
+assert.equal(sharedVisible({vram:[0,0],shared_gpu_bytes:GiB}),false);
+assert.equal(sharedVisible({vram:[10.8*GiB,12*GiB],shared_gpu_bytes:.5*GiB}),true);
+console.log("Shared GPU RAM visibility: pressure-only exception row passed.");

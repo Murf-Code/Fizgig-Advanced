@@ -3769,6 +3769,15 @@ function followLog() {
   src.onerror = () => { src.close(); if (S.logSrc === src) setTimeout(followLog, 3000); };
 }
 
+// Shared allocations exist even without paging. Keep the sidebar quiet unless
+// both dedicated use and shared allocations suggest possible memory pressure.
+function showSharedGpuRam(s) {
+  const [used, total] = s.vram || [];
+  return Number.isFinite(used) && Number.isFinite(total) && total > 0 &&
+    used / total >= 0.90 && Number.isFinite(s.shared_gpu_bytes) &&
+    s.shared_gpu_bytes >= 512 * 2**20;
+}
+
 async function pollStats() {
   let s;
   try { s = await api("/api/stats"); } catch (e) { return; }     // the server restarts
@@ -3782,14 +3791,12 @@ async function pollStats() {
   host.append(el("div", {class: "gpu-name", text: s.device_name}));
   if (s.util !== undefined && s.util !== null) host.append(meter("GPU", `${Math.round(s.util)}%` +
     (s.temp ? ` · ${Math.round(s.temp)}°C` : ""), s.util / 100, s.temp >= 85));
-  host.append(meter("Dedicated VRAM", `${gb(s.vram[0])} / ${gb(s.vram[1])} GB`, s.vram[1] ? s.vram[0] / s.vram[1] : 0,
+  host.append(meter("VRAM", `${gb(s.vram[0])} / ${gb(s.vram[1])} GB`, s.vram[1] ? s.vram[0] / s.vram[1] : 0,
     s.vram[1] && s.vram[0] / s.vram[1] > 0.95));
-  if (s.shared_gpu_bytes != null) {
-    const title = "Windows shared GPU memory across all adapters (all programs). Includes pinned staging and other allocations; not proof of VRAM paging. No capacity estimate.";
-    const peak = s.shared_gpu_peak_bytes == null ? "" : " · sampled peak "+gb(s.shared_gpu_peak_bytes)+" GB";
-    host.append(el("div",{class:"meter",title},
-      el("div",{class:"meter-head"},el("span",{text:"Shared GPU RAM"}),el("span",{text:gb(s.shared_gpu_bytes)+" GB"})),
-      el("div",{class:"optimizer-vram-sub",text:"All adapters"+peak})));
+  if (showSharedGpuRam(s)) {
+    const title = "Windows shared GPU memory (all adapters). High dedicated VRAM use plus shared allocations may indicate memory pressure, but pinned staging and other programs can also contribute.";
+    host.append(el("div",{class:"meter warn",title},
+      el("div",{class:"meter-head"},el("span",{text:"Shared GPU RAM"}),el("span",{text:gb(s.shared_gpu_bytes)+" GB"}))));
   }
   host.append(meter("RAM", `${gb(s.ram[0])} / ${gb(s.ram[1])} GB`, s.ram[1] ? s.ram[0] / s.ram[1] : 0,
     s.ram[1] && s.ram[0] / s.ram[1] > 0.95));
