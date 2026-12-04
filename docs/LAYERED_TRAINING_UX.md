@@ -27,4 +27,4 @@ No schema row or value is replaced. The existing renderSections/renderRow/render
 - [ ] Settings retain values and scroll position when flipping leaves; job context lock still works; loss chart and live log continue polling.
 - [ ] Right sidebar and other tabs are unchanged; test local WebView2 and browser.
 
-Initial implementation validated by whole-file JavaScript parsing and static original-ID inventory. Interactive browser and trainer checks still required before merging.
+Initial implementation validated by whole-file JavaScript parsing and static original-ID inventory. `checks/test_layered_training_workspace.cjs` verifies placement of all original IDs, initial leaf, focus, scroll restoration, and retention of state. A branch-specific Node-only workflow also runs the existing VRAM and timestep UI regressions. Interactive browser and trainer checks still required before merging.

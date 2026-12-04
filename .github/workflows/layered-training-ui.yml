@@ -1,0 +1,18 @@
+name: Layered Training UI experiment
+on:
+  push:
+    branches: [test/layered-training-ux]
+  workflow_dispatch:
+jobs:
+  presentation-regressions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: node --check src/fizgig/web/static/app.js
+      - run: node checks/test_layered_training_workspace.cjs
+      - run: node checks/test_optimizer_vram_tabs.cjs
+      - run: node checks/test_timestep_map.cjs

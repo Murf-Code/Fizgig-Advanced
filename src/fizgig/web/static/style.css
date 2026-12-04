@@ -6382,7 +6382,7 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 .vram-color-batch { background:#df925d; }
 
 /* Layered Training workspace — only the existing Training tab is affected. */
-#tab-training { --leaf-peek: 58px; --leaf-gap: 10px; --leaf-motion: 480ms cubic-bezier(.22,.75,.22,1); }
+#tab-training { --leaf-peek: 64px; --leaf-gap: 10px; --leaf-motion: 560ms cubic-bezier(.22,.75,.22,1); container:training-workspace / inline-size; }
 #tab-training .training-workspace-header {
   position:sticky; top:0; z-index:8; display:flex; align-items:center; flex-wrap:wrap; gap:10px 24px;
   padding:16px 24px 12px; background:var(--bg-deep); border-bottom:1px solid var(--border);
@@ -6406,9 +6406,9 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training .training-leaves[data-leaf=training] .training-monitor-leaf { position:relative; z-index:3; filter:none; }
 #tab-training .training-leaves[data-leaf=settings] .training-monitor-leaf,
 #tab-training .training-leaves[data-leaf=training] .training-settings-leaf { position:absolute; left:2px; top:10px; min-height:calc(100% - 28px); z-index:1; pointer-events:none; filter:brightness(.84); }
-#tab-training .training-leaves[data-leaf=settings] .training-monitor-leaf { transform:translateX(var(--leaf-peek)) scale(.985); transform-origin:right top; }
-#tab-training .training-leaves[data-leaf=training] .training-settings-leaf { transform:translateX(0) scale(.985); transform-origin:left top; }
-#tab-training .training-leaf-edge { position:absolute; z-index:4; top:15px; width:calc(var(--leaf-peek) - 7px); height:180px; display:flex; align-items:center; flex-direction:column; gap:12px; padding:12px 4px; border:0; border-radius:10px; background:transparent; color:var(--text-secondary); cursor:pointer; font:inherit; font-weight:600; }
+#tab-training .training-leaves[data-leaf=settings] .training-monitor-leaf { transform:translateX(calc(var(--leaf-peek) + 22px)) scale(.97); transform-origin:right top; }
+#tab-training .training-leaves[data-leaf=training] .training-settings-leaf { transform:translateX(-22px) scale(.97); transform-origin:left top; }
+#tab-training .training-leaf-edge { position:absolute; z-index:4; top:15px; width:calc(var(--leaf-peek) - 7px); height:180px; display:flex; align-items:center; flex-direction:column; gap:12px; padding:12px 4px; border:0; border-radius:10px; background:var(--bg-raised); color:var(--text-secondary); cursor:pointer; font:inherit; font-weight:600; }
 #tab-training .training-leaves[data-leaf=settings] .training-leaf-edge { right:4px; }
 #tab-training .training-leaves[data-leaf=training] .training-leaf-edge { left:4px; }
 #tab-training .training-leaf-edge:hover { color:var(--accent-text); background:var(--accent-subtle); }
@@ -6467,3 +6467,15 @@ body:has(.caption-removal-backdrop){overflow:hidden}
   #tab-training .training-leaf-heading h2 { font-size:18px; }
 }
 @media(prefers-reduced-motion:reduce) { #tab-training .training-leaf { transition:none; } }
+
+#tab-training .training-section-links button:disabled { opacity:.5; cursor:default; }
+#tab-training .training-section-links button:disabled:hover { border-color:var(--border); color:var(--text-secondary); }
+#tab-training .training-leaf .form-row { scroll-margin-top:110px; }
+#tab-training .training-leaf .section-card { scroll-margin-top:110px; }
+/* Container-based fallback also works when a wide window has a narrow central pane. */
+@container training-workspace (max-width:640px) {
+  #tab-training .training-leaves { --leaf-peek:0px; margin:8px 6px 18px; }
+  #tab-training .training-leaf { width:100%; padding:10px; border-radius:12px; transform:none!important; }
+  #tab-training .training-leaf[aria-hidden=true], #tab-training .training-leaf-edge { display:none; }
+  #tab-training .training-workspace-header { padding:12px; gap:8px; }
+}

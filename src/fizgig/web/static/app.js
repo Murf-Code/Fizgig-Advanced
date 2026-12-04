@@ -305,8 +305,8 @@ function trainingLeaf(page, {focus = false, restore = true} = {}) {
     window.scrollTo(0,wy);
   }
 }
-function trainingReveal(node) {
-  if (!node || node.closest("#trainingForm[inert]")) return;
+function trainingReveal(node, target = null) {
+  if (!node?.isConnected || node.closest("#trainingForm[inert]")) return;
   const card = node.closest(".section-card[data-section]");
   if (card?.querySelector(":scope > .card-content.collapsed"))
     card.querySelector(":scope > .collapsible-header")?.click();
@@ -315,8 +315,9 @@ function trainingReveal(node) {
     if (n.matches(".row-advanced[hidden]")) n.parentElement.querySelector(":scope > .adv-toggle")?.click();
   }
   node.scrollIntoView({block:"center",behavior:window.matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth"});
-  const target = node.querySelector("input:not([disabled]):not([type=hidden]),select:not([disabled]),textarea:not([disabled]),button:not([disabled])");
-  if (target && target.getClientRects().length) target.focus({preventScroll:true});
+  target = target || (node.matches(".section-card[data-section]") ? node.querySelector(":scope > .collapsible-header") :
+    node.querySelector("input:not([disabled]):not([type=hidden]),select:not([disabled]),textarea:not([disabled]),button:not([disabled])"));
+  if (target && !target.disabled && target.getClientRects().length) target.focus({preventScroll:true});
   else { node.tabIndex = -1; node.focus({preventScroll:true}); }
   node.classList.add("training-search-hit");
   setTimeout(()=>node.classList.remove("training-search-hit"),1500);
@@ -325,11 +326,12 @@ function trainingSettingsLinks() {
   const host = $("trainingSectionLinks");
   if (!host) return;
   const cards = [...$("trainingForm").querySelectorAll(":scope > .section-card[data-section]")];
-  const signature = cards.filter(c=>c.style.display !== "none").map(c=>c.id).join("|");
+  const locked = $("trainingForm").inert;
+  const signature = String(locked)+"|"+cards.filter(c=>c.style.display !== "none").map(c=>c.id).join("|");
   if (host.dataset.signature === signature) return;
   host.dataset.signature = signature;
   host.replaceChildren(...cards.filter(c=>c.style.display !== "none").map(c=>
-    el("button",{type:"button",text:c.dataset.sectionTitle || c.querySelector(".card-title").textContent.replace(/^[▶▼]\s*/,""),
+    el("button",{type:"button",disabled:locked,text:c.dataset.sectionTitle || c.querySelector(".card-title").textContent.replace(/^[▶▼]\s*/,""),
       onclick:()=>trainingReveal(c)})));
 }
 function trainingSearch() {
@@ -350,13 +352,15 @@ function trainingSearch() {
       if (!r || !r.label || r.kind==="heading" || r.kind==="note") continue;
       let row = [...card.querySelectorAll(".form-row[data-key]")].find(x=>x.dataset.key===r.key);
       // Placed controls (such as best checkpoint mode) live inside their owner.
-      if (!row && r.place) row = $("f_"+r.key)?.closest(".form-row") ||
+      const placedControl = r.place ? (r.key==="BEST_CHECKPOINT_MODE" ? $("f_best_checkpoint_enabled") : $("f_"+r.key)) : null;
+      if (!row && r.place) row = placedControl?.closest(".form-row") ||
         [...card.querySelectorAll("[data-part]")].find(x=>x.dataset.part===r.key)?.closest(".form-row");
+      if (row && !card.contains(row)) continue;
       if (!row || row.style.display==="none") continue;
       let hidden = false;
       for(let n=row.parentElement;n && n!==card;n=n.parentElement) if(n.style.display==="none"){hidden=true;break;}
       if (hidden) continue;
-      candidates.push({label:(S.state?.labels||{})[r.key]||r.label,section:sec.title,node:row,terms:r.key+" "+sec.title});
+      candidates.push({label:(S.state?.labels||{})[r.key]||r.label,section:sec.title,node:row,target:placedControl,terms:r.key+" "+sec.title});
     }
   }
   for (const [label,node] of [["Model",$("trainingSettingsLeaf").querySelector(".family-pick")?.closest(".section-card")],["Presets",$("presets")?.closest(".section-card")]])
@@ -366,7 +370,7 @@ function trainingSearch() {
   const count = Math.min(matches.length,16);
   host.append(el("div",{class:"training-search-count",text:matches.length ? count+" of "+matches.length+" matching settings" : "No matching settings for this model and configuration."}));
   for(const m of matches.slice(0,count))host.append(el("button",{type:"button",class:"training-search-result",onclick:()=>{
-    input.value="";trainingSearch();trainingReveal(m.node);
+    input.value="";trainingSearch();trainingReveal(m.node,m.target);
   }},el("span",{text:m.label}),el("small",{text:m.section})));
 }
 function wireTrainingWorkspace() {
@@ -2274,7 +2278,12 @@ async function refreshState() {
   document.querySelectorAll(".section-card[data-section]").forEach((c) => {
     c.style.display = hidden.has(c.dataset.section) ? "none" : "";
   });
-  trainingSettingsLinks(); trainingSearch();
+  const trainingMemory = $("sec-memory"), trainingOptimizer = $("sec-optimizer");
+  const planner = $("trainingForm").querySelector(".optimizer-vram");
+  const plannerHome = trainingMemory && trainingMemory.style.display !== "none" ? trainingMemory : trainingOptimizer;
+  if (planner && plannerHome && !plannerHome.contains(planner)) plannerHome.querySelector(":scope > .card-content")?.append(planner);
+  trainingSettingsLinks();
+  if (!$("trainingSearchResults").contains(document.activeElement)) trainingSearch();
   document.querySelectorAll(".extras-divider").forEach((d) => {    // no divider over nothing
     const extras = [...d.parentNode.querySelectorAll(".section-card.sec-extra")];
     d.style.display = extras.some((c) => c.style.display !== "none") ? "" : "none";
@@ -4084,8 +4093,8 @@ function showProgress(p, state, name, extraNote) {
   for (const id of ["runBar", "sideRunBar"]) $(id).parentElement.dataset.state = state;
   $("runName").textContent = name || "";
   const progress = ["running","starting","pausing","paused"].includes(state) ? Math.round(pct)+"%" : "";
-  $("trainingTabProgress").textContent = progress;
-  $("trainingEdgeProgress").textContent = progress;
+  if ($("trainingTabProgress")) $("trainingTabProgress").textContent = progress;
+  if ($("trainingEdgeProgress")) $("trainingEdgeProgress").textContent = progress;
   $("sideRunName").textContent = name || "No run yet";
   const tiles = $("runTiles");
   tiles.innerHTML = "";
@@ -4354,6 +4363,7 @@ function ctxLock() {
     ...document.querySelectorAll(".preset-row"), ...[...document.querySelectorAll(".family-pick")].map((x) => x.parentElement)];
   for (const p of parts) if (p) p.inert = on;
   $("btnQueue").disabled = on;        // (the Check settings button is gone from the Start tab)
+  trainingSettingsLinks(); trainingSearch();
   document.body.classList.toggle("ctx-view", ctxKind() !== "draft");
 }
 

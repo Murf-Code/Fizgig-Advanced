@@ -1,0 +1,61 @@
+// Lightweight regression suite for the real Training workspace, without trainer/GPU dependencies.
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const root = path.resolve(__dirname,"../src/fizgig/web/static");
+const app = fs.readFileSync(path.join(root,"app.js"),"utf8");
+const html = fs.readFileSync(path.join(root,"index.html"),"utf8");
+const css = fs.readFileSync(path.join(root,"style.css"),"utf8");
+new Function(app);
+const section = html.slice(html.indexOf('<section id="tab-training"'),html.indexOf('</section>',html.indexOf('<section id="tab-training"')));
+const ids = [...section.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1]);
+assert.equal(new Set(ids).size,ids.length);
+const original = ["tab-training","trainHelper","presets","presetSave","presetNote","presetSaveRow","trainingForm","runCardBadge","runName","runWhen","runBar","runTiles","runPerf","runHelper","runPodNote","runLoss","runImageLoss","runTrainMaps","startResumeNote","btnStart","btnQueue","btnPause","btnSampleNow","btnImageLoss","btnTrainMaps","btnSaveNow","btnReclaimNow","btnResume","btnMove","btnStop","runStatus","resumeChoice","runMove","runNowSay","sliderLive","slBase","slPos","slNeg","slAnchors","slGuidance","slApply","slReset","slSay","problems","runUpNext","console","runSummary","checkpointsInfo","checkpoints","btnViewPreviews"];
+for(const id of original) assert.equal(ids.filter(x=>x===id).length,1,"Existing Training element: "+id);
+const settings = section.slice(section.indexOf('id="trainingSettingsLeaf"'),section.indexOf('id="trainingMonitorLeaf"'));
+const training = section.slice(section.indexOf('id="trainingMonitorLeaf"'));
+for(const id of ["trainingForm","presets","btnStart","btnQueue","startResumeNote"]) assert.ok(settings.includes('id="'+id+'"'),id);
+for(const id of ["runLoss","runImageLoss","runTrainMaps","runTiles","runPerf","runSummary","console","checkpoints","btnResume","btnPause","btnSaveNow","btnStop"]) assert.ok(training.includes('id="'+id+'"'),id);
+assert.ok(section.includes('data-leaf="settings"'));
+assert.ok(section.includes('aria-hidden="true" inert'));
+assert.ok(css.includes("prefers-reduced-motion:reduce"));
+assert.ok(css.includes("@container training-workspace (max-width:640px)"));
+assert.ok(app.includes('body.append(buildVramVisualizer())'));
+assert.ok(app.includes('memory.append(graph)'));
+assert.ok(app.includes('buildTimestepMap(r.timestep_map)'));
+assert.ok(app.includes('if (r.ok && path === "/api/start") trainingLeaf("training",{restore:false})'));
+const nodes = {};
+const document = {activeElement:null,querySelector:()=>pane};
+const pane = {scrollTop:120};
+const window = {scrollY:0,scrollTo(x,y){this.scrollY=y}};
+for(const id of ["trainingLeaves","tab-training","trainingSettingsLeaf","trainingMonitorLeaf","trainingSettingsTab","trainingMonitorTab","trainingEdgeLabel","trainingLeafEdge","trainingEdgeProgress"]){
+  const n=nodes[id]={id,dataset:{},attrs:{},inert:false,hidden:false,textContent:"",classList:{contains:()=>true},
+    contains(el){return el===this.child},setAttribute(k,v){this.attrs[k]=v},removeAttribute(k){delete this.attrs[k]},
+    focus(){document.activeElement=this},querySelector(){return this.arrow||(this.arrow={})}};
+}
+nodes.trainingLeaves.dataset.leaf="settings";
+nodes.trainingMonitorLeaf.inert=true;
+const S={values:{rank:32}};
+const start=app.indexOf("function trainingLeaf("),end=app.indexOf("function trainingReveal(",start);
+const leaf=new Function("$","document","window","S",app.slice(start,end)+"\nreturn trainingLeaf;")(id=>nodes[id],document,window,S);
+nodes.trainingSettingsLeaf.child={}; document.activeElement=nodes.trainingSettingsLeaf.child;
+leaf("training");
+assert.equal(nodes.trainingLeaves.dataset.leaf,"training");
+assert.equal(nodes.trainingMonitorLeaf.inert,false);
+assert.equal(nodes.trainingSettingsLeaf.inert,true);
+assert.equal(nodes.trainingSettingsLeaf.attrs["aria-hidden"],"true");
+assert.equal(document.activeElement,nodes.trainingMonitorTab);
+assert.equal(pane.scrollTop,0);
+assert.equal(nodes.trainingLeafEdge.attrs["aria-controls"],"trainingSettingsLeaf");
+assert.equal(nodes.trainingEdgeProgress.hidden,true);
+pane.scrollTop=45;
+leaf("settings");
+assert.equal(nodes.trainingLeaves.dataset.leaf,"settings");
+assert.equal(nodes.trainingSettingsLeaf.inert,false);
+assert.equal(nodes.trainingMonitorLeaf.inert,true);
+assert.equal(pane.scrollTop,120);
+assert.equal(nodes.trainingEdgeProgress.hidden,false);
+assert.equal(S.values.rank,32);
+leaf("training",{restore:false});
+assert.equal(pane.scrollTop,0);
+console.log("Layered workspace: all "+original.length+" original IDs, placement, focus, scroll, and state checks passed.");
