@@ -2070,7 +2070,6 @@ function renderPrefs() {
   const gpuCard = gpuPickCard();
   if (gpuCard) host.append(gpuCard);
   S.fetchRows = {};
-  S.refinedFetchButton = null;
   for (const f of S.schema.families) {
     if (f.prefs_skip) continue;              // RefMod: MiniMax H3's files, on H3's card
     // a model's card stays as you left it, open or shut, when the tab redraws (a download finishing); they all start
@@ -2093,9 +2092,11 @@ function renderPrefs() {
         el("span", {class: "field-label", text: (m.label || key) + (m.required ? " *" : "") + ":"}), input,
         el("button", {class: "btn", text: "Choose…", title: "Pick from what is on the machine running Fizgig", onclick: () =>
           pick(input.value, false, (p) => { input.value = p; input.dispatchEvent(new Event("change")); })}));
-      if (m.repo && m.path) {
+      if (key === "krea2_refined_int4") {
+        row.append(refinedInt4DownloadButton(f));
+      } else if (m.repo && m.path) {
         row.append(el("a", {class: "btn", target: "_blank", rel: "noopener", text: m.download_label || "Download",
-          href: key === "krea2_refined_int4" ? `https://huggingface.co/${m.repo}` : `https://huggingface.co/${m.repo}/blob/main/${m.path}`}));
+          href: `https://huggingface.co/${m.repo}/blob/main/${m.path}`}));
       }
       if (m.alt_repo && m.alt_path) {          // another build of the same file (the desktop's second link)
         row.append(el("a", {class: "btn", target: "_blank", rel: "noopener", text: m.alt_label || "Download",
@@ -2108,7 +2109,7 @@ function renderPrefs() {
         dl ? el("div", {class: "field-hint", text: dl}) : null);
       if (key === "krea2_refined_int4") {
         fileBox.id = "refinedInt4File";
-        fileBox.append(refinedInt4FetchRow(f));
+        fileBox.append(S.fetchRows[key].status);
       }
       body.append(fileBox);
     }
@@ -2391,31 +2392,28 @@ function openRefinedInt4Preferences() {
   renderPrefs();
   $("refinedInt4File")?.scrollIntoView({block:"center",behavior:"smooth"});
 }
-function refinedInt4FetchRow(f) {
-  const token = el("input",{type:"password",class:"w-path",placeholder:"hf_… (only if needed)",autocomplete:"off"});
-  const btn = el("button",{class:"btn btn-accent",text:"Download / find Refined INT4",onclick:async()=>{
-    btn.disabled = true;
-    try {
-      await api("/api/fetch",{family:f.key,refined:true,token:token.value.trim()});
-      token.value = "";
-      S.fetchError = null;
-      S.fetch = {family:f.key,state:"running"};
-      watchFetch();
-    } catch(e) {
-      S.fetchError = {family:f.key,text:e.message};
-      paintFetch();
-    }
-  }});
-  S.refinedFetchButton = btn;
-  return el("div",{class:"fetch-row"},
-    el("div",{class:"field-hint",text:"Finds a verified local copy in Fizgig's models folder before downloading. The 6.46 GB download is optional."}),
-    el("div",{class:"field-row"},btn),
-    el("div",{class:"field-hint"},"Download and use are subject to the ",
-      el("a",{href:"https://www.krea.ai/krea-2-licensing",target:"_blank",rel:"noopener",text:"Krea 2 Community License"}),"."),
-    el("details",{},el("summary",{text:"Hugging Face authentication (optional)"}),
-      el("div",{class:"field-row"},el("span",{class:"field-label",text:"Read token:"}),token),
-      el("div",{class:"field-hint",text:"Only needed if Hugging Face requires access. A cached login or HF_TOKEN also works. The supplied token is not saved."})),
-    el("div",{class:"field-hint",text:"Download progress and errors are shown below in the Krea 2 download status."}));
+function refinedInt4DownloadButton(f) {
+  const key = "krea2_refined_int4";
+  const status = el("div",{class:"fetch-status",hidden:true});
+  const btn = el("button",{class:"btn",text:"Download",
+    title:"Find a verified local archive or download it into Fizgig's models folder",
+    onclick:async()=>{
+      btn.disabled = true;
+      try {
+        await api("/api/fetch",{family:f.key,refined:true});
+        S.fetchError = null;
+        S.fetch = {family:f.key,refined:true,state:"running"};
+        watchFetch();
+      } catch(e) {
+        S.fetchError = {family:key,text:e.message};
+        paintFetch();
+      }
+    }});
+  S.fetchRows[key] = {status,btn};
+  return btn;
+}
+function fetchStatusKey(st) {
+  return st.refined ? "krea2_refined_int4" : st.family;
 }
 function refinedInt4NeedsSetup(family, values, prefs, plan) {
   return family === "krea2" && /^refined int4$/i.test(String(values?.FAMILY_PRECISION || "").trim()) &&
@@ -2490,7 +2488,6 @@ function fetchLine(st) {
 function paintFetch() {
   const st = S.fetch || {};
   const busy = st.state === "running";
-  if (S.refinedFetchButton) S.refinedFetchButton.disabled = busy;
   const gb = (n) => (n / 1024 ** 3).toFixed(1);
   // Start pressed before the model was downloaded: the Training tab shows the download, and the run starts after it
   if (busy && st.then_start) S.fetchStart = true;
@@ -2517,20 +2514,26 @@ function paintFetch() {
   for (const [key, r] of Object.entries(S.fetchRows || {})) {
     r.btn.disabled = busy;
     r.status.innerHTML = "";
-    if (S.fetchError && S.fetchError.family === key) {
+    const ownError = S.fetchError && S.fetchError.family === key;
+    const ownStatus = fetchStatusKey(st) === key && st.state && st.state !== "idle";
+    if (key === "krea2_refined_int4") r.status.hidden = !ownError && !ownStatus;
+    if (ownError) {
       r.status.append(el("div", {class: "fetch-msg bad", text: S.fetchError.text}));
     }
-    if (st.family !== key || !st.state || st.state === "idle") continue;
+    if (!ownStatus) continue;
     if (busy) {
       const pct = st.total ? Math.min(100, (100 * st.done) / st.total) : 0;
       r.status.append(
-        el("div", {class: "fetch-msg", text: st.file ? fetchLine(st) :
-          (st.lines[st.lines.length - 1] || "Starting…")}),
+        el("div", {class: "fetch-msg", text: key === "krea2_refined_int4" && (st.lines || []).slice(-1)[0]?.includes("[check]")
+          ? (st.lines || []).slice(-1)[0].replace(/^\s*\[check\]\s*/, "") : st.file ? fetchLine(st) :
+          ((st.lines || []).slice(-1)[0] || "Starting…")}),
         el("div", {class: "fetch-bar"}, el("div", {style: `width:${pct.toFixed(1)}%`})),
         el("button", {class: "btn", text: "Cancel", onclick: () => api("/api/fetch/cancel", {}).then(watchFetch)}));
     } else {
-      const text = {done: "Done: the paths above are filled in.", cancelled: "Cancelled. Downloading again resumes it.",
-        failed: "Some files did not download; press the button again to retry just those."}[st.state] || "";
+      const text = (key === "krea2_refined_int4"
+        ? {done: "Verified and linked.", cancelled: "Cancelled. Download again to resume.", failed: "Refined INT4 could not be downloaded or verified. Retry with Download."}
+        : {done: "Done: the paths above are filled in.", cancelled: "Cancelled. Downloading again resumes it.",
+           failed: "Some files did not download; press the button again to retry just those."})[st.state] || "";
       r.status.append(el("div", {class: "fetch-msg" + (st.state === "done" ? "" : " bad"), text}));
       if (st.state === "failed") r.status.append(el("pre", {class: "fetch-log", text: st.lines.slice(-12).join("\n")}));
     }

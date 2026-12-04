@@ -3384,7 +3384,7 @@ def _start_fetch(family, token="", optional=False, choices=None, *, refined=Fals
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
                             encoding="utf-8", errors="replace", env=env, cwd=BASE_DIR, **kw)
     with _lock:
-        _fetch.update(proc=proc, state="running", family=family, file="", done=0, total=0, lines=[], then_start=None,
+        _fetch.update(proc=proc, state="running", family=family, refined=refined, file="", done=0, total=0, lines=[], then_start=None,
                       rate=0.0, eta=None, said=-1)
     threading.Thread(target=_fetch_watch, args=(proc,), daemon=True).start()
 

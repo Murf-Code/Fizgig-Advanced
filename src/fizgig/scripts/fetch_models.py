@@ -671,7 +671,6 @@ def fetch_refined_int4(models_dir, prefs_file, token=None, log=print, dry_run=Fa
             continue
         return link(verified)
 
-    log("  [licence] Download and use are subject to the Krea 2 Community License: https://www.krea.ai/krea-2-licensing")
     # Public repositories work without a login. The Hub enforces its own access
     # restrictions; a cached login or an explicitly supplied token is optional.
     token = token or os.environ.get("HF_TOKEN") or None
