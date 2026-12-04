@@ -126,6 +126,87 @@
         }
       ],
       "report_sha256": "852d0564dcd82c45524c946ef769c268d610303a506f4adff51379b60aeb5b80"
+    },
+    {
+      "phase": 15,
+      "rank": 32,
+      "resolution": "1024 target",
+      "swap": 26,
+      "arms": [
+        {
+          "precision": "int8",
+          "completed": true,
+          "allocated": 5.992060546875,
+          "reserved": 7.73046875,
+          "min_sampled_free": 1820.56,
+          "shared": 1106,
+          "median_step": 7.63723
+        },
+        {
+          "precision": "refined_int4",
+          "completed": true,
+          "allocated": 6.138720703125,
+          "reserved": 7.642578125,
+          "min_sampled_free": 2303.32,
+          "shared": 594,
+          "median_step": 7.96259
+        }
+      ],
+      "report_sha256": "519a19aaf8b61c0cbd86314660fc0078df8e7e029ad8374d1e7a1447f86ef0e2"
+    },
+    {
+      "phase": 15,
+      "rank": 64,
+      "resolution": "1024 target",
+      "swap": 26,
+      "arms": [
+        {
+          "precision": "int8",
+          "completed": true,
+          "allocated": 7.648583984375,
+          "reserved": 8.958984375,
+          "min_sampled_free": 806.32,
+          "shared": 1234,
+          "median_step": 7.70859
+        },
+        {
+          "precision": "refined_int4",
+          "completed": true,
+          "allocated": 7.806591796875,
+          "reserved": 8.810546875,
+          "min_sampled_free": 1082.45,
+          "shared": 594,
+          "median_step": 7.99194
+        }
+      ],
+      "report_sha256": "519a19aaf8b61c0cbd86314660fc0078df8e7e029ad8374d1e7a1447f86ef0e2"
+    },
+    {
+      "phase": 15,
+      "rank": 32,
+      "resolution": "1248 target",
+      "swap": 26,
+      "arms": [
+        {
+          "precision": "int8",
+          "completed": true,
+          "allocated": 6.900673828125,
+          "reserved": 7.978515625,
+          "min_sampled_free": 1663.95,
+          "shared": 1106,
+          "median_step": 11.56275
+        },
+        {
+          "precision": "refined_int4",
+          "completed": true,
+          "allocated": 7.086142578125,
+          "reserved": 8.2734375,
+          "min_sampled_free": 884.44,
+          "shared": 594,
+          "median_step": 11.98708
+        }
+      ],
+      "report_sha256": "519a19aaf8b61c0cbd86314660fc0078df8e7e029ad8374d1e7a1447f86ef0e2"
     }
   ],
   "host_evidence": [
@@ -152,5 +233,16 @@
     "Phase 16 data overlaps development; timing and memory are descriptive for this recipe.",
     "No other GPU architecture calibrated here.",
     "No automatic candidate fit may be derived from these records alone."
-  ]
+  ],
+  "provisional_planner": {
+    "anchor": "Phase 15 rank32/1024/26-swap reserved GiB",
+    "device_allowance_gib": 2,
+    "host_allowance_gib": 8,
+    "host_margin_gib": 2,
+    "preview_device_allowance_gib": 1,
+    "preview_extra_device_gib_per_mp": 4,
+    "preview_host_allowance_gib": 1,
+    "preview_extra_host_gib_per_mp": 2,
+    "notes": "Engineering allowances, not measured phase peaks. Exact resident weight deltas and current optimizer-workspace adjustments; native legacy baseline as floor. No shared GPU memory credit; compare live physical host and dedicated GPU free budgets. Full RAW loading and optional master duplication are separately modeled. Native preference where estimated fit; timing unavailable across hardware. Current eligibility is ordinary rank/alpha32 unrestricted Global Replay Muon-ME batch1, <=1024², reclaim off."
+  }
 }
