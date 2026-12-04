@@ -574,6 +574,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         krea2_estimated_candidates, choose_replay_estimate, Budget, REPLAY_HOST_MARGIN_GIB)
     host = host_memory_snapshot()
     estimated = None
+    assessed = ()
     if (desc.key == "krea2" and inventory is not None and pictures == 1
             and 0 < megapixels <= 1.048576 and run.get("global_replay")
             and (precision == "refined_int4" or (precision == "auto" and run.get("refined_auto")))):
@@ -585,17 +586,32 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         refined_ok = (precision == "refined_int4" or
                       (available_archive(run.get("refined_archive")) and auto_device_supported()))
         if refined_ok and raw_gib > 0:
+            # The empirical anchor already includes rank32 Muon-ME and EMA.
+            # Only charge additional workspace/residency above that recipe.
+            anchor_extra, _ = extra_gb(desc, dit, "lora", 32, "muon_me", ema=True,
+                card_gb=card_gb, megapixels=megapixels, pictures=pictures, shapes=shapes)
+            delta = max(0., extra-anchor_extra) if include_adapter else 0.
             candidates = krea2_estimated_candidates(inventory, raw_gib, megapixels,
                 native_peak=lambda n: quant.predicted_gb(desc, "int8", n, megapixels, pictures)
                                       + max(0., extra + corr.get("int8", (0., ""))[0]),
-                refined_available=True, adjustment_gib=max(0., extra),
+                refined_available=True, adjustment_gib=delta + max(0., corr.get("refined_int4", (0., ""))[0]),
                 previews=previews, host_available_gib=host["host_available_gib"])
             estimated, assessed = choose_replay_estimate(candidates,
                 Budget(free_gb, host["host_available_gib"], safety, REPLAY_HOST_MARGIN_GIB),
                 precision=precision, swap=swap)
+    # If all comparable candidates have known shortfalls, report the least
+    # over-budget candidate as no-fit. Do not silently select it.
+    if estimated is None and assessed and all(a.status == "no_fit" for a in assessed):
+        def deficit(a):
+            return (max(0., a.gpu_peak_gib+safety-free_gb)
+                    + max(0., a.host_peak_gib+REPLAY_HOST_MARGIN_GIB-host["host_available_gib"]))
+        if free_gb is not None and host["host_available_gib"] is not None:
+            estimated = min(assessed, key=deficit)
     if estimated is not None:
         p, n = estimated.candidate.precision, estimated.candidate.swap
         reason = "Provisional joint RAM/VRAM estimate from Phase 13–16 and exact block storage"
+        if estimated.status != "fits":
+            reason += "; no estimated candidate fits: " + estimated.reason
     elif precision == "refined_int4":
         # Do not feed the packed runtime to a generic NF4 or INT8 table.
         # Manual qualification only until full phase calibration is available.
@@ -635,7 +651,8 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     if estimated is not None:
         peak = estimated.gpu_peak_gib
         total = peak + safety
-        host_fit = True
+        host_fit = (estimated.host_peak_gib + REPLAY_HOST_MARGIN_GIB <= host["host_available_gib"]
+                    if host["host_available_gib"] is not None else None)
         breakdown = [["Provisional estimated peak (including runtime allowances)", peak],
                      ["Safety margin", safety]]
     return dict(**host, host_peak_gib=(estimated.host_peak_gib + REPLAY_HOST_MARGIN_GIB
@@ -648,7 +665,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 peak_gb=peak, total_gb=total, free_gb=free_gb, card_gb=card_gb,
                 margin_gb=safety, breakdown=breakdown, census=census, exact_targets=exact,
                 history_keys=keys, target_inventory=inventory,
-                fits=bool(exact and census and total is not None and free_gb is not None and total <= free_gb and host_fit is not False and gpu_storage_fit is not False))
+                fits=bool(exact and census and total is not None and free_gb is not None and total <= free_gb and host_fit is not False and gpu_storage_fit is not False and (estimated is None or estimated.status == "fits")))
 
 
 def reserve_gb(desc, card_gb) -> float:
