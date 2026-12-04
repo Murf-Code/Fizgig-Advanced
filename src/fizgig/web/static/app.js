@@ -1591,6 +1591,7 @@ function renderTotalVram(host, plan) {
     const previous = pending && !!bar._valid;
     notice.textContent = pending ? (previous ? "Updating · previous estimate" : "Estimating total VRAM…") :
       plan && plan.optimizer_only ? "Auto batch resolved at Start. Batch-one candidate: "+vramPlanLabel(plan)+"." :
+      plan && plan.reason ? plan.reason :
       "Total VRAM estimate unavailable for this configuration.";
     notice.hidden = false;
     summary.hidden = bar.hidden = lower.hidden = !previous;

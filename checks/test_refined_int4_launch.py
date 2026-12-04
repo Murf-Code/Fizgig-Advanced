@@ -62,7 +62,7 @@ def test_refined_manual_form_command_and_native_auto(setup):
 
 
 @pytest.mark.parametrize("changes", [
-    {"BLOCKS_SWAP": "Auto (detect from GPU)"},
+    {"BLOCKS_SWAP": "27"},
     {"KREA2_TRAINING_METHOD": "Standard"},
     {"KREA2_SELECTIVE_BLOCK_CHECK": True},
     {"OPTIMIZER_TYPE": "adamw"},
@@ -205,3 +205,15 @@ def test_refined_workload_launch_not_fixed_to_research_rank(setup, rank, alpha, 
     cmd = launch.train_command(desc, st, launch.LaunchPlan())
     assert cmd[cmd.index("--network_dim")+1] == str(rank)
     assert float(cmd[cmd.index("--network_alpha")+1]) == alpha
+
+
+def test_explicit_refined_auto_swap_form_passes_unresolved_to_trainer(setup):
+    desc, packed, inputs = setup
+    st = inputs(BLOCKS_SWAP="Auto (detect from GPU)")
+    assert launch.precision_problems(desc, st) == []
+    cmd = launch.train_command(desc, st, launch.LaunchPlan())
+    assert cmd[cmd.index("--precision")+1] == "refined_int4"
+    assert cmd[cmd.index("--blocks_to_swap")+1] == "-1"
+    assert cmd[cmd.index("--refined_int4_archive")+1] == os.path.abspath(packed)
+    assert launch.precision_problems(desc, inputs(BLOCKS_SWAP="Auto (detect from GPU)",
+                                                KREA2_TRAINING_METHOD="Standard"))

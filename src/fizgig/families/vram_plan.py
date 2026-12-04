@@ -575,6 +575,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     host = host_memory_snapshot()
     estimated = None
     assessed = ()
+    raw_gib = 0.
     if (desc.key == "krea2" and inventory is not None and pictures == 1
             and math.isfinite(megapixels) and megapixels > 0 and run.get("global_replay")
             and (precision == "refined_int4" or (precision == "auto" and run.get("refined_auto"))
@@ -622,7 +623,21 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         if desc.key != "krea2":
             raise ValueError("Refined INT4 is only a Krea 2 precision")
         p, n = precision, swap
-        reason = "Refined INT4: complete peak fit unknown"
+        if not run.get("global_replay"):
+            why_unknown = "select Global replay training"
+        elif pictures != 1:
+            why_unknown = "requires batch size 1"
+        elif inventory is None:
+            why_unknown = "could not match the RAW model's LoRA target inventory"
+        elif not math.isfinite(megapixels) or megapixels <= 0:
+            why_unknown = "invalid training resolution"
+        elif raw_gib <= 0:
+            why_unknown = "RAW model size unavailable"
+        elif not assessed:
+            why_unknown = "main-block storage map or requested swap layout unsupported"
+        else:
+            why_unknown = "could not resolve both GPU and host memory budgets"
+        reason = "Refined INT4: " + why_unknown
     else:
         p, n, reason = quant.plan(desc, driver, precision, swap, free_gb=free_gb,
                                   margin_gb=safety, megapixels=megapixels, pictures=pictures,

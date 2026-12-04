@@ -40,14 +40,16 @@ def verify_refined_archive(path: str | Path) -> Path:
     return archive
 
 def qualification_recipe(*, family, precision, archive_path, global_replay,
-                         selective, optimizer, swap, auto_batch, auto_reclaim):
-    """Guard the supported workload and resolved swap layout."""
+                         selective, optimizer, swap, auto_batch, auto_reclaim,
+                         allow_auto_swap=False):
+    """Guard the supported workload; only form validation may accept unresolved Auto."""
     if precision != "refined_int4":
         if archive_path:
             raise ValueError("Refined INT4 archive supplied without Refined INT4 precision")
         return None
     if (family != "krea2" or not global_replay or selective
-            or optimizer.strip().lower() != "muon_me" or type(swap) is not int or not 0 <= swap <= 26
+            or optimizer.strip().lower() != "muon_me" or type(swap) is not int
+            or not (0 <= swap <= 26 or (allow_auto_swap and swap == -1))
             or auto_batch or auto_reclaim):
         raise ValueError("Refined INT4 qualification requires Krea 2 unrestricted Global Replay, "
                          "Muon-ME, resolved 0–26 swaps, fixed batch size and automatic VRAM reclaim off")

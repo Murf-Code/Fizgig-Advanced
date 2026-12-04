@@ -2553,6 +2553,7 @@ def precision_problems(desc, inputs):
                                  selective="selective_block_check=1" in tokens,
                                  optimizer=_s(inputs.get("OPTIMIZER_TYPE")),
                                  swap=swap_blocks(inputs.get("blocks_swap", inputs.get("BLOCKS_SWAP"))),
+                                 allow_auto_swap=True,
                                  auto_batch=batch_auto(desc, inputs),
                                  auto_reclaim=reclaim_on(inputs.get("vram_reclaim")))
             qualify_workload(inputs.get("NETWORK_DIM"), inputs.get("NETWORK_ALPHA"), inputs.get("megapixels"))
