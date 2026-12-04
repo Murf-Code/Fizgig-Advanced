@@ -705,7 +705,7 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
         assert abs(sum(v for _,v in item["display_breakdown"])-item["display_peak_gb"])<1e-8
         assert abs(sum(v for _,v in item["breakdown"])-item["total_gb"])<1e-8
     for invalid in ({"selective_global_replay":True}, {"auto_batch":True},
-                    {"auto_reclaim":True}, {"refined_archive":""}):
+                    {"refined_archive":""}):
         rejected = vram_plan.shared_plan(desc,driver,"refined_int4",26,
             run={**run,**invalid}, megapixels=1.,free_gb=48.,card_gb=48.,margin_gb=1.,use_history=False)
         assert rejected["eligibility_reason"] and not rejected["fits"]
@@ -719,6 +719,12 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
     monkeypatch.setattr(hardware_plan,"host_memory_snapshot",lambda: {"host_available_gib":None,"host_total_gib":None})
     unknown = estimate(15)
     assert unknown["total_gb"]>0 and not unknown["fits"] and unknown["host_fit"] is None
+    # Restore known host telemetry before testing positive Standard Auto.
+    monkeypatch.setattr(hardware_plan,"host_memory_snapshot",
+        lambda: {"host_available_gib":42.83,"host_total_gib":63.90})
+    reclaim = vram_plan.shared_plan(desc,driver,"refined_int4",26,run={**run,"auto_reclaim":True},
+        megapixels=1.,free_gb=48.,card_gb=48.,margin_gb=1.,use_history=False)
+    assert reclaim["fits"] and not reclaim["eligibility_reason"]
     standard = batch_plan.run_for(desc,{**values,"KREA2_TRAINING_METHOD":"Standard"},files)
     issue = batch_plan.refined_preview_issue(desc,values,("refined_int4",15,1.,1),standard)
     assert issue is None
@@ -733,7 +739,11 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
         assert packed["phase_peaks"]["train"]["gpu_gib"] >= results[n]["phase_peaks"]["train"]["gpu_gib"]
     packed_auto = vram_plan.shared_plan(desc,driver,"refined_int4",-1,run=packed_standard,
         megapixels=1.,free_gb=48.,card_gb=48.,margin_gb=1.,use_history=False)
-    assert packed_auto["fits"] and 0 <= packed_auto["swap"] <= 26
+    assert packed_auto["fits"] and 0 <= packed_auto["swap"] <= 26, packed_auto["reason"]
+    reclaim_auto = vram_plan.shared_plan(desc,driver,"refined_int4",-1,
+        run={**packed_standard,"auto_reclaim":True},megapixels=1.,free_gb=48.,card_gb=48.,
+        margin_gb=1.,use_history=False)
+    assert reclaim_auto["fits"] and reclaim_auto["swap"] == packed_auto["swap"]
     # Standard can train a subset, but model storage includes every main block.
     standard = {**standard, "global_replay": False, "train_blocks": []}
     std = vram_plan.shared_plan(desc,driver,"int8",22,run=standard,megapixels=1.,

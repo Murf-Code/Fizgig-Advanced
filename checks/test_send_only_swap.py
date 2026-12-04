@@ -145,10 +145,15 @@ def _lora_params(m):
     return {n: p for n, p in m.named_parameters() if p.requires_grad}
 
 
-def _train(m, fwd, driver, between=None):
+def _train(m, fwd, driver, between=None, *, reclaim=False, optimizer_id="adamw"):
     """STEPS AdamW steps; `between(step)` runs between steps (a validation forward, a preview park)."""
     params = _lora_params(m)
-    opt = torch.optim.AdamW(list(params.values()), lr=1e-2)
+    if optimizer_id == "adamw":
+        opt = torch.optim.AdamW(list(params.values()), lr=1e-2)
+    else:
+        from fizgig.training.optimizers import create_optimizer
+        opt, label = create_optimizer(optimizer_id,list(params.values()),.00045,"chunk_memory_mib=.01")
+        assert label.startswith(optimizer_id)
     losses, grads = [], []
     for step in range(STEPS):
         opt.zero_grad(set_to_none=True)
@@ -157,6 +162,16 @@ def _train(m, fwd, driver, between=None):
         losses.append(loss.detach().clone())
         grads.append({n: p.grad.clone() for n, p in params.items()})
         opt.step()
+        if reclaim:
+            from fizgig.training import vram_reclaim
+            old_ring = tuple(m.offloader.ring_flat) if getattr(m,"offloader",None) else ()
+            res = vram_reclaim.reclaim(modules=(m,),optimizers=(opt,),device="cpu",
+                                      chunk_bytes=1024,probe_windows=False)
+            assert res["bytes"] > 0
+            if old_ring:
+                for old,new,views in zip(old_ring,m.offloader.ring_flat,m.offloader.ring_param):
+                    assert new is not old and torch.equal(new,old)
+                    assert all(p.untyped_storage().data_ptr()==new.untyped_storage().data_ptr() for p in views)
         if between is not None:
             between(step)
     return losses, grads, {n: p.detach().clone() for n, p in params.items()}
@@ -789,5 +804,9 @@ def test_krea2_standard_refined_int4_checkpointed_ring(swap):
         with torch.autocast("cpu",dtype=torch.bfloat16):
             return _krea_fwd(m,step)
     ref,stream = build(0),build(swap)
-    _same(_train(stream,forward,Krea2Driver(),_val(Krea2Driver(),stream,forward)),
-          _train(ref,forward,Krea2Driver()))
+    expected = _train(ref,forward,Krea2Driver(),optimizer_id="muon_me")
+    _same(_train(stream,forward,Krea2Driver(),_val(Krea2Driver(),stream,forward),
+                 optimizer_id="muon_me"), expected)
+    restored = build(swap)
+    _same(_train(restored,forward,Krea2Driver(),_val(Krea2Driver(),restored,forward),
+                 reclaim=True,optimizer_id="muon_me"), expected)

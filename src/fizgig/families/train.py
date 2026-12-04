@@ -1716,7 +1716,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                            or training_adapter or context_lora_path))) and auto_device_supported())
         if explicit_packed_auto_swap and not deferred_joint:
             raise RuntimeError("Refined INT4 Auto block swap could not be resolved; "
-                               "check optimizer, fixed batch 1, automatic VRAM reclaim, archive and CUDA support.")
+                               "check optimizer, fixed batch 1, archive and CUDA support.")
         if precision != "refined_int4" and not deferred_joint:
             refined_int4_archive = None
     refined_base = None if deferred_joint else qualification_recipe(

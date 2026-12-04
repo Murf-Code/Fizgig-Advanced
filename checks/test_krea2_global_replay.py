@@ -805,7 +805,8 @@ def test_exact_selective_state_rejects_bad_anchor_and_probe_phase():
         for i, anchor in driver._selective_anchor.items():
             assert torch.equal(anchor, state["anchors"][str(i)])
 
-def test_packed_q4_lora_with_real_global_replay_and_muon_me():
+@pytest.mark.parametrize("reclaim", [False, True])
+def test_packed_q4_lora_with_real_global_replay_and_muon_me(reclaim):
     """Small real Krea2 driver graph using the packed CPU reference backend."""
     from fizgig.krea2 import refined_int4_runtime as rt
     from fizgig.families.lora import LoRALinear, TRAINABLE
@@ -852,4 +853,14 @@ def test_packed_q4_lora_with_real_global_replay_and_muon_me():
         for base, expected in packed:
             assert base.weight.grad is None and torch.equal(base.weight, expected)
         assert rt._budget.get() is None and rt._rotation.get() is None
+        if reclaim:
+            from fizgig.training import vram_reclaim
+            before_values = [p.detach().clone() for p in params]
+            before_state = {p:opt.state[p]["momentum_buffer"].clone() for p in params}
+            res = vram_reclaim.reclaim(modules=(dit,),optimizers=(opt,),device="cpu",
+                                      chunk_bytes=1024,probe_windows=False)
+            assert res["bytes"] > 0
+            assert all(torch.equal(p,v) for p,v in zip(params,before_values))
+            assert all(torch.equal(opt.state[p]["momentum_buffer"],v) for p,v in before_state.items())
+            assert all(torch.equal(base.weight,expected) for base,expected in packed)
 

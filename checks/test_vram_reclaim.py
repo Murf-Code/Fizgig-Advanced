@@ -485,3 +485,32 @@ def test_reclaim_reports_incomplete_ring_restore(monkeypatch):
     monkeypatch.setattr(torch.Tensor, "to", fail_restore)
     with pytest.raises(vr.ReclaimRestoreError, match="Unable to restore"):
         vr.reclaim(modules=(m,), device="cpu", probe_windows=False)
+
+
+def test_refined_int4_reclaim_preserves_packed_ring_and_backward():
+    from fizgig.krea2 import refined_int4_runtime as rt
+    m,n=16,128
+    gen=torch.Generator().manual_seed(42)
+    codes=torch.randint(0,15,(m,n),dtype=torch.uint8,generator=gen)
+    scales=torch.full((m,n//64),.015625,dtype=torch.bfloat16)
+    payload=torch.cat(((codes[:,::2]|(codes[:,1::2]<<4)).flatten(),
+                       scales.contiguous().view(torch.uint8).flatten()))
+    layer=torch.nn.Linear(n,m,bias=False)
+    rt.install(layer,payload,{"codec":rt.NAME,"shape":[m,n],"group":64},backend="torch")
+    flat=torch.zeros(payload.numel()+256,dtype=torch.uint8)
+    flat[256:].copy_(payload)
+    layer.weight=torch.nn.Parameter(flat[256:],requires_grad=False)
+    p=layer.weight
+    layer.offloader=types.SimpleNamespace(ring_flat=[flat],ring_param=[[p]])
+    x=torch.randn(3,n,generator=gen).bfloat16()
+    def forward_backward():
+        a=x.clone().requires_grad_()
+        y=layer(a)
+        y.float().square().sum().backward()
+        return y.detach(),a.grad
+    before=forward_backward()
+    result=vr.reclaim(modules=(layer,),device="cpu",probe_windows=False)
+    assert result["bytes"]==flat.numel()
+    assert layer.weight is p and p.dtype==torch.uint8 and torch.equal(p,payload)
+    assert p.data_ptr()==layer.offloader.ring_flat[0].data_ptr()+256
+    assert all(torch.equal(a,b) for a,b in zip(before,forward_backward()))

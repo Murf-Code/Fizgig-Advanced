@@ -61,8 +61,7 @@ def qualification_recipe(*, family, precision, archive_path, global_replay,
         problems.append("block swap must be within 0–26" + (" or Auto" if allow_auto_swap else ""))
     if auto_batch:
         problems.append("set a fixed batch size of 1")
-    if auto_reclaim:
-        problems.append("turn off automatic VRAM reclaim in Preferences → Training memory")
+    # Reclaim relocates frozen packed storage between optimizer steps.
     if problems:
         raise ValueError("Refined INT4: " + "; ".join(problems))
     if not archive_path:
@@ -219,7 +218,7 @@ def available_archive(path):
 def auto_recipe(*, global_replay, selective, optimizer, rank, alpha,
                 auto_batch, auto_reclaim, ordinary=True):
     """Shared cheap Auto eligibility; no CUDA or file access."""
-    if (not ordinary or selective or auto_batch or auto_reclaim
+    if (not ordinary or selective or auto_batch
             or str(optimizer).strip().lower() != "muon_me"):
         return False
     try:

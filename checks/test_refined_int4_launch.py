@@ -194,7 +194,7 @@ def test_auto_web_preview_matches_launcher_recipe(setup):
     run = run_for(desc, values, st["models"])
     assert run["global_replay"] and run["refined_auto"]
     assert run["refined_archive"] == str(packed)
-    assert not run_for(desc, {**values, "vram_reclaim": {"auto_reclaim_vram": "1"}},
+    assert run_for(desc, {**values, "vram_reclaim": {"auto_reclaim_vram": "1"}},
                        st["models"])["refined_auto"]
 
 
@@ -255,3 +255,18 @@ def test_refined_specific_eligibility_messages(setup):
     errors = launch.precision_problems(desc, inputs(OPTIMIZER_TYPE="adamw"))
     assert any("select Muon-ME" in e for e in errors)
     assert all("requires Global" not in e for e in errors)
+
+
+@pytest.mark.parametrize("method", ["Standard","Global replay"])
+@pytest.mark.parametrize("precision", ["Refined INT4",launch.PRECISION_LABELS["auto"]])
+def test_refined_reclaim_enabled_launch(setup, method, precision):
+    from fizgig.web.batch_plan import run_for
+    desc, packed, inputs = setup
+    st = inputs(KREA2_TRAINING_METHOD=method, FAMILY_PRECISION=precision,
+                BLOCKS_SWAP="Auto (detect from GPU)")
+    st["vram_reclaim"] = {"auto_reclaim_vram":"1"}
+    assert not launch.precision_problems(desc,st)
+    assert run_for(desc,st,st["models"])["refined_auto"]
+    cmd = launch.train_command(desc,st,launch.LaunchPlan())
+    assert "--no-auto_reclaim_vram" not in cmd
+    assert "--refined_int4_archive" in cmd
