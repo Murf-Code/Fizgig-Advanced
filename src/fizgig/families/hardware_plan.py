@@ -123,8 +123,18 @@ def choose(candidates, budget, *, precision="auto", swap=-1,
         # not a statistical confidence interval.
         best = min(a.candidate.step_seconds for a in fitting)
         tied = [a for a in fitting if a.candidate.step_seconds <= best * 1.02]
-        chosen = min(tied, key=stable)
+        # Prefer a balanced residual budget when measured speeds are effectively tied.
+        # Normalize by usable capacity, so neither a large host nor a large GPU
+        # hides a near-exhausted other resource.
+        def headroom(a):
+            gpu_budget = budget.gpu_free_gib - budget.gpu_margin_gib
+            host_budget = budget.host_available_gib - budget.host_margin_gib
+            gpu = (gpu_budget - a.gpu_peak_gib) / max(gpu_budget, 1e-12)
+            host = (host_budget - a.host_peak_gib) / max(host_budget, 1e-12)
+            return (-min(gpu, host), -(gpu + host), *stable(a))
+        chosen = min(tied, key=headroom)
     else:
+        # In the absence of comparable timing, retain stable native preference.
         chosen = min(fitting, key=stable)
     return chosen, assessments
 
