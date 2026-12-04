@@ -6313,10 +6313,10 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 .total-vram-summary { display:flex; justify-content:space-between; gap:8px; align-items:baseline; }
 .total-vram-summary b { font-size:17px; font-variant-numeric:tabular-nums; }
 .total-vram-summary span { font-size:11px; color:var(--text-secondary); }
-.total-vram-viewport { min-width:0; overflow-x:auto; padding:2px 1px; }
+.total-vram-viewport { min-width:0; overflow-x:auto; padding:4px; }
 /* Reserve room for literal spillover; larger overages scroll inside this viewport. */
 .total-vram-bar { position:relative; width:85%; height:16px; overflow:visible; }
-.total-vram-track { position:absolute; inset:0; border-radius:4px; background:#000; overflow:hidden; outline:1px solid var(--border); }
+.total-vram-track { position:absolute; inset:0; border-radius:4px; background:#000; overflow:hidden; outline:3px solid #66666b; }
 .total-vram-segment { height:100%; flex:none; }
 .total-vram-limit { position:absolute; top:0; bottom:0; width:2px; background:#ef4444; box-shadow:0 0 0 1px var(--bg-inset); pointer-events:none; }
 .total-vram-legend { display:grid; gap:4px; margin-top:3px; }
