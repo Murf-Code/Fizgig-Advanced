@@ -12,6 +12,8 @@ Last reconciled: 2026-11-30 (local). Canonical ledger: [WIP/RESEARCH_STATUS.md](
 
 **2026-12-03 — Total VRAM visualizer:** Add a compact color-coded budget directly beneath the optimizer component estimate, using only the shared planner's signed breakdown and available/card GiB. Show existing occupancy, remaining headroom and an explicit over-capacity marker when telemetry supports them. Negative adjustments are netted against the measured baseline and disclosed separately; provisional combined peaks remain combined. Auto batch and uncalibrated configurations do not show invented totals. Optimizer component bars get distinct colors. No trainer/planner changes. UX pass: prominent remaining headroom/overflow, short legend labels, detailed accounting in a persistent expandable disclosure, unchanged compact width. CPU/JS regression cases added; browser and CI verification pending.
 
+**2026-12-03 — VRAM visualizer compact views:** Replace the vertically stacked panels with Total VRAM / Optimizer selectable views (total by default). Retain bar nodes across planner refreshes; animate width and position, keep previous estimates explicitly labelled during pending recalculation, honor reduced motion, hide unavailable totals. Stable category order and retained-node regression coverage. No changes to shared planning or training. Browser and CI verification pending.
+
 ## How to use this ledger
 
 - This is a cross-chat index, not a substitute for protocols, raw results or source inspection.

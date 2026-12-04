@@ -6343,3 +6343,19 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 .total-vram-detail { font-size:11px; color:var(--text-secondary); }
 .total-vram-detail summary { cursor:pointer; }
 .total-vram-detail[open] > div { margin-top:4px; }
+
+/* One compact memory panel, two selectable views. Retained nodes slide between estimates. */
+.vram-view-switch { display:flex; gap:3px; padding:3px; border:1px solid var(--border); border-radius:7px; background:var(--bg-hover); }
+.vram-view-switch button { flex:1; min-width:0; padding:5px 6px; border:1px solid transparent; border-radius:5px;
+  background:transparent; color:var(--text-secondary); font:inherit; cursor:pointer; }
+.vram-view-switch button[aria-pressed="true"] { background:var(--bg-inset); border-color:var(--border); color:var(--text-primary); font-weight:600; }
+.vram-view-switch button:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+.optimizer-vram [hidden] { display:none !important; }
+.vram-summary-slot,.vram-lower-slot,.vram-optimizer-rows { display:grid; gap:5px; }
+.vram-refresh-note { font-size:11px; color:var(--text-secondary); }
+.vram-updating .total-vram-bar,.vram-updating .vram-optimizer-rows { opacity:.55; }
+.total-vram-bar { height:22px; display:block; }
+.total-vram-segment { position:absolute; top:0; bottom:0; left:0; transition:left .35s cubic-bezier(.2,.7,.2,1),width .35s cubic-bezier(.2,.7,.2,1); }
+.total-vram-limit { z-index:1; transition:left .35s cubic-bezier(.2,.7,.2,1); }
+.optimizer-vram-fill { transition:width .35s cubic-bezier(.2,.7,.2,1); }
+@media(prefers-reduced-motion:reduce) { .total-vram-segment,.total-vram-limit,.optimizer-vram-fill { transition:none; } }
