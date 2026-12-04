@@ -1724,7 +1724,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 megapixels=_mp, pictures=1, margin_gb=vram_margin_gb,
                 gpu=torch.cuda.get_device_name(0) if torch.cuda.is_available() else "",
                 previews=bool(sample_prompts and (sample_every_n_epochs or sample_at_first)))
-            if _planned.get("provisional") and _planned.get("fits"):
+            if _planned.get("provisional"):
+                from fizgig.families.hardware_plan import enforce_launch_assessment
+                enforce_launch_assessment(_planned)
                 precision, blocks_to_swap = _planned["precision"], _planned["swap"]
                 logger.info("[precision] Auto resolved %s, %s swaps: %s",
                             precision, blocks_to_swap, _planned["reason"])
@@ -2358,6 +2360,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         optimizer_type=optimizer_type, optimizer_args=optimizer_args, training_adapter=training_adapter, context_lora_path=context_lora_path,
         train_blocks=train_blocks, global_replay=global_replay, family_options=family_options,
         ema_decay=0.98 if str(ema_decay).lower().startswith("short") else ema_decay)
+    # Reassess the resolved joint plan against current free memory after caches.
+    if requested_precision == "auto" and precision in ("int8", "refined_int4") and not resume_state_dir:
+        run_plan["refined_auto_resolved"] = bool(locals().get("_planned", {}).get("provisional"))
     planned = None
     if precision == "auto" or blocks_to_swap < 0 or (desc.key == "krea2" and not finetune):
         req = (precision, blocks_to_swap)
@@ -2373,7 +2378,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             precision, blocks_to_swap, why = planned["precision"], planned["swap"], planned["reason"]
             if desc.key == "krea2":
                 from fizgig.families.hardware_plan import enforce_launch_assessment
-                enforce_launch_assessment(planned, qualification=refined_base is not None)
+                enforce_launch_assessment(planned, qualification=refined_base is not None and
+                                          requested_precision != "auto")
             _vram_adapter, _vram_why = planned["extra_gb"], planned["extra_why"]
             _vram_corr = planned["corrections"]
             for line in [_vram_why] + planned["correction_notes"] + (
