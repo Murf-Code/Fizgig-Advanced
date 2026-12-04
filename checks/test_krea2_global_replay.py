@@ -656,7 +656,13 @@ def test_me_optimizer_replay_lifecycle(optimizer_id, selective):
             opt, label = create_optimizer(optimizer_id, pairs, .02, args + " compile=False")
         else:
             opt, label = create_optimizer(optimizer_id, flat, .00045, args)
-        assert label == optimizer_id
+        assert label.split("(", 1)[0] == optimizer_id and "fallback" not in label.lower()
+        if optimizer_id == "muon_me":
+            from fizgig.training.muon_me import MuonME
+            assert isinstance(opt, MuonME)
+        else:
+            from fizgig.training.polora import Polora
+            assert isinstance(opt, Polora) and opt.chunk_memory_mib == .001
         return dit, driver, pairs, opt
 
     def update(dit, driver, pairs, opt, latents, cond, seed):
