@@ -84,3 +84,58 @@ def test_explicit_refined_on_unsupported_family():
         launch.precision_key(desc, "Refined INT4")
     assert launch.precision_key(desc, "") == "auto"
     assert launch.precision_problems(desc, {"FAMILY_PRECISION": "Refined INT4"})
+
+@pytest.mark.parametrize("continuing", [False, True])
+def test_real_queue_edit_handler_preserves_pin(tmp_path, monkeypatch, continuing):
+    from types import SimpleNamespace
+    from fizgig.web import server
+    from fizgig.krea2.refined_int4_archive import PIN_KEY, pin_launch, pinned_models
+
+    original = {"krea2_raw_dit": str(tmp_path/"original-raw"),
+                "krea2_refined_int4": str(tmp_path/"original-packed")}
+    prefs = {"krea2_raw_dit": str(tmp_path/"different-raw"),
+             "krea2_refined_int4": str(tmp_path/"different-packed")}
+    vals = pin_launch({"FAMILY_PRECISION": "Refined INT4", "BLOCKS_SWAP": "26",
+                       "MAX_TRAIN_EPOCHS": "2"}, original)
+    rec = {"family": "krea2", "lora": "q4", "output_dir": str(tmp_path), "values": dict(vals)}
+    if continuing:
+        vals["__continue"] = "run"
+    item = {"id": "job", "family": "krea2", "lora": "q4",
+            "output_dir": str(tmp_path), "image_folder": str(tmp_path), "values": vals}
+    monkeypatch.setattr(server.webqueue, "get", lambda _: item)
+    monkeypatch.setattr(server.webqueue, "clashes", lambda *a, **kw: None)
+    monkeypatch.setattr(server.webqueue, "status", lambda: {"items": [item]})
+    monkeypatch.setattr(server, "name_taken", lambda *a: "")
+    monkeypatch.setattr(server, "_run", dict(server._run, proc=None, state="idle"))
+    monkeypatch.setattr(server.history, "get", lambda _: rec)
+    monkeypatch.setattr(server, "_continue_point", lambda _: {"key": "MAX_TRAIN_EPOCHS", "done": 1, "kind": "state"})
+
+    def plan(fam, values, folder):
+        models = {**prefs, **pinned_models(fam, values)}
+        assert models == original
+        return get("krea2"), {"models": models, "LORA_OUTPUT_DIR": str(tmp_path), "LORA_NAME": "q4"}, SimpleNamespace(problems=[])
+    monkeypatch.setattr(server, "_plan", plan)
+    def update(id, fam, values, folder, lora, out):
+        item["values"] = values
+        return True
+    monkeypatch.setattr(server.webqueue, "update", update)
+
+    handler = object.__new__(server.Handler)
+    handler._host_ok = lambda: True
+    handler._api_ok = lambda *a, **kw: True
+    handler.headers = {"X-Fizgig-Token": server.TOKEN}
+    handler.json = lambda data, code=200, **kw: (data, code)
+    handler.path = "/api/queue/item?id=job"
+    data, status = handler._get()
+    assert status == 200 and PIN_KEY not in data["values"]
+    changed = {**data["values"], "MAX_TRAIN_EPOCHS": "4"}
+    handler.path = "/api/queue/update"
+    handler._body = lambda: {"id": "job", "family": "krea2", "values": changed,
+                             "image_folder": str(tmp_path)}
+    data, status = handler._post()
+    assert status == 200 and data["ok"], data
+    assert pinned_models("krea2", item["values"]) == original
+    assert item["values"]["MAX_TRAIN_EPOCHS"] == "4"
+    if continuing:
+        assert item["values"]["__continue"] == "run"
+
