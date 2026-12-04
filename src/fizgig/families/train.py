@@ -1688,6 +1688,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     from fizgig.krea2.refined_int4_archive import qualification_recipe, require_resume_base, qualify_workload
     requested_precision, requested_swap = precision, blocks_to_swap
     saved_base = None
+    auto_joint_resolved = False
     if resume_state_dir:
         state_header = os.path.join(resume_state_dir, "training_state.json")
         if os.path.isfile(state_header):
@@ -1698,6 +1699,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             if desc.key == "krea2" and saved_plan is not None:
                 from fizgig.krea2.refined_int4_archive import resolve_saved_base
                 precision, blocks_to_swap = resolve_saved_base(precision, blocks_to_swap, saved_plan)
+                auto_joint_resolved = saved_plan.get("joint_memory_plan") is True
     # Resolve fresh eligible Auto requests before building the checkpoint
     # architecture tag or dataset order. Saved states always take precedence.
     # The optional archive is a candidate, not the selected base until here.
@@ -1728,6 +1730,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 from fizgig.families.hardware_plan import enforce_launch_assessment
                 enforce_launch_assessment(_planned)
                 precision, blocks_to_swap = _planned["precision"], _planned["swap"]
+                auto_joint_resolved = True
                 logger.info("[precision] Auto resolved %s, %s swaps: %s",
                             precision, blocks_to_swap, _planned["reason"])
         if precision != "refined_int4":
@@ -2361,8 +2364,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         train_blocks=train_blocks, global_replay=global_replay, family_options=family_options,
         ema_decay=0.98 if str(ema_decay).lower().startswith("short") else ema_decay)
     # Reassess the resolved joint plan against current free memory after caches.
-    if requested_precision == "auto" and precision in ("int8", "refined_int4") and not resume_state_dir:
-        run_plan["refined_auto_resolved"] = bool(locals().get("_planned", {}).get("provisional"))
+    if auto_joint_resolved:
+        run_plan["refined_auto_resolved"] = True
     planned = None
     if precision == "auto" or blocks_to_swap < 0 or (desc.key == "krea2" and not finetune):
         req = (precision, blocks_to_swap)
@@ -2380,6 +2383,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 from fizgig.families.hardware_plan import enforce_launch_assessment
                 enforce_launch_assessment(planned, qualification=refined_base is not None and
                                           requested_precision != "auto")
+                if auto_joint_resolved and not (planned.get("provisional") and planned.get("fits")):
+                    raise RuntimeError("Memory preflight: resolved Auto plan cannot be confirmed on current budgets")
             _vram_adapter, _vram_why = planned["extra_gb"], planned["extra_why"]
             _vram_corr = planned["corrections"]
             for line in [_vram_why] + planned["correction_notes"] + (
@@ -2451,7 +2456,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             # prevents any future candidate from taking the native loader path.
             raise RuntimeError("Refined INT4 Auto resolution is not qualified")
         resolved_krea2_base = {"precision": precision, "swap": int(blocks_to_swap),
-                              "requested_precision": requested_precision, "requested_swap": requested_swap}
+                              "requested_precision": requested_precision, "requested_swap": requested_swap,
+                              "joint_memory_plan": auto_joint_resolved}
     else:
         resolved_krea2_base = None
 
