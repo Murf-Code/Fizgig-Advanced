@@ -521,11 +521,11 @@ def test_shared_auto_joint_budget_prefers_packed_only_when_native_cannot_fit(tmp
     run = dict(dit_path=str(raw), network_type="lora", network_dim=32,
                optimizer_type="muon_me", ema_decay=.98, global_replay=True,
                refined_auto=True, refined_archive=str(packed))
-    def plan(host, gpu=24., swap=-1):
+    def plan(host, gpu=24., swap=-1, rank=32, mp=1., precision="auto"):
         monkeypatch.setattr(hardware_plan, "host_memory_snapshot",
             lambda: {"host_available_gib": host, "host_total_gib": 32. if host <= 32 else 64.})
-        return vram_plan.shared_plan(desc, object(), "auto", swap, run=run,
-            megapixels=1., free_gb=gpu, card_gb=32., margin_gb=1.5,
+        return vram_plan.shared_plan(desc, object(), precision, swap, run={**run, "network_dim": rank},
+            megapixels=mp, free_gb=gpu, card_gb=32., margin_gb=1.5,
             use_history=False, include_adapter=False)
     tight = plan(19.)
     assert tight["provisional"] and tight["fits"] and tight["host_fit"]
@@ -538,3 +538,17 @@ def test_shared_auto_joint_budget_prefers_packed_only_when_native_cannot_fit(tmp
     assert impossible["provisional"] and not impossible["fits"]
     with pytest.raises(RuntimeError, match="Memory preflight"):
         hardware_plan.enforce_launch_assessment(impossible)
+
+
+    # Compare a fixed packed layout so that a different swap decision
+    # cannot hide workload growth. Larger cards may select larger ranks.
+    baseline = plan(48., gpu=24., swap=26, precision="refined_int4")
+    larger = plan(48., gpu=24., swap=26, rank=64, mp=1.5, precision="refined_int4")
+    high = plan(48., gpu=24., swap=26, rank=128, mp=2., precision="refined_int4")
+    assert baseline["fits"] and larger["fits"] and high["fits"]
+    assert baseline["total_gb"] < larger["total_gb"] < high["total_gb"]
+    assert baseline["host_peak_gib"] < larger["host_peak_gib"] < high["host_peak_gib"]
+    tight = plan(48., gpu=12., swap=26, rank=128, mp=2., precision="refined_int4")
+    assert tight["provisional"] and not tight["fits"]
+    with pytest.raises(RuntimeError, match="Memory preflight"):
+        hardware_plan.enforce_launch_assessment(tight)
