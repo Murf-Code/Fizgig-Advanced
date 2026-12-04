@@ -1463,8 +1463,20 @@ function vramCapacityBreakdown(plan) {
     reductions = [];
     rows = [{label:"Estimated training peak (combined)",value:total,color:"base"}];
   }
+  // Main-block storage is already inside the combined estimate. Partition
+  // the baseline; never add the weights again or subtract offloaded weights twice.
+  const resident = (plan.display_storage_components || plan.storage_components)?.gpu_main_weights_gib;
+  const baseline = rows.findIndex(r=>r.color==="base");
+  const splitWeights = baseline >= 0 && Number.isFinite(resident) && resident > 0 &&
+    resident <= rows[baseline].value;
+  if (splitWeights) {
+    const rest = rows[baseline].value-resident;
+    rows.splice(baseline,1,
+      {label:"Main-block weights on GPU",value:resident,color:"model"},
+      {label:"Other reference training memory (combined)",value:rest,color:"runtime"});
+  }
   if (card !== null && card > total) rows.push({label:"Remaining capacity",value:card-total,color:"headroom"});
-  return {rows,reductions,adjusted,aggregate,total,card,capacity:card,scale:Math.max(card || 0,total,0.000001),
+  return {rows,reductions,adjusted,aggregate,splitWeights,total,card,capacity:card,scale:Math.max(card || 0,total,0.000001),
     over:card === null ? null : Math.max(0,total-card),
     launchRequired:budget, launchFree:free,
     launchOver:free === null ? null : Math.max(0,budget-free)};
@@ -1494,7 +1506,7 @@ function buildVramVisualizer() {
 
 // VRAM_SLIDE_MATH_BEGIN
 function vramSlideSegments(rows, scale) {
-  const colors = ["existing","base","batch","adapter","workspace","compile","ema","reserve","other","margin","headroom"];
+  const colors = ["existing","model","base","runtime","batch","adapter","workspace","compile","ema","reserve","other","margin","headroom"];
   const sums = Object.fromEntries(colors.map(color => [color,0]));
   for (const r of rows) sums[Object.hasOwn(sums,r.color) ? r.color : "other"] += r.value;
   let offset = 0;
@@ -1533,7 +1545,7 @@ function updateVramStack(bar, rows, scale, capacity, over) {
 
 // VRAM_SWAP_MATH_BEGIN
 function vramWeightResidency(plan) {
-  const s = plan && plan.storage_components;
+  const s = plan && (plan.display_storage_components || plan.storage_components);
   if (!s || !Number.isFinite(s.main_weights_gib) || s.main_weights_gib <= 0 ||
       !Number.isFinite(s.gpu_main_weights_gib) || s.gpu_main_weights_gib < 0 ||
       s.gpu_main_weights_gib > s.main_weights_gib) return null;
@@ -1554,14 +1566,24 @@ function updateVramResidency(host, plan) {
     const gpu = el("div",{class:"vram-residency-gpu"});
     bar.append(gpu);
     label.append(gpuText,ramText);
-    host.append(el("div",{class:"optimizer-vram-sub",text:"Main-block weights · GPU / offloaded"}),bar,label);
-    host._view = {gpu,bar,gpuText,ramText};
+    const heading = el("div",{class:"optimizer-vram-sub"});
+    const comparison = el("div",{class:"optimizer-vram-sub"});
+    host.append(heading,bar,label,comparison);
+    host._view = {gpu,bar,gpuText,ramText,heading,comparison};
   }
-  const {gpu,bar,gpuText,ramText} = host._view;
+  const {gpu,bar,gpuText,ramText,heading,comparison} = host._view;
   const fmt = v => v.toFixed(2)+" GiB";
   gpu.style.width = 100*data.gpu/data.total+"%";
   gpuText.textContent = fmt(data.gpu)+" GPU";
   ramText.textContent = fmt(data.offloaded)+" offloaded";
+  heading.textContent = "Main-block weights · "+fmt(data.total)+" total";
+  const storage = plan.display_storage_components || plan.storage_components;
+  const native = storage?.native_int8_main_weights_gib;
+  const nativeGpu = storage?.native_int8_gpu_main_weights_gib;
+  const compare = plan.precision === "refined_int4" && Number.isFinite(native) && native > data.total &&
+    Number.isFinite(nativeGpu) && nativeGpu >= data.gpu;
+  comparison.hidden = !compare;
+  comparison.textContent = compare ? fmt(native-data.total)+" smaller than INT8 · "+fmt(nativeGpu-data.gpu)+" less GPU weight storage at the same swap count" : "";
   bar.setAttribute("aria-label",gpuText.textContent+"; "+ramText.textContent);
   host.title = "Main-block storage only, already included in the training estimate. Offloaded weight size is not total system RAM usage; CPU master copies may overlap GPU ring weights.";
 }
@@ -1708,6 +1730,7 @@ function renderTotalVram(host, plan) {
   const shortLabels = {base:Number.isFinite(plan.display_peak_gb) ? "Reference training peak"+(c.adjusted?" (net)":"") :
     plan.provisional || c.aggregate ? "Combined training peak" :
     "Model + reference training"+(c.adjusted ? " (net)" : ""),
+    model:"Main-block weights on GPU",runtime:"Other training memory (combined)",
     batch:"Additional batch memory",adapter:"Adapter adjustment",workspace:"Workspace adjustment",compile:"Compile allowance",
     ema:"EMA",headroom:"Remaining capacity"};
   for (const r of c.rows) {
@@ -1752,7 +1775,7 @@ function renderTotalVram(host, plan) {
   const weights = vramWeightResidency(plan);
   if (weights && weights.hostMasters !== null) detail.append(el("div",{class:"optimizer-vram-sub",
     text:"CPU master weight copies: "+fmt(weights.hostMasters)+" (includes overlapping ring copies; not additive to GPU storage)."}));
-  detail.append(el("div",{class:"optimizer-vram-sub",text:"Block swap is already included in the training peak. The weight-residency bar is a separate storage view, not an additional allocation."}));
+  detail.append(el("div",{class:"optimizer-vram-sub",text:"Block swap is already included in the training peak. Main-block GPU storage is partitioned out of the reference segment where possible; other training memory is a combined residual, not individually measured allocations. Offloaded weights are not added to the GPU total."}));
   detail.append(el("div",{class:"optimizer-vram-sub",text:"Physical GPU capacity; explicit safety margins, desktop use and small-card reserves are excluded. Actual peaks may vary; combined provisional estimates may retain inseparable runtime allowances. Launch checks are separate."}));
   lower.append(detail);
 }

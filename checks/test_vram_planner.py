@@ -659,7 +659,11 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
     results = [estimate(n) for n in range(27)]
     for n, result in enumerate(results):
         assert result["swap"]==n and result["provisional"] and result["total_gb"]>0
-        assert result["storage_components"]["main_weights_gib"]*2**30==archive.PAYLOAD_BYTES
+        storage = result["display_storage_components"]
+        assert storage["main_weights_gib"]*2**30==archive.PAYLOAD_BYTES
+        assert storage["native_int8_main_weights_gib"] > storage["main_weights_gib"]
+        assert storage["native_int8_gpu_main_weights_gib"] > storage["gpu_main_weights_gib"]
+        assert abs(storage["main_weights_gib"]/storage["native_int8_main_weights_gib"]-17/32)<1e-9
         assert abs(sum(v for _,v in result["breakdown"])-result["total_gb"])<1e-8
     assert all(a["total_gb"]>b["total_gb"] for a,b in zip(results,results[1:]))
     assert not results[15]["fits"]
@@ -694,6 +698,14 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
     standard = batch_plan.run_for(desc,{**values,"KREA2_TRAINING_METHOD":"Standard"},files)
     issue = batch_plan.refined_preview_issue(desc,values,("refined_int4",15,1.,1),standard)
     assert issue["unavailable"] and issue["action"]["values"]["KREA2_TRAINING_METHOD"]=="Global replay"
+    # Standard can train a subset, but model storage includes every main block.
+    standard = {**standard, "global_replay": False, "train_blocks": []}
+    std = vram_plan.shared_plan(desc,driver,"int8",22,run=standard,megapixels=1.,
+                                 free_gb=10.8,card_gb=12.,margin_gb=1.,use_history=False)
+    assert std["storage_components"] is None
+    assert std["display_storage_components"]["main_weights_gib"] == results[22]["display_storage_components"]["native_int8_main_weights_gib"]
+    assert std["display_storage_components"]["gpu_main_weights_gib"] == results[22]["display_storage_components"]["native_int8_gpu_main_weights_gib"]
+    assert "host_replay_modeled_gib" not in std["display_storage_components"]
 
 
 def test_optimizer_panel_components_custom_swap_validation():

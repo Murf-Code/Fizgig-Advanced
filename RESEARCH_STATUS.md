@@ -38,6 +38,8 @@ Last reconciled: 2026-11-30 (local). Canonical ledger: [WIP/RESEARCH_STATUS.md](
 
 **2026-12-03 — VRAM launch-budget clarity:** User screenshot: manual 22 swaps + Auto precision, INT8, 11.02 GiB physical estimate on 11.99 GiB card; 12.57 GiB conservative launch budget vs 10.80 GiB free. Show the 1.77 GiB shortfall and fixed-swap constraint explicitly, instead of generic training-blocked wording; provide Auto swap action before lower rank where eligible. No alteration to launch safety margins, physical estimate, or Auto candidate selection. JS regression covers the screenshot arithmetic and action eligibility.
 
+**2026-12-03 — Refined INT4 and Standard weight visibility:** At the user's 22 swaps, main-block storage is ~6.02 GiB refined vs ~11.32 GiB INT8, resident ~1.29 vs ~2.43 GiB. Partition modeled resident main-block storage out of the existing baseline when valid, leaving a combined residual; show same-layout native storage comparison. Standard uses a full main-block header census independently of adapter targets; no replay host estimates or new launch gates for Standard. No double counting, no subtraction of already-offloaded storage, no change to launch thresholds or empirical anchor. Phase15 at 26 swaps observed reserved 7916/7826 MiB (native/refined), so disk-size savings cannot be applied wholesale to training peak. This is presentation, not independent calibration; Sol audit requested. JS regression checks conservation; backend tests added.
+
 ## How to use this ledger
 
 - This is a cross-chat index, not a substitute for protocols, raw results or source inspection.

@@ -78,6 +78,19 @@ assert.equal(modeled.over,0);
 assert.equal(modeled.reductions.length,2);
 assert.equal(modeled.rows.find(r=>r.color==="base").value,11.5);
 assert.ok(source.includes("Refined INT4 currently requires Muon-ME"));
+const packed = capacity({total_gb:12.45,free_gb:10.8,card_gb:11.99,margin_gb:.75,provisional:true,
+  breakdown:[["Provisional estimated peak",11.7],["Safety margin",.75]],
+  display_storage_components:{main_weights_gib:6.02,gpu_main_weights_gib:1.29}});
+assert.ok(packed.splitWeights);
+assert.equal(packed.rows.find(r=>r.color==="model").value,1.29);
+assert.ok(Math.abs(packed.rows.find(r=>r.color==="runtime").value-10.41)<1e-9);
+assert.ok(Math.abs(packed.rows.filter(r=>r.color!=="headroom").reduce((s,r)=>s+r.value,0)-11.7)<1e-9);
+const native = capacity({total_gb:12.57,free_gb:10.8,card_gb:11.99,margin_gb:.75,
+  breakdown:[["Measured family baseline",9.8],["LoRA, gradients and optimizer state adjustment",.7],["Optimizer workspace adjustment",.12],["EMA",.4],["12 GB card reserve",.8],["Safety margin",.75]],
+  display_storage_components:{main_weights_gib:11.32,gpu_main_weights_gib:2.43}});
+assert.equal(native.rows.find(r=>r.color==="model").value,2.43);
+assert.ok(Math.abs(native.total-11.02)<1e-9);
+assert.ok(!capacity({total_gb:2,margin_gb:0,storage_components:{gpu_main_weights_gib:3}}).splitWeights);
 const example={total_gb:10.99,free_gb:10.8,card_gb:11.99,margin_gb:.75,
   breakdown:[["Measured family baseline",8.12],["LoRA, gradients and optimizer state adjustment",.76],["Optimizer workspace adjustment",.12],["EMA",.44],["12 GB card reserve",.8],["Safety margin",.75]]};
 const shown=capacity(example);
@@ -143,7 +156,7 @@ const retained=bar._segments.base;
 update(bar,[{color:"base",label:"base",value:6},{color:"adapter",label:"adapter",value:1}],12,12,0);
 assert.equal(bar._segments.base,retained);
 assert.equal(retained.style.width,"50%");
-assert.equal(bar.children.length,12);
+assert.equal(bar.children.length,14);
 assert.ok(source.includes("body.append(buildVramVisualizer())"));
 assert.ok(source.includes("if (!host._view)"));
 console.log("VRAM views: stable segment ordering, retained DOM and slide geometry passed.");

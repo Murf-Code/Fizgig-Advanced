@@ -670,6 +670,23 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     components = None
     if desc.key == "krea2" and run.get("global_replay") and inventory is not None:
         components = krea2_replay_storage(inventory, p, n, megapixels, pictures)
+    display_storage = components
+    if desc.key == "krea2" and dit:
+        # Standard training may target only a subset of blocks. For display,
+        # census the entire main-block inventory, not the trainable subset.
+        full_inventory = target_inventory(driver, dit, global_replay=True)
+        if full_inventory is not None:
+            storage = krea2_replay_storage(full_inventory, p, n, megapixels, 1)
+            if storage is not None:
+                display_storage = {k: storage[k] for k in ("main_weights_gib", "gpu_main_weights_gib")}
+                if components is not None:
+                    display_storage.update(components)
+                if p == "refined_int4":
+                    native_storage = krea2_replay_storage(full_inventory, "int8", n, megapixels, 1)
+                    if native_storage is not None:
+                        display_storage.update(
+                            native_int8_main_weights_gib=native_storage["main_weights_gib"],
+                            native_int8_gpu_main_weights_gib=native_storage["gpu_main_weights_gib"])
     # A definite persistent-storage shortfall can reject a candidate, but
     # having room for the weights is not a complete phase memory estimate.
     from fizgig.families.hardware_plan import storage_shortfalls
@@ -732,6 +749,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 display_peak_gb=display_peak, display_breakdown=display_breakdown,
                 optimizer_unqualified=(p == "refined_int4" and str(opt).strip().lower() != "muon_me"),
                 storage_components=components,
+                display_storage_components=display_storage,
                 optimizer_components=optimizer_components(desc, shapes, rank, opt, optimizer_args=args, exact=exact)
                     if include_adapter and str(network).lower()=="lora" else None,
                 precision=p, swap=n, pictures=int(pictures), reason=reason, extra_gb=extra, extra_why=why,
