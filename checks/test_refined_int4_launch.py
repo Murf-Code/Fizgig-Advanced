@@ -42,7 +42,9 @@ def test_refined_manual_form_command_and_native_auto(setup):
     assert "Refined INT4" in row["choices"]
     assert "krea2_refined_int4" in form.model_keys(desc)
     mf = next(f for f in desc.model_files if f.pref_key == "krea2_refined_int4")
-    assert not mf.required and not mf.repo and not mf.bulk_fetch
+    from fizgig.krea2.refined_int4_archive import ARCHIVE_REPO, ARCHIVE_FILENAME
+    assert not mf.required and not mf.bulk_fetch and not mf.gated
+    assert (mf.repo, mf.path) == (ARCHIVE_REPO, ARCHIVE_FILENAME)
     assert "refined_int4" not in desc.auto_precisions
     st = inputs()
     assert launch.precision_problems(desc, st) == []
