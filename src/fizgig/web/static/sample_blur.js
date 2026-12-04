@@ -1,6 +1,12 @@
 /* Generated samples only: explicit callers in app.js; no dataset DOM scans. */
 const SampleBlur = (() => {
   let enabled = false, wired = false, save = null, serial = Promise.resolve();
+  const idleText = "Local image detection · click a blurred sample to reveal it.";
+  let lastError = "";
+  function statusText(text) {
+    const node = document.getElementById("blurNsfwStatus");
+    if (node) node.textContent = text;
+  }
   const revisions = new WeakMap(), bound = new WeakSet(), results = new Map(), revealed = new Set();
   const token = () => document.querySelector('meta[name="fizgig-token"]').content;
   const key = img => JSON.stringify([img.dataset.sampleBlurPath, img.dataset.sampleBlurTime]);
@@ -37,7 +43,7 @@ const SampleBlur = (() => {
       }
     }
     label(img, state === "pending" ? "Checking sample…" : state === "flagged" ? "NSFW · click to reveal" :
-      state === "unknown" ? (reason || "Not scanned") + " · click to reveal" : "");
+      state === "unknown" ? "Not scanned · click to reveal" : "");
   }
   function reveal(img, event) {
     if (!["pending","flagged","unknown"].includes(img.dataset.sampleBlurState)) return;
@@ -54,6 +60,7 @@ const SampleBlur = (() => {
     let result = results.get(k);
     if (!result) {
       try {
+        statusText("Classifying samples locally · first use may download a 17 MB model…");
         const q = new URLSearchParams({path:img.dataset.sampleBlurPath,t:token()});
         const r = await fetch("/api/sample_safety?" + q, {cache:"no-store"});
         if (!r.ok) throw Error("Scan unavailable");
@@ -64,23 +71,25 @@ const SampleBlur = (() => {
         }
       } catch (_) { result = {state:"unknown",reason:"Sample scan unavailable"}; }
     }
-    if (live(img,rev) && !revealed.has(k)) display(img, ["clear","flagged"].includes(result.state) ? result.state : "unknown",result.reason);
+    if (live(img,rev) && !revealed.has(k)) {
+      const classified = ["clear","flagged"].includes(result.state);
+      if (!classified) lastError = result.reason || "Sample scan unavailable";
+      display(img, classified ? result.state : "unknown",result.reason);
+      statusText(lastError || idleText);
+    }
   }
   const queue = img => {
     const rev = revisions.get(img);
     serial = serial.then(() => scan(img,rev)).catch(() => {});
   };
-  const observer = "IntersectionObserver" in window ? new IntersectionObserver(entries => {
-    for (const e of entries) if (e.isIntersecting) { observer.unobserve(e.target); queue(e.target); }
-  }, {rootMargin:"150px"}) : null;
   function refresh(img) {
-    observer?.unobserve(img);
     revisions.set(img,(revisions.get(img)||0)+1);
     if (!enabled || !img.dataset.sampleBlurPath || revealed.has(key(img))) { display(img,"clear"); return; }
     const cached = results.get(key(img));
     if (cached) { display(img,cached.state,cached.reason); return; }
     display(img,"pending");
-    if (observer) observer.observe(img); else queue(img);
+    // Wait for newly rendered tiles to be attached, then scan all mounted samples.
+    queueMicrotask(() => queue(img));
   }
   function mark(img,path,time) {
     if (!img) return;
@@ -98,7 +107,8 @@ const SampleBlur = (() => {
     const box = document.getElementById("blurNsfwSamples");
     if (box) box.checked = enabled;
     if (!changed) return;
-    revealed.clear(); results.clear();
+    revealed.clear(); results.clear(); lastError = "";
+    statusText(idleText);
     for (const img of document.querySelectorAll("img[data-sample-blur-path]")) refresh(img);
   }
   function wire(onSave) {
@@ -110,7 +120,7 @@ const SampleBlur = (() => {
       const value = box.checked, previous = enabled;
       box.disabled = true;
       // Persist the opt-in before launching requests; the server refuses scans while off.
-      try { await save(value); setEnabled(value); status.textContent = "Local image detection · click a blurred sample to reveal it."; }
+      try { await save(value); setEnabled(value); }
       catch(e) { setEnabled(previous); status.textContent = e.message || "Could not save preference."; }
       finally { box.disabled = false; }
     });

@@ -1,16 +1,23 @@
 # Blur NSFW samples (opt-in)
 
 In Samples → Previews so far, switch on **Blur NSFW samples** (off by default).
-Only generated still-image sample thumbnails, run-history samples, their lightbox
-and the run visualiser are marked for scanning. Dataset images, Caption Workbench,
-Image Prep and original files are unchanged. Video/audio samples and exported files
-are not screened. Click an obscured picture to reveal it in the current page session.
+Existing displayed sample images and newly generated samples are classified
+automatically. Safe results are revealed, possible NSFW results remain blurred,
+and unknown results remain obscured rather than being assumed safe. Click an
+obscured sample to reveal it during the current page session.
 
-Uses the existing Fizgig CPU ONNX body-part detector framework. Install **Anime
-NSFW All-in-One v5.0** through the existing Image Prep body-detector setup
-(see docs/FACE_BACKENDS.md). Optional booru_yolo supplements detection of
-illustrated/furry anatomy. No automatic downloads, image uploads or GPU inference.
-Missing or incompatible detectors and scan errors leave the sample obscured,
-with a click-to-reveal option. Detector accuracy varies by style and pose;
-this is not guaranteed to identify every NSFW image, sexual content or violence.
-The image is only visually obscured, not access-controlled or altered.
+No separate Image Prep setup is required. Existing local ONNX body detectors
+are supported; when they cannot provide a complete result, the first scan
+downloads the 16.8 MB MIT-licensed DeepGHS anime_rating MobileNetV3 SCE-dist
+ONNX model and its label metadata from the pinned Hugging Face revision.
+The files are retained under the detector models folder. Inference is CPU-only
+and serialized; no image upload or trainer VRAM allocation. The fallback
+conservatively blurs when the combined r15/r18 probability is at least 0.5.
+The rating model is approximate and especially needs validation for furry
+art and photorealistic samples. Download or inference failures are reported
+beside the toggle and leave images obscured. Retry after a minute.
+
+Only generated still-image samples are marked, including run history,
+lightbox and visualiser. Dataset images, Caption Workbench, Image Prep,
+video/audio samples, original files and exported files are unchanged.
+This is a fallible display aid, not moderation or access control.
