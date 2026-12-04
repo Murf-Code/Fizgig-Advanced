@@ -1502,6 +1502,9 @@ function buildVramVisualizer() {
     tabs.append(buttons[key]);
   }
   panel.append(tabs,total,optimizer,ram);
+  // Keep direct ownership of the three views. A recommendation nested in
+  // Total VRAM must never be mistaken for the Optimizer tab's content.
+  panel._memoryViews = {total,optimizer,ram};
   select(["optimizer","ram"].includes(S._vramView) ? S._vramView : "total");
   return panel;
 }
@@ -1751,7 +1754,7 @@ function renderTotalVram(host, plan) {
   const keys = (S.fam?.form?.sections || []).flatMap(s=>s.rows || []).filter(Boolean).map(r=>r.key);
   const actions = vramReductionActions(plan,c,S.values,keys);
   if (actions.length) {
-    const help = el("div",{class:"optimizer-vram-content"},el("b",{text:"Reduce VRAM usage"}),
+    const help = el("div",{class:"vram-reduction-actions"},el("b",{text:"Reduce VRAM usage"}),
       el("div",{class:"optimizer-vram-sub",text:"Try one change to recalculate the estimate; savings are not guaranteed."}));
     for (const action of actions) {
       help.append(el("button",{type:"button",class:"btn btn-sm",text:action.label,title:action.hint,onclick:()=>{
@@ -1860,9 +1863,11 @@ function renderOptimizerVram(plan, kind) {
   const panel = document.querySelector(".optimizer-vram");
   if (!panel) return;
   panel.hidden = kind === "finetune";
-  renderTotalVram(panel.querySelector(".total-vram-content"), plan);
-  renderSystemRam(panel.querySelector(".system-ram-content"), plan);
-  const host = panel.querySelector(".optimizer-vram-content");
+  const views = panel._memoryViews;
+  if (!views) return;
+  renderTotalVram(views.total, plan);
+  renderSystemRam(views.ram, plan);
+  const host = views.optimizer;
   if (!host._view) {
     const notice = el("div",{class:"vram-refresh-note",role:"status"});
     const subtitle = el("div",{class:"optimizer-vram-sub"});
@@ -1888,7 +1893,7 @@ function renderOptimizerVram(plan, kind) {
   if (!c || !["weights_gib","gradients_gib","state_gib","workspace_gib","resident_gib"].every(k => Number.isFinite(c[k]) && c[k] >= 0)) {
     const pending = !!(plan && plan.pending), previous = pending && view.valid;
     view.notice.textContent = pending ? (previous ? "Updating · previous estimate" : "Estimating memory…") :
-      "Estimate unavailable for the current model, network or GPU state.";
+      (plan?.reason || "Estimate unavailable for the current model, network or GPU state.");
     view.notice.hidden = false;
     view.subtitle.hidden = view.rows.hidden = view.footer.hidden = !previous;
     host.classList.toggle("vram-updating",previous);
@@ -1906,14 +1911,17 @@ function renderOptimizerVram(plan, kind) {
   const largest = Math.max(1,...Object.values(values));
   view.scale = Math.max(view.scale || 1, 2**Math.ceil(Math.log2(largest)));
   const max = view.scale;
-  view.subtitle.textContent = "Rank "+c.rank+" · "+(c.exact_targets?"Matched targets":"Approximate targets")+" · 0–"+max+" GiB scale";
+  const optName = ({muon_me:"Muon-ME",polaris_me:"Polaris-ME",puresoap:"PureSOAP",lora_tsd:"LoRA-TSD",
+    adamw:"AdamW",adamw8bit:"AdamW8bit",pagedadamw8bit:"Paged AdamW8bit"})[c.optimizer] || c.optimizer || "Optimizer";
+  view.subtitle.textContent = optName+" · Rank "+c.rank+" · "+(c.exact_targets?"Matched targets":"Approximate targets")+" · 0–"+max+" GiB scale";
   for (const [color,value] of Object.entries(values)) {
     const item = view.items[color];
     item.line.hidden = color === "compile" && value === 0;
     item.fill.style.width = (100*value/max)+"%";
     item.value.textContent = fmt(value);
   }
-  view.footer.textContent = "LoRA + gradients + state: "+fmt(c.resident_gib)+(c.generic_optimizer?" · generic estimate":"");
+  view.footer.textContent = "LoRA + gradients + state: "+fmt(c.resident_gib)+(c.generic_optimizer?" · generic estimate":"")+
+    (plan.eligibility_reason || plan.unavailable ? " · estimate only, not a launch approval" : "");
   host.title = "Workspace is temporary; these values are already accounted for in the shared memory planner. Excludes model, activations, EMA and allocator overhead. Paged state is charged as resident.";
 }
 

@@ -649,12 +649,17 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
     monkeypatch.setattr(hardware_plan,"host_memory_snapshot",lambda: {"host_available_gib":42.83,"host_total_gib":63.90})
     values = {**form.DEFAULTS,"FAMILY_PRECISION":"Refined INT4","KREA2_TRAINING_METHOD":"Global replay",
               "NETWORK_DIM":"32","NETWORK_ALPHA":"32","BATCH_SIZE":"1","OPTIMIZER_TYPE":"muon_me",
-              "DATASET_MEGAPIXELS":"1.0","STAGE_MP":"Off"}
+              "DATASET_MEGAPIXELS":"1.0","STAGE_MP":"Off",
+              "vram_reclaim":{"auto_reclaim_vram":"0"}}
     files = {"krea2_raw_dit":str(raw),"krea2_refined_int4":str(packed)}
     run = batch_plan.run_for(desc,values,files)
-    assert run["global_replay"]
+    assert run["global_replay"] and not run["auto_reclaim"]
     census = vram_plan.target_inventory(driver,str(raw),global_replay=True)
     assert len(census)==224
+    # Optimizer-only estimates remain available with no packed archive.
+    isolated = batch_plan.optimizer_preview(desc,driver,{**run,"refined_archive":""})
+    assert isolated["optimizer_components"]["exact_targets"]
+    assert isolated["optimizer_components"]["optimizer"] == "muon_me"
     def estimate(n):
         return vram_plan.shared_plan(desc,driver,"refined_int4",n,run=run,megapixels=1.,
                                      free_gb=10.8,card_gb=12.,margin_gb=1.0,use_history=False)
@@ -688,7 +693,10 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
     from fizgig.training.optimizers import _CATALOG
     for name in _CATALOG:
         result = variant(name)
-        assert result["fits"] is False if name != "muon_me" else not result["eligibility_reason"]
+        if name != "muon_me":
+            assert not result["fits"], name
+        else:
+            assert not result["eligibility_reason"], result["eligibility_reason"]
         assert bool(result["eligibility_reason"]) == (name != "muon_me")
         assert result["optimizer_components"]["optimizer"] == name
         assert result["display_peak_gb"] >= 0
@@ -733,7 +741,7 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
         assert ordinary["training_method"] == "global_replay"
         assert selective["training_method"] == "selective_global_replay"
         assert ordinary["optimizer_components"]["optimizer"] == selective["optimizer_components"]["optimizer"] == opt
-        assert selective["host_components"]["selective_anchor_gib"] == selective["optimizer_components"]["weights_gib"]
+        assert abs(selective["host_components"]["selective_anchor_gib"] - selective["optimizer_components"]["weights_gib"]) < 1e-10
         assert selective["host_components"]["selective_probe_cpu_gib"] > 0
         assert "selective_anchor_gib" not in ordinary["host_components"]
 

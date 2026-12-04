@@ -26,7 +26,9 @@ jobs:
       - name: Refined INT4 download and file discovery regressions
         run: python -m pytest -q checks/test_model_files.py checks/test_refined_int4_archive.py
       - name: Optimizer VRAM panel regressions
-        run: python -m pytest -q checks/test_vram_planner.py -k "optimizer_panel_components or shared_planner_cap_changes"
+        run: |
+          node checks/test_optimizer_vram_tabs.cjs
+          python -m pytest -q checks/test_vram_planner.py -k "optimizer_panel_components or shared_planner_cap_changes or catalog_optimizer_memory_inventory"
       - name: Timestep map sampler and UI regressions
         run: |
           node checks/test_timestep_map.cjs

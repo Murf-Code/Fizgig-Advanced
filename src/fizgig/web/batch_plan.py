@@ -200,6 +200,17 @@ def preview_display(desc, req, got, *, auto_batch=False):
     return {**{k: v for k, v in got.items() if k not in ("target_inventory", "history_keys", "corrections")}, **mode}
 
 
+def optimizer_preview(desc, driver, run):
+    """Header-only tensor estimates independent of GPU budget or archive availability."""
+    from fizgig.families import vram_plan
+    inventory = vram_plan.target_inventory(driver, run.get("dit_path"),
+        blocks=run.get("train_blocks"), global_replay=run.get("global_replay"))
+    shapes = [shape for _, shape in inventory] if inventory is not None else vram_plan.linear_shapes(run.get("dit_path"))
+    return dict(optimizer_components=vram_plan.optimizer_components(
+        desc, shapes, run.get("network_dim", 16), run.get("optimizer_type"),
+        optimizer_args=run.get("optimizer_args", ""), exact=inventory is not None))
+
+
 def refined_preview_issue(desc, values, req, run):
     """Explain unsupported packed settings before drawing a misleading budget."""
     from fizgig.families import launch
@@ -252,7 +263,9 @@ def preview(desc, values, env, busy=False, files=None, margin_gb=None):
             conditional = issue
             run = candidate
     if issue and not conditional:
-        return issue, False
+        # A base-compatibility problem must not hide the independent LoRA
+        # optimizer estimate. Compute only its tensor inventory in this case.
+        run = {**run, "optimizer_preview_only": True}
     if run["network_type"] != "lora":
         return None, False
     # A changed GPU selection or replaced model invalidates cached results.
@@ -275,6 +288,8 @@ def preview(desc, values, env, busy=False, files=None, margin_gb=None):
         return {"pending": True}, True
     if not isinstance(got, dict):
         return {"unavailable": True, "reason": "Memory planner did not return a result. Check the selected GPU and model."}, False
+    if issue and not conditional:
+        return {**issue, "optimizer_components": got.get("optimizer_components")}, False
     if not got.get("census"):
         return {**preview_display(desc, req, got, auto_batch=False), "unavailable": True,
                 "reason": got.get("reason") if req[0] == "refined_int4" else "Could not read the model's adapter target inventory."}, False
@@ -367,13 +382,16 @@ if __name__ == "__main__":        # the subprocess: [family, precision, blocks_t
     fam, precision, swap, mp, batch = (argv[:4] + ["1"]) if fitting else argv[:5]
     run_at = 4 if fitting else 5
     run = json.loads(argv[run_at]) if len(argv) > run_at else None      # an own_plan family's run_for()
-    if not torch.cuda.is_available():
-        print("null")
-        raise SystemExit
     desc = get(fam)
     driver = desc.load_driver()
     if run is not None:
         driver.set_options(run.get("family_options") or {})
+    if previewing and run and run.get("optimizer_preview_only"):
+        print(json.dumps(optimizer_preview(desc, driver, run)))
+        raise SystemExit
+    if not torch.cuda.is_available():
+        print("null")
+        raise SystemExit
     free = quant.free_vram_gb()
 
     from fizgig.families import vram_plan

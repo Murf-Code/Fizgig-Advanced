@@ -46,6 +46,8 @@ Last reconciled: 2026-11-30 (local). Canonical ledger: [WIP/RESEARCH_STATUS.md](
 
 **2026-12-04 — System RAM view and native method accounting:** Added a third memory tab without renaming Total VRAM/Optimizer; phase bars use the existing joint estimates, and native paths without complete peak calibration explicitly show partial non-additive components. Selective CPU anchors are FP32 factor storage with a separate block-local probe estimate; the known co-resident CPU master+anchor lower bound is enforced. Tests exercise the entire optimizer catalog for native replay/Selective and packed eligibility, plus invalid archive/Auto/reclaim flags. Dedicated native phase calibration and actual GPU allocator validation remain open; no unsupported combinations enabled. CI pending.
 
+**2026-12-04 — Optimizer tab regression:** User identified the memory panel's Optimizer tab as blank. Root cause: a nested Reduce VRAM usage panel shared the Optimizer view's class; after Total VRAM rendered it, querySelector selected the nested recommendations instead of the tab. Give the recommendation its own class and retain direct view references, so updates cannot target the wrong container. Show optimizer name, preserve estimates during pending refresh, and compute header-only optimizer tensor estimates even when packed base setup is unavailable. Added DOM-style tab/refresh regression and header-only test. Previous 1a4abb4 CI failed because the eligible packed fixture omitted the required reclaim-off preference; fixture now explicitly disables reclaim, production guard unchanged. No hardware/browser validation claimed.
+
 ## How to use this ledger
 
 - This is a cross-chat index, not a substitute for protocols, raw results or source inspection.

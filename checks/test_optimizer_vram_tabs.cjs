@@ -1,0 +1,58 @@
+// Run the actual tab builder and optimizer renderer with a small DOM test double.
+const assert = require("node:assert/strict");
+const fs = require("node:fs"), vm = require("node:vm"), path = require("node:path");
+const source = fs.readFileSync(path.join(__dirname,"../src/fizgig/web/static/app.js"),"utf8");
+const extract = (start,end) => source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start)));
+class Node {
+  constructor(tag,props={},children=[]) {
+    this.tag=tag; this.props=props; this.children=children; this.style={}; this.hidden=false;
+    this.textContent=props.text||""; this.classList={toggle() {},remove() {}};
+    this.onclick=props.onclick; this.attrs={};
+  }
+  append(...children){this.children.push(...children);}
+  setAttribute(k,v){this.attrs[k]=v;}
+  querySelector(selector) {
+    for (const n of this.children) {
+      if (n.props?.class?.split(" ").includes(selector.slice(1))) return n;
+      const match=n.querySelector?.(selector); if(match)return match;
+    }
+    return null;
+  }
+}
+const el = (tag,props,...children)=>new Node(tag,props,children);
+const S={}; let panel;
+const context={el,S,document:{querySelector:()=>panel},
+  renderTotalVram(host,plan){
+    // Simulate the real over-budget recommendations appearing first in the DOM.
+    host.children=[];
+    if(plan?.over) host.append(el("div",{class:"optimizer-vram-content"}));
+  },
+  renderSystemRam(){}};
+const code=extract("function buildVramVisualizer()","// VRAM_SLIDE_MATH_BEGIN")+
+  extract("function renderOptimizerVram(","async function refreshState()")+
+  "\n({buildVramVisualizer,renderOptimizerVram})";
+const {buildVramVisualizer,renderOptimizerVram}=vm.runInNewContext(code,context);
+panel=buildVramVisualizer();
+const [tabs,total,optimizer,ram]=panel.children;
+const [totalButton,optButton,ramButton]=tabs.children;
+assert.equal(total.hidden,false); assert.equal(optimizer.hidden,true);
+const components={optimizer:"muon_me",rank:32,exact_targets:true,weights_gib:.4,gradients_gib:.4,state_gib:.4,workspace_gib:.1,compile_gib:0,resident_gib:1.2};
+renderOptimizerVram({over:true,optimizer_components:components},"standard");
+assert.ok(optimizer._view?.valid,"optimizer renderer must target the actual view even when Total VRAM has a nested matching class");
+assert.equal(total.children[0]._view,undefined);
+optButton.onclick();
+assert.equal(optimizer.hidden,false);assert.equal(total.hidden,true);assert.equal(ram.hidden,true);
+assert.equal(optButton.attrs["aria-pressed"],"true");
+const view=optimizer._view, width=view.items.workspace.fill.style.width;
+renderOptimizerVram({pending:true},"standard");
+assert.equal(view.notice.hidden,false);assert.equal(view.rows.hidden,false);
+renderOptimizerVram({over:true,optimizer_components:{...components,optimizer:"adamw",rank:64,workspace_gib:.8}},"standard");
+assert.equal(optimizer._view,view);
+assert.ok(parseFloat(view.items.workspace.fill.style.width)>parseFloat(width));
+assert.match(view.subtitle.textContent,/AdamW.*Rank 64/);
+renderOptimizerVram({unavailable:true,reason:"Missing archive",optimizer_components:components},"standard");
+assert.equal(view.rows.hidden,false);assert.match(view.footer.textContent,/estimate only/);
+ramButton.onclick();assert.equal(ram.hidden,false);assert.equal(optimizer.hidden,true);
+totalButton.onclick();assert.equal(total.hidden,false);
+optButton.onclick();panel=buildVramVisualizer();assert.equal(panel.children[2].hidden,false);
+console.log("Optimizer tab ownership, over-budget rendering, refresh, unavailable base, and switching passed.");
