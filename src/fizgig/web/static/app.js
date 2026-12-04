@@ -1208,8 +1208,10 @@ function showVramPlan(note, plan) {
       (Number.isFinite(plan.free_gb) ? " / " + fmt(plan.free_gb) + " free" : "")}));
   }
   const precisionName = plan.precision === "refined_int4" ? "Refined INT4" : String(plan.precision).toUpperCase();
-  const fitText = !plan.exact_targets ? "target map unverified" : !knownVram ? "peak fit unknown" :
-    plan.host_fit === false ? "system RAM shortfall" : plan.fits ? "estimated VRAM fit" : "may exceed available VRAM";
+  const fitText = plan.host_fit === false ? "system RAM shortfall" :
+    plan.gpu_storage_fit === false ? "GPU weight-storage shortfall" :
+    !plan.exact_targets ? "target map unverified" : !knownVram ? "peak fit unknown" :
+    plan.fits ? "estimated VRAM fit" : "may exceed available VRAM";
   panel.append(el("div", {text: precisionName + " · " + (plan.swap < 0 ? "Auto swap" : plan.swap + " blocks swapped") +
     " · " + fitText}));
   if (Number.isFinite(plan.host_available_gib) && Number.isFinite(plan.host_total_gib)) {
