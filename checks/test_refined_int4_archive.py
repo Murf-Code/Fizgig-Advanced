@@ -125,12 +125,19 @@ def test_resume_plan_binding_and_anchor_release():
     assert meta == {"selective_global_replay": {"version": 2}, "_global_rng_state": {"other": 1}}
 
 
-@pytest.mark.parametrize("rank,alpha,mp", [(128,128,1.),(32,32,2.),(32,16,1.),(32,32,float("nan"))])
+@pytest.mark.parametrize("rank,alpha,mp", [(0,32,1.),(32.5,32,1.),(32,-1,1.),(32,32,0.),(32,32,float("nan"))])
 def test_qualification_workload_rejection(rank,alpha,mp):
     from fizgig.krea2.refined_int4_archive import qualify_workload
     with pytest.raises(ValueError):
         qualify_workload(rank,alpha,mp)
     qualify_workload(32,32,1.048576)
+
+
+@pytest.mark.parametrize("rank,alpha,mp", [(16,8,.25),(64,64,1.048576),(128,64,2.),(256,0,3.)])
+def test_valid_workload_not_artificially_capped(rank, alpha, mp):
+    archive.qualify_workload(rank, alpha, mp, actual_bucket_mp=mp*1.1)
+    assert archive.auto_recipe(global_replay=True, selective=False, optimizer="muon_me",
+        rank=rank, alpha=alpha, auto_batch=False, auto_reclaim=False)
 
 
 @pytest.mark.parametrize("has_archive", [False, True])
