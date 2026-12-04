@@ -66,6 +66,16 @@ PIN_KEY = "__refined_int4_launch"
 MODEL_KEYS = ("krea2_raw_dit", "krea2_refined_int4")
 
 
+def requested_swap(text):
+    """Mirror the form's swap parser without importing GUI/dataset dependencies."""
+    import re
+    raw = str(text or "").strip()
+    if raw.lower().startswith("auto"):
+        return -1
+    m = re.match(r"\d+", raw)
+    return int(m.group()) if m else 0
+
+
 def pin_launch(values, models):
     """Freeze the explicit selected base for web queue/history.
 
@@ -96,8 +106,7 @@ def pin_launch(values, models):
                 return values  # existing missing-model validation will refuse the launch
             raise ValueError("Refined INT4 launch requires RAW and packed archive paths")
         paths[key] = str(Path(path).expanduser().resolve())
-    from fizgig.families.launch import swap_blocks
-    swap = swap_blocks(values.get("BLOCKS_SWAP"))
+    swap = requested_swap(values.get("BLOCKS_SWAP"))
     values[PIN_KEY] = {"precision": "refined_int4" if manual else "auto", "swap": swap,
                        "archive_sha256": ARCHIVE_SHA256, "protocol": ARCHIVE_PROTOCOL,
                        "models": paths}
@@ -109,14 +118,13 @@ def pinned_models(family, values):
     pin = values.get(PIN_KEY)
     if pin is None:
         return {}
-    from fizgig.families.launch import swap_blocks
     label = str(values.get("FAMILY_PRECISION") or "")
     p = ("refined_int4" if label == "Refined INT4" else
          "auto" if not label or label.lower().startswith("auto") else None)
     if (family != "krea2" or not isinstance(pin, dict)
             or p is None or pin.get("precision") != p
             or type(pin.get("swap")) is not int or not -1 <= pin["swap"] <= 26
-            or pin["swap"] != swap_blocks(values.get("BLOCKS_SWAP"))
+            or pin["swap"] != requested_swap(values.get("BLOCKS_SWAP"))
             or pin.get("archive_sha256") != ARCHIVE_SHA256
             or pin.get("protocol") != ARCHIVE_PROTOCOL):
         raise ValueError("Queued Refined INT4 selection differs from the pinned base")
