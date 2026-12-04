@@ -94,3 +94,40 @@ def test_pinned_queue_and_resume_paths_survive_preferences_changes(tmp_path):
         pinned_models("krea2", corrupt)
     assert PIN_KEY not in pin_launch(wrong, models)
 
+
+
+def test_server_edit_retains_authoritative_pin(tmp_path):
+    from fizgig.krea2.refined_int4_archive import pin_launch, preserve_edit_pin, PIN_KEY, pinned_models
+    values = {"FAMILY_PRECISION": "Refined INT4", "BLOCKS_SWAP": "26"}
+    models = {"krea2_raw_dit": str(tmp_path/"raw"), "krea2_refined_int4": str(tmp_path/"packed")}
+    prior = pin_launch(values, models)
+    for history in (None, prior):
+        edited = preserve_edit_pin("krea2", {**values, "MAX_TRAIN_EPOCHS": 4, PIN_KEY: {}},
+                                   prior, history_values=history)
+        assert pinned_models("krea2", edited) == models
+        assert edited["MAX_TRAIN_EPOCHS"] == 4
+    with pytest.raises(ValueError):
+        preserve_edit_pin("krea2", {"FAMILY_PRECISION": "Auto"}, prior)
+
+
+def test_resume_plan_binding_and_anchor_release():
+    import torch
+    from fizgig.krea2.refined_int4_archive import resolve_saved_base, release_restored_anchors
+    for p in ("int8", "refined_int4"):
+        saved = {"precision": p, "swap": 26}
+        assert resolve_saved_base("auto", -1, saved) == (p, 26)
+        with pytest.raises(ValueError):
+            resolve_saved_base(p, 22, saved)
+    anchors = {"0": torch.zeros(4)}
+    meta = {"selective_global_replay": {"anchors": anchors, "version": 2},
+            "_global_rng_state": {"selective_anchors": anchors, "other": 1}}
+    release_restored_anchors(meta)
+    assert meta == {"selective_global_replay": {"version": 2}, "_global_rng_state": {"other": 1}}
+
+
+@pytest.mark.parametrize("rank,alpha,mp", [(128,128,1.),(32,32,2.),(32,16,1.),(32,32,float("nan"))])
+def test_qualification_workload_rejection(rank,alpha,mp):
+    from fizgig.krea2.refined_int4_archive import qualify_workload
+    with pytest.raises(ValueError):
+        qualify_workload(rank,alpha,mp)
+    qualify_workload(32,32,1.048576)
