@@ -493,3 +493,48 @@ def test_refined_shared_plan_reports_and_rejects_exact_storage_shortfalls(monkey
         else:
             with pytest.raises(RuntimeError, match="Memory preflight"):
                 hardware_plan.enforce_launch_assessment(result, qualification=True)
+
+
+def test_shared_auto_joint_budget_prefers_packed_only_when_native_cannot_fit(tmp_path, monkeypatch):
+    import pytest
+    from fizgig.families import hardware_plan, vram_plan
+    from fizgig.families.registry import get
+    from fizgig.krea2 import refined_int4_archive as archive
+
+    raw = tmp_path/"raw"
+    raw.write_bytes(b"raw")
+    packed = tmp_path/"packed"
+    packed.write_bytes(b"pack")
+    monkeypatch.setattr(archive, "ARCHIVE_BYTES", 4)
+    monkeypatch.setattr(archive, "auto_device_supported", lambda: True)
+    original_getsize = vram_plan.os.path.getsize
+    monkeypatch.setattr(vram_plan.os.path, "getsize",
+        lambda p: int(24.48*2**30) if str(p) == str(raw) else original_getsize(p))
+    shapes = {"attn.wq": (6144, 6144), "attn.wk": (1536, 6144),
+              "attn.wv": (1536, 6144), "attn.gate": (6144, 6144),
+              "attn.wo": (6144, 6144), "mlp.up": (16384, 6144),
+              "mlp.gate": (16384, 6144), "mlp.down": (6144, 16384)}
+    inventory = [(f"blocks.{i}.{name}", shape)
+                 for i in range(28) for name, shape in shapes.items()]
+    monkeypatch.setattr(vram_plan, "target_inventory", lambda *a, **kw: inventory)
+    desc = get("krea2")
+    run = dict(dit_path=str(raw), network_type="lora", network_dim=32,
+               optimizer_type="muon_me", ema_decay=.98, global_replay=True,
+               refined_auto=True, refined_archive=str(packed))
+    def plan(host, gpu=24., swap=-1):
+        monkeypatch.setattr(hardware_plan, "host_memory_snapshot",
+            lambda: {"host_available_gib": host, "host_total_gib": 32. if host <= 32 else 64.})
+        return vram_plan.shared_plan(desc, object(), "auto", swap, run=run,
+            megapixels=1., free_gb=gpu, card_gb=32., margin_gb=1.5,
+            use_history=False, include_adapter=False)
+    tight = plan(19.)
+    assert tight["provisional"] and tight["fits"] and tight["host_fit"]
+    assert tight["precision"] == "refined_int4" and tight["swap"] == 0
+    roomy = plan(48.)
+    assert roomy["precision"] == "int8" and roomy["swap"] == 0 and roomy["fits"]
+    fixed = plan(19., swap=22)
+    assert fixed["swap"] == 22
+    impossible = plan(4.)
+    assert impossible["provisional"] and not impossible["fits"]
+    with pytest.raises(RuntimeError, match="Memory preflight"):
+        hardware_plan.enforce_launch_assessment(impossible)
