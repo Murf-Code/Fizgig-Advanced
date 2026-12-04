@@ -13370,7 +13370,8 @@ function captionLearningRefresh() {
       const refilter=(S.cap.studioLearningFilter||"all")!=="all";
       // The verdict filter and loss sort use the same snapshot. Avoid replacing
       // a live caption editor while the user is typing.
-      if((resort||refilter)&&!document.activeElement?.closest?.("#captionsGrid .studio-editor"))
+      if((resort||refilter)&&!document.activeElement?.closest?.("#captionsGrid .studio-editor")&&
+        !(document.activeElement?.closest?.("#captionsGrid")&&captionTextOwnsKeys(null,document.activeElement)))
         renderCaptions();
       else captionLearningUpdateMounted();
     })
@@ -14641,6 +14642,14 @@ function captionGraphModelAsync(items,categories) {
   });
   task.cancel=()=>cancel?.();
   return task;
+}
+
+// Text controls own caret movement, even when a keyboard event is retargeted.
+function captionTextOwnsKeys(event, focused) {
+  const editable = node => !!node && (node.isContentEditable ||
+    !!node.closest?.("input,textarea,select,[contenteditable]:not([contenteditable=false])"));
+  return editable(focused) || editable(event?.target) ||
+    !!event?.composedPath?.().some(editable);
 }
 
 function renderCaptionStudio(host,items,ext){
@@ -17194,7 +17203,7 @@ function renderCaptionStudio(host,items,ext){
       $("tab-captions").dataset.captionLoad!=="ready"||$("capView").value!=="studio"||S.cap.imageEditing)return;
     const target=e.target;
     if(target?.closest?.("[role=dialog],[contenteditable=true]"))return;
-    const typing=!!target?.closest?.("input,textarea,select,[contenteditable]");
+    const typing=captionTextOwnsKeys(e,document.activeElement);
     const cmd=e.ctrlKey||e.metaKey;
     const key=e.key.toLowerCase();
     const handled=()=>e.preventDefault();
@@ -17440,6 +17449,12 @@ async function findReplace(apply) {
 }
 
 function wireCaptions() {
+  // Keep native caret/selection movement local to caption and tag text fields.
+  // Do not preventDefault: the browser still moves the caret (including Ctrl/Shift).
+  $("tab-captions").addEventListener("keydown", e => {
+    if (e.key.startsWith("Arrow") && captionTextOwnsKeys(e, document.activeElement))
+      e.stopPropagation();
+  });
   $("captionInitialRetry").addEventListener("click",()=>void loadCaptions().catch(console.warn));
   $("captionsReload").addEventListener("click", loadCaptions);
   // the box is the Training tab's Caption Extension (one setting, as in the desktop app): a change here is that
@@ -19504,7 +19519,7 @@ function wireLightbox() {
     else if (e.key.startsWith("Arrow")) {
       // previews: ↑ ↓ the same prompt an epoch earlier / later
       const d = {ArrowLeft: -1, ArrowRight: 1, ArrowUp: -1, ArrowDown: 1}[e.key];
-      if (/^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || "")) return;
+      if (captionTextOwnsKeys(e,document.activeElement)) return;
       const cur = S.lb.list[S.lb.at], across = e.key === "ArrowLeft" || e.key === "ArrowRight";
       // Caption cards keep sequential left/right navigation; up/down follows the visible column.
       if (cur && cur.sampleNav && (!cur.captionGrid || !across)) {
