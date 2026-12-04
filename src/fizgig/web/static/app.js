@@ -1487,20 +1487,22 @@ function buildVramVisualizer() {
   const panel = el("section",{class:"optimizer-vram","aria-label":"VRAM estimates"});
   const total = el("div",{class:"total-vram-content"});
   const optimizer = el("div",{class:"optimizer-vram-content"});
+  const ram = el("div",{class:"system-ram-content"});
   const tabs = el("div",{class:"vram-view-switch","aria-label":"Memory view"});
   const buttons = {};
   const select = page => {
     S._vramView = page;
     total.hidden = page !== "total";
     optimizer.hidden = page !== "optimizer";
+    ram.hidden = page !== "ram";
     for (const [key,button] of Object.entries(buttons)) button.setAttribute("aria-pressed", String(key === page));
   };
-  for (const [key,label] of [["total","Total VRAM"],["optimizer","Optimizer"]]) {
+  for (const [key,label] of [["total","Total VRAM"],["optimizer","Optimizer"],["ram","System RAM"]]) {
     buttons[key] = el("button",{type:"button",text:label,onclick:()=>select(key)});
     tabs.append(buttons[key]);
   }
-  panel.append(tabs,total,optimizer);
-  select(S._vramView === "optimizer" ? "optimizer" : "total");
+  panel.append(tabs,total,optimizer,ram);
+  select(["optimizer","ram"].includes(S._vramView) ? S._vramView : "total");
   return panel;
 }
 
@@ -1688,7 +1690,7 @@ function renderTotalVram(host, plan) {
     return;
   }
   const launchWarning = vramLaunchWarning(plan,c);
-  notice.hidden = !(plan.conditional_preview || launchWarning || plan.optimizer_unqualified);
+  notice.hidden = !(plan.conditional_preview || launchWarning || plan.optimizer_unqualified || plan.eligibility_reason);
   notice.replaceChildren();
   if (plan.conditional_preview) {
     notice.append(el("div",{text:"Preview with Global replay — current training method is incompatible."}));
@@ -1696,7 +1698,8 @@ function renderTotalVram(host, plan) {
       Object.assign(S.values,plan.action.values); syncInputs(Object.keys(plan.action.values)); refreshStateSoon(); saveStateSoon();
     }}));
   }
-  if (plan.optimizer_unqualified) notice.append(el("div",{class:"total-vram-over",text:"Optimizer estimate only — Refined INT4 currently requires Muon-ME to train."}));
+  if (plan.eligibility_reason) notice.append(el("div",{class:"total-vram-over",text:plan.eligibility_reason}));
+  else if (plan.optimizer_unqualified) notice.append(el("div",{class:"total-vram-over",text:"Optimizer estimate only — Refined INT4 currently requires Muon-ME to train."}));
   if (launchWarning) notice.append(el("div",{class:"total-vram-over",text:launchWarning}));
   summary.hidden = bar.hidden = lower.hidden = false;
   host.classList.remove("vram-updating");
@@ -1780,11 +1783,85 @@ function renderTotalVram(host, plan) {
   lower.append(detail);
 }
 
+function renderSystemRam(host, plan) {
+  if (!host) return;
+  if (!host._view) {
+    const note = el("div",{class:"vram-refresh-note",role:"status"});
+    const summary = el("div",{class:"vram-summary-slot"});
+    const rows = el("div",{class:"vram-optimizer-rows"});
+    host.append(note,summary,rows);
+    host._view = {note,summary,rows,items:{},valid:false};
+  }
+  const v = host._view;
+  if (plan?.pending) {
+    v.note.hidden = false;
+    v.note.textContent = v.valid ? "Updating · previous RAM estimate" : "Estimating system RAM…";
+    return;
+  }
+  v.note.hidden = true;
+  v.summary.replaceChildren();
+  const fmt = n => n.toFixed(2)+" GiB";
+  const finite = n => Number.isFinite(n) && n >= 0;
+  const capacity = finite(plan?.host_total_gib) && plan.host_total_gib > 0 ? plan.host_total_gib : null;
+  const phases = plan?.phase_peaks;
+  const values = [];
+  if (phases && ["load","train","preview"].every(k=>finite(phases[k]?.host_gib))) {
+    for (const [key,label] of [["load","Load"],["train","Training"],["preview","Preview"]]) {
+      if (key !== "preview" || plan.preview_enabled)
+        values.push({key,label,value:phases[key].host_gib});
+    }
+    const peak = Math.max(...values.map(r=>r.value));
+    v.summary.append(el("div",{class:"total-vram-summary"},el("b",{text:fmt(peak)}),
+      el("span",{text:capacity===null?"capacity unknown":fmt(capacity)+" RAM"})));
+    v.summary.append(el("div",{class:"optimizer-vram-sub",text:"Estimated peak across phases · not additive"}));
+    if (finite(plan.host_peak_gib) && finite(plan.host_available_gib)) {
+      v.summary.append(el("div",{class:"optimizer-vram-sub",text:"Launch budget: "+fmt(plan.host_peak_gib)+" / "+fmt(plan.host_available_gib)+" available"+(plan.host_fit===false?" · over budget":"")}));
+    }
+    v.summary.append(el("div",{class:"optimizer-vram-sub",text:"Provisional estimates; explicit launch margin is not included in the phase bars."}));
+  } else if (plan?.host_components) {
+    const c = plan.host_components;
+    for (const [key,label] of [["offloaded_weights_gib","Offloaded main-block weights"],["cpu_master_gib","CPU master copies"],
+      ["staging_max_gib","Staging maximum"],["replay_snapshots_gib","Replay snapshots (modeled)"],
+      ["selective_anchor_gib","Selective anchors"],["selective_probe_cpu_gib","Selective probe buffers (modeled)"]]) {
+      if (finite(c[key])) values.push({key,label,value:c[key]});
+    }
+    v.summary.append(el("div",{class:"total-vram-summary"},el("b",{text:"Partial estimate"}),
+      el("span",{text:capacity===null?"capacity unknown":fmt(capacity)+" RAM"})));
+    v.summary.append(el("div",{class:"optimizer-vram-sub",text:"Known or modeled components only; these may overlap. Complete phase peaks are not calibrated."}));
+  } else {
+    v.note.hidden = false;
+    v.note.textContent = plan?.reason || "System RAM estimate unavailable for this configuration.";
+  }
+  const method = {standard:"Standard",global_replay:"Global replay",selective_global_replay:"Selective Global Replay"}[plan?.training_method];
+  if (method && values.length) v.summary.append(el("div",{class:"optimizer-vram-sub",text:method+" · "+vramPlanLabel(plan)}));
+  const scale = Math.max(1,capacity || 0,...values.map(r=>r.value));
+  for (const item of Object.values(v.items)) item.line.hidden = true;
+  for (const r of values) {
+    let item = v.items[r.key];
+    if (!item) {
+      const fill = el("div",{class:"optimizer-vram-fill vram-color-adapter"});
+      fill.style.width = "0%";
+      const value = el("b");
+      const line = el("div",{class:"optimizer-vram-line"},
+        el("div",{class:"optimizer-vram-label"},el("span",{text:r.label}),value),
+        el("div",{class:"optimizer-vram-track"},fill));
+      v.rows.append(line);
+      item = v.items[r.key] = {line,fill,value};
+    }
+    item.line.hidden = false;
+    item.value.textContent = fmt(r.value);
+    item.fill.style.width = (100*r.value/scale)+"%";
+  }
+  v.valid = values.length > 0;
+  v.summary.hidden = v.rows.hidden = !v.valid;
+}
+
 function renderOptimizerVram(plan, kind) {
   const panel = document.querySelector(".optimizer-vram");
   if (!panel) return;
   panel.hidden = kind === "finetune";
   renderTotalVram(panel.querySelector(".total-vram-content"), plan);
+  renderSystemRam(panel.querySelector(".system-ram-content"), plan);
   const host = panel.querySelector(".optimizer-vram-content");
   if (!host._view) {
     const notice = el("div",{class:"vram-refresh-note",role:"status"});

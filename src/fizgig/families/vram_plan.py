@@ -782,13 +782,30 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
             host_components.update(cpu_master_gib=components["host_masters_gib"],
                                    staging_max_gib=components["host_staging_max_gib"],
                                    replay_snapshots_gib=components["host_replay_modeled_gib"])
+    if host_components is not None and selective and exact and shapes:
+        # The selector retains one FP32 flat anchor for each adapter factor.
+        # A probe also holds the previous block anchor, fresh gradient and
+        # displacement. Do not add the whole optimizer workspace to this phase.
+        anchor = 4 * sum(int(rank)*(o+i) for o,i in shapes) / 2**30
+        per_block = {}
+        for name, (o, i) in inventory:
+            block = name.split(".")[1]
+            per_block[block] = per_block.get(block, 0) + 4*int(rank)*(o+i)/2**30
+        largest = max(per_block.values(), default=0.)
+        host_components.update(selective_anchor_gib=anchor, selective_probe_cpu_gib=3*largest)
+        # Master weights and all anchors coexist. This is a known lower bound
+        # (not a total host peak); the remaining buffers are advisory.
+        minimum = (components["host_masters_gib"] if components else 0.) + anchor
+        if host["host_available_gib"] is not None and minimum > host["host_available_gib"]:
+            host_fit = False
+            reason += f"; system RAM: master weights and Selective anchors need at least {minimum:.2f} GiB"
     auto_requested = precision == "auto" or swap == -1
     over_budget = ((total is not None and free_gb is not None and total > free_gb)
                    or host_fit is False or gpu_storage_fit is False)
     return dict(auto_no_fit=bool(auto_requested and over_budget), **host, host_peak_gib=(estimated.host_peak_gib + REPLAY_HOST_MARGIN_GIB
                 if estimated is not None else None), host_fit=host_fit, gpu_storage_fit=gpu_storage_fit,
                 provisional=estimated is not None, eligibility_reason=eligibility_reason,
-                phase_peaks=phase_peaks, host_components=host_components, training_method=method,
+                phase_peaks=phase_peaks, host_components=host_components, training_method=method, preview_enabled=bool(previews),
                 host_margin_gib=REPLAY_HOST_MARGIN_GIB if estimated is not None else None,
                 native_load_mode=(estimated.candidate.native_load_mode if estimated is not None else None),
                 display_peak_gb=display_peak, display_breakdown=display_breakdown,

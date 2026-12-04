@@ -2123,9 +2123,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         driver.slider_setup(group)           # e.g. H3: still previews unless the pairs are clips
     bsz = max((int(getattr(ds, "batch_size", 1) or 1) for ds in group.datasets), default=1)   # a prompt slider has none
     bucket_areas = []
-    if desc.key == "krea2" and not (finetune or slider or share_worker):
+    if desc.key == "krea2" and not (finetune or slider or share_worker is not None):
         bucket_areas = [k[-2]*k[-1]/1e6 for ds in group.datasets
-                        for k in ds.batch_manager.bucket_resos]
+                        for k in getattr(getattr(ds, "batch_manager", None), "bucket_resos", ())]
     if refined_base is not None or auto_joint_resolved or deferred_joint:
         if not bucket_areas or stage_dataset_config:
             raise RuntimeError("Refined INT4 qualification requires a verified fixed-size bucket inventory")

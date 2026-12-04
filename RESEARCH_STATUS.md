@@ -44,6 +44,8 @@ Last reconciled: 2026-11-30 (local). Canonical ledger: [WIP/RESEARCH_STATUS.md](
 
 **2026-12-04 — Planner audit follow-up:** Fresh eligible joint Auto now resolves after cache construction using actual maximum bucket and capped preview dimensions; saved checkpoint identity and explicit overrides remain fixed. Refined estimates use the existing qualification guard plus archive-size availability before claiming a fit, including non-Muon-ME optimizers. Native visual estimates expose signed modeled adapter savings separately from conservative launch floors. Expose existing joint load/train/preview estimates and distinguish host storage components from unmeasured complete native phase peaks. Catalog-wide CPU inventory and packed eligibility regressions added, including compact LoRA-TSD. No launch margin lowered or unsupported optimizer enabled; method-specific native peak calibration remains open. CI not yet verified.
 
+**2026-12-04 — System RAM view and native method accounting:** Added a third memory tab without renaming Total VRAM/Optimizer; phase bars use the existing joint estimates, and native paths without complete peak calibration explicitly show partial non-additive components. Selective CPU anchors are FP32 factor storage with a separate block-local probe estimate; the known co-resident CPU master+anchor lower bound is enforced. Tests exercise the entire optimizer catalog for native replay/Selective and packed eligibility, plus invalid archive/Auto/reclaim flags. Dedicated native phase calibration and actual GPU allocator validation remain open; no unsupported combinations enabled. CI pending.
+
 ## How to use this ledger
 
 - This is a cross-chat index, not a substitute for protocols, raw results or source inspection.

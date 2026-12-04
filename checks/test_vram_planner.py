@@ -696,6 +696,11 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
     for item in (ref,low,high,rank16):
         assert abs(sum(v for _,v in item["display_breakdown"])-item["display_peak_gb"])<1e-8
         assert abs(sum(v for _,v in item["breakdown"])-item["total_gb"])<1e-8
+    for invalid in ({"selective_global_replay":True}, {"auto_batch":True},
+                    {"auto_reclaim":True}, {"refined_archive":""}):
+        rejected = vram_plan.shared_plan(desc,driver,"refined_int4",26,
+            run={**run,**invalid}, megapixels=1.,free_gb=48.,card_gb=48.,margin_gb=1.,use_history=False)
+        assert rejected["eligibility_reason"] and not rejected["fits"]
     auto = estimate(-1)
     assert auto["provisional"] and 0<=auto["swap"]<=26
     valid = [r["swap"] for r in results if r["fits"]]
@@ -717,6 +722,20 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
     assert std["display_storage_components"]["main_weights_gib"] == results[22]["display_storage_components"]["native_int8_main_weights_gib"]
     assert std["display_storage_components"]["gpu_main_weights_gib"] == results[22]["display_storage_components"]["native_int8_gpu_main_weights_gib"]
     assert "host_replay_modeled_gib" not in std["display_storage_components"]
+    assert std["training_method"] == "standard"
+    assert std["phase_peaks"] is None
+    assert "replay_snapshots_gib" not in std["host_components"]
+    for opt in _CATALOG:
+        ordinary = vram_plan.shared_plan(desc,driver,"int8",22,run={**run,"optimizer_type":opt},
+            megapixels=1.,free_gb=48.,card_gb=48.,margin_gb=1.,use_history=False)
+        selective = vram_plan.shared_plan(desc,driver,"int8",22,run={**run,"optimizer_type":opt,"selective_global_replay":True},
+            megapixels=1.,free_gb=48.,card_gb=48.,margin_gb=1.,use_history=False)
+        assert ordinary["training_method"] == "global_replay"
+        assert selective["training_method"] == "selective_global_replay"
+        assert ordinary["optimizer_components"]["optimizer"] == selective["optimizer_components"]["optimizer"] == opt
+        assert selective["host_components"]["selective_anchor_gib"] == selective["optimizer_components"]["weights_gib"]
+        assert selective["host_components"]["selective_probe_cpu_gib"] > 0
+        assert "selective_anchor_gib" not in ordinary["host_components"]
 
 
 def test_optimizer_panel_components_custom_swap_validation():
