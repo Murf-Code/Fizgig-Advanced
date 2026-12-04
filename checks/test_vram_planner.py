@@ -223,8 +223,9 @@ def test_chris_4070ti_krea2_config_swaps_at_least_20(tmp_path):
     g = {o: vram_plan.extra_gb(KREA2, dit, "lora", 16, o)[0] for o in ("adamw8bit", "adamw", "prodigy", "muon")}
     assert g["adamw8bit"] == 0 and g["prodigy"] > g["adamw"] > 0 and g["muon"] > 0
     # the user's own Blocks Swap is what the reason says
-    why = quant.plan(KREA2, drv, "auto", 20, free_gb=10.8, megapixels=0.25)[2]
-    assert why == "int8 with your Blocks Swap 20; Auto would swap 17 to fit 10.8 GB"
+    precision, swap, why = quant.plan(KREA2, drv, "auto", 20, free_gb=10.8, megapixels=0.25)
+    assert (precision, swap) == ("int8", 20)
+    assert why == "int8 with your Blocks Swap 20 fits 10.8 GB free"
 
 
 def test_frozen_lora_cost_comes_from_the_file(tmp_path, caplog):
@@ -427,3 +428,127 @@ def test_compact_cache_uses_full_factor_rank():
     r = 64
     assert p.step_gb(shapes,r,"lora_tsd",optimizer_args=args)*1024**3 >= 2*(24*r*r+16*r)
     assert p.adapter_gb(shapes,r,"lora_tsd",optimizer_args=args)*1024**3 == 12*2*r*32+16
+
+
+def test_auto_precision_respects_pinned_swap_when_comparing_candidates():
+    desc = SimpleNamespace(train_memory={"bf16": (((0.25, 20.0), (1.0, 20.0)), 0.5), "int8": (((0.25, 16.0), (1.0, 16.0)), 0.5),
+                                         "nf4": (((0.25, 12.0), (1.0, 12.0)), 0.0)},
+                           precisions=("bf16", "int8", "nf4"), auto_precisions=(),
+                           batch_gb=(0.0, 0.0), display_name="test", train_memory_small={})
+    drv = SimpleNamespace(max_blocks_to_swap=lambda: 26)
+    # BF16 would fit only if more blocks were swapped; INT8 fits at exactly eight.
+    p, n, reason = quant.plan(desc, drv, "auto", 8, free_gb=14.0)
+    assert (p, n) == ("int8", 8) and "fits" in reason
+    # With zero explicitly selected, NF4 is eligible; with nonzero it is not.
+    assert quant.plan(desc, drv, "auto", 0, free_gb=14.0)[:2] == ("nf4", 0)
+    p, n, reason = quant.plan(desc, drv, "auto", 2, free_gb=14.0)
+    assert (p, n) == ("int8", 2) and "nothing fits" in reason
+
+
+def test_auto_pinned_swap_filters_incompatible_precision():
+    import pytest
+    desc = SimpleNamespace(train_memory={"bf16": (((0.25, 20.0), (1.0, 20.0)), 0.5), "int8": (((0.25, 16.0), (1.0, 16.0)), 0.5)},
+                           precisions=("bf16", "int8"), auto_precisions=(),
+                           batch_gb=(0.0, 0.0), display_name="test", train_memory_small={})
+    drv = SimpleNamespace(max_blocks_to_swap=lambda: 26,
+                          precision_problem=lambda p, path: "unsupported" if p == "bf16" else "")
+    assert quant.plan(desc, drv, "auto", 8, free_gb=30.0, dit_path="model")[:2] == ("int8", 8)
+    drv.precision_problem = lambda p, path: "unsupported"
+    with pytest.raises(ValueError, match="No compatible base precision"):
+        quant.plan(desc, drv, "auto", 8, free_gb=30.0, dit_path="model")
+    with pytest.raises(ValueError, match="supported maximum"):
+        quant.plan(desc, drv, "auto", 27, free_gb=30.0)
+
+
+def test_refined_shared_plan_reports_and_rejects_exact_storage_shortfalls(monkeypatch):
+    from fizgig.families import hardware_plan, vram_plan
+    from fizgig.families.registry import get
+    from fizgig.krea2.refined_int4_archive import PAYLOAD_BYTES
+    import pytest
+
+    shapes = {"attn.wq": (6144, 6144), "attn.wk": (1536, 6144),
+              "attn.wv": (1536, 6144), "attn.gate": (6144, 6144),
+              "attn.wo": (6144, 6144), "mlp.up": (16384, 6144),
+              "mlp.gate": (16384, 6144), "mlp.down": (6144, 16384)}
+    inventory = [(f"blocks.{i}.{name}", shape)
+                 for i in range(28) for name, shape in shapes.items()]
+    monkeypatch.setattr(vram_plan, "target_inventory", lambda *a, **kw: inventory)
+    desc = get("krea2")
+    run = dict(dit_path="mock", network_type="lora", network_dim=32,
+               optimizer_type="muon_me", ema_decay=.98, global_replay=True)
+    for gpu, host, status in ((.1, 32, "gpu"), (12, 4, "host"),
+                              (12, 32, "unknown"), (12, 64, "unknown")):
+        monkeypatch.setattr(hardware_plan, "host_memory_snapshot",
+                            lambda: {"host_available_gib": host, "host_total_gib": host})
+        result = vram_plan.shared_plan(desc, object(), "refined_int4", 26,
+            run=run, megapixels=1., free_gb=gpu, card_gb=12.,
+            margin_gb=1., use_history=False, include_adapter=False)
+        assert result["precision"] == "refined_int4" and result["swap"] == 26
+        assert result["storage_components"]["main_weights_gib"] * 2**30 == PAYLOAD_BYTES
+        assert result["host_fit"] is (False if status == "host" else None)
+        assert result["gpu_storage_fit"] is (False if status == "gpu" else None)
+        assert not result["fits"] and result["host_peak_gib"] is None
+        if status == "unknown":
+            assert hardware_plan.enforce_launch_assessment(result, qualification=True) == "unknown"
+        else:
+            with pytest.raises(RuntimeError, match="Memory preflight"):
+                hardware_plan.enforce_launch_assessment(result, qualification=True)
+
+
+def test_shared_auto_joint_budget_prefers_packed_only_when_native_cannot_fit(tmp_path, monkeypatch):
+    import pytest
+    from fizgig.families import hardware_plan, vram_plan
+    from fizgig.families.registry import get
+    from fizgig.krea2 import refined_int4_archive as archive
+
+    raw = tmp_path/"raw"
+    raw.write_bytes(b"raw")
+    packed = tmp_path/"packed"
+    packed.write_bytes(b"pack")
+    monkeypatch.setattr(archive, "ARCHIVE_BYTES", 4)
+    monkeypatch.setattr(archive, "auto_device_supported", lambda: True)
+    original_getsize = vram_plan.os.path.getsize
+    monkeypatch.setattr(vram_plan.os.path, "getsize",
+        lambda p: int(24.48*2**30) if str(p) == str(raw) else original_getsize(p))
+    shapes = {"attn.wq": (6144, 6144), "attn.wk": (1536, 6144),
+              "attn.wv": (1536, 6144), "attn.gate": (6144, 6144),
+              "attn.wo": (6144, 6144), "mlp.up": (16384, 6144),
+              "mlp.gate": (16384, 6144), "mlp.down": (6144, 16384)}
+    inventory = [(f"blocks.{i}.{name}", shape)
+                 for i in range(28) for name, shape in shapes.items()]
+    monkeypatch.setattr(vram_plan, "target_inventory", lambda *a, **kw: inventory)
+    desc = get("krea2")
+    run = dict(dit_path=str(raw), network_type="lora", network_dim=32,
+               optimizer_type="muon_me", ema_decay=.98, global_replay=True,
+               refined_auto=True, refined_archive=str(packed))
+    def plan(host, gpu=24., swap=-1, rank=32, mp=1., precision="auto"):
+        monkeypatch.setattr(hardware_plan, "host_memory_snapshot",
+            lambda: {"host_available_gib": host, "host_total_gib": 32. if host <= 32 else 64.})
+        return vram_plan.shared_plan(desc, object(), precision, swap, run={**run, "network_dim": rank},
+            megapixels=mp, free_gb=gpu, card_gb=32., margin_gb=1.5,
+            use_history=False, include_adapter=False)
+    tight = plan(19.)
+    assert tight["provisional"] and tight["fits"] and tight["host_fit"]
+    assert tight["precision"] == "refined_int4" and tight["swap"] == 0
+    roomy = plan(48.)
+    assert roomy["precision"] == "int8" and roomy["swap"] == 0 and roomy["fits"]
+    fixed = plan(19., swap=22)
+    assert fixed["swap"] == 22
+    impossible = plan(4.)
+    assert impossible["provisional"] and not impossible["fits"]
+    with pytest.raises(RuntimeError, match="Memory preflight"):
+        hardware_plan.enforce_launch_assessment(impossible)
+
+
+    # Compare a fixed packed layout so that a different swap decision
+    # cannot hide workload growth. Larger cards may select larger ranks.
+    baseline = plan(48., gpu=24., swap=26, precision="refined_int4")
+    larger = plan(48., gpu=24., swap=26, rank=64, mp=1.5, precision="refined_int4")
+    high = plan(48., gpu=24., swap=26, rank=128, mp=2., precision="refined_int4")
+    assert baseline["fits"] and larger["fits"] and high["fits"]
+    assert baseline["total_gb"] < larger["total_gb"] < high["total_gb"]
+    assert baseline["host_peak_gib"] < larger["host_peak_gib"] < high["host_peak_gib"]
+    tight = plan(48., gpu=12., swap=26, rank=128, mp=2., precision="refined_int4")
+    assert tight["provisional"] and not tight["fits"]
+    with pytest.raises(RuntimeError, match="Memory preflight"):
+        hardware_plan.enforce_launch_assessment(tight)

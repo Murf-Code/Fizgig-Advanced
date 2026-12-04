@@ -1,0 +1,394 @@
+"""Hardware-budget candidate selection, independent of CUDA and the UI.
+
+Inputs are incremental peak GiB above the same pre-launch memory snapshot,
+not total system usage or allocator-reserved bytes. Each phase must account
+for all live allocations in that phase; peaks across phases are not summed.
+This module does not generate calibration estimates or enable a precision.
+"""
+from dataclasses import dataclass
+import math
+
+PHASES = ("load", "train", "preview")
+
+
+@dataclass(frozen=True)
+class PhasePeak:
+    gpu_gib: float
+    host_gib: float
+
+    def __post_init__(self):
+        if any(not math.isfinite(v) or v < 0 for v in (self.gpu_gib, self.host_gib)):
+            raise ValueError("invalid phase memory estimate")
+
+
+@dataclass(frozen=True)
+class Candidate:
+    precision: str
+    swap: int
+    peaks: tuple[PhasePeak, ...] | None
+    unavailable: str = ""
+    step_seconds: float | None = None
+    timing_group: str = ""
+
+    def __post_init__(self):
+        if not self.precision or type(self.swap) is not int or self.swap < 0:
+            raise ValueError("invalid precision or swap count")
+        if self.peaks is not None and len(self.peaks) != len(PHASES):
+            raise ValueError("load, train and preview estimates required")
+        if self.step_seconds is not None and (
+            not math.isfinite(self.step_seconds) or self.step_seconds <= 0
+        ):
+            raise ValueError("invalid timing estimate")
+
+
+@dataclass(frozen=True)
+class Budget:
+    gpu_free_gib: float | None
+    host_available_gib: float | None
+    gpu_margin_gib: float
+    host_margin_gib: float
+
+    def __post_init__(self):
+        for v in (self.gpu_free_gib, self.host_available_gib):
+            if v is not None and (not math.isfinite(v) or v < 0):
+                raise ValueError("invalid available memory")
+        if any(not math.isfinite(v) or v < 0
+               for v in (self.gpu_margin_gib, self.host_margin_gib)):
+            raise ValueError("invalid memory margin")
+
+
+@dataclass(frozen=True)
+class Assessment:
+    candidate: Candidate
+    status: str
+    reason: str
+    gpu_peak_gib: float | None = None
+    host_peak_gib: float | None = None
+
+
+def assess(candidate, budget):
+    if candidate.unavailable:
+        return Assessment(candidate, "unavailable", candidate.unavailable)
+    if candidate.peaks is None:
+        return Assessment(candidate, "unknown", "Phase memory estimates unavailable")
+    gpu = max(p.gpu_gib for p in candidate.peaks)
+    host = max(p.host_gib for p in candidate.peaks)
+    failures = []
+    for label, peak, free, margin in (
+        ("VRAM", gpu, budget.gpu_free_gib, budget.gpu_margin_gib),
+        ("system RAM", host, budget.host_available_gib, budget.host_margin_gib),
+    ):
+        if free is not None and peak + margin > free:
+            failures.append(f"{label}: needs {peak + margin:.2f} GiB including margin; {free:.2f} GiB available")
+    if failures:
+        return Assessment(candidate, "no_fit", "; ".join(failures), gpu, host)
+    if budget.gpu_free_gib is None or budget.host_available_gib is None:
+        return Assessment(candidate, "unknown", "Live memory availability unavailable", gpu, host)
+    return Assessment(candidate, "fits", "Fits both estimated memory budgets", gpu, host)
+
+
+def choose(candidates, budget, *, precision="auto", swap=-1,
+           preferred=("int8", "bf16", "refined_int4", "nf4", "hqq")):
+    """Return (selected assessment or None, all matching assessments).
+
+    Respect explicit overrides. No automatic fallback to a different training
+    base on manual selection. Compare timings only if every fitting candidate
+    has a prediction from the same calibrated hardware/workload group.
+    Otherwise use stable precision preference, then fewer swaps, not an
+    invented performance ranking across GPU architectures.
+    """
+    if type(swap) is not int or swap < -1:
+        raise ValueError("invalid swap override")
+    matching = tuple(c for c in candidates if
+                     (precision == "auto" or c.precision == precision)
+                     and (swap == -1 or c.swap == swap))
+    identities = {(c.precision, c.swap) for c in matching}
+    if len(identities) != len(matching):
+        raise ValueError("duplicate planner candidates")
+    assessments = tuple(assess(c, budget) for c in matching)
+    fitting = [a for a in assessments if a.status == "fits"]
+    if not fitting:
+        return None, assessments
+    groups = {a.candidate.timing_group for a in fitting}
+    comparable = (len(groups) == 1 and "" not in groups
+                  and all(a.candidate.step_seconds is not None for a in fitting))
+    order = {p: i for i, p in enumerate(preferred)}
+
+    def stable(a):
+        c = a.candidate
+        return (order.get(c.precision, len(order)), c.precision, c.swap)
+
+    if comparable:
+        # Ignore sub-2% timing differences; this is a policy tolerance,
+        # not a statistical confidence interval.
+        best = min(a.candidate.step_seconds for a in fitting)
+        tied = [a for a in fitting if a.candidate.step_seconds <= best * 1.02]
+        # Prefer a balanced residual budget when measured speeds are effectively tied.
+        # Normalize by usable capacity, so neither a large host nor a large GPU
+        # hides a near-exhausted other resource.
+        def headroom(a):
+            gpu_budget = budget.gpu_free_gib - budget.gpu_margin_gib
+            host_budget = budget.host_available_gib - budget.host_margin_gib
+            gpu = (gpu_budget - a.gpu_peak_gib) / max(gpu_budget, 1e-12)
+            host = (host_budget - a.host_peak_gib) / max(host_budget, 1e-12)
+            return (-min(gpu, host), -(gpu + host), *stable(a))
+        chosen = min(tied, key=headroom)
+    else:
+        # In the absence of comparable timing, retain stable native preference.
+        chosen = min(fitting, key=stable)
+    return chosen, assessments
+
+def host_memory_snapshot(*, virtual_memory=None, container_limit=None):
+    """Live physical host RAM, respecting a pod's smaller cgroup budget.
+
+    Both values are GiB; available is not swap/pagefile capacity. No CUDA
+    context is initialized. Missing telemetry stays unknown, not zero.
+    Callers may inject providers for CPU tests.
+    """
+    unknown = {"host_total_gib": None, "host_available_gib": None}
+    try:
+        if virtual_memory is None:
+            import psutil
+            virtual_memory = psutil.virtual_memory
+        if container_limit is None:
+            from fizgig.utils.container_ram import container_ram
+            container_limit = container_ram
+        vm = virtual_memory()
+        total, available = int(vm.total), int(vm.available)
+        limit = container_limit()
+        if limit is not None:
+            total = min(total, int(limit[0]))
+            available = min(available, int(limit[1]))
+        if total <= 0 or available < 0:
+            return unknown
+        return {"host_total_gib": total / 2**30,
+                "host_available_gib": min(total, available) / 2**30}
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError, OverflowError):
+        return unknown
+
+def krea2_replay_storage(inventory, precision, swap, megapixels, pictures=1):
+    """Exact main-block weight storage plus modeled CPU replay snapshots.
+
+    The H2D offloader preserves classic VRAM residency by streaming
+    swap+ring slots, with a two-slot GPU ring. All values are GiB. These are
+    component estimates, NOT complete load/train/preview peaks; they omit
+    auxiliary weights, allocator and CUDA overhead, dataset and encoder/VAE,
+    optimizer tensors and OS/pagefile effects.
+    """
+    if (precision not in ("bf16", "int8", "refined_int4")
+            or type(swap) is not int or not 0 <= swap <= 26
+            or pictures != 1 or not math.isfinite(megapixels) or megapixels <= 0
+            or not inventory):
+        return None
+    names = {"attn.wq", "attn.wk", "attn.wv", "attn.gate", "attn.wo",
+             "mlp.up", "mlp.gate", "mlp.down"}
+    blocks = {i: {} for i in range(28)}
+    for name, shape in inventory:
+        prefix, sep, tail = name.partition(".")
+        index, sep2, module = tail.partition(".")
+        if (prefix != "blocks" or not sep or not sep2 or not index.isdigit()
+                or int(index) not in blocks or module not in names
+                or module in blocks[int(index)] or len(shape) != 2
+                or any(type(v) is not int or v <= 0 for v in shape)):
+            return None
+        blocks[int(index)][module] = tuple(shape)
+    first = blocks[0]
+    if set(first) != names or any(b != first for b in blocks.values()):
+        return None
+    if precision == "refined_int4" and any(n % 64 for m, n in first.values()):
+        return None
+    def size(shape):
+        m, n = shape
+        if precision == "refined_int4":
+            return m*n//2 + 2*m*(n//64)
+        return m*n*(2 if precision == "bf16" else 1)
+    # All real Krea2 projections have 256-byte-aligned storage. For a
+    # synthetic inventory, count padding conservatively in the component.
+    block = sum((size(shape) + 255)//256*256 for shape in first.values())
+    ring = min(2, 28-swap) if swap else 0
+    streamed = min(28, swap+ring) if swap else 0
+    master = streamed*block
+    # Model snapshots: 28 block inputs + final hidden, padded to 256 tokens.
+    # Pixel area alone is approximate until actual bucket/token census exists.
+    tokens = math.ceil((megapixels*1e6/256 + 512)/256)*256
+    replay = 29*tokens*6144*2
+    return {
+        "main_weights_gib": 28*block/2**30,
+        "gpu_main_weights_gib": (28-swap)*block/2**30,
+        "host_masters_gib": master/2**30,
+        "host_staging_max_gib": ring*block/2**30,
+        "host_replay_modeled_gib": replay/2**30,
+        "streamed_blocks": streamed,
+        "ring_slots": ring,
+    }
+
+def storage_shortfalls(components, gpu_free_gib, host_available_gib):
+    """Only exact persistent weight storage is a hard lower bound.
+
+    The staging pool is a maximum, and replay bytes are modeled, so neither
+    may be treated as an observed minimum. Unknown availability never
+    becomes a pass or a fabricated total peak.
+    """
+    if not components:
+        return {}
+    out = {}
+    for label, key, available in (
+        ("VRAM", "gpu_main_weights_gib", gpu_free_gib),
+        ("system RAM", "host_masters_gib", host_available_gib),
+    ):
+        required = components.get(key)
+        if (required is not None and available is not None
+                and math.isfinite(required) and math.isfinite(available)
+                and required > available):
+            out[label] = (required, available)
+    return out
+
+
+def enforce_launch_assessment(plan, *, qualification=False):
+    """Reject a known budget shortfall, without calling an unknown peak a fit.
+
+    Qualification is explicitly allowed to collect missing peak evidence.
+    Legacy native estimates without an exact census remain advisory.
+    """
+    if plan.get("gpu_storage_fit") is False:
+        raise RuntimeError("Memory preflight: " + plan["reason"])
+    if plan.get("host_fit") is False:
+        raise RuntimeError("Memory preflight: " + plan["reason"])
+    total, free = plan.get("total_gb"), plan.get("free_gb")
+    if plan.get("exact_targets") and total is not None and free is not None and total > free:
+        raise RuntimeError(f"Memory preflight: estimated {total:.2f} GiB VRAM including margin; "
+                           f"only {free:.2f} GiB free. Reduce workload or free memory.")
+    if plan.get("precision") == "refined_int4" and not qualification:
+        if not plan.get("fits") or plan.get("host_fit") is not True:
+            raise RuntimeError("Refined INT4 Auto requires qualified GPU and host peak estimates")
+    return "estimated_fit" if plan.get("fits") else "unknown"
+
+
+
+# Provisional model: Phase 13/15/16 4070 Ti training reserved peaks, exact
+# packed main-block bytes, legacy native family estimates, and explicit
+# engineering allowances. Not measured full-phase or dedicated-GPU peaks.
+# The Phase 15 26-swap rank32/1 MP reserved observation was 7916 MiB native
+# and 7826 MiB refined (Phase 15); allow 2 GiB beyond the allocator.
+REPLAY_RESERVED_ANCHOR_GIB = {"int8": 7916/1024, "refined_int4": 7826/1024}
+# Phase 15 completed rank64/1024 and rank32/1248 observations (reserved MiB).
+REPLAY_R64_RESERVED_MIB = {"int8": 9174, "refined_int4": 9022}
+REPLAY_1248_RESERVED_MIB = {"int8": 8170, "refined_int4": 8472}
+REPLAY_ANCHOR_MP = 1024**2/1e6
+REPLAY_RESOLUTION_SLOPE = {
+    p: max(1.5, (m/1024 - REPLAY_RESERVED_ANCHOR_GIB[p]) / (1248**2/1e6 - REPLAY_ANCHOR_MP))
+    for p, m in REPLAY_1248_RESERVED_MIB.items()
+}
+
+
+def replay_workload_growth(precision, rank, megapixels, adjustment_gib):
+    """Positive-only rank/area extrapolation; no measured joint high-rank
+    high-resolution run. Use the larger of empirical rank growth and the
+    Matrix planner's actual optimizer/LoRA delta, not their sum.
+    """
+    rank_delta = (REPLAY_R64_RESERVED_MIB[precision]/1024 - REPLAY_RESERVED_ANCHOR_GIB[precision])
+    rank_growth = max(0., (rank-32)/32)*rank_delta
+    resolution_growth = max(0., megapixels-REPLAY_ANCHOR_MP)*REPLAY_RESOLUTION_SLOPE[precision]
+    return max(0., adjustment_gib, rank_growth), resolution_growth
+REPLAY_DEVICE_ALLOWANCE_GIB = 2.0
+REPLAY_HOST_ALLOWANCE_GIB = 8.0
+REPLAY_HOST_MARGIN_GIB = 2.0
+
+
+def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
+                               swaps=range(27), refined_available=False,
+                               adjustment_gib=0., previews=False, host_available_gib=None,
+                               host_total_gib=None, direct_pin=False, preview_mp=1., rank=32, history_gib=0.):
+    """Provisional joint planner for ordinary replay, including higher rank/MP.
+
+    The measured anchor is at 26 swaps, not a zero-swap calibration.
+    Extrapolate with exact resident main-block bytes, never shared GPU RAM.
+    Host estimates include masters, ring staging, replay, non-main weights
+    and an explicit allowance for load/cache/runtime overhead. Native full
+    RAW loading can use more RAM than its streamed path; budget the full
+    RAW load separately. These estimates are deliberately conservative and
+    are not validated peak guarantees on other hardware.
+    """
+    if (not all(math.isfinite(v) for v in (raw_gib, rank, megapixels, adjustment_gib, history_gib, preview_mp))
+            or raw_gib <= 0 or rank < 1 or megapixels <= 0 or preview_mp <= 0):
+        return ()
+    native_full = krea2_replay_storage(inventory, "int8", 26, megapixels)
+    if native_full is None:
+        return ()
+    aux = max(0., raw_gib - 2*native_full["main_weights_gib"])
+    # Never credit lower resolution with unmeasured activation savings.
+    preview_growth = max(0., preview_mp - 1.) if previews else 0.
+    candidates = []
+    for p in ("int8", "refined_int4"):
+        if p == "refined_int4" and not refined_available:
+            continue
+        adjustment, resolution_growth = replay_workload_growth(p, rank, megapixels, adjustment_gib)
+        adjustment += max(0., history_gib)
+        anchor = krea2_replay_storage(inventory, p, 26, megapixels)
+        if anchor is None:
+            continue
+        for n in swaps:
+            c = krea2_replay_storage(inventory, p, n, megapixels)
+            if c is None:
+                continue
+            gpu = (REPLAY_RESERVED_ANCHOR_GIB[p] + REPLAY_DEVICE_ALLOWANCE_GIB
+                   + c["gpu_main_weights_gib"] - anchor["gpu_main_weights_gib"]
+                   + adjustment + resolution_growth)
+            if p == "int8":
+                legacy = native_peak(n)
+                if legacy is not None:
+                    gpu = max(gpu, legacy)
+            # Preview overhead is an estimate, not a measured packed peak.
+            preview_gpu = gpu + (1.0 + 4.*preview_growth if previews else 0.)
+            host_train = (c["host_masters_gib"] + c["host_staging_max_gib"]
+                          + c["host_replay_modeled_gib"] + aux
+                          + REPLAY_HOST_ALLOWANCE_GIB + adjustment)
+            # Loader builds a CPU model before moving unswapped blocks.
+            # Native can stream RAW on low RAM; include the RAW full-load
+            # estimate only when modeling that optional path separately.
+            host_load = (c["main_weights_gib"] + c["host_staging_max_gib"]
+                         + aux + REPLAY_HOST_ALLOWANCE_GIB + adjustment)
+            if p == "int8" and host_available_gib is not None:
+                # quant._ram_short uses decimal GB and a 6 GB headroom.
+                # When the full RAW load is chosen, account for it; otherwise
+                # the streaming path's packed CPU-model estimate applies.
+                if host_available_gib >= raw_gib + 6e9/2**30:
+                    host_load = max(host_load, raw_gib + 6e9/2**30)
+            if n and host_total_gib is not None:
+                # The actual offloader reserves at least 6 GiB or 15% of
+                # installed RAM before allocating even a staged transfer.
+                # On large hosts with little free RAM, reflect that guard.
+                reserve = max(6., host_total_gib*.15)
+                host_load = max(host_load, c["main_weights_gib"] + aux + reserve
+                                + c["main_weights_gib"]/28 + c["host_staging_max_gib"])
+            if direct_pin and n and host_available_gib is not None and host_total_gib is not None:
+                # The offloader preallocates pinned masters while original
+                # CPU weights still exist, but only when its own reserve fits.
+                # Account for that optional transient; staged fallback does not
+                # duplicate every master.
+                existing = c["main_weights_gib"] + aux
+                duplicate = existing + c["host_masters_gib"]
+                reserve = max(6., host_total_gib*.15)
+                if duplicate + reserve + c["main_weights_gib"]/28 <= host_available_gib:
+                    host_load = max(host_load, duplicate + REPLAY_HOST_ALLOWANCE_GIB + adjustment)
+            host_preview = host_train
+            if previews:
+                # Small-card decode may park the DiT and optimizer tensors on
+                # CPU. Charge the full main-weight footprint, not only masters.
+                host_preview = max(host_train, c["main_weights_gib"] + aux
+                                   + REPLAY_HOST_ALLOWANCE_GIB + adjustment)
+                host_preview += 1. + 2.*preview_growth
+            candidates.append(Candidate(p, n, (
+                PhasePeak(gpu, host_load), PhasePeak(gpu, host_train),
+                PhasePeak(preview_gpu, host_preview))))
+    return tuple(candidates)
+
+
+def choose_replay_estimate(candidates, budget, *, precision="auto", swap=-1):
+    """Keep native preference where it fits both budgets.
+
+    No comparable speed model for different GPUs/swap counts. Prefer the
+    existing native base, then fewer transfers within each fitting precision.
+    """
+    return choose(candidates, budget, precision=precision, swap=swap,
+                  preferred=("int8", "refined_int4"))

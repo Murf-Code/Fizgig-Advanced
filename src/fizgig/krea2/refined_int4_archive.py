@@ -1,0 +1,225 @@
+"""Identity of the selected Krea 2 Refined INT4 projection archive.
+
+This is an opt-in integration primitive, not a model loader or download URL.
+The locked file is the exact Phase 9 archive subsequently used for training.
+"""
+import hashlib
+from pathlib import Path
+
+ARCHIVE_SHA256 = "80364891a77bb0f0b8b2bf563eeedbf333644bbe0036df6349a3dee4054df251"
+ARCHIVE_BYTES = 6_457_440_864
+PAYLOAD_BYTES = 6_457_393_152
+PROJECTION_COUNT = 224
+ARCHIVE_PROTOCOL = "q4-nibble-execution-v2"
+REPLAY_CACHE_MIB = 256
+
+
+def verify_refined_archive(path: str | Path) -> Path:
+    """Reject missing, wrong-sized or modified archives before model loading.
+
+    The eventual loader must additionally bind the raw BF16 source and check
+    projection inventory, layout and codec. Never silently fall back to INT8.
+    """
+    archive = Path(path).expanduser().resolve(strict=True)
+    if not archive.is_file():
+        raise ValueError("Refined INT4 archive must be a regular file")
+    with archive.open("rb") as stream:
+        import os
+        before = os.fstat(stream.fileno())
+        if before.st_size != ARCHIVE_BYTES:
+            raise ValueError("Refined INT4 archive size mismatch")
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        after = os.fstat(stream.fileno())
+    current = archive.stat()
+    def identity(stat):
+        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+    if identity(before) != identity(after) or identity(after) != identity(current):
+        raise ValueError("Refined INT4 archive changed during verification")
+    if digest != ARCHIVE_SHA256:
+        raise ValueError("Refined INT4 archive SHA256 mismatch")
+    return archive
+
+def qualification_recipe(*, family, precision, archive_path, global_replay,
+                         selective, optimizer, swap, auto_batch, auto_reclaim):
+    """Guard the supported workload and resolved swap layout."""
+    if precision != "refined_int4":
+        if archive_path:
+            raise ValueError("Refined INT4 archive supplied without Refined INT4 precision")
+        return None
+    if (family != "krea2" or not global_replay or selective
+            or optimizer.strip().lower() != "muon_me" or type(swap) is not int or not 0 <= swap <= 26
+            or auto_batch or auto_reclaim):
+        raise ValueError("Refined INT4 qualification requires Krea 2 unrestricted Global Replay, "
+                         "Muon-ME, resolved 0–26 swaps, fixed batch size and automatic VRAM reclaim off")
+    if not archive_path:
+        raise ValueError("Refined INT4 qualification requires the locked local archive")
+    return {"precision": "refined_int4", "archive_sha256": ARCHIVE_SHA256,
+            "protocol": ARCHIVE_PROTOCOL}
+
+
+def require_resume_base(saved, requested):
+    """No silent change to or from the packed training base on resume."""
+    if saved != requested:
+        raise RuntimeError("Refined INT4 checkpoint base identity differs; start fresh from exported LoRA weights")
+
+PIN_KEY = "__refined_int4_launch"
+MODEL_KEYS = ("krea2_raw_dit", "krea2_refined_int4")
+
+
+def requested_swap(text):
+    """Mirror the form's swap parser without importing GUI/dataset dependencies."""
+    import re
+    raw = str(text or "").strip()
+    if raw.lower().startswith("auto"):
+        return -1
+    m = re.match(r"\d+", raw)
+    return int(m.group()) if m else 0
+
+
+def pin_launch(values, models):
+    """Freeze the explicit selected base for web queue/history.
+
+    File bytes are still checked by the loader at launch. This is a
+    reference to the exact supported archive identity, not a new hash
+    calculated from an untrusted preference file.
+    """
+    values = dict(values)
+    label = str(values.get("FAMILY_PRECISION") or "").strip()
+    manual = label == "Refined INT4"
+    automatic = not label or label.lower().startswith("auto")
+    if not manual and not automatic:
+        values.pop(PIN_KEY, None)
+        return values
+    # Auto pins the available candidate sources before deferred selection.
+    # A job queued while another run is busy resolves against live budgets
+    # at its own trainer startup, not the other run's free memory.
+    paths = {}
+    for key in MODEL_KEYS:
+        path = str(models.get(key) or "").strip()
+        if automatic and key == MODEL_KEYS[1]:
+            if PIN_KEY not in values and not available_archive(path):
+                path = ""  # pin absence, too: later Preferences must not add a candidate
+            paths[key] = str(Path(path).expanduser().resolve()) if path else ""
+            continue
+        if not path:
+            if automatic:
+                return values  # existing missing-model validation will refuse the launch
+            raise ValueError("Refined INT4 launch requires RAW and packed archive paths")
+        paths[key] = str(Path(path).expanduser().resolve())
+    swap = requested_swap(values.get("BLOCKS_SWAP"))
+    values[PIN_KEY] = {"precision": "refined_int4" if manual else "auto", "swap": swap,
+                       "archive_sha256": ARCHIVE_SHA256, "protocol": ARCHIVE_PROTOCOL,
+                       "models": paths}
+    return values
+
+
+def pinned_models(family, values):
+    """Restore a queued/history selection without rereading Preferences."""
+    pin = values.get(PIN_KEY)
+    if pin is None:
+        return {}
+    label = str(values.get("FAMILY_PRECISION") or "")
+    p = ("refined_int4" if label == "Refined INT4" else
+         "auto" if not label or label.lower().startswith("auto") else None)
+    if (family != "krea2" or not isinstance(pin, dict)
+            or p is None or pin.get("precision") != p
+            or type(pin.get("swap")) is not int or not -1 <= pin["swap"] <= 26
+            or pin["swap"] != requested_swap(values.get("BLOCKS_SWAP"))
+            or pin.get("archive_sha256") != ARCHIVE_SHA256
+            or pin.get("protocol") != ARCHIVE_PROTOCOL):
+        raise ValueError("Queued Refined INT4 selection differs from the pinned base")
+    paths = pin.get("models")
+    if (not isinstance(paths, dict) or set(paths) != set(MODEL_KEYS)
+            or any(not isinstance(v, str) or
+                   (not Path(v).is_absolute() and not (p == "auto" and k == MODEL_KEYS[1] and v == ""))
+                   for k, v in paths.items())):
+        raise ValueError("Queued Refined INT4 model paths are invalid")
+    return dict(paths)
+
+def preserve_edit_pin(family, values, previous, *, history_values=None):
+    """Server-owned queue identity: never accept a replacement pin from a form."""
+    out = dict(values)
+    out.pop(PIN_KEY, None)
+    pin = previous.get(PIN_KEY)
+    if history_values is not None:
+        saved = history_values.get(PIN_KEY)
+        if pin is not None and saved != pin:
+            raise ValueError("Queued Continue base differs from saved run")
+        pin = saved
+    if pin is not None:
+        if family != "krea2":
+            raise ValueError("Keep the queued Krea 2 base; add a new job to change precision")
+        out[PIN_KEY] = pin
+        pinned_models(family, out)
+    return out
+
+def qualify_workload(rank, alpha, megapixels, *, actual_bucket_mp=None):
+    """Validate LoRA settings; the joint planner, not a fixed rank/MP cap,
+    determines whether this workload fits. Alpha zero has the ordinary
+    LoRA default semantics; it does not change the allocation size.
+    """
+    import math
+    try:
+        rank, alpha, mp = float(rank), float(alpha), float(megapixels)
+        actual = mp if actual_bucket_mp is None else float(actual_bucket_mp)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("Refined INT4 requires a valid rank, alpha and resolution") from None
+    if (not all(math.isfinite(v) for v in (rank, alpha, mp, actual))
+            or rank < 1 or not rank.is_integer() or alpha < 0
+            or mp <= 0 or actual <= 0):
+        raise ValueError("Refined INT4 requires a positive integer rank, nonnegative alpha and positive resolution")
+
+
+def release_restored_anchors(meta):
+    """Drop serialized anchor references once the driver owns validated clones."""
+    selector = meta.get("selective_global_replay")
+    if isinstance(selector, dict):
+        selector.pop("anchors", None)
+    rng = meta.get("_global_rng_state")
+    if isinstance(rng, dict):
+        rng.pop("selective_anchors", None)
+
+def resolve_saved_base(requested_precision, requested_swap, saved):
+    """Restore a sealed Krea2 checkpoint's resolved execution base."""
+    if not isinstance(saved, dict):
+        raise ValueError("Invalid saved Krea2 base")
+    p, n = saved.get("precision"), saved.get("swap")
+    if (p not in ("bf16", "int8", "nf4", "refined_int4")
+            or type(n) is not int or not 0 <= n <= 26):
+        raise ValueError("Invalid saved Krea2 precision or swap")
+    if requested_precision not in ("auto", p) or requested_swap not in (-1, n):
+        raise ValueError("Resume requires the saved Krea2 precision and swap; start fresh to change the base")
+    return p, n
+
+
+
+def available_archive(path):
+    """Cheap eligibility check; the loader still verifies exact SHA256."""
+    import os
+    try:
+        return bool(path and os.path.isfile(path) and os.path.getsize(path) == ARCHIVE_BYTES)
+    except OSError:
+        return False
+
+
+def auto_recipe(*, global_replay, selective, optimizer, rank, alpha,
+                auto_batch, auto_reclaim, ordinary=True):
+    """Shared cheap Auto eligibility; no CUDA or file access."""
+    if (not ordinary or not global_replay or selective or auto_batch or auto_reclaim
+            or str(optimizer).strip().lower() != "muon_me"):
+        return False
+    try:
+        qualify_workload(rank, alpha, 1.0)
+    except ValueError:
+        return False
+    return True
+
+
+def auto_device_supported():
+    try:
+        import torch
+        from .refined_int4_loader import check_device
+        check_device(torch.device("cuda"))
+        return True
+    except (ImportError, RuntimeError, OSError, ValueError, AssertionError):
+        return False

@@ -1239,6 +1239,8 @@ def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=
         raise ValueError(f"Unknown family: {family_key}")
     prefs = load_prefs()
     values = dict(values or {})
+    from fizgig.krea2.refined_int4_archive import pinned_models
+    models = {**(models or {}), **pinned_models(family_key, values)}
     if resume:
         values["RESUME_TRAINING"] = resume
     trig = folder_trigger(image_folder)
@@ -1930,6 +1932,10 @@ def _continue_run(run_id, more="", queue_ok=True, values=None):
     if pt is None:
         return {"error": "Nothing to continue from: this run's saved state isn't there any more."}
     values = {k: v for k, v in (values or rec.get("values") or {}).items() if not str(k).startswith("__")}
+    from fizgig.krea2.refined_int4_archive import PIN_KEY
+    saved_pin = (rec.get("values") or {}).get(PIN_KEY)
+    if saved_pin is not None:
+        values[PIN_KEY] = saved_pin
     if str(more or "").strip():
         try:
             values[pt["key"]] = str(int(str(more).strip()))
@@ -2125,6 +2131,9 @@ def _start_one(family_key, values, image_folder, resume, ft_continue, note, mode
     desc, inputs, plan = _plan(family_key, values, image_folder, resume, ft_continue, models)
     if plan.problems:
         return {"problems": plan.problems}
+    from fizgig.krea2.refined_int4_archive import pin_launch
+    if family_key == "krea2":
+        values = pin_launch(values, inputs.get("models") or {})
     lk = desc.preview_look() if desc is not None else None
     if lk is not None and lk.fetch_on_use and (values or {}).get("FAMILY_PREVIEW_LOOK"):
         # a run started with the SFT look ticked (from the queue, a script or a helper's lead) fetches it as the
@@ -5017,7 +5026,8 @@ class Handler(BaseHTTPRequestHandler):
                     with _lock:
                         busy = _run["proc"] is not None and _run["proc"].poll() is None
                     st["vram_plan"], vpending = batch_plan.preview(
-                        desc, {**vals, **st.get("force", {})},
+                        desc, {**vals, **st.get("force", {}),
+                               "vram_reclaim": {k: prefs.get(k, d) for k, d in launch.RECLAIM_PREF_DEFAULTS.items()}},
                         gpu_env(dict(os.environ, PYTHONPATH=os.path.join(BASE_DIR, "src")), prefs),
                         busy=busy, files=batch_plan.models(desc, lambda k: pref_path(prefs, k)),
                         margin_gb=prefs.get("vram_margin_gb"))
@@ -5026,7 +5036,9 @@ class Handler(BaseHTTPRequestHandler):
                     from fizgig.web import batch_plan
                     with _lock:
                         busy = _run["proc"] is not None and _run["proc"].poll() is None
-                    bn, bpend = batch_plan.line(desc, vals, gpu_env(dict(os.environ, PYTHONPATH=os.path.join(
+                    bn, bpend = batch_plan.line(desc, {**vals, "vram_reclaim": {
+                        k: prefs.get(k, d) for k, d in launch.RECLAIM_PREF_DEFAULTS.items()}},
+                        gpu_env(dict(os.environ, PYTHONPATH=os.path.join(
                         BASE_DIR, "src")), prefs), busy=busy,
                         files=batch_plan.models(desc, lambda k: pref_path(prefs, k)), margin_gb=prefs.get("vram_margin_gb"))
                     if bn:
@@ -5115,12 +5127,22 @@ class Handler(BaseHTTPRequestHandler):
             if path in ("/api/queue/add", "/api/queue/update"):   # Add to queue (or a queued run edited): checked
                 fam, vals, folder = b.get("family", ""), b.get("values") or {}, b.get("image_folder") or ""  # like Start
                 editing = str(b.get("id") or "") if path == "/api/queue/update" else ""
-                if path == "/api/queue/update" and webqueue.get(editing) is None:
+                existing = webqueue.get(editing) if editing else None
+                if path == "/api/queue/update" and existing is None:
                     return self.json({"error": "That run has left the queue (it started, or was removed) - add "
                                                "this as a new one instead."}, 400)
+                from fizgig.krea2.refined_int4_archive import pin_launch, PIN_KEY, preserve_edit_pin
+                was = (existing or {}).get("values") or {}
+                rec = history.get(was["__continue"]) if was.get("__continue") else None
+                try:
+                    vals = preserve_edit_pin(fam, vals, was, history_values=(rec or {}).get("values"))
+                except ValueError as exc:
+                    return self.json({"error": str(exc)}, 400)
                 desc, inputs, plan = _plan(fam, vals, folder)
                 if plan.problems:
                     return self.json({"problems": plan.problems})
+                if fam == "krea2":
+                    vals = pin_launch(vals, inputs.get("models") or {})
                 out_dir, lora = inputs["LORA_OUTPUT_DIR"], inputs["LORA_NAME"]
                 was_cont = bool(editing and ((webqueue.get(editing) or {}).get("values") or {}).get("__continue"))
                 taken = "" if was_cont else name_taken(vals, inputs)
@@ -5157,6 +5179,9 @@ class Handler(BaseHTTPRequestHandler):
                         if pt["kind"] == "state" and to <= pt["done"]:
                             return self.json({"error": f"It's saved at epoch {pt['done']}: set Max Train Epochs above "
                                                        f"{pt['done']} for it to train on."}, 400)
+                        saved_pin = (rec.get("values") or {}).get(PIN_KEY)
+                        if saved_pin is not None and vals.get(PIN_KEY) != saved_pin:
+                            return self.json({"error": "Keep the continued run's pinned Refined INT4 base."}, 400)
                         vals = {**vals, "__continue": was["__continue"]}
                     if not webqueue.update(editing, fam, vals, folder, lora, out_dir):
                         return self.json({"error": "That run has left the queue - add this as a new one instead."},

@@ -3,7 +3,7 @@ name: ME optimizer CPU checks
 on:
   workflow_dispatch:
   push:
-    branches: [WIP]
+    branches: [WIP, test/refined-int4-integration]
     paths:
       - '.github/workflows/optimizer-me-cpu.yml'
       - 'src/fizgig/training/muon*.py'
@@ -17,6 +17,17 @@ on:
       - 'checks/test_*polora*.py'
       - 'checks/test_*polaris*.py'
       - 'checks/test_memory_budget.py'
+      - 'checks/test_krea2_global_replay.py'
+      - 'checks/test_state_safety.py'
+      - 'checks/test_refined_int4_launch.py'
+      - 'checks/test_vram_planner.py'
+      - 'src/fizgig/families/vram_plan.py'
+      - 'src/fizgig/families/hardware_plan.py'
+      - 'src/fizgig/families/quant.py'
+      - 'src/fizgig/families/krea2.py'
+      - 'src/fizgig/web/static/app.js'
+      - 'src/fizgig/krea2/driver.py'
+      - 'src/fizgig/krea2/refined_int4_*.py'
       - 'checks/test_optimizers*.py'
   pull_request:
     branches: [WIP]
@@ -46,6 +57,14 @@ jobs:
         run: |
           python -c "import torch; print(torch.__version__); assert not torch.cuda.is_available()"
           python -m pytest -v checks/test_muon_me_integration.py checks/test_polaris_me_integration.py checks/test_memory_budget.py
+      - name: Krea 2 ME replay lifecycle
+        run: |
+          python -m pytest -q checks/test_krea2_global_replay.py
+          python -m pytest -q checks/test_state_safety.py -k selective_anchor_checkpoint_payload_roundtrip
+      - name: Refined INT4 launch and shared planner integration
+        run: |
+          python -m pytest -q checks/test_refined_int4_launch.py checks/test_vram_planner.py
+          node --check src/fizgig/web/static/app.js
       - name: Existing optimizer regression checks
         run: |
           python -m pytest -q checks/test_muon_batched_lerp.py checks/test_polora_skip.py checks/test_polora_stacked.py checks/test_polora_adaptive.py checks/test_optimizers.py checks/test_optimizers_upstream.py checks/test_polora_boxes.py checks/test_optimizer_tooltips.py

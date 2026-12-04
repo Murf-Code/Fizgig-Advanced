@@ -1,0 +1,231 @@
+"""Synthetic hardware cases; these are not actual device calibration results."""
+import pytest
+
+from fizgig.families.hardware_plan import Budget, Candidate, PhasePeak, assess, choose
+
+
+def recipe(precision, swap, gpu, host, *, seconds=None, group="", unavailable=""):
+    return Candidate(precision, swap, tuple(PhasePeak(gpu, host) for _ in range(3)),
+                     unavailable, seconds, group)
+
+
+@pytest.mark.parametrize("vram", [8, 12, 16, 24, 32, 48])
+@pytest.mark.parametrize("ram", [16, 32, 64, 128])
+@pytest.mark.parametrize("fraction", [0.5, 0.8, 1.0])
+def test_synthetic_hardware_matrix(vram, ram, fraction):
+    candidates = [recipe("int8", 26, 8, 25), recipe("int8", 10, 16, 14),
+                  recipe("refined_int4", 22, 8.5, 16), recipe("bf16", 0, 30, 24)]
+    budget = Budget(vram*fraction, ram*fraction, 1, 2)
+    chosen, all_results = choose(candidates, budget)
+    assert bool(chosen) == any(a.status == "fits" for a in all_results)
+    if chosen:
+        assert chosen.gpu_peak_gib + 1 <= budget.gpu_free_gib
+        assert chosen.host_peak_gib + 2 <= budget.host_available_gib
+    # More availability cannot make a fixed candidate infeasible.
+    larger = Budget(vram, ram, 1, 2)
+    for a in all_results:
+        if a.status == "fits":
+            assert assess(a.candidate, larger).status == "fits"
+
+
+def test_same_gpu_different_host_memory():
+    native = recipe("int8", 26, 9, 29)
+    refined = recipe("refined_int4", 22, 9, 17)
+    assert choose([native, refined], Budget(12, 24, 1, 2))[0].candidate == refined
+    assert choose([native, refined], Budget(12, 48, 1, 2))[0].candidate == native
+
+
+def test_overrides_no_silent_substitution():
+    native = recipe("int8", 26, 9, 29)
+    refined = recipe("refined_int4", 22, 9, 17)
+    budget = Budget(12, 24, 1, 2)
+    for kwargs in ({"precision": "int8"}, {"swap": 26}):
+        selected, results = choose([native, refined], budget, **kwargs)
+        assert selected is None and len(results) == 1
+        assert "system RAM" in results[0].reason
+    assert choose([native, refined], budget, swap=22)[0].candidate == refined
+
+
+def test_phase_peaks_and_unknown_are_not_fit():
+    candidate = Candidate("refined_int4", 22,
+                          (PhasePeak(6, 24), PhasePeak(9, 12), PhasePeak(11, 16)))
+    result = assess(candidate, Budget(12, 25, 2, 2))
+    assert result.status == "no_fit" and "VRAM" in result.reason and "system RAM" in result.reason
+    assert assess(candidate, Budget(13, 26, 2, 2)).status == "fits"
+    assert assess(candidate, Budget(13, None, 2, 2)).status == "unknown"
+    assert assess(Candidate("int8", 0, None), Budget(48, 64, 1, 2)).status == "unknown"
+    assert assess(Candidate("refined_int4", 0, None, "archive missing"),
+                  Budget(48, 64, 1, 2)).status == "unavailable"
+
+
+def test_timing_calibration_and_deterministic_preference():
+    budget = Budget(24, 64, 1, 2)
+    native = recipe("int8", 26, 9, 24, seconds=8, group="matched")
+    faster = recipe("refined_int4", 22, 9, 16, seconds=7, group="matched")
+    near = recipe("refined_int4", 22, 9, 16, seconds=7.9, group="matched")
+    foreign = recipe("refined_int4", 22, 9, 16, seconds=4, group="other")
+    for a, expected in [(faster, faster), (near, near), (foreign, native)]:
+        assert choose([native, a], budget)[0].candidate == expected
+        assert choose([a, native], budget)[0].candidate == expected
+
+
+def test_invalid_and_duplicate_inputs_rejected():
+    with pytest.raises(ValueError):
+        PhasePeak(float("nan"), 1)
+    with pytest.raises(ValueError):
+        Budget(12, 32, -1, 2)
+    c = recipe("int8", 0, 9, 10)
+    with pytest.raises(ValueError):
+        choose([c, c], Budget(12, 32, 1, 2))
+
+@pytest.mark.parametrize("total,available,limit,expected", [
+    (32, 24, None, (32, 24)),
+    (64, 48, None, (64, 48)),
+    (256, 200, (32, 20), (32, 20)),
+    (64, 10, (32, 20), (32, 10)),
+    (32, 35, None, (32, 32)),
+    (32, 0, None, (32, 0)),
+])
+def test_host_snapshot(total, available, limit, expected):
+    from types import SimpleNamespace
+    from fizgig.families.hardware_plan import host_memory_snapshot
+    gib = 2**30
+    snapshot = host_memory_snapshot(
+        virtual_memory=lambda: SimpleNamespace(total=total*gib, available=available*gib),
+        container_limit=lambda: None if limit is None else tuple(n*gib for n in limit))
+    assert (snapshot["host_total_gib"], snapshot["host_available_gib"]) == expected
+
+
+def test_host_snapshot_unavailable_is_not_zero():
+    from fizgig.families.hardware_plan import host_memory_snapshot
+
+    def unavailable():
+        raise OSError("telemetry unavailable")
+
+    assert host_memory_snapshot(virtual_memory=unavailable, container_limit=lambda: None) == {
+        "host_total_gib": None, "host_available_gib": None}
+
+def test_krea2_locked_projection_storage():
+    from fizgig.families.hardware_plan import krea2_replay_storage
+    from fizgig.krea2.refined_int4_archive import PAYLOAD_BYTES
+    # Actual public Krea2 main block geometry, no tensors allocated.
+    shapes = {"attn.wq": (6144, 6144), "attn.wk": (1536, 6144),
+              "attn.wv": (1536, 6144), "attn.gate": (6144, 6144),
+              "attn.wo": (6144, 6144), "mlp.up": (16384, 6144),
+              "mlp.gate": (16384, 6144), "mlp.down": (6144, 16384)}
+    inventory = [(f"blocks.{i}.{name}", shape)
+                 for i in range(28) for name, shape in shapes.items()]
+    native = krea2_replay_storage(inventory, "int8", 26, 1.0)
+    refined = krea2_replay_storage(inventory, "refined_int4", 26, 1.0)
+    assert refined["main_weights_gib"] * 2**30 == PAYLOAD_BYTES
+    assert refined["host_masters_gib"] == refined["main_weights_gib"]
+    assert refined["gpu_main_weights_gib"] == refined["host_staging_max_gib"]
+    assert refined["streamed_blocks"] == 28 and refined["ring_slots"] == 2
+    assert refined["host_replay_modeled_gib"] == native["host_replay_modeled_gib"]
+    assert refined["host_masters_gib"] < native["host_masters_gib"]
+    less = krea2_replay_storage(inventory, "refined_int4", 22, 1.0)
+    assert less["streamed_blocks"] == 24
+    assert less["gpu_main_weights_gib"] == 3 * refined["gpu_main_weights_gib"]
+    assert less["host_masters_gib"] < refined["host_masters_gib"]
+    resident = krea2_replay_storage(inventory, "refined_int4", 0, 1.0)
+    assert resident["host_masters_gib"] == 0
+    assert resident["gpu_main_weights_gib"] == refined["main_weights_gib"]
+    assert krea2_replay_storage(inventory[:-1], "int8", 26, 1.0) is None
+    assert krea2_replay_storage(inventory, "refined_int4", -1, 1.0) is None
+
+
+
+def test_tied_speed_prefers_balanced_headroom():
+    tight = recipe("refined_int4", 22, 10.99, 29.99, seconds=8, group="matched")
+    safe = recipe("refined_int4", 26, 8, 20, seconds=8, group="matched")
+    assert choose([tight, safe], Budget(12, 32, 1, 2))[0].candidate == safe
+
+
+def test_launch_assessment_rejects_known_shortfall_not_unknown():
+    from fizgig.families.hardware_plan import enforce_launch_assessment
+    plan = dict(precision="int8", reason="no fit", exact_targets=True,
+                total_gb=9.7, free_gb=1., host_fit=None, fits=False)
+    with pytest.raises(RuntimeError, match="VRAM"):
+        enforce_launch_assessment(plan)
+    with pytest.raises(RuntimeError, match="Memory preflight"):
+        enforce_launch_assessment(dict(plan, total_gb=None, host_fit=False))
+    unknown = dict(plan, precision="refined_int4", total_gb=None)
+    assert enforce_launch_assessment(unknown, qualification=True) == "unknown"
+    with pytest.raises(RuntimeError, match="Auto requires"):
+        enforce_launch_assessment(unknown)
+
+
+@pytest.mark.parametrize("gpu,host,expected", [
+    (0.25, 4., {"VRAM", "system RAM"}),
+    (12., 4., {"system RAM"}),
+    (0.25, 32., {"VRAM"}),
+    (12., 32., set()),
+    (None, None, set()),
+])
+def test_exact_storage_shortfalls(gpu, host, expected):
+    from fizgig.families.hardware_plan import storage_shortfalls, enforce_launch_assessment
+    components = dict(gpu_main_weights_gib=.5, host_masters_gib=6.,
+                      host_staging_max_gib=100., host_replay_modeled_gib=100.)
+    failures = storage_shortfalls(components, gpu, host)
+    assert set(failures) == expected
+    plan = dict(precision="refined_int4", reason="known weight-storage shortfall",
+                gpu_storage_fit=False if "VRAM" in failures else None,
+                host_fit=False if "system RAM" in failures else None,
+                total_gb=None, free_gb=gpu, fits=False, exact_targets=True)
+    if expected:
+        with pytest.raises(RuntimeError, match="Memory preflight"):
+            enforce_launch_assessment(plan, qualification=True)
+    else:
+        assert enforce_launch_assessment(plan, qualification=True) == "unknown"
+
+
+@pytest.mark.parametrize("vram", [8, 12, 16, 24, 32, 48, 96])
+@pytest.mark.parametrize("ram", [32, 64, 128])
+@pytest.mark.parametrize("fraction", [.6, .85, 1.])
+def test_provisional_replay_hardware_matrix(vram, ram, fraction):
+    from fizgig.families.hardware_plan import (
+        krea2_estimated_candidates, choose_replay_estimate, REPLAY_HOST_MARGIN_GIB)
+    shapes = {"attn.wq": (6144, 6144), "attn.wk": (1536, 6144),
+              "attn.wv": (1536, 6144), "attn.gate": (6144, 6144),
+              "attn.wo": (6144, 6144), "mlp.up": (16384, 6144),
+              "mlp.gate": (16384, 6144), "mlp.down": (6144, 16384)}
+    inventory = [(f"blocks.{i}.{name}", shape)
+                 for i in range(28) for name, shape in shapes.items()]
+    budget = Budget(vram*fraction, ram*fraction, 1.5, REPLAY_HOST_MARGIN_GIB)
+    candidates = krea2_estimated_candidates(inventory, 24.48, 1.048576,
+        native_peak=lambda n: 19.1-.42*n, refined_available=True,
+        host_available_gib=budget.host_available_gib, host_total_gib=ram)
+    assert len(candidates) == 54
+    selected, results = choose_replay_estimate(candidates, budget)
+    assert bool(selected) == any(a.status == "fits" for a in results)
+    if selected:
+        assert selected.gpu_peak_gib + budget.gpu_margin_gib <= budget.gpu_free_gib
+        assert selected.host_peak_gib + budget.host_margin_gib <= budget.host_available_gib
+    # A high-end GPU is not a substitute for physical RAM.
+    if vram >= 32 and ram == 32 and fraction == .6:
+        assert selected is not None
+        assert selected.candidate.precision == "refined_int4"
+        assert selected.candidate.swap == 0
+    if vram >= 24 and ram >= 64 and fraction == 1.:
+        assert selected is not None and selected.candidate.precision == "int8"
+        assert selected.candidate.swap == 0
+    for n in (0, 22, 26):
+        pinned, matches = choose_replay_estimate(candidates, budget, swap=n)
+        assert all(a.candidate.swap == n for a in matches)
+        if pinned:
+            assert pinned.candidate.swap == n
+    assert choose_replay_estimate(candidates, Budget(vram, None, 1.5, 2))[0] is None
+
+
+def test_phase15_rank_resolution_growth_never_understates_measured_points():
+    from fizgig.families.hardware_plan import (replay_workload_growth,
+        REPLAY_RESERVED_ANCHOR_GIB, REPLAY_R64_RESERVED_MIB, REPLAY_1248_RESERVED_MIB)
+    for p in ("int8", "refined_int4"):
+        base = REPLAY_RESERVED_ANCHOR_GIB[p]
+        rank64, res = replay_workload_growth(p, 64, 1024**2/1e6, 0.)
+        assert base + rank64 + res >= REPLAY_R64_RESERVED_MIB[p]/1024
+        rank32, res = replay_workload_growth(p, 32, 1248**2/1e6, 0.)
+        assert base + rank32 + res >= REPLAY_1248_RESERVED_MIB[p]/1024
+        rank128, highres = replay_workload_growth(p, 128, 2., 0.)
+        assert rank128 > rank64 and highres > res
+        assert replay_workload_growth(p, 64, 1., 5.)[0] == 5.

@@ -1,0 +1,266 @@
+{
+  "schema": 1,
+  "source": {
+    "branch": "research/krea2-littlebit",
+    "path": "RESEARCH_STATUS.md",
+    "notes": "Transcribed ledger summaries; not raw telemetry. Do not use allocator peaks as dedicated GPU budget estimates."
+  },
+  "scope": {
+    "gpu": "RTX 4070 Ti",
+    "vram_class_gib": 12,
+    "model": "krea2",
+    "optimizer": "muon_me",
+    "global_replay": "unrestricted",
+    "batch": 1
+  },
+  "units": {
+    "allocated": "GiB",
+    "reserved": "GiB",
+    "shared": "MiB",
+    "min_sampled_free": "MiB",
+    "median_step": "s"
+  },
+  "records": [
+    {
+      "phase": 13,
+      "rank": 32,
+      "resolution": "1 MP",
+      "swap": 26,
+      "arms": [
+        {
+          "precision": "int8",
+          "completed": true,
+          "allocated": 5.99206,
+          "median_step": 7.69176
+        },
+        {
+          "precision": "original_int4",
+          "completed": true,
+          "allocated": 6.00292,
+          "median_step": 7.99245
+        },
+        {
+          "precision": "refined_int4",
+          "completed": true,
+          "allocated": 6.00292,
+          "median_step": 8.06869
+        }
+      ]
+    },
+    {
+      "phase": 13,
+      "rank": 32,
+      "resolution": "1 MP",
+      "swap": 22,
+      "arms": [
+        {
+          "precision": "int8",
+          "completed": false,
+          "allocated": 7.61115,
+          "median_step": 7.72956,
+          "min_sampled_free": 766.92
+        },
+        {
+          "precision": "original_int4",
+          "completed": true,
+          "allocated": 6.88573,
+          "median_step": 8.18494,
+          "min_sampled_free": 997.14
+        },
+        {
+          "precision": "refined_int4",
+          "completed": true,
+          "allocated": 6.88573,
+          "median_step": 8.17572,
+          "min_sampled_free": 1097.06
+        }
+      ]
+    },
+    {
+      "phase": 13,
+      "rank": 32,
+      "resolution": "1 MP",
+      "swap": 18,
+      "arms": [
+        {
+          "precision": "refined_int4",
+          "completed": false,
+          "allocated": 7.76854,
+          "median_step": 8.10789,
+          "min_sampled_free": 715.73
+        }
+      ]
+    },
+    {
+      "phase": 16,
+      "rank": 32,
+      "resolution": "1 MP",
+      "swap": 26,
+      "arms": [
+        {
+          "precision": "int8",
+          "completed": true,
+          "allocated": 5.875,
+          "reserved": 7.041,
+          "min_sampled_free": 1989,
+          "shared": 1106,
+          "median_step": 7.83118
+        },
+        {
+          "precision": "original_int4",
+          "completed": true,
+          "allocated": 6.023,
+          "reserved": 7.207,
+          "min_sampled_free": 1835,
+          "shared": 594,
+          "median_step": 8.18733
+        },
+        {
+          "precision": "refined_int4",
+          "completed": true,
+          "allocated": 6.023,
+          "reserved": 7.207,
+          "min_sampled_free": 1920,
+          "shared": 594,
+          "median_step": 8.19593
+        }
+      ],
+      "report_sha256": "852d0564dcd82c45524c946ef769c268d610303a506f4adff51379b60aeb5b80"
+    },
+    {
+      "phase": 15,
+      "rank": 32,
+      "resolution": "1024 target",
+      "swap": 26,
+      "arms": [
+        {
+          "precision": "int8",
+          "completed": true,
+          "allocated": 5.992060546875,
+          "reserved": 7.73046875,
+          "min_sampled_free": 1820.56,
+          "shared": 1106,
+          "median_step": 7.63723
+        },
+        {
+          "precision": "refined_int4",
+          "completed": true,
+          "allocated": 6.138720703125,
+          "reserved": 7.642578125,
+          "min_sampled_free": 2303.32,
+          "shared": 594,
+          "median_step": 7.96259
+        }
+      ],
+      "report_sha256": "519a19aaf8b61c0cbd86314660fc0078df8e7e029ad8374d1e7a1447f86ef0e2"
+    },
+    {
+      "phase": 15,
+      "rank": 64,
+      "resolution": "1024 target",
+      "swap": 26,
+      "arms": [
+        {
+          "precision": "int8",
+          "completed": true,
+          "allocated": 7.648583984375,
+          "reserved": 8.958984375,
+          "min_sampled_free": 806.32,
+          "shared": 1234,
+          "median_step": 7.70859
+        },
+        {
+          "precision": "refined_int4",
+          "completed": true,
+          "allocated": 7.806591796875,
+          "reserved": 8.810546875,
+          "min_sampled_free": 1082.45,
+          "shared": 594,
+          "median_step": 7.99194
+        }
+      ],
+      "report_sha256": "519a19aaf8b61c0cbd86314660fc0078df8e7e029ad8374d1e7a1447f86ef0e2"
+    },
+    {
+      "phase": 15,
+      "rank": 32,
+      "resolution": "1248 target",
+      "swap": 26,
+      "arms": [
+        {
+          "precision": "int8",
+          "completed": true,
+          "allocated": 6.900673828125,
+          "reserved": 7.978515625,
+          "min_sampled_free": 1663.95,
+          "shared": 1106,
+          "median_step": 11.56275
+        },
+        {
+          "precision": "refined_int4",
+          "completed": true,
+          "allocated": 7.086142578125,
+          "reserved": 8.2734375,
+          "min_sampled_free": 884.44,
+          "shared": 594,
+          "median_step": 11.98708
+        }
+      ],
+      "report_sha256": "519a19aaf8b61c0cbd86314660fc0078df8e7e029ad8374d1e7a1447f86ef0e2"
+    }
+  ],
+  "host_evidence": [
+    {
+      "source": "geometry-highres-20261129-031042-946e24",
+      "precision": "int8",
+      "swap": 24,
+      "resolution": "~0.98 MP",
+      "rank": 16,
+      "reported_system_ram_gib": 38.545
+    },
+    {
+      "source": "geometry-highres-20261129-031042-946e24",
+      "precision": "int8",
+      "swap": 24,
+      "resolution": "~0.98 MP",
+      "rank": 32,
+      "reported_system_ram_gib": 39.32
+    }
+  ],
+  "limitations": [
+    "Host measurements lack prelaunch baseline and phase-specific ownership; do not use as incremental host peaks.",
+    "Phase 13 short guard-tested probes not sustained qualification.",
+    "Phase 16 data overlaps development; timing and memory are descriptive for this recipe.",
+    "No other GPU architecture calibrated here.",
+    "No automatic candidate fit may be derived from these records alone."
+  ],
+  "provisional_planner": {
+    "anchor": "Phase 15 rank32/1024/26-swap reserved GiB",
+    "device_allowance_gib": 2,
+    "host_allowance_gib": 8,
+    "host_margin_gib": 2,
+    "preview_device_allowance_gib": 1,
+    "preview_extra_device_gib_per_mp": 4,
+    "preview_host_allowance_gib": 1,
+    "preview_extra_host_gib_per_mp": 2,
+    "notes": "Engineering allowances, not measured phase peaks. Exact resident weight deltas and current optimizer-workspace adjustments; native legacy baseline as floor. No shared GPU memory credit; compare live physical host and dedicated GPU free budgets. Full RAW loading and optional master duplication are separately modeled. Native preference where estimated fit; timing unavailable across hardware. Current eligibility is ordinary LoRA with valid rank/alpha/resolution, unrestricted Global Replay Muon-ME batch1, reclaim off.",
+    "rank_resolution_model": {
+      "rank_anchor": 32,
+      "rank64_reserved_mib": {
+        "int8": 9174,
+        "refined_int4": 9022
+      },
+      "resolution_anchor_pixels": 1048576,
+      "larger_resolution_pixels": 1557504,
+      "larger_resolution_reserved_mib": {
+        "int8": 8170,
+        "refined_int4": 8472
+      },
+      "minimum_positive_resolution_slope_gib_per_mp": 1.5,
+      "rank_growth": "max of positive Matrix LoRA/optimizer adjustment and positive linear extrapolation from rank32 to rank64 measured reserved delta",
+      "resolution_growth": "positive area difference above 1024 squared times the larger of measured slope or 1.5 GiB/MP; replay snapshot host storage scales with area",
+      "actual_bucket_policy": "recheck max of requested and actual cached bucket MP before model loading",
+      "limits": "No joint high-rank/high-MP GPU measurement; estimates only. No fixed rank or resolution cap; valid settings subject to joint budgets. Legacy manual rank32 <=1024² unknown-fit exception only; higher workloads require known fit."
+    }
+  }
+}

@@ -341,6 +341,28 @@ def plan(desc, driver, precision="auto", blocks_to_swap=-1, free_gb=None, margin
             return 0
         return min(cap, math.ceil((need - budget) / per_block))
 
+    # A manually pinned swap count must be the count used to compare candidates.
+    # The legacy automatic-swap policy below is unchanged. In particular, do
+    # not choose BF16 because it would fit with *more* swaps, then return INT8's
+    # or BF16's estimate with the user's smaller count.
+    if precision == "auto" and blocks_to_swap >= 0:
+        n = blocks_to_swap
+        if n > cap:
+            raise ValueError(f"Blocks Swap {n} exceeds the supported maximum {cap}")
+        legal = [p for p in offered if (not n or streams(p))
+                 and (not dit_path or not driver.precision_problem(p, dit_path))]
+        if not legal:
+            raise ValueError(f"No compatible base precision with Blocks Swap {n}")
+        measured = [(p, mem[p][0] - n * mem[p][1]) for p in legal if p in mem]
+        for p, need in measured:
+            if need <= budget:
+                return p, n, f"{p} with your Blocks Swap {n} fits {free_gb:.1f} GB free"
+        if measured:
+            p, need = min(measured, key=lambda item: item[1])
+            return p, n, (f"nothing fits {free_gb:.1f} GB comfortably with your Blocks Swap {n}: "
+                          f"{p} needs ~{need + margin_gb:.1f} GB including margin")
+        return legal[0], n, "no memory figures for compatible precision at your Blocks Swap; fit unknown"
+
     if precision == "auto":
         if not mem:
             return offered[0], max(0, blocks_to_swap), "no memory figures in the description: first precision"
