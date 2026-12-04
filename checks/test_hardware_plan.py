@@ -194,7 +194,7 @@ def test_provisional_replay_hardware_matrix(vram, ram, fraction):
     budget = Budget(vram*fraction, ram*fraction, 1.5, REPLAY_HOST_MARGIN_GIB)
     candidates = krea2_estimated_candidates(inventory, 24.48, 1.048576,
         native_peak=lambda n: 19.1-.42*n, refined_available=True,
-        host_available_gib=budget.host_available_gib)
+        host_available_gib=budget.host_available_gib, host_total_gib=ram)
     assert len(candidates) == 54
     selected, results = choose_replay_estimate(candidates, budget)
     assert bool(selected) == any(a.status == "fits" for a in results)
