@@ -1721,7 +1721,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                         optimizer_type=optimizer_type, optimizer_args=optimizer_args,
                         ema_decay=ema_decay, global_replay=global_replay, train_blocks=train_blocks,
                         family_options=family_options, refined_auto=True,
-                        refined_archive=refined_int4_archive)
+                        refined_archive=refined_int4_archive,
+                        preview_mp=(sample_width or desc.preview_width)*(sample_height or desc.preview_height)/1e6)
             _planned = _auto_plan.shared_plan(desc, driver, "auto", blocks_to_swap, run=_run,
                 megapixels=_mp, pictures=1, margin_gb=vram_margin_gb,
                 gpu=torch.cuda.get_device_name(0) if torch.cuda.is_available() else "",
@@ -2362,6 +2363,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         dit_path=dit_path, network_type=network_type, network_dim=network_dim, lokr_factor=lokr_factor,
         optimizer_type=optimizer_type, optimizer_args=optimizer_args, training_adapter=training_adapter, context_lora_path=context_lora_path,
         train_blocks=train_blocks, global_replay=global_replay, family_options=family_options,
+        preview_mp=sample_width*sample_height/1e6,
         ema_decay=0.98 if str(ema_decay).lower().startswith("short") else ema_decay)
     # Reassess the resolved joint plan against current free memory after caches.
     if auto_joint_resolved:
