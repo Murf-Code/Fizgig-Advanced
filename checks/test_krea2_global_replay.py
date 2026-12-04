@@ -752,4 +752,56 @@ def test_me_optimizer_replay_lifecycle(optimizer_id, selective):
             for key in now:
                 torch.testing.assert_close(now[key], then[key], rtol=0, atol=0)
 
+def test_refined_replay_scope_is_per_block(monkeypatch):
+    from contextlib import contextmanager
+    from fizgig.krea2 import refined_int4_runtime as rt
+
+    dit = _tiny_dit(layers=3)
+    driver = Krea2Driver()
+    driver.set_options({"training_method": "global_replay"})
+    latents, cond = _replay_inputs()
+    original = rt.replay_scope
+    entries = []
+
+    @contextmanager
+    def observed():
+        assert rt._budget.get() is None
+        with original():
+            entries.append(rt._budget.get()[0])
+            yield
+        assert rt._budget.get() is None
+
+    monkeypatch.setattr(rt, "replay_scope", observed)
+    for refined in (False, True):
+        dit._refined_int4 = refined
+        driver.training_loss(dit, latents, cond, torch.Generator().manual_seed(7))
+        driver.backward_training_loss()
+        assert len(entries) == (3 if refined else 0)
+    assert entries == [rt.REPLAY_CACHE_MIB * 2**20] * 3
+    assert rt._budget.get() is None
+
+
+def test_exact_selective_state_rejects_bad_anchor_and_probe_phase():
+    import copy
+
+    dit, net = _selective_tiny_dit(layers=2)
+    driver = Krea2Driver()
+    driver.set_options({"training_method": "global_replay", "selective_block_check": "1"})
+    driver.configure_selective_global_replay(dit, net, warmup_updates=1, reactivate_every=3)
+    state = driver.selective_state_dict(include_anchors=True)
+    for mutation in ("missing", "nonfinite", "identity", "mask"):
+        bad = copy.deepcopy(state)
+        if mutation == "missing":
+            bad["anchors"].pop("0")
+        elif mutation == "nonfinite":
+            bad["anchors"]["0"][0] = float("nan")
+        elif mutation == "identity":
+            bad["identity"] = []
+        else:
+            bad["active_blocks"] = [0]
+        with pytest.raises(RuntimeError):
+            driver.load_selective_state_dict(bad)
+        assert driver.selective_active_blocks() == [0, 1]
+        for i, anchor in driver._selective_anchor.items():
+            assert torch.equal(anchor, state["anchors"][str(i)])
 
