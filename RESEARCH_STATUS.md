@@ -545,3 +545,7 @@ Latest pre-change consolidated CI [46538210417](https://github.com/Murf-Code/Fiz
 ### 2026-12-03 — Refined INT4 planner coordination
 
 User requested review of Selective and Matrix VRAM planning before audited WIP integration. WIP 0232c8be contains newer shared general planner and optimizer memory inventory; use that as canonical base. Do not wholesale merge this diverged Selective branch or assume its masks, suspension policy or optimizer compatibility is qualified for Refined INT4. Refined INT4 research used unrestricted Global Replay and H2D-only swapping; WIP replay/optimizer restrictions remain intact until actual integration verification. New hardware-aware Auto/host RAM work on test/refined-int4-integration, separate from Selective qualification. No new GPU run or Selective merge.
+
+### 2026-12-03 — ME replay handoff
+
+User clarified staging-only ME restriction and requests actual compatibility engineering, followed by audited WIP promotion. Matrix trainer paths lack blanket guard. Integration branch permits unrestricted Global Replay (f13e0b0/a56e12a) and tests both Muon-ME/Polaris-ME lifecycle (7dbc1a0); Selective still gated because WIP v1 resume drops anchors. Reuse this branch's existing exact anchor checkpoint serialization and validation in targeted integration, not wholesale policy/optimizer merge. Preserve native compensation restrictions and current research. No GPU or independent audit result yet.
