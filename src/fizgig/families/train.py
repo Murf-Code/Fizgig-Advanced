@@ -1700,50 +1700,26 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 from fizgig.krea2.refined_int4_archive import resolve_saved_base
                 precision, blocks_to_swap = resolve_saved_base(precision, blocks_to_swap, saved_plan)
                 auto_joint_resolved = saved_plan.get("joint_memory_plan") is True
-    # Resolve fresh eligible Auto requests before building the checkpoint
-    # architecture tag or dataset order. Saved states always take precedence.
-    # The optional archive is a candidate, not the selected base until here.
+    # Fresh joint Auto must use real cached buckets and effective preview dimensions.
+    # Only resumes have a sealed architecture before cache construction.
     explicit_packed_auto_swap = precision == "refined_int4" and blocks_to_swap == -1
+    deferred_joint = False
     if desc.key == "krea2" and (requested_precision == "auto" or explicit_packed_auto_swap):
-        from fizgig.krea2.refined_int4_archive import auto_recipe, available_archive
-        if not resume_state_dir and available_archive(refined_int4_archive) and auto_recipe(
+        from fizgig.krea2.refined_int4_archive import auto_recipe, available_archive, auto_device_supported
+        deferred_joint = bool(not resume_state_dir and available_archive(refined_int4_archive) and auto_recipe(
                 global_replay=global_replay, selective=selective_global_replay,
                 optimizer=optimizer_type, rank=network_dim, alpha=network_alpha,
                 auto_batch=batch_size_auto, auto_reclaim=auto_reclaim_vram,
                 ordinary=(str(network_type).lower() == "lora" and not
                           (finetune or slider_pairs or slider_prompts or dop or share_worker
                            or stage_dataset_config or int8_rotated_backward or auto_recaption
-                           or training_adapter or context_lora_path))):
-            from fizgig.families import vram_plan as _auto_plan
-            _cfg = load_user_config(dataset_config)
-            _res = (_cfg.get("general") or {}).get("resolution") or [1024, 1024]
-            _mp = (_res[0]*_res[1] if isinstance(_res, (list, tuple)) else _res*_res)/1e6
-            _run = dict(dit_path=dit_path, network_type=network_type, network_dim=network_dim,
-                        optimizer_type=optimizer_type, optimizer_args=optimizer_args,
-                        ema_decay=ema_decay, global_replay=global_replay, train_blocks=train_blocks,
-                        family_options=family_options, refined_auto=True,
-                        refined_archive=refined_int4_archive,
-                        preview_mp=(sample_width or desc.preview_width)*(sample_height or desc.preview_height)/1e6)
-            _planned = _auto_plan.shared_plan(desc, driver,
-                "refined_int4" if explicit_packed_auto_swap else "auto", blocks_to_swap, run=_run,
-                megapixels=_mp, pictures=1, margin_gb=vram_margin_gb,
-                gpu=torch.cuda.get_device_name(0) if torch.cuda.is_available() else "",
-                previews=bool(sample_prompts and (sample_every_n_epochs or sample_at_first)))
-            if _planned.get("provisional"):
-                from fizgig.families.hardware_plan import enforce_launch_assessment
-                enforce_launch_assessment(_planned, require_auto_budget=True)
-                precision, blocks_to_swap = _planned["precision"], _planned["swap"]
-                auto_joint_resolved = True
-                logger.info("[precision] Auto resolved %s, %s swaps: %s",
-                            precision, blocks_to_swap, _planned["reason"])
-        if explicit_packed_auto_swap and blocks_to_swap == -1:
+                           or training_adapter or context_lora_path))) and auto_device_supported())
+        if explicit_packed_auto_swap and not deferred_joint:
             raise RuntimeError("Refined INT4 Auto block swap could not be resolved; "
                                "check Global replay, batch 1, the locked archive and the RAM/VRAM planner.")
-        if precision != "refined_int4":
-            # A native Auto result (including a saved native checkpoint)
-            # never supplies the unused candidate to the packed loader.
+        if precision != "refined_int4" and not deferred_joint:
             refined_int4_archive = None
-    refined_base = qualification_recipe(
+    refined_base = None if deferred_joint else qualification_recipe(
         family=desc.key, precision=precision, archive_path=refined_int4_archive,
         global_replay=global_replay, selective=selective_global_replay,
         optimizer=str(optimizer_type), swap=blocks_to_swap, auto_batch=batch_size_auto,
@@ -2147,10 +2123,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         driver.slider_setup(group)           # e.g. H3: still previews unless the pairs are clips
     bsz = max((int(getattr(ds, "batch_size", 1) or 1) for ds in group.datasets), default=1)   # a prompt slider has none
     bucket_areas = []
-    if refined_base is not None or auto_joint_resolved:
-        # Recheck the actual worst cached bucket for either resolved base.
+    if desc.key == "krea2" and not (finetune or slider or share_worker):
         bucket_areas = [k[-2]*k[-1]/1e6 for ds in group.datasets
                         for k in ds.batch_manager.bucket_resos]
+    if refined_base is not None or auto_joint_resolved or deferred_joint:
         if not bucket_areas or stage_dataset_config:
             raise RuntimeError("Refined INT4 qualification requires a verified fixed-size bucket inventory")
         qualify_workload(network_dim, network_alpha, max(bucket_areas))
@@ -2371,7 +2347,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         dit_path=dit_path, network_type=network_type, network_dim=network_dim, lokr_factor=lokr_factor,
         optimizer_type=optimizer_type, optimizer_args=optimizer_args, training_adapter=training_adapter, context_lora_path=context_lora_path,
         train_blocks=train_blocks, global_replay=global_replay, family_options=family_options,
-        preview_mp=sample_width*sample_height/1e6,
+        selective_global_replay=selective_global_replay, auto_batch=batch_size_auto,
+        auto_reclaim=auto_reclaim_vram, refined_archive=refined_int4_archive,
+        refined_auto=deferred_joint, preview_mp=sample_width*sample_height/1e6,
         ema_decay=0.98 if str(ema_decay).lower().startswith("short") else ema_decay)
     # Reassess the resolved joint plan against current free memory after caches.
     if auto_joint_resolved:
@@ -2394,6 +2372,21 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 margin_gb=vram_margin_gb, gpu=_vram_gpu, previews=_vram_previews,
                 use_history=_vram_learn, include_adapter=_vram_learn)
             precision, blocks_to_swap, why = planned["precision"], planned["swap"], planned["reason"]
+            if deferred_joint:
+                if not planned.get("provisional") or not planned.get("fits"):
+                    raise RuntimeError("Memory preflight: fresh joint Auto has no verified fit; " + planned["reason"])
+                auto_joint_resolved = True
+                if precision != "refined_int4":
+                    refined_int4_archive = None
+                refined_base = qualification_recipe(
+                    family=desc.key, precision=precision, archive_path=refined_int4_archive,
+                    global_replay=global_replay, selective=selective_global_replay,
+                    optimizer=str(optimizer_type), swap=blocks_to_swap, auto_batch=batch_size_auto,
+                    auto_reclaim=auto_reclaim_vram)
+                if refined_base is not None:
+                    from fizgig.krea2.refined_int4_loader import check_device
+                    check_device(device)
+                    state_arch += ":refined-int4-v1"
             if desc.key == "krea2":
                 from fizgig.families.hardware_plan import enforce_launch_assessment
                 enforce_launch_assessment(planned, qualification=refined_base is not None and
@@ -2451,7 +2444,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                         else ("ENABLED" if do_compile else "off"), why)
         elif why:
             logger.info("[compile] %s", why)
-    if auto_precision and not do_compile:
+    if auto_precision and not auto_joint_resolved and not do_compile:
         alt = driver.auto_uncompiled_precision(dit_path, precision)
         if alt and alt != precision:
             logger.info(f"[precision] Auto: {desc.precision_labels.get(alt, alt)} instead of {precision} - this run "

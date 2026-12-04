@@ -578,6 +578,21 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     assessed = ()
     raw_gib = 0.
     delta = 0.
+    selective = bool(run.get("selective_global_replay", getattr(driver, "selective_global_replay", False)))
+    packed_problem = ""
+    if desc.key == "krea2" and precision in ("auto", "refined_int4"):
+        from fizgig.krea2.refined_int4_archive import qualification_recipe, available_archive
+        try:
+            qualification_recipe(family=desc.key, precision="refined_int4",
+                archive_path=run.get("refined_archive"), global_replay=bool(run.get("global_replay")),
+                selective=selective, optimizer=str(opt), swap=swap, allow_auto_swap=True,
+                auto_batch=bool(run.get("auto_batch")), auto_reclaim=bool(run.get("auto_reclaim")))
+            if pictures != 1 or str(network).lower() != "lora":
+                raise ValueError("Refined INT4 requires ordinary fixed batch-1 LoRA")
+            if not available_archive(run.get("refined_archive")):
+                raise ValueError("Refined INT4 archive is missing or has the wrong size")
+        except ValueError as exc:
+            packed_problem = str(exc)
     if (desc.key == "krea2" and inventory is not None and pictures == 1
             and math.isfinite(megapixels) and megapixels > 0 and run.get("global_replay")
             and (precision == "refined_int4" or (precision == "auto" and run.get("refined_auto"))
@@ -588,7 +603,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         except OSError:
             raw_gib = 0.
         refined_ok = (precision in ("int8", "refined_int4") or
-                      (available_archive(run.get("refined_archive")) and auto_device_supported()))
+                      (not packed_problem and available_archive(run.get("refined_archive")) and auto_device_supported()))
         if refined_ok and raw_gib > 0:
             # The empirical anchor already includes rank32 Muon-ME and EMA.
             # Only charge additional workspace/residency above that recipe.
@@ -740,12 +755,41 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
             modeled_peak = sum(amount for _, amount in candidate)
             if math.isfinite(modeled_peak) and modeled_peak >= 0:
                 display_peak, display_breakdown = modeled_peak, candidate
+    # Keep the conservative launch estimate, but the native display also shows
+    # the signed optimizer/rank delta rather than the launch-only adapter floor.
+    if estimated is None and peak is not None and exact and include_adapter:
+        visual = [[label, value] for label, value in breakdown
+                  if label not in ("Safety margin", "Conservative adapter floor")
+                  and not label.endswith(" card reserve")]
+        visual_peak = sum(value for _, value in visual)
+        if math.isfinite(visual_peak) and visual_peak >= 0:
+            display_peak, display_breakdown = visual_peak, visual
+    eligibility_reason = packed_problem if p == "refined_int4" else ""
+    if eligibility_reason:
+        reason += "; " + eligibility_reason
+    phase_peaks = None
+    if estimated is not None:
+        from fizgig.families.hardware_plan import PHASES
+        phase_peaks = {name: {"gpu_gib": phase.gpu_gib, "host_gib": phase.host_gib}
+                       for name, phase in zip(PHASES, estimated.candidate.peaks)}
+    method = ("selective_global_replay" if selective else "global_replay" if run.get("global_replay") else "standard")
+    # Do not present a storage-only estimate as a calibrated host peak.
+    host_components = None
+    if display_storage:
+        host_components = {"offloaded_weights_gib": max(0., display_storage["main_weights_gib"] -
+                                                          display_storage["gpu_main_weights_gib"])}
+        if components:
+            host_components.update(cpu_master_gib=components["host_masters_gib"],
+                                   staging_max_gib=components["host_staging_max_gib"],
+                                   replay_snapshots_gib=components["host_replay_modeled_gib"])
     auto_requested = precision == "auto" or swap == -1
     over_budget = ((total is not None and free_gb is not None and total > free_gb)
                    or host_fit is False or gpu_storage_fit is False)
     return dict(auto_no_fit=bool(auto_requested and over_budget), **host, host_peak_gib=(estimated.host_peak_gib + REPLAY_HOST_MARGIN_GIB
                 if estimated is not None else None), host_fit=host_fit, gpu_storage_fit=gpu_storage_fit,
-                provisional=estimated is not None,
+                provisional=estimated is not None, eligibility_reason=eligibility_reason,
+                phase_peaks=phase_peaks, host_components=host_components, training_method=method,
+                host_margin_gib=REPLAY_HOST_MARGIN_GIB if estimated is not None else None,
                 native_load_mode=(estimated.candidate.native_load_mode if estimated is not None else None),
                 display_peak_gb=display_peak, display_breakdown=display_breakdown,
                 optimizer_unqualified=(p == "refined_int4" and str(opt).strip().lower() != "muon_me"),
@@ -761,7 +805,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 peak_gb=peak, total_gb=total, free_gb=free_gb, card_gb=card_gb,
                 margin_gb=safety, breakdown=breakdown, census=census, exact_targets=exact,
                 history_keys=keys, target_inventory=inventory,
-                fits=bool(not (p == "refined_int4" and str(opt).strip().lower() != "muon_me") and exact and census and total is not None and free_gb is not None and total <= free_gb and host_fit is not False and gpu_storage_fit is not False and (estimated is None or estimated.status == "fits")))
+                fits=bool(not eligibility_reason and exact and census and total is not None and free_gb is not None and total <= free_gb and host_fit is not False and gpu_storage_fit is not False and (estimated is None or estimated.status == "fits")))
 
 
 def optimizer_components(desc, shapes, rank, optimizer, *, optimizer_args="", exact=False):

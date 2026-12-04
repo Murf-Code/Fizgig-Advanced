@@ -251,6 +251,8 @@ def enforce_launch_assessment(plan, *, qualification=False, require_auto_budget=
     Qualification is explicitly allowed to collect missing peak evidence.
     Legacy native estimates without an exact census remain advisory.
     """
+    if plan.get("eligibility_reason"):
+        raise RuntimeError("Memory preflight: " + plan["eligibility_reason"])
     if plan.get("optimizer_unqualified"):
         raise RuntimeError("Memory preflight: Refined INT4 currently requires Muon-ME")
     if plan.get("gpu_storage_fit") is False:

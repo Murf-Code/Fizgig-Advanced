@@ -476,7 +476,9 @@ def test_refined_shared_plan_reports_and_rejects_exact_storage_shortfalls(monkey
                  for i in range(28) for name, shape in shapes.items()]
     monkeypatch.setattr(vram_plan, "target_inventory", lambda *a, **kw: inventory)
     desc = get("krea2")
-    run = dict(dit_path="mock", network_type="lora", network_dim=32,
+    from fizgig.krea2 import refined_int4_archive
+    monkeypatch.setattr(refined_int4_archive, "available_archive", lambda path: True)
+    run = dict(dit_path="mock", network_type="lora", network_dim=32, refined_archive="fixture",
                optimizer_type="muon_me", ema_decay=.98, global_replay=True)
     for gpu, host, status in ((.1, 32, "gpu"), (12, 4, "host"),
                               (12, 32, "unknown"), (12, 64, "unknown")):
@@ -683,6 +685,14 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
     assert low["optimizer_unqualified"] and high["optimizer_unqualified"]
     assert not low["fits"] and not high["fits"]
     assert not ref["optimizer_unqualified"]
+    from fizgig.training.optimizers import _CATALOG
+    for name in _CATALOG:
+        result = variant(name)
+        assert result["fits"] is False if name != "muon_me" else not result["eligibility_reason"]
+        assert bool(result["eligibility_reason"]) == (name != "muon_me")
+        assert result["optimizer_components"]["optimizer"] == name
+        assert result["display_peak_gb"] >= 0
+        assert set(result["phase_peaks"]) == {"load", "train", "preview"}
     for item in (ref,low,high,rank16):
         assert abs(sum(v for _,v in item["display_breakdown"])-item["display_peak_gb"])<1e-8
         assert abs(sum(v for _,v in item["breakdown"])-item["total_gb"])<1e-8
@@ -737,3 +747,22 @@ def test_optimizer_panel_components_auto_no_fit_cannot_launch(monkeypatch):
     assert result["auto_no_fit"] and not result["fits"] and result["total_gb"]>8.
     with pytest.raises(RuntimeError,match="Memory preflight"):
         hardware_plan.enforce_launch_assessment(result,require_auto_budget=True)
+
+
+def test_catalog_optimizer_memory_inventory_all_ranks():
+    import math
+    from types import SimpleNamespace
+    from fizgig.training.optimizers import _CATALOG
+    from fizgig.families import vram_plan
+    shapes = [(6144, 6144), (1536, 6144), (16384, 6144)] * 28
+    assert set(_CATALOG) <= set(vram_plan.STATE_BYTES)
+    for rank in (4, 16, 32, 64, 128):
+        for opt in _CATALOG:
+            c = vram_plan.optimizer_components(SimpleNamespace(), shapes, rank, opt, exact=True)
+            assert not c["generic_optimizer"]
+            assert all(math.isfinite(c[k]) and c[k] >= 0 for k in
+                       ("weights_gib", "gradients_gib", "state_gib", "workspace_gib", "compile_gib", "resident_gib"))
+            assert math.isclose(c["resident_gib"], c["weights_gib"] + c["gradients_gib"] + c["state_gib"])
+        for args in ("research_r13=compact", "research_r13=compact budget=snr_inv"):
+            c = vram_plan.optimizer_components(SimpleNamespace(), shapes, rank, "lora_tsd", optimizer_args=args, exact=True)
+            assert c["workspace_gib"] > 0 and c["state_gib"] > 0
