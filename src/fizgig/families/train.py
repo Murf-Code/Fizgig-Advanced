@@ -42,6 +42,7 @@ from fizgig.families import quant  # noqa: E402
 from fizgig.families.lora import FamilyLoRA  # noqa: E402
 from fizgig.families.registry import get as get_family  # noqa: E402
 from fizgig.training.adaptive_lr import AdaptiveLR  # noqa: E402
+from fizgig.training.best_checkpoint import DEFAULT_WINDOW as BEST_CHECKPOINT_DEFAULT_WINDOW  # noqa: E402
 from fizgig.training.resume_lr import resume_lr  # noqa: E402
 from fizgig.training.metadata import (build_metadata, training_metadata, bucket_resolutions, latest_sample_image, refresh_checkpoint_thumbnail,  # noqa: E402
                                       resolve_title, sample_for_epoch, thumbnail_data_uri)
@@ -1619,7 +1620,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                  validation_every_steps=0, validation_picked=None, validation_holdout=False, validation_groups=1,
                  int8_rotated_backward=False,
                  validation_early_stop=False, validation_patience=3, validation_min_delta=0.001,
-                 best_checkpoint_mode="off", best_checkpoint_window=32, best_checkpoint_cooldown=100,
+                 best_checkpoint_mode="off", best_checkpoint_window=BEST_CHECKPOINT_DEFAULT_WINDOW, best_checkpoint_cooldown=100,
                  best_checkpoint_min_delta=0.005,
                  auto_reclaim_vram=True, reclaim_slowdown=1.5, reclaim_slow_steps=20, reclaim_warmup_steps=50,
                  reclaim_min_free_gb=vram_reclaim.RECLAIM_FREE_GB, reclaim_cooldown=200, reclaim_max_tries=3,
@@ -5212,7 +5213,7 @@ def setup_parser():
                    help="a training image to check (its file name; repeat for more). None: an even spread")
     p.add_argument("--best_checkpoint_mode", choices=("off", "train", "validation"), default="off",
                    help="Rolling best mid-epoch LoRA: smoothed training loss or fixed validation loss")
-    p.add_argument("--best_checkpoint_window", type=int, default=32,
+    p.add_argument("--best_checkpoint_window", type=int, default=BEST_CHECKPOINT_DEFAULT_WINDOW,
                    help="Number of recent training batches to average before judging a best score")
     p.add_argument("--best_checkpoint_cooldown", type=int, default=100,
                    help="Minimum optimizer/batch steps between best checkpoint writes")

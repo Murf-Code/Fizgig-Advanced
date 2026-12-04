@@ -91,7 +91,7 @@ def test_parser_accepts_both_modes_without_old_cli_changes():
     from fizgig.families.train import setup_parser
     p = setup_parser()
     assert p.get_default("best_checkpoint_mode") == "off"
-    assert p.get_default("best_checkpoint_window") == 32
+    assert p.get_default("best_checkpoint_window") == 128
     assert p.get_default("best_checkpoint_min_delta") == 0.005
 
 
@@ -116,7 +116,7 @@ def test_off_mode_keeps_training_arguments_unchanged(tmp_path):
 def test_training_mode_enables_rolling_smoothing_without_validation(tmp_path):
     cmd = _training_command(tmp_path, "Smoothed training loss")
     assert cmd[cmd.index("--best_checkpoint_mode") + 1] == "train"
-    assert cmd[cmd.index("--best_checkpoint_window") + 1] == "32"
+    assert cmd[cmd.index("--best_checkpoint_window") + 1] == "128"
     assert "--validation_loss" not in cmd
 
 
@@ -171,3 +171,23 @@ def test_step_named_install_preserves_previous_on_failure(tmp_path):
     assert not Path(new).exists() and not Path(new+".tmp.safetensors").exists()
     install_checkpoint(new, lambda path: Path(path).write_bytes(b"new"))
     assert Path(new).read_bytes() == b"new" and old.read_bytes() == b"old"
+
+
+def test_default_window_and_explicit_override():
+    from fizgig.training.best_checkpoint import DEFAULT_WINDOW
+    from fizgig.families import form
+    from fizgig.families.registry import get
+    assert DEFAULT_WINDOW == 128
+    assert form.DEFAULTS["BEST_CHECKPOINT_WINDOW"] == "128"
+    row = next(r for section in form.form(get("krea2"))["sections"]
+               for r in section["rows"] if r and r.get("key") == "BEST_CHECKPOINT_WINDOW")
+    assert row["default"] == "128"
+    tracker = RollingBest("train")
+    for step in range(1, 128):
+        assert tracker.training(0.25, step) is None
+    assert tracker.training(0.25, 128) == 0.25
+    custom = RollingBest("train", window=64)
+    for step in range(1, 64):
+        assert custom.training(0.25, step) is None
+    assert custom.training(0.25, 64) == 0.25
+    assert RollingBest("validation").validation(0.25, 1) == 0.25

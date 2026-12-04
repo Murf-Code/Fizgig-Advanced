@@ -14,7 +14,7 @@ import os
 
 
 MODES = ("off", "train", "validation")
-DEFAULT_WINDOW = 32
+DEFAULT_WINDOW = 128
 DEFAULT_COOLDOWN = 100
 DEFAULT_MIN_DELTA = 0.005  # 0.5% relative improvement
 

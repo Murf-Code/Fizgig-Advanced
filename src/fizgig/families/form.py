@@ -23,6 +23,7 @@ import os
 from fizgig.families import launch
 from fizgig.families.description import POLORA_CHOICE_LABEL
 from fizgig.training import timestep_spread as TS
+from fizgig.training.best_checkpoint import DEFAULT_WINDOW as BEST_CHECKPOINT_DEFAULT_WINDOW
 
 ADAPTIVE_MIN = ("1e-5", "5e-5", "1e-4", "2e-4", "3e-4")
 ADAPTIVE_MAX = ("1e-4", "2e-4", "3e-4", "4e-4")
@@ -162,7 +163,7 @@ DEFAULTS = {
     "VALIDATION_SEED": "42", "VALIDATION_EVERY_STEPS": "0", "VALIDATION_PICKED": [], "VALIDATION_HOLDOUT": True, "INT8_ROTATED_BACKWARD": False,
     "POLORA_MAGNITUDE": "", "POLORA_CURVATURE": "", "POLORA_COMPILE": True, "PURESOAP_BOUND": "512",
     "VALIDATION_EARLY_STOP": False, "VALIDATION_PATIENCE": "3",
-    "BEST_CHECKPOINT_MODE": "Off", "BEST_CHECKPOINT_WINDOW": "32",
+    "BEST_CHECKPOINT_MODE": "Off", "BEST_CHECKPOINT_WINDOW": str(BEST_CHECKPOINT_DEFAULT_WINDOW),
     "BEST_CHECKPOINT_COOLDOWN": "100", "BEST_CHECKPOINT_MIN_DELTA": "0.5",
     "ADAPTIVE_LR": False, "ADAPTIVE_LR_ON_VAL": True, "ADAPTIVE_LR_MIN": "1e-5", "ADAPTIVE_LR_MAX": "4e-4",
     "CONTEXT_LORA_PATH": "", "CONTEXT_LORA_STRENGTH": "1.0", "FAMILY_DOP": False, "FAMILY_MULTI_PERSON": False, "FAMILY_DOP_TRIGGER": "",
@@ -1046,7 +1047,8 @@ def form(desc):
              ["Off", "Smoothed training loss", "Fixed validation loss"], default="Off", place="save_cadence"),
         _row("BEST_CHECKPOINT_WINDOW", "Training loss window (steps)",
              hint="How many recent training batches to average before selecting a low-loss checkpoint. "
-             "32 is a good starting point; not used for Fixed validation loss.", default="32"),
+             f"{BEST_CHECKPOINT_DEFAULT_WINDOW} is a good starting point; not used for Fixed validation loss.",
+             default=str(BEST_CHECKPOINT_DEFAULT_WINDOW)),
         _row("BEST_CHECKPOINT_COOLDOWN", "Minimum steps between best saves",
              hint="Prevents repeated disk writes on tiny improvements. A new best still needs a meaningful "
              "improvement after this many steps.", default="100"),
