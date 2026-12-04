@@ -6313,7 +6313,7 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 .total-vram-summary { display:flex; justify-content:space-between; gap:8px; align-items:baseline; }
 .total-vram-summary b { font-size:17px; font-variant-numeric:tabular-nums; }
 .total-vram-summary span { font-size:11px; color:var(--text-secondary); }
-.total-vram-bar { display:flex; position:relative; height:16px; border-radius:4px; background:var(--bg-hover); overflow:hidden; outline:1px solid var(--border); }
+.total-vram-bar { display:flex; position:relative; height:16px; border-radius:4px; background:#000; overflow:hidden; outline:1px solid var(--border); }
 .total-vram-segment { height:100%; flex:none; }
 .total-vram-limit { position:absolute; top:0; bottom:0; width:2px; background:#ef4444; box-shadow:0 0 0 1px var(--bg-inset); pointer-events:none; }
 .total-vram-legend { display:grid; gap:4px; margin-top:3px; }
@@ -6335,7 +6335,7 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 .vram-color-other { background:#4db9c6; }
 .vram-color-margin { background:#8490a2; }
 .vram-color-existing { background:#71717a; }
-.vram-color-headroom { background:var(--bg-hover); outline:1px solid var(--border); outline-offset:-1px; }
+.vram-color-headroom { background:#000; }
 
 /* Keep the capacity readout concise at the same width as optimizer estimates. */
 .total-vram-status { display:flex; justify-content:space-between; align-items:baseline; gap:6px; flex-wrap:wrap;
@@ -6362,9 +6362,11 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 .vram-updating .total-vram-bar,.vram-updating .vram-optimizer-rows { opacity:1; }
 .total-vram-bar { height:22px; display:block; }
 .total-vram-segment { position:absolute; top:0; bottom:0; left:0; transition:left .28s cubic-bezier(.22,.75,.25,1),width .28s cubic-bezier(.22,.75,.25,1); }
-.total-vram-limit { z-index:1; transition:left .35s cubic-bezier(.2,.7,.2,1); }
+.total-vram-overflow { position:absolute; top:0; bottom:0; left:100%; width:0; z-index:1;
+  background:#d83b42; transition:left .28s cubic-bezier(.22,.75,.25,1),width .28s cubic-bezier(.22,.75,.25,1); }
+.total-vram-limit { z-index:2; background:#f5f5f5; transition:left .28s cubic-bezier(.22,.75,.25,1); }
 .optimizer-vram-fill { transition:width .28s cubic-bezier(.22,.75,.25,1); }
-@media(prefers-reduced-motion:reduce) { .total-vram-segment,.total-vram-limit,.optimizer-vram-fill { transition:none; } }
+@media(prefers-reduced-motion:reduce) { .total-vram-segment,.total-vram-overflow,.total-vram-limit,.optimizer-vram-fill { transition:none; } }
 
 /* Model residency is separate from the already swap-adjusted peak budget. */
 .vram-residency { display:grid; gap:3px; padding:5px 0; }

@@ -62,6 +62,8 @@ Last reconciled: 2026-11-30 (local). Canonical ledger: [WIP/RESEARCH_STATUS.md](
 
 **2026-12-04 — Responsive memory graphs:** Reduce form edit debounce to 85 ms, introduce a bounded opaque preview token with condition-variable result polling through a lightweight endpoint, and stop full-form 2.5-second polling for memory work. Invalidate stale results immediately and keep previous bars visible at full opacity; retain keyed nodes and smooth 280 ms transitions. Keep isolated short-lived planner subprocesses so no persistent CUDA context competes with training. CPU test covers token/wake/expiry; physical timing and browser validation pending. No changes to launch admission or memory formulas.
 
+**2026-12-04 — Capacity bar overflow UX:** Free capacity is black, with no separate consumer legend row. An animated red tail overlays only demand beyond installed capacity, with a visible capacity boundary. The primary warning is qualitative, not a subtraction equation. The bar scales to fit overflow without clipping; the marker distinguishes the physical limit. Existing training estimates, free-memory telemetry and launch budgets unchanged. Added retained-node overflow/return-to-fit regressions; browser and CI validation pending.
+
 ## How to use this ledger
 
 - This is a cross-chat index, not a substitute for protocols, raw results or source inspection.

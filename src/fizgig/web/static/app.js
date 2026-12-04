@@ -1583,6 +1583,9 @@ function updateVramStack(bar, rows, scale, capacity, over) {
       bar._segments[r.color] = node;
       bar.append(node);
     }
+    bar._overflow = el("span",{class:"total-vram-overflow","aria-hidden":"true"});
+    bar._overflow.style.width = "0%";
+    bar.append(bar._overflow);
     bar._limit = el("span",{class:"total-vram-limit",title:"GPU capacity limit"});
     bar.append(bar._limit);
   }
@@ -1592,9 +1595,15 @@ function updateVramStack(bar, rows, scale, capacity, over) {
     node.style.width = r.width+"%";
     node.title = rows.filter(x=>x.color===r.color && x.value>0).map(x=>x.label+": "+x.value.toFixed(2)+" GiB").join("\n");
   }
-  bar._limit.hidden = !(over > 0 && capacity !== null);
-  if (!bar._limit.hidden) bar._limit.style.left = 100*capacity/scale+"%";
-  bar.setAttribute("aria-label",rows.map(r=>r.label+": "+r.value.toFixed(2)+" GiB").join("; "));
+  const hasOverflow = capacity !== null && Number.isFinite(over) && over > 0;
+  const limit = hasOverflow ? 100*capacity/scale : 100;
+  bar._overflow.style.left = limit+"%";
+  bar._overflow.style.width = (hasOverflow ? 100*over/scale : 0)+"%";
+  bar._overflow.title = hasOverflow ? over.toFixed(2)+" GiB estimated beyond dedicated VRAM" : "";
+  bar._limit.hidden = !hasOverflow;
+  bar._limit.style.left = limit+"%";
+  bar.setAttribute("aria-label",rows.map(r=>r.label+": "+r.value.toFixed(2)+" GiB").join("; ")+
+    (hasOverflow ? "; "+bar._overflow.title : ""));
 }
 
 // VRAM_SWAP_MATH_BEGIN
@@ -1658,8 +1667,8 @@ function vramSpillStatus(plan, c) {
     return {tone:"muted",text:"Spill risk unknown · free VRAM unavailable"};
   if (plan?.gpu_storage_fit === false || c.freeHeadroom < -1e-8)
     return {tone:"danger",text:c.spillEstimate > 0
-      ? "Spill or OOM risk · "+c.spillEstimate.toFixed(2)+" GiB above free VRAM"
-      : "Spill or OOM risk · model storage exceeds free VRAM"};
+      ? "Estimated to exceed dedicated VRAM"
+      : "Model storage exceeds free VRAM"};
   if (plan?.eligibility_reason || plan?.host_fit === false)
     return {tone:"muted",text:"Training blocked · see launch details"};
   if (c.launchOver > 0 || plan?.auto_no_fit)
@@ -1812,7 +1821,8 @@ function renderTotalVram(host, plan) {
     weights:"LoRA weights",gradients:"Gradients",state:"Optimizer state",
     ema:"EMA",existing:"Windows & other apps"};
   for (const r of c.rows) {
-    if (r.value <= 0) continue;
+    // Free capacity is the black remainder, not a memory consumer.
+    if (r.value <= 0 || r.color === "headroom") continue;
     legend.append(el("div",{class:"total-vram-item",title:r.label+": "+fmt(r.value)},
       el("span",{class:"total-vram-swatch vram-color-"+r.color,"aria-hidden":"true"}),
       el("span",{text:shortLabels[r.color] || r.label}),el("b",{text:fmt(r.value)})));
