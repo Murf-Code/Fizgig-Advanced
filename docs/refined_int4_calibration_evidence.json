@@ -243,6 +243,24 @@
     "preview_extra_device_gib_per_mp": 4,
     "preview_host_allowance_gib": 1,
     "preview_extra_host_gib_per_mp": 2,
-    "notes": "Engineering allowances, not measured phase peaks. Exact resident weight deltas and current optimizer-workspace adjustments; native legacy baseline as floor. No shared GPU memory credit; compare live physical host and dedicated GPU free budgets. Full RAW loading and optional master duplication are separately modeled. Native preference where estimated fit; timing unavailable across hardware. Current eligibility is ordinary rank/alpha32 unrestricted Global Replay Muon-ME batch1, <=1024², reclaim off."
+    "notes": "Engineering allowances, not measured phase peaks. Exact resident weight deltas and current optimizer-workspace adjustments; native legacy baseline as floor. No shared GPU memory credit; compare live physical host and dedicated GPU free budgets. Full RAW loading and optional master duplication are separately modeled. Native preference where estimated fit; timing unavailable across hardware. Current eligibility is ordinary LoRA with valid rank/alpha/resolution, unrestricted Global Replay Muon-ME batch1, reclaim off.",
+    "rank_resolution_model": {
+      "rank_anchor": 32,
+      "rank64_reserved_mib": {
+        "int8": 9174,
+        "refined_int4": 9022
+      },
+      "resolution_anchor_pixels": 1048576,
+      "larger_resolution_pixels": 1557504,
+      "larger_resolution_reserved_mib": {
+        "int8": 8170,
+        "refined_int4": 8472
+      },
+      "minimum_positive_resolution_slope_gib_per_mp": 1.5,
+      "rank_growth": "max of positive Matrix LoRA/optimizer adjustment and positive linear extrapolation from rank32 to rank64 measured reserved delta",
+      "resolution_growth": "positive area difference above 1024 squared times the larger of measured slope or 1.5 GiB/MP; replay snapshot host storage scales with area",
+      "actual_bucket_policy": "recheck max of requested and actual cached bucket MP before model loading",
+      "limits": "No joint high-rank/high-MP GPU measurement; estimates only. No fixed rank or resolution cap; valid settings subject to joint budgets. Legacy manual rank32 <=1024² unknown-fit exception only; higher workloads require known fit."
+    }
   }
 }
