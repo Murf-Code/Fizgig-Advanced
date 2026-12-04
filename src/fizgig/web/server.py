@@ -1239,6 +1239,8 @@ def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=
         raise ValueError(f"Unknown family: {family_key}")
     prefs = load_prefs()
     values = dict(values or {})
+    from fizgig.krea2.refined_int4_archive import pinned_models
+    models = {**(models or {}), **pinned_models(family_key, values)}
     if resume:
         values["RESUME_TRAINING"] = resume
     trig = folder_trigger(image_folder)
@@ -1930,6 +1932,10 @@ def _continue_run(run_id, more="", queue_ok=True, values=None):
     if pt is None:
         return {"error": "Nothing to continue from: this run's saved state isn't there any more."}
     values = {k: v for k, v in (values or rec.get("values") or {}).items() if not str(k).startswith("__")}
+    from fizgig.krea2.refined_int4_archive import PIN_KEY
+    saved_pin = (rec.get("values") or {}).get(PIN_KEY)
+    if saved_pin is not None:
+        values[PIN_KEY] = saved_pin
     if str(more or "").strip():
         try:
             values[pt["key"]] = str(int(str(more).strip()))
@@ -2125,6 +2131,9 @@ def _start_one(family_key, values, image_folder, resume, ft_continue, note, mode
     desc, inputs, plan = _plan(family_key, values, image_folder, resume, ft_continue, models)
     if plan.problems:
         return {"problems": plan.problems}
+    from fizgig.krea2.refined_int4_archive import pin_launch
+    if family_key == "krea2":
+        values = pin_launch(values, inputs.get("models") or {})
     lk = desc.preview_look() if desc is not None else None
     if lk is not None and lk.fetch_on_use and (values or {}).get("FAMILY_PREVIEW_LOOK"):
         # a run started with the SFT look ticked (from the queue, a script or a helper's lead) fetches it as the
@@ -5121,6 +5130,9 @@ class Handler(BaseHTTPRequestHandler):
                 desc, inputs, plan = _plan(fam, vals, folder)
                 if plan.problems:
                     return self.json({"problems": plan.problems})
+                from fizgig.krea2.refined_int4_archive import pin_launch, PIN_KEY
+                if fam == "krea2":
+                    vals = pin_launch(vals, inputs.get("models") or {})
                 out_dir, lora = inputs["LORA_OUTPUT_DIR"], inputs["LORA_NAME"]
                 was_cont = bool(editing and ((webqueue.get(editing) or {}).get("values") or {}).get("__continue"))
                 taken = "" if was_cont else name_taken(vals, inputs)
@@ -5157,6 +5169,9 @@ class Handler(BaseHTTPRequestHandler):
                         if pt["kind"] == "state" and to <= pt["done"]:
                             return self.json({"error": f"It's saved at epoch {pt['done']}: set Max Train Epochs above "
                                                        f"{pt['done']} for it to train on."}, 400)
+                        saved_pin = (rec.get("values") or {}).get(PIN_KEY)
+                        if saved_pin is not None and vals.get(PIN_KEY) != saved_pin:
+                            return self.json({"error": "Keep the continued run's pinned Refined INT4 base."}, 400)
                         vals = {**vals, "__continue": was["__continue"]}
                     if not webqueue.update(editing, fam, vals, folder, lora, out_dir):
                         return self.json({"error": "That run has left the queue - add this as a new one instead."},
