@@ -54,7 +54,7 @@ from fizgig.dataset.masks import is_mask_file
 
 PRECISION_LABELS = {"auto": "Auto (fits your free VRAM)", "bf16": "bf16 (full precision)",
                     "int8": "INT8 (8-bit, fastest)", "nf4": "4-bit NF4 (smallest)",
-                    "hqq": "4-bit HQQ (more accurate 4-bit)"}
+                    "hqq": "4-bit HQQ (more accurate 4-bit)", "refined_int4": "Refined INT4"}
 PAIR_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 
 
@@ -1539,7 +1539,10 @@ def train_command(desc, inputs, plan):
     except ValueError:
         pass
     if len(desc.precisions) > 1:
-        cmd += ["--precision", precision_key(desc, st.get("FAMILY_PRECISION"))]
+        chosen_precision = precision_key(desc, st.get("FAMILY_PRECISION"))
+        cmd += ["--precision", chosen_precision]
+        if chosen_precision == "refined_int4":
+            cmd += ["--refined_int4_archive", os.path.abspath(_model(st, desc, "refined_int4_archive"))]
     if ("int8" in desc.precisions and str(st.get("INT8_ROTATED_BACKWARD", False)).lower() in ("true", "1", "on")
             and precision_key(desc, st.get("FAMILY_PRECISION")) in ("int8", "auto")):
         cmd.append("--int8_rotated_backward")     # experimental, opt-in: the trainer uses it only on an INT8 base
@@ -2525,10 +2528,32 @@ def precision_problems(desc, inputs):
     """A Base precision picked by hand that the DiT file can't load at (MiniMax H3's int8 of its full unpruned file,
     #357), refused at Start with what to pick instead. Auto leaves such a
     precision out by itself (quant.plan with dit_path)."""
-    if len(desc.precisions) < 2 or not desc.driver or ft_on(desc, inputs):
+    if len(desc.precisions) < 2 or not desc.driver:
         return []
     prec = precision_key(desc, inputs.get("FAMILY_PRECISION"))
-    if prec == "auto":
+    if prec == "refined_int4":
+        from fizgig.krea2.refined_int4_archive import qualification_recipe, ARCHIVE_BYTES
+        archive = _model(inputs, desc, "refined_int4_archive")
+        tokens = option_tokens(desc, inputs)[0]
+        errors = []
+        try:
+            qualification_recipe(family=desc.key, precision=prec, archive_path=archive,
+                                 global_replay="training_method=global_replay" in tokens,
+                                 selective="selective_block_check=1" in tokens,
+                                 optimizer=_s(inputs.get("OPTIMIZER_TYPE")),
+                                 swap=swap_blocks(inputs.get("blocks_swap", inputs.get("BLOCKS_SWAP"))),
+                                 auto_batch=batch_auto(desc, inputs),
+                                 auto_reclaim=reclaim_on(inputs.get("vram_reclaim")))
+        except ValueError as exc:
+            errors.append(str(exc))
+        if archive and (not os.path.isfile(archive) or os.path.getsize(archive) != ARCHIVE_BYTES):
+            errors.append("Refined INT4 archive is missing or has the wrong size. Set the locked local file in Preferences.")
+        if (ft_on(desc, inputs) or slider_on(desc, inputs) or edit_on(desc, inputs)
+                or batch_size(desc, inputs) != 1
+                or str(inputs.get("NETWORK_TYPE") or "").startswith("LoKR")):
+            errors.append("Refined INT4 qualification needs ordinary batch-1 LoRA training.")
+        return errors
+    if ft_on(desc, inputs) or prec == "auto":
         return []
     dit = _model(inputs, desc, "dit")
     toks = option_tokens(desc, inputs)[0]
