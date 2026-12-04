@@ -766,3 +766,7 @@ Sol GO only at 601329c750006f4371ddfcfc84b31d95f4f98802 for starting original ei
 ### 2026-12-03 — Refined INT4 planner coordination
 
 User requested reuse of Matrix/Selective VRAM estimator work and audited WIP promotion only. Source comparison: WIP 0232c8be already has newer shared general planner, exact targets, optimizer inventory and recipe-scoped history (vram_plan.py blob a7f231de); this branch's additional adam_research_bytes/adam_header_payload and research Lion/AdEMAMix IDs are scoped to experimental fixed-slab arms, not whole-device fit. memory_budget.py byte-identical to WIP. Do not replace the WIP planner with this older research version. Refined INT4 integration extends WIP on test/refined-int4-integration, including separate host RAM/VRAM budgets and 32/64 GiB systems. Keep current Adam research independent; no optimizer math changes or new GPU work authorized by this handoff.
+
+### 2026-12-03 — ME replay handoff
+
+User identified Matrix branch as likely source of prior ME/replay restriction discussion; both Matrix trainer paths lack the blanket WIP gate. Integration branch f13e0b0/a56e12a permits unrestricted Global Replay for Muon-ME and Polaris-ME, adds four lifecycle tests (7dbc1a0) and workflow (5ba7a33), pending CI. Selective needs existing exact probe-anchor continuation port from research/selective-global-replay before normal launch. No changes to optimizer mathematics or current Adam research. WIP promotion only after verification and audit.
