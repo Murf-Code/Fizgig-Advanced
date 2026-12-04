@@ -1638,8 +1638,11 @@ function renderOptimizerVram(plan, kind) {
   const fmt = n => n < .1 ? (n*1024).toFixed(1)+" MiB" : n.toFixed(2)+" GiB";
   const values = {state:c.state_gib,workspace:c.workspace_gib,weights:c.weights_gib,gradients:c.gradients_gib,
     compile:Number.isFinite(c.compile_gib) && c.compile_gib > 0 ? c.compile_gib : 0};
-  const max = Math.max(.000001,...Object.values(values));
-  view.subtitle.textContent = "Rank "+c.rank+" · "+(c.exact_targets?"Matched targets":"Approximate targets")+" · bars relative to largest";
+  // Keep a common non-shrinking scale during edits; proportional rank changes must visibly move the bars.
+  const largest = Math.max(1,...Object.values(values));
+  view.scale = Math.max(view.scale || 1, 2**Math.ceil(Math.log2(largest)));
+  const max = view.scale;
+  view.subtitle.textContent = "Rank "+c.rank+" · "+(c.exact_targets?"Matched targets":"Approximate targets")+" · 0–"+max+" GiB scale";
   for (const [color,value] of Object.entries(values)) {
     const item = view.items[color];
     item.line.hidden = color === "compile" && value === 0;
