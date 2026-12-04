@@ -19424,7 +19424,7 @@ document.addEventListener("load", (e) => {
   img.classList.toggle("see-through", see);
 }, true);
 
-// Samples: move through the visible layout, not the order of the files.
+// Samples and caption cards: move through the visible layout, not the order of the files.
 function sampleLightboxNeighbor(pics, at, key) {
   const cur = pics[at] && pics[at].sampleNav;
   const across = key === "ArrowLeft" || key === "ArrowRight";
@@ -19455,10 +19455,11 @@ function wireLightbox() {
       const m = /_e(\d{6})_(\d{2})_/.exec((fig && fig.title) || "");     // a preview: its epoch and prompt number
       // Keep the layout coordinates even if the periodic gallery refresh replaces the tiles.
       const cell = i.closest(".prompt-grid td");
-      const sampleNav = !i.closest("#gallery") ? null : cell ?
+      const captionGrid = !!(fig && fig._cap && i.closest(".captions-grid"));
+      const sampleNav = !i.closest("#gallery") && !captionGrid ? null : cell ?
         {x: cell.cellIndex, y: cell.parentElement.rowIndex, tolerance: 0} :
         (() => { const rect = (fig || i).getBoundingClientRect(); return {x: rect.left, y: rect.top, tolerance: 2}; })();
-      return {src: fullPicture(i.currentSrc || i.src), name: label || i.alt, cap: fig && fig._cap, sampleNav,
+      return {src: fullPicture(i.currentSrc || i.src), name: label || i.alt, cap: fig && fig._cap, sampleNav, captionGrid,
               samplePath: i.dataset.sampleBlurPath || "", sampleTime: i.dataset.sampleBlurTime || "",
               mode: (fig && fig._mode) || "", ep: m ? Number(m[1]) : null, idx: m ? Number(m[2]) : null};
     });
@@ -19505,7 +19506,8 @@ function wireLightbox() {
       const d = {ArrowLeft: -1, ArrowRight: 1, ArrowUp: -1, ArrowDown: 1}[e.key];
       if (/^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || "")) return;
       const cur = S.lb.list[S.lb.at], across = e.key === "ArrowLeft" || e.key === "ArrowRight";
-      if (cur && cur.sampleNav) {
+      // Caption cards keep sequential left/right navigation; up/down follows the visible column.
+      if (cur && cur.sampleNav && (!cur.captionGrid || !across)) {
         e.preventDefault();
         const next = sampleLightboxNeighbor(S.lb.list, S.lb.at, e.key);
         if (next >= 0) lightboxStep(next);
