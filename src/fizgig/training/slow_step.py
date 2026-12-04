@@ -47,9 +47,10 @@ class SlowStepWatch:
                 else "lower the resolution or turn off EMA or a context LoRA (Blocks Swap is already at its most)")
         return (f"[vram] Training steps take {now:.1f} s, about {now / expected:.0f}x longer than this card's "
                 f"validation passes ({self.pass_s:.2f} s each) say a step should take (about {expected:.1f} s). That "
-                f"usually means training ran out of VRAM and Windows moved part of it into shared GPU memory. Check "
-                f"Task Manager > Performance > GPU: if Shared GPU memory is above a few hundred MB while it trains, "
-                f"stop and {swap}.")
+                f"can indicate VRAM paging, but optimizer refresh, transfer waits and runtime stalls can also cause it. "
+                f"Check dedicated and shared GPU memory against their idle baseline; shared allocations alone are not "
+                f"proof of paging. If memory pressure is sustained, stop and {swap}. "
+                f"For Krea 2 phase diagnostics, use FIZGIG_PHASE_TIMING=1 and MUSUBI_TUNER_OFFLOADER_DEBUG=1.")
 
 
 def warmup_line(now_s, start_s):

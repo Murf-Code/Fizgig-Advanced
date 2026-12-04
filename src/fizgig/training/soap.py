@@ -10,6 +10,7 @@ import torch
 import torch.optim as optim
 
 from itertools import chain
+from fizgig.training.phase_timing import soap_refresh
 
 # Parts of the code are modifications of Pytorch's AdamW optimizer
 # Parts of the code are modifications of code from https://github.com/jiaweizzhao/GaLore/blob/master/galore_torch/galore_projector.py
@@ -396,9 +397,11 @@ class SOAP(optim.Optimizer):
                         state['GG'][idx].lerp_(outer_product, 1-state['shampoo_beta'])
                      
         if state['Q'] is None:
-            state['Q'] = self.get_orthogonal_matrix(state['GG'])
+            with soap_refresh("eigh", grad.device):
+                state['Q'] = self.get_orthogonal_matrix(state['GG'])
         if state['step'] > 0 and state['step'] % state['precondition_frequency'] == 0:
-            state['Q'] = self.get_orthogonal_matrix_QR(state, max_precond_dim, merge_dims)
+            with soap_refresh("qr", grad.device):
+                state['Q'] = self.get_orthogonal_matrix_QR(state, max_precond_dim, merge_dims)
             # state['Q'] = self.get_fast_QR(state, max_precond_dim, merge_dims)             
 
         if state["step"] > 0:

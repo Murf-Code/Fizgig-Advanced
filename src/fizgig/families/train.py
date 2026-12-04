@@ -1531,6 +1531,8 @@ def train_family(family, dit_path, dataset_config, *args, **kwargs):
     finally:
         from fizgig.training import perf_watch as _perf_watch
         _perf_watch.finish()                 # the readout's summary: the log and the run card
+        from fizgig.training import phase_timing
+        phase_timing.clear()
         _give_back_holdout(dataset_config)
         from fizgig.modules.int8_train import set_rotated_backward
         set_rotated_backward(False)          # this run's own (an in-process run after it starts exact again)
@@ -3886,6 +3888,11 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         cooldown=reclaim_cooldown, max_tries=reclaim_max_tries, min_free_gb=reclaim_min_free_gb) if (auto_reclaim_vram and _cuda and ftr is None) \
         else None
     step_clock = {"t": 0.0, "dirty": True}  # this optimizer step's training seconds; dirty: not a clean step
+    from fizgig.training import phase_timing
+    phase_steps = phase_timing.requested_steps() if desc.key == "krea2" and not finetune and not slider else 0
+    phase_seen = 0
+    if phase_steps:
+        logger.info("[phase-timing] synchronized diagnostics enabled for first %d local batches; timing is intrusive", phase_steps)
 
     def _reclaim_vram(why, manual=False):
         _tr = time.time()
@@ -4774,6 +4781,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 _lrm *= next((m for pat, m in lr_boost if pat in _ik), 1.0)
             lr_acc.append(_lrm)
             _t_step = time.time()
+            phase = phase_timing.begin(device, phase_seen < phase_steps) if phase_steps else None
+            if phase is not None:
+                phase_seen += 1
             if i == 0:
                 step_clock["dirty"] = True     # an epoch's first step carries its start-up work
             _where = f"step {global_step + 1}, items={batch.get('item_keys')}"
@@ -4873,6 +4883,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 if ftr is not None and ftr.fused is not None:
                     ftr.fused.scale = lr_acc[-1] if lr_acc else 1.0   # each weight steps in this backward's hooks
                 require_finite(_scaled, f"weighted loss ({_where})")
+                if phase is not None:
+                    phase.mark("forward_prepare")
                 if getattr(driver, "manual_loss_backward", False):
                     if _wb is not None:
                         raise RuntimeError("Global replay does not support batched loss weighting.")
@@ -4886,9 +4898,15 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     dop_sum[1] += 1
                 for _p in _frozen_now:
                     _p.requires_grad_(True)
+            if phase is not None:
+                phase.mark("backward_replay")
             pending += 1
             if pending >= accum:
                 _update()
+                if phase is not None:
+                    phase.mark("update")
+            if phase is not None:
+                phase_timing.finish(phase, global_step + 1)
             step_clock["t"] += time.time() - _t_step
             global_step += 1
             if test_cap and global_step >= test_cap[1]:

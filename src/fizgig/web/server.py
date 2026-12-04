@@ -256,6 +256,20 @@ def _poll_stats_loop():
         time.sleep(1.0)
 
 
+def _poll_shared_gpu_loop():
+    # Independent, lower-rate WDDM read: never delays dedicated GPU/RAM polling.
+    from fizgig.utils.shared_gpu_memory import read_windows_shared_bytes
+    while True:
+        with _lock:
+            started = _run.get("started_at")
+        value = read_windows_shared_bytes()
+        with _lock:
+            _stats["shared_gpu_bytes"] = value
+            if value is not None and started == _run.get("started_at"):
+                _stats["shared_gpu_peak_bytes"] = max(_stats.get("shared_gpu_peak_bytes") or 0, value)
+        time.sleep(5.0)
+
+
 def _side_extras() -> dict:
     """The sidebar's monitor beyond the GPU: the drive LoRAs are saved to (the run's, else the output folder in
     Preferences), the jobs going in the background (captions, a model download, Image Prep, the Profiler, an
@@ -2277,6 +2291,7 @@ def _run_stages(stages, out_dir):
         _run["started_at"] = time.time()
         _run["training_at"] = None             # the Training stage's start (the run summary's Training time)
         _stats["vram_peak"] = 0                # this run's peak, not the server's
+        _stats["shared_gpu_peak_bytes"] = None
     push_notifications.emit("started", _run.get("lora"))
     for stage in stages:
         with _lock:
@@ -6520,6 +6535,8 @@ def run_server(host, port=None, password=None, password_arg=False, open_browser=
     if str(load_prefs().get("update_check", "1")) != "0":     # Preferences > Network: Check for new releases
         __import__("fizgig.web.update_check", fromlist=["x"]).start()   # a newer release? (the About button says)
     threading.Thread(target=_poll_stats_loop, daemon=True).start()
+    if os.name == "nt":
+        threading.Thread(target=_poll_shared_gpu_loop, daemon=True, name="fizgig-wddm-memory").start()
     # the page's first ask is the schema, and its first build imports torch (block maps, the optimizer list): seconds,
     # more on a slow disk. Built now, while the window or browser opens, the page has it sooner (#249)
     def _warm():

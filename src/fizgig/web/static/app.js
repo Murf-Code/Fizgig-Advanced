@@ -3782,8 +3782,15 @@ async function pollStats() {
   host.append(el("div", {class: "gpu-name", text: s.device_name}));
   if (s.util !== undefined && s.util !== null) host.append(meter("GPU", `${Math.round(s.util)}%` +
     (s.temp ? ` · ${Math.round(s.temp)}°C` : ""), s.util / 100, s.temp >= 85));
-  host.append(meter("VRAM", `${gb(s.vram[0])} / ${gb(s.vram[1])} GB`, s.vram[1] ? s.vram[0] / s.vram[1] : 0,
+  host.append(meter("Dedicated VRAM", `${gb(s.vram[0])} / ${gb(s.vram[1])} GB`, s.vram[1] ? s.vram[0] / s.vram[1] : 0,
     s.vram[1] && s.vram[0] / s.vram[1] > 0.95));
+  if (s.shared_gpu_bytes != null) {
+    const title = "Windows shared GPU memory across all adapters (all programs). Includes pinned staging and other allocations; not proof of VRAM paging. No capacity estimate.";
+    const peak = s.shared_gpu_peak_bytes == null ? "" : " · sampled peak "+gb(s.shared_gpu_peak_bytes)+" GB";
+    host.append(el("div",{class:"meter",title},
+      el("div",{class:"meter-head"},el("span",{text:"Shared GPU RAM"}),el("span",{text:gb(s.shared_gpu_bytes)+" GB"})),
+      el("div",{class:"optimizer-vram-sub",text:"All adapters"+peak})));
+  }
   host.append(meter("RAM", `${gb(s.ram[0])} / ${gb(s.ram[1])} GB`, s.ram[1] ? s.ram[0] / s.ram[1] : 0,
     s.ram[1] && s.ram[0] / s.ram[1] > 0.95));
   // the drive LoRAs go to: checkpoints and saved states fill it fast (red under 5% or 20 GB free)
@@ -3971,8 +3978,13 @@ function runPerf(perf, live) {
   chip(sm ? "GPU avg" : "GPU", v.gpu_util == null ? null : pct(v.gpu_util) + (v.gpu_w != null ? ` · ${Math.round(v.gpu_w)} W` : ""),
     v.gpu_util == null ? "" : v.gpu_util < PERF_GPU_LOW ? "warn" : "ok", "How busy the graphics card was, and its power draw");
   const vram = sm ? v.vram_peak_gb : v.vram_gb, tot = v.vram_total_gb;
-  chip(sm ? "VRAM peak" : "VRAM", vram == null ? null : `${vram.toFixed(1)}${tot ? " / " + tot.toFixed(0) : ""} GB`, "",
-    "Graphics card memory in use (all programs)");
+  chip(v.vram_source === "torch_reserved" ? (sm ? "Allocator peak" : "Allocator") : (sm ? "Dedicated VRAM peak" : "Dedicated VRAM"),
+    vram == null ? null : `${vram.toFixed(1)}${tot ? " / " + tot.toFixed(0) : ""} GB`, "",
+    v.vram_source === "torch_reserved" ? "PyTorch allocator reserved, not device-wide dedicated usage" : "Device-wide sampled dedicated memory");
+  const alloc = sm ? v.torch_allocated_peak_gib : v.torch_allocated_gib;
+  const reserved = sm ? v.torch_reserved_peak_gib : v.torch_reserved_gib;
+  chip(sm ? "Torch alloc peak" : "Torch allocated", alloc == null ? null : alloc.toFixed(2)+" GiB", "", "Training process tensor allocations; not device-wide");
+  chip(sm ? "Torch reserve peak" : "Torch reserved", reserved == null ? null : reserved.toFixed(2)+" GiB", "", "Training process caching allocator; peak sampled across reset intervals");
   chip(sm ? "CPU avg" : "CPU", pct(v.cpu), "", "How busy the processor was (all programs)");
   chip(sm ? "Disk avg" : "Disk", v.disk_mb_s == null ? null : `${Math.round(v.disk_mb_s)} MB/s`, "",
     "How fast the drives were read (all programs)");
