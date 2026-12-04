@@ -663,6 +663,8 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 if estimated is not None else None), host_fit=host_fit, gpu_storage_fit=gpu_storage_fit,
                 provisional=estimated is not None,
                 storage_components=components,
+                optimizer_components=optimizer_components(desc, shapes, rank, opt, optimizer_args=args, exact=exact)
+                    if include_adapter and str(network).lower()=="lora" else None,
                 precision=p, swap=n, reason=reason, extra_gb=extra, extra_why=why,
                 corrections={p: c for p, (c, _) in corr.items()},
                 correction_notes=sorted({w for _, w in corr.values() if w}),
@@ -671,6 +673,31 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 history_keys=keys, target_inventory=inventory,
                 fits=bool(exact and census and total is not None and free_gb is not None and total <= free_gb and host_fit is not False and gpu_storage_fit is not False and (estimated is None or estimated.status == "fits")))
 
+
+def optimizer_components(desc, shapes, rank, optimizer, *, optimizer_args="", exact=False):
+    """Absolute modeled FP32 LoRA tensor inventory, not an extra charge to peak VRAM.
+
+    Reuse the same state and workspace formulas as extra_gb. Unverified
+    header-wide shapes are indicative only, never an exact target count.
+    """
+    if not shapes:
+        return None
+    shapes = list(shapes)
+    rank = int(rank)
+    opt = str(optimizer or "").strip().lower()
+    args = optimizer_args or ""
+    if opt in ("automagic3", "automagic4") and getattr(desc, "automagic_sign_window", None) and "polarity_history" not in args:
+        args = f"{args} polarity_history={desc.automagic_sign_window}".strip()
+    weights = 4 * sum(a*b for a,b in _factor_shapes(shapes, rank)) / 2**30
+    resident = adapter_gb(shapes, rank, opt, optimizer_args=args)
+    workspace = step_gb(shapes, rank, opt, optimizer_args=args)
+    compile_gb = (_peak_weights(shapes, rank, "group") * COMPILE_BYTES[opt] / 2**30 + COMPILE_FIXED_GB
+                  if optimizer_compiles(opt, args) else 0.0)
+    return dict(optimizer=opt, rank=rank, exact_targets=bool(exact),
+                weights_gib=weights, gradients_gib=weights,
+                state_gib=max(0., resident-2*weights), workspace_gib=workspace,
+                compile_gib=compile_gb, resident_gib=resident,
+                generic_optimizer=opt not in STATE_BYTES)
 
 def reserve_gb(desc, card_gb) -> float:
     """SMALL_CARD_RESERVE_GB on a card under SMALL_CARD_GB planned from the big-card table, else 0 - the part of

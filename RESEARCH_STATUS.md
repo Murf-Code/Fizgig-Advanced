@@ -8,6 +8,8 @@ Last reconciled: 2026-11-30 (local). Canonical ledger: [WIP/RESEARCH_STATUS.md](
 
 **2026-12-03 — Timestep Map UI:** Add a read-only, interactive training-timestep probability preview beside Timestep focus. It compares selected and model-default distributions within the same window; uses actual flow shift/width and SDXL discrete sampling formulas; resolution-dependent families use a clearly labelled nominal square target bucket. No changes to training draws, validation or inference. Three educational zones are tendencies, not isolated learning guarantees. CPU/JS regression coverage added; CI status must be checked.
 
+**2026-12-03 — Optimizer VRAM Estimate UI:** Expose absolute FP32 LoRA weights, gradients, persistent optimizer state and temporary workspace via the existing shared planner's target inventory and adapter/step formulas. No new peak estimator and no double-counting the measured baseline. Include compile allowance separately when applicable; approximate target census and generic optimizers are labelled. Auto batch exposes only batch-independent components, not batch-one fit; unsupported/busy configurations report unavailable. Compact themed panel beside Optimizer Args. Regression coverage added; visual and GPU validation still pending.
+
 ## How to use this ledger
 
 - This is a cross-chat index, not a substitute for protocols, raw results or source inspection.

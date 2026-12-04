@@ -186,8 +186,9 @@ def preview(desc, values, env, busy=False, files=None, margin_gb=None):
     if busy or desc.own_plan:
         return None, False
     req = request(desc, values, preview=True)
-    if req is None or str(values.get("BATCH_SIZE") or "").strip().lower() == "auto":
-        return None, False  # actual Auto batch is resolved at Start
+    if req is None:
+        return None, False
+    auto_batch = str(values.get("BATCH_SIZE") or "").strip().lower() == "auto"  # optimizer tensors do not depend on batch
     run = run_for(desc, values, files, margin_gb=margin_gb)
     if run is None or run["network_type"] != "lora":
         return None, False
@@ -211,6 +212,10 @@ def preview(desc, values, env, busy=False, files=None, margin_gb=None):
         return {"pending": True}, True
     if not isinstance(got, dict) or not got.get("census"):
         return None, False
+    # Auto batch is resolved at Start. Only the batch-independent optimizer
+    # inventory is usable; never present the batch-one whole-run fit as Auto.
+    if auto_batch:
+        return {"optimizer_only": True, "optimizer_components": got.get("optimizer_components")}, False
     # Internal inventory and history keys are not browser display data.
     return {k: v for k, v in got.items() if k not in ("target_inventory", "history_keys", "corrections")}, False
 

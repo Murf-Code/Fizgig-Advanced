@@ -23,6 +23,8 @@ jobs:
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -r checks/requirements.txt
           pip install bitsandbytes==0.50.2
+      - name: Optimizer VRAM panel regressions
+        run: python -m pytest -q checks/test_vram_planner.py -k "optimizer_panel_components or shared_planner_cap_changes"
       - name: Timestep map sampler and UI regressions
         run: |
           node checks/test_timestep_map.cjs

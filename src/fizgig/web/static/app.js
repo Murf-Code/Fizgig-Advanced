@@ -316,7 +316,14 @@ function renderSections(tab, host) {
         f.inner.append(row);
         continue;
       }
-      if (!r || !r.group) { body.append(row); continue; }
+      if (!r || !r.group) {
+        body.append(row);
+        if (sec.id === "optimizer" && r && r.key === "OPTIMIZER_ARGS") {
+          body.append(el("section", {class:"optimizer-vram", "aria-label":"Optimizer VRAM Estimate"},
+            el("b", {text:"Optimizer VRAM Estimate"}), el("div", {class:"optimizer-vram-content", text:"Estimating memory…"})));
+        }
+        continue;
+      }
       let g = groups[r.group];
       if (!g) {
         const inner = el("div", {class: "form-group-rows"}), help = el("div", {class: "form-group-help"});
@@ -1358,7 +1365,7 @@ function syncInputs(keys) {
 }
 
 function showVramPlan(note, plan) {
-  if (!plan) return;
+  if (!plan || plan.optimizer_only) return;
   if (plan.pending) { note.append(el("div", {text: "Estimating memory…"})); return; }
   const fmt = (n) => Number(n).toFixed(2) + " GiB";
   const panel = el("div", {class: "row-note"});
@@ -1411,6 +1418,37 @@ function showVramPlan(note, plan) {
   }
   panel.append(detail);
   note.append(panel);
+}
+
+function renderOptimizerVram(plan, kind) {
+  const panel = document.querySelector(".optimizer-vram");
+  if (!panel) return;
+  panel.hidden = kind === "finetune";
+  const host = panel.querySelector(".optimizer-vram-content");
+  host.replaceChildren();
+  const c = plan && plan.optimizer_components;
+  if (!c || !["weights_gib","gradients_gib","state_gib","workspace_gib","resident_gib"].every(k => Number.isFinite(c[k]) && c[k] >= 0)) {
+    host.textContent = plan && plan.pending ? "Estimating memory…" :
+      "Estimate unavailable for the current model, network or GPU state.";
+    return;
+  }
+  const fmt = n => n < .1 ? (n*1024).toFixed(1)+" MiB" : n.toFixed(2)+" GiB";
+  const rows = [["Optimizer state",c.state_gib],["Temporary workspace",c.workspace_gib],
+    ["LoRA weights",c.weights_gib],["Gradients",c.gradients_gib]];
+  if (Number.isFinite(c.compile_gib) && c.compile_gib > 0) rows.push(["Compile allowance",c.compile_gib]);
+  const max = Math.max(.000001,...rows.map(r=>r[1]));
+  host.append(el("div",{class:"optimizer-vram-sub",text:"Rank "+c.rank+" · "+(c.exact_targets?"Matched targets":"Approximate model-wide targets")}));
+  for (const [label,value] of rows) {
+    const fill = el("div",{class:"optimizer-vram-fill"});
+    fill.style.width = (100*value/max)+"%";
+    host.append(el("div",{class:"optimizer-vram-line"},
+      el("div",{class:"optimizer-vram-label"},el("span",{text:label}),el("b",{text:fmt(value)})),
+      el("div",{class:"optimizer-vram-track","aria-hidden":"true"},fill)));
+  }
+  host.append(el("div",{class:"optimizer-vram-sub",text:"LoRA + gradients + state: "+fmt(c.resident_gib)}));
+  host.append(el("div",{class:"optimizer-vram-sub",text:c.generic_optimizer ?
+    "Generic optimizer estimate; native state may differ." : "Estimated tensors only · not total training VRAM."}));
+  panel.title = "Workspace is temporary; these values are already accounted for in the shared memory planner. Excludes model, activations, EMA and allocator overhead. Paged state is charged as resident.";
 }
 
 async function refreshState() {
@@ -1477,6 +1515,7 @@ async function refreshState() {
         Object.assign(S.values, act.values); syncInputs(Object.keys(act.values)); refreshStateSoon(); saveStateSoon(); }}));
     }
   });
+  renderOptimizerVram(S.state.vram_plan, S.state.kind);
   // BEST_CHECKPOINT_MODE now has one inline control in How often to save.
   const bestNote = $("note_BEST_CHECKPOINT_MODE");
   if (bestNote) bestNote.textContent = (S.state.notes || {}).BEST_CHECKPOINT_MODE || "";

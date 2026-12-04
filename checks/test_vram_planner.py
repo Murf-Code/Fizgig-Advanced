@@ -366,6 +366,8 @@ def test_shared_planner_cap_changes_and_breakdown(monkeypatch):
     for result in (low, high):
         assert abs(sum(value for _, value in result["breakdown"]) - result["total_gb"]) < 1e-8
         assert not result["fits"]  # synthetic driver has no verified target map
+        assert result["optimizer_components"]["exact_targets"] is False
+    assert high["optimizer_components"]["state_gib"] > low["optimizer_components"]["state_gib"]
 
 
 def test_shared_plan_without_adapter_keeps_family_baseline(monkeypatch):
@@ -552,3 +554,22 @@ def test_shared_auto_joint_budget_prefers_packed_only_when_native_cannot_fit(tmp
     assert tight["provisional"] and not tight["fits"]
     with pytest.raises(RuntimeError, match="Memory preflight"):
         hardware_plan.enforce_launch_assessment(tight)
+
+
+def test_optimizer_panel_components_reuse_planner_inventory():
+    desc = SimpleNamespace()
+    shapes = [(1536, 6144)] * 20
+    rank = 32
+    def components(opt, args=""):
+        return vram_plan.optimizer_components(desc, shapes, rank, opt, optimizer_args=args, exact=True)
+    mu, me = components("muon"), components("muon_me")
+    assert mu["state_gib"] == me["state_gib"] == mu["weights_gib"]
+    assert mu["workspace_gib"] > me["workspace_gib"]
+    for opt, args in [("muon_me", ""), ("polaris_me", "compile=False"), ("puresoap", "max_precond_dim=512"), ("adamw8bit", "")]:
+        c = components(opt, args)
+        assert c["exact_targets"]
+        assert abs(c["weights_gib"] + c["gradients_gib"] + c["state_gib"] - c["resident_gib"]) < 1e-12
+        assert c["resident_gib"] == vram_plan.adapter_gb(shapes, rank, opt, optimizer_args=args)
+        assert c["workspace_gib"] == vram_plan.step_gb(shapes, rank, opt, optimizer_args=args)
+    assert components("puresoap", "max_precond_dim=3072")["state_gib"] > components("puresoap", "max_precond_dim=512")["state_gib"]
+    assert vram_plan.optimizer_components(desc, [], rank, "muon_me") is None
