@@ -123,3 +123,29 @@ def preserve_edit_pin(family, values, previous, *, history_values=None):
         pinned_models(family, out)
     return out
 
+def qualify_workload(rank, alpha, megapixels, *, actual_bucket_mp=None):
+    """Restrict the initial qualification to the tested 32/32 ~1 MP envelope.
+
+    1024 squared is 1.048576 decimal MP. This is a temporary release
+    qualification bound, not a claim about maximum supported resolution.
+    """
+    import math
+    try:
+        rank, alpha, mp = float(rank), float(alpha), float(megapixels)
+        actual = mp if actual_bucket_mp is None else float(actual_bucket_mp)
+    except (TypeError, ValueError):
+        raise ValueError("Refined INT4 qualification requires a verified rank and resolution") from None
+    if (rank != 32 or alpha != 32 or not math.isfinite(mp) or not math.isfinite(actual)
+            or not 0 < mp <= 1.048576 or not 0 < actual <= 1.048576):
+        raise ValueError("Refined INT4 qualification requires rank/alpha 32/32 and at most 1024² pixels per bucket")
+
+
+def release_restored_anchors(meta):
+    """Drop serialized anchor references once the driver owns validated clones."""
+    selector = meta.get("selective_global_replay")
+    if isinstance(selector, dict):
+        selector.pop("anchors", None)
+    rng = meta.get("_global_rng_state")
+    if isinstance(rng, dict):
+        rng.pop("selective_anchors", None)
+
