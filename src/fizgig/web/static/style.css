@@ -6341,6 +6341,11 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 .total-vram-status { display:flex; justify-content:space-between; align-items:baseline; gap:6px; flex-wrap:wrap;
   font-size:11px; color:var(--text-secondary); }
 .total-vram-status b { font-size:11px; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.vram-spill-status { font-size:11px; line-height:1.35; font-weight:600; }
+.vram-spill-good { color:#75bb86; }
+.vram-spill-caution { color:var(--accent-hover); }
+.vram-spill-danger { color:#ef4444; }
+.vram-spill-muted { color:var(--text-secondary); }
 .total-vram-detail { font-size:11px; color:var(--text-secondary); }
 .total-vram-detail summary { cursor:pointer; }
 .total-vram-detail[open] > div { margin-top:4px; }

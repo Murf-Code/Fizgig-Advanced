@@ -690,6 +690,9 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
     assert not low["optimizer_unqualified"] and not high["optimizer_unqualified"]
     assert not low["fits"] and not high["fits"]
     assert not ref["optimizer_unqualified"]
+    assert ref["runtime_allowance_gib"] == hardware_plan.REPLAY_DEVICE_ALLOWANCE_GIB
+    assert ref["ema_storage_gib"] == ref["optimizer_components"]["weights_gib"]
+    assert variant("muon_me",ema=0.)["ema_storage_gib"] == 0.
     from fizgig.training.optimizers import _CATALOG
     for name in _CATALOG:
         result = variant(name)

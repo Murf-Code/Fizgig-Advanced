@@ -100,7 +100,21 @@ assert.ok(Math.abs(shown.launchOver-.19)<1e-9);
 assert.equal(shown.over,0);
 assert.ok(!shown.rows.some(r=>/card reserve|Safety margin|Already occupied/i.test(r.label)));
 assert.ok(source.includes('renderTotalVram(views.total, plan)'));
-console.log("Total VRAM: physical capacity, signed adjustments, separate launch budget and provisional cases passed.");
+const spillFixture = capacity({total_gb:11.59,free_gb:10.8,card_gb:11.99,
+  display_peak_gb:9.64,display_breakdown:[["Provisional reference",9.64]],
+  display_storage_components:{main_weights_gib:6.01,gpu_main_weights_gib:.43},
+  optimizer_components:{exact_targets:true,weights_gib:.1,gradients_gib:.1,state_gib:.1,workspace_gib:.125},
+  ema_storage_gib:.1,runtime_allowance_gib:2});
+assert.ok(spillFixture.partitioned);
+assert.ok(Math.abs(spillFixture.freeHeadroom-1.16)<1e-9);
+assert.ok(Math.abs(spillFixture.launchOver-.79)<1e-9);
+assert.equal(spillFixture.spillEstimate,0);
+assert.equal(spillFixture.rows.find(r=>r.color==="weights").value,.1);
+assert.equal(spillFixture.rows.find(r=>r.color==="state").value,.1);
+assert.equal(spillFixture.rows.find(r=>r.color==="reserve").value,2);
+assert.ok(Math.abs(spillFixture.rows.reduce((s,r)=>s+r.value,0)-11.99)<1e-9);
+assert.ok(!spillFixture.rows.some(r=>r.color==="workspace"));
+console.log("Total VRAM: physical capacity, signed adjustments, absolute tensor partition and separate launch budget passed.");
 
 const actionMath=source.split("// VRAM_RECOMMENDATIONS_BEGIN")[1].split("// VRAM_RECOMMENDATIONS_END")[0];
 const recommend=vm.runInNewContext(actionMath+"\nvramReductionActions");
@@ -126,6 +140,12 @@ assert.ok(!recommend({...fixedSwap,swap_auto:true},shown,fixedValues,swapKeys).s
 assert.ok(!recommend({...fixedSwap,host_fit:false},shown,fixedValues,swapKeys).some(a=>a.label==="Use Auto block swap"));
 const warningMath=source.split("// VRAM_LABEL_MATH_BEGIN")[1].split("// VRAM_LABEL_MATH_END")[0];
 const launchWarning=vm.runInNewContext(warningMath+"\nvramLaunchWarning");
+const spillStatus=vm.runInNewContext(warningMath+"\nvramSpillStatus");
+assert.equal(spillStatus({auto_no_fit:true},spillFixture).tone,"caution");
+assert.match(spillStatus({auto_no_fit:true},spillFixture).text,/Estimated to fit/);
+assert.equal(spillStatus({}, {...spillFixture,freeHeadroom:-.25,spillEstimate:.25}).tone,"danger");
+assert.equal(spillStatus({}, {...spillFixture,freeHeadroom:null}).tone,"muted");
+assert.equal(spillStatus({}, {...spillFixture,launchOver:0}).tone,"good");
 const screenshotBudget=capacity({total_gb:12.57,free_gb:10.80,card_gb:11.99,margin_gb:.75,
   breakdown:[["Measured family baseline",9.8],["LoRA, gradients and optimizer state adjustment",.7],["Optimizer workspace adjustment",.12],["EMA",.4],["12 GB card reserve",.8],["Safety margin",.75]]});
 assert.ok(Math.abs(screenshotBudget.total-11.02)<1e-9);
@@ -156,7 +176,7 @@ const retained=bar._segments.base;
 update(bar,[{color:"base",label:"base",value:6},{color:"adapter",label:"adapter",value:1}],12,12,0);
 assert.equal(bar._segments.base,retained);
 assert.equal(retained.style.width,"50%");
-assert.equal(bar.children.length,14);
+assert.equal(bar.children.length,17);
 assert.ok(source.includes("body.append(buildVramVisualizer())"));
 assert.ok(source.includes("if (!host._view)"));
 console.log("VRAM views: stable segment ordering, retained DOM and slide geometry passed.");

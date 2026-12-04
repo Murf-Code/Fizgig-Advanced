@@ -834,7 +834,15 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     auto_requested = precision == "auto" or swap == -1
     over_budget = ((total is not None and free_gb is not None and total > free_gb)
                    or host_fit is False or gpu_storage_fit is False)
-    return dict(auto_no_fit=bool(auto_requested and over_budget), **host, host_peak_gib=(estimated.host_peak_gib + REPLAY_HOST_MARGIN_GIB
+    optimizer_inventory = (optimizer_components(desc, shapes, rank, opt, optimizer_args=args, exact=exact)
+                           if include_adapter and str(network).lower()=="lora" else None)
+    # Absolute modeled tensor inventory, partitioned out of the existing
+    # display peak by the UI. Never add these a second time to a peak.
+    ema_storage = (optimizer_inventory["weights_gib"] if ema else 0.) if optimizer_inventory and exact else None
+    from fizgig.families.hardware_plan import REPLAY_DEVICE_ALLOWANCE_GIB
+    return dict(ema_storage_gib=ema_storage,
+                runtime_allowance_gib=REPLAY_DEVICE_ALLOWANCE_GIB if estimated is not None else None,
+                auto_no_fit=bool(auto_requested and over_budget), **host, host_peak_gib=(estimated.host_peak_gib + REPLAY_HOST_MARGIN_GIB
                 if estimated is not None else None), host_fit=host_fit, gpu_storage_fit=gpu_storage_fit,
                 provisional=estimated is not None, eligibility_reason=eligibility_reason,
                 phase_peaks=phase_peaks, host_components=host_components, training_method=method, preview_enabled=bool(previews),
@@ -844,8 +852,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 optimizer_unqualified=(p == "refined_int4" and not packed_optimizer_supported(opt)),
                 storage_components=components,
                 display_storage_components=display_storage,
-                optimizer_components=optimizer_components(desc, shapes, rank, opt, optimizer_args=args, exact=exact)
-                    if include_adapter and str(network).lower()=="lora" else None,
+                optimizer_components=optimizer_inventory,
                 precision=p, swap=n, pictures=int(pictures), reason=reason, extra_gb=extra, extra_why=why,
                 batch_extra_gb=(batch_extra if split_batch and estimated is None else None),
                 batch_memory_calibrated=(pictures <= 1 or (batch_extra > 0 and base is not None and estimated is None)),
