@@ -333,6 +333,13 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
                 # the streaming path's packed CPU-model estimate applies.
                 if host_available_gib >= raw_gib + 6e9/2**30:
                     host_load = max(host_load, raw_gib + 6e9/2**30)
+            if n and host_total_gib is not None:
+                # The actual offloader reserves at least 6 GiB or 15% of
+                # installed RAM before allocating even a staged transfer.
+                # On large hosts with little free RAM, reflect that guard.
+                reserve = max(6., host_total_gib*.15)
+                host_load = max(host_load, c["main_weights_gib"] + aux + reserve
+                                + c["main_weights_gib"]/28 + c["host_staging_max_gib"])
             if direct_pin and n and host_available_gib is not None and host_total_gib is not None:
                 # The offloader preallocates pinned masters while original
                 # CPU weights still exist, but only when its own reserve fits.
