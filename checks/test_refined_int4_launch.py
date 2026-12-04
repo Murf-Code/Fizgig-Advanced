@@ -54,7 +54,11 @@ def test_refined_manual_form_command_and_native_auto(setup):
     auto = launch.train_command(desc, inputs(FAMILY_PRECISION=launch.PRECISION_LABELS["auto"]),
                                 launch.LaunchPlan())
     assert auto[auto.index("--precision")+1] == "auto"
-    assert "--refined_int4_archive" not in auto
+    assert auto[auto.index("--refined_int4_archive")+1] == os.path.abspath(packed)
+    packed.unlink()
+    no_archive = launch.train_command(desc, inputs(FAMILY_PRECISION=launch.PRECISION_LABELS["auto"]),
+                                     launch.LaunchPlan())
+    assert "--refined_int4_archive" not in no_archive
 
 
 @pytest.mark.parametrize("changes", [
@@ -178,3 +182,16 @@ def test_real_pause_resume_handler_preserves_locked_pin(tmp_path, monkeypatch):
                              "samples": {}}
     data, status = handler._post()
     assert status == 200 and data["ok"], data
+
+
+def test_auto_web_preview_matches_launcher_recipe(setup):
+    from fizgig.web.batch_plan import run_for
+    desc, packed, inputs = setup
+    st = inputs(FAMILY_PRECISION=launch.PRECISION_LABELS["auto"],
+                BLOCKS_SWAP="Auto (detect from GPU)")
+    values = {**st, "STAGE_MP": "Off"}
+    run = run_for(desc, values, st["models"])
+    assert run["global_replay"] and run["refined_auto"]
+    assert run["refined_archive"] == str(packed)
+    assert not run_for(desc, {**values, "vram_reclaim": {"auto_reclaim_vram": "1"}},
+                       st["models"])["refined_auto"]
