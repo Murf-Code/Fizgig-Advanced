@@ -163,6 +163,8 @@ assert.equal(needsSetup("krea2",{FAMILY_PRECISION:"Refined INT4"},{krea2_refined
 assert.equal(needsSetup("krea2",{FAMILY_PRECISION:"Refined INT4"},{krea2_refined_int4:"local"},{archive_download_required:true}),true);
 assert.equal(needsSetup("krea2",{FAMILY_PRECISION:"Auto"},{},null),false);
 assert.equal(needsSetup("klein",{FAMILY_PRECISION:"Refined INT4"},{},null),false);
-assert.ok(source.includes('refined:true,accepted:accepted.checked'));
+assert.ok(source.includes('refined:true,token:token.value.trim()'));
+assert.ok(!source.includes('accepted:accepted.checked'));
+assert.ok(source.includes('Download and use are subject to the '));
 assert.ok(source.includes('m.repo && m.path && m.bulk_fetch !== false'));
 console.log("Refined INT4 first-use prompt and separate download wiring passed.");

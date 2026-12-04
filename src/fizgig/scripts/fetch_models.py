@@ -633,7 +633,7 @@ def fetch(families, models_dir=None, repo_dir=REPO_DIR, token=None, include_opti
     return ok
 
 
-def fetch_refined_int4(models_dir, prefs_file, token=None, log=print, dry_run=False, *, accepted=False):
+def fetch_refined_int4(models_dir, prefs_file, token=None, log=print, dry_run=False):
     """Opt-in locked archive only. Never download other Krea 2 assets.
 
     Verify existing and downloaded bytes against the release identity before linking.
@@ -671,18 +671,14 @@ def fetch_refined_int4(models_dir, prefs_file, token=None, log=print, dry_run=Fa
             continue
         return link(verified)
 
-    if not accepted:
-        log("  [licence] Accept the Krea 2 Community License at https://huggingface.co/" + a.ARCHIVE_REPO)
-        return False
-    from huggingface_hub import get_token
-    token = token or os.environ.get("HF_TOKEN") or get_token()
-    if not token:
-        log("  [gated] Paste a Hugging Face read token or sign in with hf auth login after accepting the licence.")
-        return False
+    log("  [licence] Download and use are subject to the Krea 2 Community License: https://www.krea.ai/krea-2-licensing")
+    # Public repositories work without a login. The Hub enforces its own access
+    # restrictions; a cached login or an explicitly supplied token is optional.
+    token = token or os.environ.get("HF_TOKEN") or None
     staging = os.path.join(models_dir, ".refined_int4_download")
     os.makedirs(staging, exist_ok=True)
     w = Weight(key, a.ARCHIVE_REPO, a.ARCHIVE_FILENAME, a.ARCHIVE_BYTES / 2**30,
-               "Locked Refined INT4 projection archive", gated=True)
+               "Locked Refined INT4 projection archive")
     try:
         from fizgig.utils import hf_public
         if EMIT_PROGRESS:
@@ -719,7 +715,6 @@ def main():
                    help="Repeatable. Krea 2 needs no HF account; Klein is gated.")
     p.add_argument("--all", action="store_true", help="Every family, including the helper models.")
     p.add_argument("--refined-int4", action="store_true", help="Fetch only the locked Krea 2 Refined INT4 archive.")
-    p.add_argument("--accept-refined-license", action="store_true", help="Confirm acceptance of the Krea 2 Community License.")
     p.add_argument("--include-optional", action="store_true",
                    help="Also fetch the optional files (Krea 2 Turbo DiT ~13 GB, MiniMax ref2va DiT ~21 GB, "
                         "SDXL's separate VAE, Anima's Turbo LoRA).")
@@ -750,7 +745,7 @@ def main():
         from fizgig import user_data
         user_data.migrate()
         sys.exit(0 if fetch_refined_int4(a.models_dir or user_data.MODELS_DIR, user_data.PREFS_FILE,
-                                       token=a.token, dry_run=a.dry_run, accepted=a.accept_refined_license) else 1)
+                                       token=a.token, dry_run=a.dry_run) else 1)
 
     families = ["krea2", "klein", "minimax", "tools"] if a.all else (a.family or [])
     if not families:

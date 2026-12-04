@@ -3349,7 +3349,7 @@ def _fetch_status() -> dict:
     return out
 
 
-def _start_fetch(family, token="", optional=False, choices=None, *, refined=False, accepted=False):
+def _start_fetch(family, token="", optional=False, choices=None, *, refined=False):
     """The family's model files plus the helper models, into <repo>/models (a pod links that to its volume), paths
     written to Preferences by the fetcher. A token is passed to that one download only, never written to disk."""
     desc = _files_family(family)
@@ -3367,8 +3367,6 @@ def _start_fetch(family, token="", optional=False, choices=None, *, refined=Fals
     cmd = [sys.executable, "-m", "fizgig.scripts.fetch_models", "--progress"]
     if refined:
         cmd += ["--refined-int4", "--models-dir", user_data.MODELS_DIR]
-        if accepted:
-            cmd.append("--accept-refined-license")
     else:
         cmd += ["--family", "tools", "--family", family]
         if optional or not desc.fetch_optional_label:
@@ -5429,7 +5427,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/fetch":
                 _start_fetch(b.get("family", ""), b.get("token", ""), bool(b.get("optional")),
                              b.get("choices") if isinstance(b.get("choices"), dict) else None,
-                             refined=b.get("refined") is True, accepted=b.get("accepted") is True)
+                             refined=b.get("refined") is True)
                 return self.json({"ok": True})
             if path == "/api/fetch/cancel":
                 return self.json({"ok": _cancel_fetch()})

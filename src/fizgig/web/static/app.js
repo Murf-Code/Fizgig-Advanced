@@ -2392,12 +2392,11 @@ function openRefinedInt4Preferences() {
   $("refinedInt4File")?.scrollIntoView({block:"center",behavior:"smooth"});
 }
 function refinedInt4FetchRow(f) {
-  const accepted = el("input",{type:"checkbox"});
-  const token = el("input",{type:"password",class:"w-path",placeholder:"hf_… (optional if already signed in)",autocomplete:"off"});
+  const token = el("input",{type:"password",class:"w-path",placeholder:"hf_… (only if needed)",autocomplete:"off"});
   const btn = el("button",{class:"btn btn-accent",text:"Download / find Refined INT4",onclick:async()=>{
     btn.disabled = true;
     try {
-      await api("/api/fetch",{family:f.key,refined:true,accepted:accepted.checked,token:token.value.trim()});
+      await api("/api/fetch",{family:f.key,refined:true,token:token.value.trim()});
       token.value = "";
       S.fetchError = null;
       S.fetch = {family:f.key,state:"running"};
@@ -2410,9 +2409,12 @@ function refinedInt4FetchRow(f) {
   S.refinedFetchButton = btn;
   return el("div",{class:"fetch-row"},
     el("div",{class:"field-hint",text:"Finds a verified local copy in Fizgig's models folder before downloading. The 6.46 GB download is optional."}),
-    el("label",{class:"fetch-opt"},accepted," I have accepted the Krea 2 Community License on the model page."),
-    el("div",{class:"field-row"},el("span",{class:"field-label",text:"Read token:"}),token,btn),
-    el("div",{class:"field-hint",text:"For a download, sign in and accept the model licence first. The token is used only for this download; a cached Hugging Face login or HF_TOKEN also works."}),
+    el("div",{class:"field-row"},btn),
+    el("div",{class:"field-hint"},"Download and use are subject to the ",
+      el("a",{href:"https://www.krea.ai/krea-2-licensing",target:"_blank",rel:"noopener",text:"Krea 2 Community License"}),"."),
+    el("details",{},el("summary",{text:"Hugging Face authentication (optional)"}),
+      el("div",{class:"field-row"},el("span",{class:"field-label",text:"Read token:"}),token),
+      el("div",{class:"field-hint",text:"Only needed if Hugging Face requires access. A cached login or HF_TOKEN also works. The supplied token is not saved."})),
     el("div",{class:"field-hint",text:"Download progress and errors are shown below in the Krea 2 download status."}));
 }
 function refinedInt4NeedsSetup(family, values, prefs, plan) {

@@ -116,11 +116,11 @@ KREA2 = FamilyDescription(
                   25.9, "The undistilled base the LoRA trains on.", role="dit"),
         ModelFile("krea2_refined_int4", "Refined INT4 projection archive", False,
                   ARCHIVE_REPO, ARCHIVE_FILENAME, ARCHIVE_BYTES / 2**30,
-                  role="refined_int4_archive", bulk_fetch=False, gated=True,
+                  role="refined_int4_archive", bulk_fetch=False,
                   download_label="Model & licence",
                   download_note="6.46 GB · optional, required only for Refined INT4",
                   note="Download or locate the verified archive below. The matching RAW BF16 DiT is also required. "
-                       "Accept the Krea 2 Community License on the model page first."),
+                       "Download and use are subject to the Krea 2 Community License."),
         ModelFile("krea2_vae", "Qwen-Image VAE", True, _COMFY, "vae/qwen_image_vae.safetensors", 0.25,
                   "16 latent channels, 8x.", role="vae"),
         ModelFile("krea2_text_encoder", "Qwen3-VL-4B text encoder", True, _COMFY,
