@@ -1543,6 +1543,13 @@ def train_command(desc, inputs, plan):
         cmd += ["--precision", chosen_precision]
         if chosen_precision == "refined_int4":
             cmd += ["--refined_int4_archive", os.path.abspath(_model(st, desc, "refined_int4_archive"))]
+        elif chosen_precision == "auto" and desc.key == "krea2":
+            # Candidate is optional; the trainer resolves Auto on its actual
+            # GPU and host when this queued job starts.
+            from fizgig.krea2.refined_int4_archive import available_archive
+            archive = _model(st, desc, "refined_int4_archive")
+            if available_archive(archive):
+                cmd += ["--refined_int4_archive", os.path.abspath(archive)]
     if ("int8" in desc.precisions and str(st.get("INT8_ROTATED_BACKWARD", False)).lower() in ("true", "1", "on")
             and precision_key(desc, st.get("FAMILY_PRECISION")) in ("int8", "auto")):
         cmd.append("--int8_rotated_backward")     # experimental, opt-in: the trainer uses it only on an INT8 base
