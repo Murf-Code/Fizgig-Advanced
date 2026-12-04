@@ -29,6 +29,7 @@ class Candidate:
     unavailable: str = ""
     step_seconds: float | None = None
     timing_group: str = ""
+    native_load_mode: str | None = None
 
     def __post_init__(self):
         if not self.precision or type(self.swap) is not int or self.swap < 0:
@@ -250,6 +251,8 @@ def enforce_launch_assessment(plan, *, qualification=False, require_auto_budget=
     Qualification is explicitly allowed to collect missing peak evidence.
     Legacy native estimates without an exact census remain advisory.
     """
+    if plan.get("optimizer_unqualified"):
+        raise RuntimeError("Memory preflight: Refined INT4 currently requires Muon-ME")
     if plan.get("gpu_storage_fit") is False:
         raise RuntimeError("Memory preflight: " + plan["reason"])
     if plan.get("host_fit") is False:
@@ -348,12 +351,16 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
             # estimate only when modeling that optional path separately.
             host_load = (c["main_weights_gib"] + c["host_staging_max_gib"]
                          + aux + REPLAY_HOST_ALLOWANCE_GIB + adjustment)
-            if p == "int8" and host_available_gib is not None:
-                # quant._ram_short uses decimal GB and a 6 GB headroom.
-                # When the full RAW load is chosen, account for it; otherwise
-                # the streaming path's packed CPU-model estimate applies.
-                if host_available_gib >= raw_gib + 6e9/2**30:
-                    host_load = max(host_load, raw_gib + 6e9/2**30)
+            native_load_mode = None
+            if p == "int8":
+                # The loader's 6 decimal GB headroom is not the planner's
+                # additional host margin. Prefer full only when BOTH fit.
+                # Otherwise retain the streaming option even as free RAM rises.
+                full_load = raw_gib + 6e9/2**30
+                native_load_mode = "stream"
+                if host_available_gib is not None and full_load + REPLAY_HOST_MARGIN_GIB <= host_available_gib:
+                    host_load = max(host_load, full_load)
+                    native_load_mode = "full"
             if n and host_total_gib is not None:
                 # The actual offloader reserves at least 6 GiB or 15% of
                 # installed RAM before allocating even a staged transfer.
@@ -380,7 +387,7 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
                 host_preview += 1. + 2.*preview_growth
             candidates.append(Candidate(p, n, (
                 PhasePeak(gpu, host_load), PhasePeak(gpu, host_train),
-                PhasePeak(preview_gpu, host_preview))))
+                PhasePeak(preview_gpu, host_preview)), native_load_mode=native_load_mode))
     return tuple(candidates)
 
 

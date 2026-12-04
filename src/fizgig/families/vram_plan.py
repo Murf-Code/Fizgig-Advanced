@@ -746,6 +746,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     return dict(auto_no_fit=bool(auto_requested and over_budget), **host, host_peak_gib=(estimated.host_peak_gib + REPLAY_HOST_MARGIN_GIB
                 if estimated is not None else None), host_fit=host_fit, gpu_storage_fit=gpu_storage_fit,
                 provisional=estimated is not None,
+                native_load_mode=(estimated.candidate.native_load_mode if estimated is not None else None),
                 display_peak_gb=display_peak, display_breakdown=display_breakdown,
                 optimizer_unqualified=(p == "refined_int4" and str(opt).strip().lower() != "muon_me"),
                 storage_components=components,
@@ -760,7 +761,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 peak_gb=peak, total_gb=total, free_gb=free_gb, card_gb=card_gb,
                 margin_gb=safety, breakdown=breakdown, census=census, exact_targets=exact,
                 history_keys=keys, target_inventory=inventory,
-                fits=bool(exact and census and total is not None and free_gb is not None and total <= free_gb and host_fit is not False and gpu_storage_fit is not False and (estimated is None or estimated.status == "fits")))
+                fits=bool(not (p == "refined_int4" and str(opt).strip().lower() != "muon_me") and exact and census and total is not None and free_gb is not None and total <= free_gb and host_fit is not False and gpu_storage_fit is not False and (estimated is None or estimated.status == "fits")))
 
 
 def optimizer_components(desc, shapes, rank, optimizer, *, optimizer_args="", exact=False):

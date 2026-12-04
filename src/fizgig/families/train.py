@@ -2376,6 +2376,11 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     # Reassess the resolved joint plan against current free memory after caches.
     if auto_joint_resolved:
         run_plan["refined_auto_resolved"] = True
+        # The pre-cache precision already determines the state architecture.
+        # Fresh Auto swap is not sealed until actual cached buckets are known.
+        # Re-search that precision's layouts, never change a resume or manual swap.
+        if not resume_state_dir and requested_swap == -1:
+            blocks_to_swap = -1
     planned = None
     if precision == "auto" or blocks_to_swap < 0 or (desc.key == "krea2" and not finetune):
         req = (precision, blocks_to_swap)
@@ -2683,7 +2688,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         dit, swapped = load_refined_base(driver, dit_path, refined_int4_archive, device,
                                          blocks_to_swap, send_only=send_only)
     else:
-        dit, swapped = quant.load_base(driver, dit_path, device, precision, blocks_to_swap, send_only=send_only)
+        load_mode = planned.get("native_load_mode") if planned is not None and precision == "int8" else None
+        dit, swapped = quant.load_base(driver, dit_path, device, precision, blocks_to_swap, send_only=send_only,
+                                        **({"native_load_mode": load_mode} if load_mode else {}))
     if resolved_krea2_base is not None:
         resolved_krea2_base["swap"] = int(swapped)
     if int8_rotated_backward:            # experimental, opt-in (modules/int8_train.py): an INT8 backward too

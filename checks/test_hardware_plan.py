@@ -229,3 +229,18 @@ def test_phase15_rank_resolution_growth_never_understates_measured_points():
         rank128, highres = replay_workload_growth(p, 128, 2., 0.)
         assert rank128 > rank64 and highres > res
         assert replay_workload_growth(p, 64, 1., 5.)[0] == 5.
+
+
+def test_native_load_mode_does_not_regress_when_more_ram_is_available():
+    from fizgig.families.hardware_plan import krea2_estimated_candidates, assess, REPLAY_HOST_MARGIN_GIB
+    shapes = {"attn.wq": (6144,6144), "attn.wk": (1536,6144), "attn.wv": (1536,6144),
+              "attn.gate": (6144,6144), "attn.wo": (6144,6144), "mlp.up": (16384,6144),
+              "mlp.gate": (16384,6144), "mlp.down": (6144,16384)}
+    inventory = [(f"blocks.{i}.{name}", shape) for i in range(28) for name,shape in shapes.items()]
+    for available in (30.06, 30.08, 31.99, 32., 32.1, 33.):
+        candidates = krea2_estimated_candidates(inventory,24.48,1.048576,
+            native_peak=lambda n: 19.1-.42*n, swaps=(26,),
+            host_available_gib=available, host_total_gib=32)
+        c = candidates[0]
+        assert c.native_load_mode == ("full" if 24.48+6e9/2**30+REPLAY_HOST_MARGIN_GIB <= available else "stream")
+        assert assess(c,Budget(24.,available,1.5,REPLAY_HOST_MARGIN_GIB)).status == "fits"

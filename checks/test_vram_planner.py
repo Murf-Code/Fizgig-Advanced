@@ -681,6 +681,7 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
     assert rank16["display_peak_gb"] < ref["display_peak_gb"]
     assert low["total_gb"] >= ref["total_gb"] - 1e-9
     assert low["optimizer_unqualified"] and high["optimizer_unqualified"]
+    assert not low["fits"] and not high["fits"]
     assert not ref["optimizer_unqualified"]
     for item in (ref,low,high,rank16):
         assert abs(sum(v for _,v in item["display_breakdown"])-item["display_peak_gb"])<1e-8

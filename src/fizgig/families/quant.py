@@ -154,7 +154,7 @@ def move(dit, device):
         move_nf4_to_device(dit, device)
 
 
-def load_base(driver, path, device, precision="bf16", blocks_to_swap=0, supports_backward=True, send_only=False):
+def load_base(driver, path, device, precision="bf16", blocks_to_swap=0, supports_backward=True, send_only=False, *, native_load_mode=None):
     """The family's DiT at `precision`, optionally block-swapped. NF4 cannot swap (its weights are not .weight), so
     swap is dropped for it; a family whose driver has no block swap ignores the request. Returns (dit, swapped).
     send_only: a LoRA run on a frozen, fully checkpointed base - a driver with send_only_block_swap streams its
@@ -178,7 +178,15 @@ def load_base(driver, path, device, precision="bf16", blocks_to_swap=0, supports
         dit = driver.load_dit(path, device)
         return dit, 0
     dit = None
-    if precision != "bf16" and hasattr(driver, "stream_dit") and _ram_short(driver, path):
+    if native_load_mode not in (None, "stream", "full"):
+        raise ValueError("Unknown planned native load mode")
+    if native_load_mode == "stream":
+        if precision != "int8" or not hasattr(driver, "stream_dit"):
+            raise RuntimeError("Memory preflight: planned streaming loader is unavailable")
+        dit = _stream_load(driver, path, device, precision, swap)
+        if dit is None:
+            raise RuntimeError("Memory preflight: planned streaming loader cannot read this file; refusing unbudgeted full RAW load")
+    elif native_load_mode is None and precision != "bf16" and hasattr(driver, "stream_dit") and _ram_short(driver, path):
         dit = _stream_load(driver, path, device, precision, swap)
     if dit is None:
         dit = driver.load_dit(path, "cpu" if (swap or precision != "bf16") else device)
