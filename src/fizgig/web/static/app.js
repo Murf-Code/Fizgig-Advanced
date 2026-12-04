@@ -413,9 +413,8 @@ function timestepMapDistribution(spec, values) {
 // TIMESTEP_MAP_MATH_END
 
 function buildTimestepMap(spec) {
-  const root = el("section", {class: "timestep-map", "aria-label": "Timestep map"});
-  const title = el("div", {class: "timestep-map-title"}, el("b", {text: "Timestep map"}),
-    el("span", {text: "Share of training draws"}));
+  const root = el("section", {class: "timestep-map", "aria-label": "Training Step Distribution Graph"});
+  const title = el("div", {class: "timestep-map-title"}, el("b", {text: "Training Step Distribution Graph"}));
   const status = el("div", {class: "timestep-map-status", text: "Move across the chart to explore the noise levels."});
   const ns = "http://www.w3.org/2000/svg";
   const svgNode = (tag, attrs = {}, text = "") => {
