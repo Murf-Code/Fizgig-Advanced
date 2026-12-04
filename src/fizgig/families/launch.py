@@ -2028,6 +2028,10 @@ def batch_auto_note(desc, megapixels, card_gb=None):
 def precision_key(desc, label):
     """The trainer's --precision for the Training tab's Base precision label ("auto" for anything it doesn't name)."""
     labels = {**PRECISION_LABELS, **desc.precision_labels}
+    if str(label or "").strip().lower() in ("refined int4", "refined_int4"):
+        if "refined_int4" not in desc.precisions:
+            raise ValueError(f"{desc.display_name} does not support Refined INT4")
+        return "refined_int4"
     prec = next((k for k, v in labels.items() if v == str(label or "")), "auto")
     return prec if prec == "auto" or prec in desc.precisions else "auto"
 
@@ -2528,11 +2532,14 @@ def precision_problems(desc, inputs):
     """A Base precision picked by hand that the DiT file can't load at (MiniMax H3's int8 of its full unpruned file,
     #357), refused at Start with what to pick instead. Auto leaves such a
     precision out by itself (quant.plan with dit_path)."""
+    try:
+        prec = precision_key(desc, inputs.get("FAMILY_PRECISION"))
+    except ValueError as exc:
+        return [str(exc)]
     if len(desc.precisions) < 2 or not desc.driver:
         return []
-    prec = precision_key(desc, inputs.get("FAMILY_PRECISION"))
     if prec == "refined_int4":
-        from fizgig.krea2.refined_int4_archive import qualification_recipe, ARCHIVE_BYTES
+        from fizgig.krea2.refined_int4_archive import qualification_recipe, qualify_workload, ARCHIVE_BYTES
         archive = _model(inputs, desc, "refined_int4_archive")
         tokens = option_tokens(desc, inputs)[0]
         errors = []
@@ -2544,6 +2551,7 @@ def precision_problems(desc, inputs):
                                  swap=swap_blocks(inputs.get("blocks_swap", inputs.get("BLOCKS_SWAP"))),
                                  auto_batch=batch_auto(desc, inputs),
                                  auto_reclaim=reclaim_on(inputs.get("vram_reclaim")))
+            qualify_workload(inputs.get("NETWORK_DIM"), inputs.get("NETWORK_ALPHA"), inputs.get("megapixels"))
         except ValueError as exc:
             errors.append(str(exc))
         if archive and (not os.path.isfile(archive) or os.path.getsize(archive) != ARCHIVE_BYTES):
