@@ -568,14 +568,41 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     # Only positive corrections until dedicated-memory telemetry validates downward learning.
     corr = {p: learned(keys[p], desc=desc, previews=previews,
                        card_gb=card_gb, gpu=gpu)[:2] for p in desc.precisions} if use_history else {}
-    if precision == "refined_int4":
+    # Same provisional estimates for UI and trainer. A compatible Auto
+    # request considers joint budgets before resolving precision or swap.
+    from fizgig.families.hardware_plan import (host_memory_snapshot, krea2_replay_storage,
+        krea2_estimated_candidates, choose_replay_estimate, Budget, REPLAY_HOST_MARGIN_GIB)
+    host = host_memory_snapshot()
+    estimated = None
+    if (desc.key == "krea2" and inventory is not None and pictures == 1
+            and 0 < megapixels <= 1.048576 and run.get("global_replay")
+            and (precision == "refined_int4" or (precision == "auto" and run.get("refined_auto")))):
+        from fizgig.krea2.refined_int4_archive import available_archive, auto_device_supported
+        try:
+            raw_gib = os.path.getsize(dit)/2**30
+        except OSError:
+            raw_gib = 0.
+        refined_ok = (precision == "refined_int4" or
+                      (available_archive(run.get("refined_archive")) and auto_device_supported()))
+        if refined_ok and raw_gib > 0:
+            candidates = krea2_estimated_candidates(inventory, raw_gib, megapixels,
+                native_peak=lambda n: quant.predicted_gb(desc, "int8", n, megapixels, pictures)
+                                      + max(0., extra + corr.get("int8", (0., ""))[0]),
+                refined_available=True, adjustment_gib=max(0., extra),
+                previews=previews, host_available_gib=host["host_available_gib"])
+            estimated, assessed = choose_replay_estimate(candidates,
+                Budget(free_gb, host["host_available_gib"], safety, REPLAY_HOST_MARGIN_GIB),
+                precision=precision, swap=swap)
+    if estimated is not None:
+        p, n = estimated.candidate.precision, estimated.candidate.swap
+        reason = "Provisional joint RAM/VRAM estimate from Phase 13–16 and exact block storage"
+    elif precision == "refined_int4":
         # Do not feed the packed runtime to a generic NF4 or INT8 table.
         # Manual qualification only until full phase calibration is available.
         if desc.key != "krea2":
             raise ValueError("Refined INT4 is only a Krea 2 precision")
         p, n = precision, swap
-        reason = ("Refined INT4 qualification requires 26 fixed swaps; full peak calibration unavailable"
-                  if n != 26 else "Refined INT4 manual qualification; full peak calibration unavailable")
+        reason = "Refined INT4: complete peak fit unknown"
     else:
         p, n, reason = quant.plan(desc, driver, precision, swap, free_gb=free_gb,
                                   margin_gb=safety, megapixels=megapixels, pictures=pictures,
@@ -592,8 +619,6 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     if correction_value:
         breakdown.append(["Learned upward adjustment", correction_value])
     breakdown.append(["Safety margin", safety])
-    from fizgig.families.hardware_plan import host_memory_snapshot, krea2_replay_storage
-    host = host_memory_snapshot()
     components = None
     if desc.key == "krea2" and run.get("global_replay") and inventory is not None:
         components = krea2_replay_storage(inventory, p, n, megapixels, pictures)
@@ -607,7 +632,15 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         if label in shortfalls and (label != "VRAM" or gpu_storage_fit is False):
             needed, available = shortfalls[label]
             reason += f"; {label}: main-block weight storage needs {needed:.2f} GiB, {available:.2f} GiB available"
-    return dict(**host, host_peak_gib=None, host_fit=host_fit, gpu_storage_fit=gpu_storage_fit,
+    if estimated is not None:
+        peak = estimated.gpu_peak_gib
+        total = peak + safety
+        host_fit = True
+        breakdown = [["Provisional estimated peak (including runtime allowances)", peak],
+                     ["Safety margin", safety]]
+    return dict(**host, host_peak_gib=(estimated.host_peak_gib + REPLAY_HOST_MARGIN_GIB
+                if estimated is not None else None), host_fit=host_fit, gpu_storage_fit=gpu_storage_fit,
+                provisional=estimated is not None,
                 storage_components=components,
                 precision=p, swap=n, reason=reason, extra_gb=extra, extra_why=why,
                 corrections={p: c for p, (c, _) in corr.items()},
