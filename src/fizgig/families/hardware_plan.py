@@ -222,12 +222,36 @@ def krea2_replay_storage(inventory, precision, swap, megapixels, pictures=1):
         "ring_slots": ring,
     }
 
+def storage_shortfalls(components, gpu_free_gib, host_available_gib):
+    """Only exact persistent weight storage is a hard lower bound.
+
+    The staging pool is a maximum, and replay bytes are modeled, so neither
+    may be treated as an observed minimum. Unknown availability never
+    becomes a pass or a fabricated total peak.
+    """
+    if not components:
+        return {}
+    out = {}
+    for label, key, available in (
+        ("VRAM", "gpu_main_weights_gib", gpu_free_gib),
+        ("system RAM", "host_masters_gib", host_available_gib),
+    ):
+        required = components.get(key)
+        if (required is not None and available is not None
+                and math.isfinite(required) and math.isfinite(available)
+                and required > available):
+            out[label] = (required, available)
+    return out
+
+
 def enforce_launch_assessment(plan, *, qualification=False):
     """Reject a known budget shortfall, without calling an unknown peak a fit.
 
     Qualification is explicitly allowed to collect missing peak evidence.
     Legacy native estimates without an exact census remain advisory.
     """
+    if plan.get("gpu_storage_fit") is False:
+        raise RuntimeError("Memory preflight: " + plan["reason"])
     if plan.get("host_fit") is False:
         raise RuntimeError("Memory preflight: " + plan["reason"])
     total, free = plan.get("total_gb"), plan.get("free_gb")
