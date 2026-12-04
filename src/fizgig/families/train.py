@@ -248,6 +248,14 @@ def _save_state(output_dir, output_name, net, optimizer, *, epoch, global_step, 
     require_finite_tensors(tensor_leaves(ema_state), "resume EMA")
     from fizgig.training.state_safety import staged_state, parameter_identity, capture_global_rng
     identity = parameter_identity(net, optimizer)
+    extra = dict(extra or {})
+    selective = extra.get("selective_global_replay")
+    anchors = None
+    if isinstance(selective, dict) and selective.get("version") == 2:
+        selective = dict(selective)
+        anchors = selective.pop("anchors")
+        require_finite_tensors(tensor_leaves(anchors), "resume Selective anchors")
+        extra["selective_global_replay"] = selective
     with staged_state(state_dir) as stage:
         if isinstance(net, FamilyLoRA):
             net.save_training_state(os.path.join(stage, "lora.safetensors"))
@@ -263,6 +271,8 @@ def _save_state(output_dir, output_name, net, optimizer, *, epoch, global_step, 
         rng = capture_global_rng()
         if training_generator is not None:
             rng["training_generator"] = training_generator.get_state()
+        if anchors is not None:
+            rng["selective_anchors"] = anchors
         torch.save(rng, os.path.join(stage, "rng.pt"))
         if vesper_payload is not None:
             torch.save(vesper_payload, os.path.join(stage, "vesper-wip.pt"))
@@ -435,6 +445,12 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
         restore_global_rng(rng)
         if meta["own_state"]:
             meta["_global_rng_state"] = rng
+    selective = meta.get("selective_global_replay")
+    if meta["own_state"] and isinstance(selective, dict) and selective.get("version") == 2:
+        payload = meta.get("_global_rng_state", {}).get("selective_anchors")
+        if not isinstance(payload, dict):
+            raise RuntimeError("[resume] Selective anchor payload missing")
+        selective["anchors"] = payload
     saved_step = meta.get("global_step")
     return int(meta.get("epoch", 0)), int(saved_step) if saved_step is not None else None, meta
 
@@ -3661,7 +3677,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                    **({"early_stop": es.state_dict()} if es is not None else {}),
                                    **({"batch_size": bsz} if bsz > 1 else {}),
                                    **({"selective_compensation": True} if selective_compensation else {}),
-                                   **({"selective_global_replay": driver.selective_state_dict()}
+                                   **({"selective_global_replay": driver.selective_state_dict(include_anchors=not vesper_candidate)}
                                       if selective_global_replay else {}),
                                    # the pictures set aside for validation: a resume holds out the same ones
                                    **({"validation_holdout": {"paths": holdout_list["paths"],
