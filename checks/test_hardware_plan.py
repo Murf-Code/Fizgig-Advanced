@@ -153,3 +153,27 @@ def test_launch_assessment_rejects_known_shortfall_not_unknown():
     assert enforce_launch_assessment(unknown, qualification=True) == "unknown"
     with pytest.raises(RuntimeError, match="Auto requires"):
         enforce_launch_assessment(unknown)
+
+
+@pytest.mark.parametrize("gpu,host,expected", [
+    (0.25, 4., {"VRAM", "system RAM"}),
+    (12., 4., {"system RAM"}),
+    (0.25, 32., {"VRAM"}),
+    (12., 32., set()),
+    (None, None, set()),
+])
+def test_exact_storage_shortfalls(gpu, host, expected):
+    from fizgig.families.hardware_plan import storage_shortfalls, enforce_launch_assessment
+    components = dict(gpu_main_weights_gib=.5, host_masters_gib=6.,
+                      host_staging_max_gib=100., host_replay_modeled_gib=100.)
+    failures = storage_shortfalls(components, gpu, host)
+    assert set(failures) == expected
+    plan = dict(precision="refined_int4", reason="known weight-storage shortfall",
+                gpu_storage_fit=False if "VRAM" in failures else None,
+                host_fit=False if "system RAM" in failures else None,
+                total_gb=None, free_gb=gpu, fits=False, exact_targets=True)
+    if expected:
+        with pytest.raises(RuntimeError, match="Memory preflight"):
+            enforce_launch_assessment(plan, qualification=True)
+    else:
+        assert enforce_launch_assessment(plan, qualification=True) == "unknown"
