@@ -56,3 +56,37 @@ ramButton.onclick();assert.equal(ram.hidden,false);assert.equal(optimizer.hidden
 totalButton.onclick();assert.equal(total.hidden,false);
 optButton.onclick();panel=buildVramVisualizer();assert.equal(panel.children[2].hidden,false);
 console.log("Optimizer tab ownership, over-budget rendering, refresh, unavailable base, and switching passed.");
+
+// The physical track must not shrink when a job exceeds dedicated VRAM.
+const stackCode=extract("// VRAM_SLIDE_MATH_BEGIN","// VRAM_SWAP_MATH_BEGIN")+"\nupdateVramStack";
+const updateStack=vm.runInNewContext(stackCode,{el});
+const stack=el("div",{});
+const rows=(a,b,free=0)=>[{color:"model",label:"Model",value:a},{color:"runtime",label:"Runtime",value:b},...(free?[{color:"headroom",label:"Unused",value:free}]:[])];
+const approx=(a,b)=>assert.ok(Math.abs(parseFloat(a)-b)<1e-8, a+" vs "+b);
+updateStack(stack,rows(6,3.6,2.4),12,12,0);
+const retained=stack._segments.model;
+assert.equal(stack._track.children.includes(retained),true);
+approx(retained.style.width,50);
+approx(stack._segments.headroom.style.width,20);
+assert.equal(stack._overflow.style.width,"0%");
+updateStack(stack,rows(6,7.2),13.2,12,1.2);
+assert.equal(stack._segments.model,retained);
+approx(retained.style.width,50);
+assert.equal(stack._overflow.style.left,"100%");
+assert.equal(stack._limit.style.left,"100%");
+approx(stack._overflow.style.width,10);
+assert.equal(stack._limit.hidden,false);
+assert.match(stack.attrs["aria-label"],/1.20 GiB estimated beyond/);
+updateStack(stack,rows(6,18),24,12,12);
+approx(stack._overflow.style.width,100);
+updateStack(stack,rows(6,6),12,12,0);
+assert.equal(stack._limit.hidden,true);
+assert.equal(stack._overflow.style.width,"0%");
+updateStack(stack,rows(6,3),9,null,null);
+approx(retained.style.width,100*6/9);
+assert.equal(stack._limit.hidden,true);
+const style=fs.readFileSync(path.join(__dirname,"../src/fizgig/web/static/style.css"),"utf8");
+assert.match(style,/\.total-vram-bar\s*\{[^}]*width:85%[^}]*overflow:visible/);
+assert.match(style,/\.total-vram-track\s*\{[^}]*background:#000[^}]*overflow:hidden/);
+assert.match(style,/\.total-vram-viewport\s*\{[^}]*overflow-x:auto/);
+console.log("Fixed-capacity VRAM stack, black headroom, literal spillover, and retained nodes passed.");

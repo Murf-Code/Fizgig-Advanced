@@ -1577,11 +1577,13 @@ function vramSlideSegments(rows, scale) {
 function updateVramStack(bar, rows, scale, capacity, over) {
   if (!bar._segments) {
     bar._segments = {};
+    bar._track = el("div",{class:"total-vram-track","aria-hidden":"true"});
+    bar.append(bar._track);
     for (const r of vramSlideSegments([],1)) {
       const node = el("div",{class:"total-vram-segment vram-color-"+r.color});
       node.style.width = "0%";
       bar._segments[r.color] = node;
-      bar.append(node);
+      bar._track.append(node);
     }
     bar._overflow = el("span",{class:"total-vram-overflow","aria-hidden":"true"});
     bar._overflow.style.width = "0%";
@@ -1589,19 +1591,21 @@ function updateVramStack(bar, rows, scale, capacity, over) {
     bar._limit = el("span",{class:"total-vram-limit",title:"GPU capacity limit"});
     bar.append(bar._limit);
   }
-  for (const r of vramSlideSegments(rows,scale)) {
+  // Keep the physical card width fixed. Unknown capacity uses the estimate scale.
+  const knownCapacity = Number.isFinite(capacity) && capacity > 0;
+  const displayScale = knownCapacity ? capacity : scale;
+  for (const r of vramSlideSegments(rows,displayScale)) {
     const node = bar._segments[r.color];
     node.style.left = r.left+"%";
     node.style.width = r.width+"%";
     node.title = rows.filter(x=>x.color===r.color && x.value>0).map(x=>x.label+": "+x.value.toFixed(2)+" GiB").join("\n");
   }
-  const hasOverflow = capacity !== null && Number.isFinite(over) && over > 0;
-  const limit = hasOverflow ? 100*capacity/scale : 100;
-  bar._overflow.style.left = limit+"%";
-  bar._overflow.style.width = (hasOverflow ? 100*over/scale : 0)+"%";
+  const hasOverflow = knownCapacity && Number.isFinite(over) && over > 0;
+  bar._overflow.style.left = "100%";
+  bar._overflow.style.width = (hasOverflow ? 100*over/displayScale : 0)+"%";
   bar._overflow.title = hasOverflow ? over.toFixed(2)+" GiB estimated beyond dedicated VRAM" : "";
   bar._limit.hidden = !hasOverflow;
-  bar._limit.style.left = limit+"%";
+  bar._limit.style.left = "100%";
   bar.setAttribute("aria-label",rows.map(r=>r.label+": "+r.value.toFixed(2)+" GiB").join("; ")+
     (hasOverflow ? "; "+bar._overflow.title : ""));
 }
@@ -1733,12 +1737,13 @@ function renderTotalVram(host, plan) {
     const notice = el("div",{class:"vram-refresh-note",role:"status"});
     const summary = el("div",{class:"vram-summary-slot"});
     const bar = el("div",{class:"total-vram-bar",role:"img"});
+    const barFrame = el("div",{class:"total-vram-viewport"},bar);
     const residency = el("div",{class:"vram-residency"});
     const lower = el("div",{class:"vram-lower-slot"});
-    host.append(notice,summary,bar,residency,lower);
-    host._view = {notice,summary,bar,residency,lower};
+    host.append(notice,summary,barFrame,residency,lower);
+    host._view = {notice,summary,bar,barFrame,residency,lower};
   }
-  const {notice,summary,bar,residency,lower} = host._view;
+  const {notice,summary,bar,barFrame,residency,lower} = host._view;
   const wasOpen = lower.querySelector("details")?.open || false;
   const c = vramCapacityBreakdown(plan);
   const fmt = n => n.toFixed(2) + " GiB";
@@ -1759,7 +1764,7 @@ function renderTotalVram(host, plan) {
       }})));
     }
     notice.hidden = false;
-    summary.hidden = bar.hidden = lower.hidden = !previous;
+    summary.hidden = barFrame.hidden = lower.hidden = !previous;
     if (!previous) residency.hidden = true;
     host.classList.toggle("vram-updating",previous);
     if (!previous) { summary.replaceChildren(); lower.replaceChildren(); if (!pending) bar._valid = false; }
@@ -1776,7 +1781,7 @@ function renderTotalVram(host, plan) {
   }
   if (plan.eligibility_reason) notice.append(el("div",{class:"total-vram-over",text:plan.eligibility_reason}));
   else if (plan.optimizer_unqualified) notice.append(el("div",{class:"total-vram-over",text:"Optimizer estimate only — Refined INT4 optimizer has no supported LoRA memory model to train."}));
-  summary.hidden = bar.hidden = lower.hidden = false;
+  summary.hidden = barFrame.hidden = lower.hidden = false;
   host.classList.remove("vram-updating");
   summary.replaceChildren();
   lower.replaceChildren();
@@ -1867,7 +1872,7 @@ function renderTotalVram(host, plan) {
   if (weights && weights.hostMasters !== null) detail.append(el("div",{class:"optimizer-vram-sub",
     text:"CPU master weight copies: "+fmt(weights.hostMasters)+" (includes overlapping ring copies; not additive to GPU storage)."}));
   detail.append(el("div",{class:"optimizer-vram-sub",text:"Block swap is already included in the training peak. Main-block GPU storage is partitioned out of the reference segment where possible; other training memory is a combined residual, not individually measured allocations. Offloaded weights are not added to the GPU total."}));
-  detail.append(el("div",{class:"optimizer-vram-sub",text:"Capacity bar includes device-wide existing VRAM use (installed minus free), not a per-app measurement. Explicit launch margin is separate. When combined use exceeds capacity, the red marker shows the installed GPU limit; spill risk compares training to currently free VRAM. Other memory is a residual, not measured activation/CUDA allocations. Optimizer workspace is a transient peak shown separately in Optimizer. Actual training peaks and Windows shared-memory behavior may differ."}));
+  detail.append(el("div",{class:"optimizer-vram-sub",text:"Capacity bar includes device-wide existing VRAM use (installed minus free), not a per-app measurement. Explicit launch margin is separate. The fixed track represents installed GPU capacity; black is unused estimated capacity, and a red extension beyond its right edge indicates estimated overflow. Spill risk compares training to currently free VRAM. Other memory is a residual, not measured activation/CUDA allocations. Optimizer workspace is a transient peak shown separately in Optimizer. Actual training peaks and Windows shared-memory behavior may differ."}));
   lower.append(detail);
 }
 
