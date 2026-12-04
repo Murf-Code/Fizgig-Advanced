@@ -651,7 +651,7 @@ def fetch_refined_int4(models_dir, prefs_file, token=None, log=print, dry_run=Fa
         latest = _load_prefs(prefs_file)
         if str(latest.get(key) or "").strip() != original:
             log("  [have] Verified archive at " + str(path) + "; Preferences changed during download. Choose this file manually.")
-            return True
+            return False
         latest[key] = str(path)
         os.makedirs(os.path.dirname(os.path.abspath(prefs_file)), exist_ok=True)
         _save_prefs(prefs_file, latest)
@@ -691,7 +691,18 @@ def fetch_refined_int4(models_dir, prefs_file, token=None, log=print, dry_run=Fa
             got = hf_public.download(repo_id=w.repo, filename=w.path_in_repo, local_dir=staging,
                                      token=token, log=log)
         log("  [check] Verifying downloaded Refined INT4 archive (SHA256)…")
-        verified = a.verify_refined_archive(got)
+        try:
+            verified = a.verify_refined_archive(got)
+        except (OSError, ValueError):
+            # Discard only a completed, invalid staged file. Otherwise the Hub may
+            # return it from the local cache forever. Never delete a user's file.
+            if os.path.abspath(got) == os.path.abspath(os.path.join(staging, a.ARCHIVE_FILENAME)):
+                try:
+                    os.unlink(got)
+                except OSError:
+                    pass
+            log("  [fail] Refined INT4 checksum or size mismatch; retry to fetch a clean copy.")
+            return False
         dest = os.path.join(models_dir, a.ARCHIVE_FILENAME)
         os.replace(verified, dest)
     except Exception as e:

@@ -114,6 +114,7 @@ def test_refined_download_verifies_before_publish(tmp_path, monkeypatch):
     monkeypatch.setattr(hf_public, "download", download)
     assert not fm.fetch_refined_int4(str(models), str(prefs), token="test-token", accepted=True, log=lambda _:None)
     assert not (models / a.ARCHIVE_FILENAME).exists()
+    assert not (models / ".refined_int4_download" / a.ARCHIVE_FILENAME).exists()
     assert json.loads(prefs.read_text()) == {"other":"keep"}
     assert fm.fetch_refined_int4(str(models), str(prefs), token="test-token", accepted=True, log=lambda _:None)
     assert (models / a.ARCHIVE_FILENAME).read_bytes() == payload

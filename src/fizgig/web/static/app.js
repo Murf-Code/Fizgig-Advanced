@@ -2095,7 +2095,7 @@ function renderPrefs() {
           pick(input.value, false, (p) => { input.value = p; input.dispatchEvent(new Event("change")); })}));
       if (m.repo && m.path) {
         row.append(el("a", {class: "btn", target: "_blank", rel: "noopener", text: m.download_label || "Download",
-          href: `https://huggingface.co/${m.repo}/blob/main/${m.path}`}));
+          href: key === "krea2_refined_int4" ? `https://huggingface.co/${m.repo}` : `https://huggingface.co/${m.repo}/blob/main/${m.path}`}));
       }
       if (m.alt_repo && m.alt_path) {          // another build of the same file (the desktop's second link)
         row.append(el("a", {class: "btn", target: "_blank", rel: "noopener", text: m.alt_label || "Download",
