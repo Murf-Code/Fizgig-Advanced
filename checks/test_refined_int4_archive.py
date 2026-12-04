@@ -135,7 +135,6 @@ def test_qualification_workload_rejection(rank,alpha,mp):
 
 @pytest.mark.parametrize("has_archive", [False, True])
 def test_auto_queue_pins_candidate_presence_and_manual_swap(tmp_path, monkeypatch, has_archive):
-    from fizgig.families.launch import PRECISION_LABELS
     raw = tmp_path/"raw"
     raw.write_bytes(b"raw")
     packed = tmp_path/"packed"
@@ -143,7 +142,7 @@ def test_auto_queue_pins_candidate_presence_and_manual_swap(tmp_path, monkeypatc
         packed.write_bytes(b"pack")
     monkeypatch.setattr(archive, "ARCHIVE_BYTES", 4)
     models = {"krea2_raw_dit": str(raw), "krea2_refined_int4": str(packed)}
-    vals = {"FAMILY_PRECISION": PRECISION_LABELS["auto"], "BLOCKS_SWAP": "Auto (detect from GPU)"}
+    vals = {"FAMILY_PRECISION": "Auto (fits your free VRAM)", "BLOCKS_SWAP": "Auto (detect from GPU)"}
     pinned = archive.pin_launch(vals, models)
     expected = dict(models, krea2_refined_int4=str(packed) if has_archive else "")
     assert archive.pinned_models("krea2", pinned) == expected
