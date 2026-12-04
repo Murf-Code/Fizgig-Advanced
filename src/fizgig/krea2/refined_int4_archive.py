@@ -106,3 +106,20 @@ def pinned_models(family, values):
         raise ValueError("Queued Refined INT4 model paths are invalid")
     return dict(paths)
 
+def preserve_edit_pin(family, values, previous, *, history_values=None):
+    """Server-owned queue identity: never accept a replacement pin from a form."""
+    out = dict(values)
+    out.pop(PIN_KEY, None)
+    pin = previous.get(PIN_KEY)
+    if history_values is not None:
+        saved = history_values.get(PIN_KEY)
+        if pin is not None and saved != pin:
+            raise ValueError("Queued Continue base differs from saved run")
+        pin = saved
+    if pin is not None:
+        if family != "krea2" or out.get("FAMILY_PRECISION") != "Refined INT4":
+            raise ValueError("Keep the queued Refined INT4 base; add a new job to change precision")
+        out[PIN_KEY] = pin
+        pinned_models(family, out)
+    return out
+
