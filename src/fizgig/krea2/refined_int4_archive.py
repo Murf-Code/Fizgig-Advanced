@@ -76,20 +76,24 @@ def pin_launch(values, models):
     values = dict(values)
     label = str(values.get("FAMILY_PRECISION") or "").strip()
     manual = label == "Refined INT4"
-    automatic = label.startswith("Auto")
+    automatic = not label or label.lower().startswith("auto")
     if not manual and not automatic:
         values.pop(PIN_KEY, None)
         return values
     # Auto pins the available candidate sources before deferred selection.
     # A job queued while another run is busy resolves against live budgets
     # at its own trainer startup, not the other run's free memory.
-    if automatic and not available_archive(models.get(MODEL_KEYS[1])):
-        if PIN_KEY not in values:
-            return values
     paths = {}
     for key in MODEL_KEYS:
         path = str(models.get(key) or "").strip()
+        if automatic and key == MODEL_KEYS[1]:
+            if PIN_KEY not in values and not available_archive(path):
+                path = ""  # pin absence, too: later Preferences must not add a candidate
+            paths[key] = str(Path(path).expanduser().resolve()) if path else ""
+            continue
         if not path:
+            if automatic:
+                return values  # existing missing-model validation will refuse the launch
             raise ValueError("Refined INT4 launch requires RAW and packed archive paths")
         paths[key] = str(Path(path).expanduser().resolve())
     from fizgig.families.launch import swap_blocks
@@ -107,7 +111,8 @@ def pinned_models(family, values):
         return {}
     from fizgig.families.launch import swap_blocks
     label = str(values.get("FAMILY_PRECISION") or "")
-    p = "refined_int4" if label == "Refined INT4" else "auto" if label.startswith("Auto") else None
+    p = ("refined_int4" if label == "Refined INT4" else
+         "auto" if not label or label.lower().startswith("auto") else None)
     if (family != "krea2" or not isinstance(pin, dict)
             or p is None or pin.get("precision") != p
             or type(pin.get("swap")) is not int or not -1 <= pin["swap"] <= 26
@@ -117,7 +122,9 @@ def pinned_models(family, values):
         raise ValueError("Queued Refined INT4 selection differs from the pinned base")
     paths = pin.get("models")
     if (not isinstance(paths, dict) or set(paths) != set(MODEL_KEYS)
-            or any(not isinstance(p, str) or not p or not Path(p).is_absolute() for p in paths.values())):
+            or any(not isinstance(v, str) or
+                   (not Path(v).is_absolute() and not (p == "auto" and k == MODEL_KEYS[1] and v == ""))
+                   for k, v in paths.items())):
         raise ValueError("Queued Refined INT4 model paths are invalid")
     return dict(paths)
 
