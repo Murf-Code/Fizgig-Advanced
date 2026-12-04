@@ -6359,3 +6359,11 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 .total-vram-limit { z-index:1; transition:left .35s cubic-bezier(.2,.7,.2,1); }
 .optimizer-vram-fill { transition:width .35s cubic-bezier(.2,.7,.2,1); }
 @media(prefers-reduced-motion:reduce) { .total-vram-segment,.total-vram-limit,.optimizer-vram-fill { transition:none; } }
+
+/* Model residency is separate from the already swap-adjusted peak budget. */
+.vram-residency { display:grid; gap:3px; padding:5px 0; }
+.vram-residency-bar { height:9px; border-radius:3px; background:#b99a60; overflow:hidden; outline:1px solid var(--border); }
+.vram-residency-gpu { height:100%; background:#6489ce; transition:width .35s cubic-bezier(.2,.7,.2,1); }
+.vram-residency-label { display:flex; justify-content:space-between; gap:6px; font-size:11px; font-variant-numeric:tabular-nums; }
+.vram-updating .vram-residency-bar { opacity:.55; }
+@media(prefers-reduced-motion:reduce) { .vram-residency-gpu { transition:none; } }

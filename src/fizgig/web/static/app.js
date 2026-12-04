@@ -1523,17 +1523,53 @@ function updateVramStack(bar, rows, scale, capacity, over) {
   bar.setAttribute("aria-label",rows.map(r=>r.label+": "+r.value.toFixed(2)+" GiB").join("; "));
 }
 
+// VRAM_SWAP_MATH_BEGIN
+function vramWeightResidency(plan) {
+  const s = plan && plan.storage_components;
+  if (!s || !Number.isFinite(s.main_weights_gib) || s.main_weights_gib <= 0 ||
+      !Number.isFinite(s.gpu_main_weights_gib) || s.gpu_main_weights_gib < 0 ||
+      s.gpu_main_weights_gib > s.main_weights_gib) return null;
+  return {total:s.main_weights_gib,gpu:s.gpu_main_weights_gib,
+    offloaded:s.main_weights_gib-s.gpu_main_weights_gib,
+    hostMasters:Number.isFinite(s.host_masters_gib) && s.host_masters_gib >= 0 ? s.host_masters_gib : null};
+}
+// VRAM_SWAP_MATH_END
+
+function updateVramResidency(host, plan) {
+  const data = vramWeightResidency(plan);
+  host.hidden = !data;
+  if (!data) return;
+  if (!host._view) {
+    const label = el("div",{class:"vram-residency-label"});
+    const gpuText = el("span"), ramText = el("span");
+    const bar = el("div",{class:"vram-residency-bar",role:"img"});
+    const gpu = el("div",{class:"vram-residency-gpu"});
+    bar.append(gpu);
+    label.append(gpuText,ramText);
+    host.append(el("div",{class:"optimizer-vram-sub",text:"Main-block weights · GPU / offloaded"}),bar,label);
+    host._view = {gpu,bar,gpuText,ramText};
+  }
+  const {gpu,bar,gpuText,ramText} = host._view;
+  const fmt = v => v.toFixed(2)+" GiB";
+  gpu.style.width = 100*data.gpu/data.total+"%";
+  gpuText.textContent = fmt(data.gpu)+" GPU";
+  ramText.textContent = fmt(data.offloaded)+" offloaded";
+  bar.setAttribute("aria-label",gpuText.textContent+"; "+ramText.textContent);
+  host.title = "Main-block storage only, already included in the training estimate. Offloaded weight size is not total system RAM usage; CPU master copies may overlap GPU ring weights.";
+}
+
 function renderTotalVram(host, plan) {
   if (!host) return;
   if (!host._view) {
     const notice = el("div",{class:"vram-refresh-note",role:"status"});
     const summary = el("div",{class:"vram-summary-slot"});
     const bar = el("div",{class:"total-vram-bar",role:"img"});
+    const residency = el("div",{class:"vram-residency"});
     const lower = el("div",{class:"vram-lower-slot"});
-    host.append(notice,summary,bar,lower);
-    host._view = {notice,summary,bar,lower};
+    host.append(notice,summary,bar,residency,lower);
+    host._view = {notice,summary,bar,residency,lower};
   }
-  const {notice,summary,bar,lower} = host._view;
+  const {notice,summary,bar,residency,lower} = host._view;
   const wasOpen = lower.querySelector("details")?.open || false;
   const c = vramCapacityBreakdown(plan);
   const fmt = n => n.toFixed(2) + " GiB";
@@ -1545,6 +1581,7 @@ function renderTotalVram(host, plan) {
       "Total VRAM estimate unavailable for this configuration.";
     notice.hidden = false;
     summary.hidden = bar.hidden = lower.hidden = !previous;
+    if (!previous) residency.hidden = true;
     host.classList.toggle("vram-updating",previous);
     if (!previous) { summary.replaceChildren(); lower.replaceChildren(); if (!pending) bar._valid = false; }
     return;
@@ -1562,7 +1599,12 @@ function renderTotalVram(host, plan) {
   summary.append(el("div",{class:"total-vram-status"},
     el("span",{text:"Training budget · incl. margin"}),
     el("b",{class:c.over > 0 ? "total-vram-over" : "",text:headroom})));
+  const precision = plan.precision === "refined_int4" ? "Refined INT4" :
+    typeof plan.precision === "string" ? plan.precision.toUpperCase() : "";
+  const swap = Number.isInteger(plan.swap) && plan.swap >= 0 ? plan.swap+" blocks swapped" : "Swap unresolved";
+  summary.append(el("div",{class:"optimizer-vram-sub",text:[precision,swap].filter(Boolean).join(" · ")}));
   updateVramStack(bar,c.rows,c.scale,c.capacity,c.over);
+  updateVramResidency(residency,plan);
   bar._valid = true;
   const legend = el("div",{class:"total-vram-legend"});
   const shortLabels = {base:plan.provisional || c.aggregate ? "Combined training peak" :
@@ -1589,6 +1631,10 @@ function renderTotalVram(host, plan) {
     detail.append(el("div",{class:"total-vram-item total-vram-reduction"},
       el("span",{text:"−","aria-hidden":"true"}),el("span",{text:label}),el("b",{text:"−"+fmt(-value)})));
   }
+  const weights = vramWeightResidency(plan);
+  if (weights && weights.hostMasters !== null) detail.append(el("div",{class:"optimizer-vram-sub",
+    text:"CPU master weight copies: "+fmt(weights.hostMasters)+" (includes overlapping ring copies; not additive to GPU storage)."}));
+  detail.append(el("div",{class:"optimizer-vram-sub",text:"Block swap is already included in the training peak. The weight-residency bar is a separate storage view, not an additional allocation."}));
   detail.append(el("div",{class:"optimizer-vram-sub",text:"Estimated pre-launch budget, not live allocation. Actual peaks may vary."}));
   lower.append(detail);
 }

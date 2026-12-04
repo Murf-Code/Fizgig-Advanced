@@ -14,6 +14,8 @@ Last reconciled: 2026-11-30 (local). Canonical ledger: [WIP/RESEARCH_STATUS.md](
 
 **2026-12-03 — VRAM visualizer compact views:** Replace the vertically stacked panels with Total VRAM / Optimizer selectable views (total by default). Retain bar nodes across planner refreshes; animate width and position, keep previous estimates explicitly labelled during pending recalculation, honor reduced motion, hide unavailable totals. Stable category order and retained-node regression coverage. No changes to shared planning or training. Browser and CI verification pending.
 
+**2026-12-03 — VRAM block-swap visibility:** Display resolved precision and swap count in the total view; show an animated separate GPU/offloaded main-block weight residency bar when the shared planner provides exact Krea 2 replay storage. CPU master overlap is disclosed, and the planner peak remains untouched (swap already included). Unsupported storage maps are not fabricated. Regression coverage added; browser verification pending.
+
 ## How to use this ledger
 
 - This is a cross-chat index, not a substitute for protocols, raw results or source inspection.

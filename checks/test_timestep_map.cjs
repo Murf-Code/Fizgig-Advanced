@@ -95,3 +95,17 @@ assert.equal(bar.children.length,11);
 assert.ok(source.includes("body.append(buildVramVisualizer())"));
 assert.ok(source.includes("if (!host._view)"));
 console.log("VRAM views: stable segment ordering, retained DOM and slide geometry passed.");
+
+const swapMath=source.split("// VRAM_SWAP_MATH_BEGIN")[1].split("// VRAM_SWAP_MATH_END")[0];
+const residency=vm.runInNewContext(swapMath+"\nvramWeightResidency");
+const noSwap={total_gb:16,swap:0,storage_components:{main_weights_gib:12,gpu_main_weights_gib:12,host_masters_gib:0}};
+const swapped={total_gb:7,swap:21,storage_components:{main_weights_gib:12,gpu_main_weights_gib:3,host_masters_gib:10}};
+assert.equal(residency(noSwap).offloaded,0);
+assert.equal(residency(swapped).offloaded,9);
+assert.equal(residency(swapped).gpu+residency(swapped).offloaded,12);
+assert.equal(residency(swapped).hostMasters,10);
+assert.equal(capacity(swapped).total,7); // no double subtraction
+assert.equal(residency({storage_components:{main_weights_gib:2,gpu_main_weights_gib:3}}),null);
+assert.equal(residency({}),null);
+assert.ok(source.includes("updateVramResidency(residency,plan)"));
+console.log("VRAM block swap: separate storage view and unchanged planner total passed.");
