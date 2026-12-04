@@ -576,7 +576,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     estimated = None
     assessed = ()
     if (desc.key == "krea2" and inventory is not None and pictures == 1
-            and 0 < megapixels <= 1.048576 and run.get("global_replay")
+            and math.isfinite(megapixels) and megapixels > 0 and run.get("global_replay")
             and (precision == "refined_int4" or (precision == "auto" and run.get("refined_auto"))
                  or (precision == "int8" and run.get("refined_auto_resolved")))):
         from fizgig.krea2.refined_int4_archive import available_archive, auto_device_supported
@@ -595,7 +595,8 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
             candidates = krea2_estimated_candidates(inventory, raw_gib, megapixels,
                 native_peak=lambda n: quant.predicted_gb(desc, "int8", n, megapixels, pictures)
                                       + max(0., extra + corr.get("int8", (0., ""))[0]),
-                refined_available=True, adjustment_gib=delta + max(0., corr.get("refined_int4", (0., ""))[0]),
+                refined_available=True, adjustment_gib=delta, rank=int(rank),
+                history_gib=max(0., corr.get("refined_int4", (0., ""))[0]),
                 previews=previews, host_available_gib=host["host_available_gib"],
                 host_total_gib=host["host_total_gib"], direct_pin=quant.pin_swap_requested(),
                 preview_mp=run.get("preview_mp", 1.))
