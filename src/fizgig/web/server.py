@@ -5124,13 +5124,20 @@ class Handler(BaseHTTPRequestHandler):
             if path in ("/api/queue/add", "/api/queue/update"):   # Add to queue (or a queued run edited): checked
                 fam, vals, folder = b.get("family", ""), b.get("values") or {}, b.get("image_folder") or ""  # like Start
                 editing = str(b.get("id") or "") if path == "/api/queue/update" else ""
-                if path == "/api/queue/update" and webqueue.get(editing) is None:
+                existing = webqueue.get(editing) if editing else None
+                if path == "/api/queue/update" and existing is None:
                     return self.json({"error": "That run has left the queue (it started, or was removed) - add "
                                                "this as a new one instead."}, 400)
+                from fizgig.krea2.refined_int4_archive import pin_launch, PIN_KEY, preserve_edit_pin
+                was = (existing or {}).get("values") or {}
+                rec = history.get(was["__continue"]) if was.get("__continue") else None
+                try:
+                    vals = preserve_edit_pin(fam, vals, was, history_values=(rec or {}).get("values"))
+                except ValueError as exc:
+                    return self.json({"error": str(exc)}, 400)
                 desc, inputs, plan = _plan(fam, vals, folder)
                 if plan.problems:
                     return self.json({"problems": plan.problems})
-                from fizgig.krea2.refined_int4_archive import pin_launch, PIN_KEY
                 if fam == "krea2":
                     vals = pin_launch(vals, inputs.get("models") or {})
                 out_dir, lora = inputs["LORA_OUTPUT_DIR"], inputs["LORA_NAME"]
