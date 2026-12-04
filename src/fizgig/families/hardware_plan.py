@@ -271,6 +271,25 @@ def enforce_launch_assessment(plan, *, qualification=False):
 # The Phase 15 26-swap rank32/1 MP reserved observation was 7916 MiB native
 # and 7826 MiB refined (Phase 15); allow 2 GiB beyond the allocator.
 REPLAY_RESERVED_ANCHOR_GIB = {"int8": 7916/1024, "refined_int4": 7826/1024}
+# Phase 15 completed rank64/1024 and rank32/1248 observations (reserved MiB).
+REPLAY_R64_RESERVED_MIB = {"int8": 9174, "refined_int4": 9022}
+REPLAY_1248_RESERVED_MIB = {"int8": 8170, "refined_int4": 8472}
+REPLAY_ANCHOR_MP = 1024**2/1e6
+REPLAY_RESOLUTION_SLOPE = {
+    p: max(1.5, (m/1024 - REPLAY_RESERVED_ANCHOR_GIB[p]) / (1248**2/1e6 - REPLAY_ANCHOR_MP))
+    for p, m in REPLAY_1248_RESERVED_MIB.items()
+}
+
+
+def replay_workload_growth(precision, rank, megapixels, adjustment_gib):
+    """Positive-only rank/area extrapolation; no measured joint high-rank
+    high-resolution run. Use the larger of empirical rank growth and the
+    Matrix planner's actual optimizer/LoRA delta, not their sum.
+    """
+    rank_delta = (REPLAY_R64_RESERVED_MIB[precision]/1024 - REPLAY_RESERVED_ANCHOR_GIB[precision])
+    rank_growth = max(0., (rank-32)/32)*rank_delta
+    resolution_growth = max(0., megapixels-REPLAY_ANCHOR_MP)*REPLAY_RESOLUTION_SLOPE[precision]
+    return max(0., adjustment_gib, rank_growth), resolution_growth
 REPLAY_DEVICE_ALLOWANCE_GIB = 2.0
 REPLAY_HOST_ALLOWANCE_GIB = 8.0
 REPLAY_HOST_MARGIN_GIB = 2.0
@@ -279,8 +298,8 @@ REPLAY_HOST_MARGIN_GIB = 2.0
 def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
                                swaps=range(27), refined_available=False,
                                adjustment_gib=0., previews=False, host_available_gib=None,
-                               host_total_gib=None, direct_pin=False, preview_mp=1.):
-    """Provisional joint planner for ordinary rank32, <=1 MP replay.
+                               host_total_gib=None, direct_pin=False, preview_mp=1., rank=32, history_gib=0.):
+    """Provisional joint planner for ordinary replay, including higher rank/MP.
 
     The measured anchor is at 26 swaps, not a zero-swap calibration.
     Extrapolate with exact resident main-block bytes, never shared GPU RAM.
@@ -290,19 +309,21 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
     RAW load separately. These estimates are deliberately conservative and
     are not validated peak guarantees on other hardware.
     """
-    if not math.isfinite(raw_gib) or raw_gib <= 0:
+    if (not all(math.isfinite(v) for v in (raw_gib, rank, megapixels, adjustment_gib, history_gib, preview_mp))
+            or raw_gib <= 0 or rank < 1 or megapixels <= 0 or preview_mp <= 0):
         return ()
     native_full = krea2_replay_storage(inventory, "int8", 26, megapixels)
     if native_full is None:
         return ()
     aux = max(0., raw_gib - 2*native_full["main_weights_gib"])
     # Never credit lower resolution with unmeasured activation savings.
-    adjustment = max(0., adjustment_gib)
     preview_growth = max(0., preview_mp - 1.) if previews else 0.
     candidates = []
     for p in ("int8", "refined_int4"):
         if p == "refined_int4" and not refined_available:
             continue
+        adjustment, resolution_growth = replay_workload_growth(p, rank, megapixels, adjustment_gib)
+        adjustment += max(0., history_gib)
         anchor = krea2_replay_storage(inventory, p, 26, megapixels)
         if anchor is None:
             continue
@@ -312,7 +333,7 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
                 continue
             gpu = (REPLAY_RESERVED_ANCHOR_GIB[p] + REPLAY_DEVICE_ALLOWANCE_GIB
                    + c["gpu_main_weights_gib"] - anchor["gpu_main_weights_gib"]
-                   + adjustment)
+                   + adjustment + resolution_growth)
             if p == "int8":
                 legacy = native_peak(n)
                 if legacy is not None:
