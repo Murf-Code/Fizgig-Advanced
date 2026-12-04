@@ -1698,6 +1698,40 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             if desc.key == "krea2" and saved_plan is not None:
                 from fizgig.krea2.refined_int4_archive import resolve_saved_base
                 precision, blocks_to_swap = resolve_saved_base(precision, blocks_to_swap, saved_plan)
+    # Resolve fresh eligible Auto requests before building the checkpoint
+    # architecture tag or dataset order. Saved states always take precedence.
+    # The optional archive is a candidate, not the selected base until here.
+    if desc.key == "krea2" and requested_precision == "auto":
+        from fizgig.krea2.refined_int4_archive import auto_recipe, available_archive
+        if not resume_state_dir and available_archive(refined_int4_archive) and auto_recipe(
+                global_replay=global_replay, selective=selective_global_replay,
+                optimizer=optimizer_type, rank=network_dim, alpha=network_alpha,
+                auto_batch=batch_size_auto, auto_reclaim=auto_reclaim_vram,
+                ordinary=(str(network_type).lower() == "lora" and not
+                          (finetune or slider_pairs or slider_prompts or dop or share_worker
+                           or stage_dataset_config or int8_rotated_backward or auto_recaption
+                           or training_adapter or context_lora_path))):
+            from fizgig.families import vram_plan as _auto_plan
+            _cfg = load_user_config(dataset_config)
+            _res = (_cfg.get("general") or {}).get("resolution") or [1024, 1024]
+            _mp = (_res[0]*_res[1] if isinstance(_res, (list, tuple)) else _res*_res)/1e6
+            _run = dict(dit_path=dit_path, network_type=network_type, network_dim=network_dim,
+                        optimizer_type=optimizer_type, optimizer_args=optimizer_args,
+                        ema_decay=ema_decay, global_replay=global_replay, train_blocks=train_blocks,
+                        family_options=family_options, refined_auto=True,
+                        refined_archive=refined_int4_archive)
+            _planned = _auto_plan.shared_plan(desc, driver, "auto", blocks_to_swap, run=_run,
+                megapixels=_mp, pictures=1, margin_gb=vram_margin_gb,
+                gpu=torch.cuda.get_device_name(0) if torch.cuda.is_available() else "",
+                previews=bool(sample_prompts and (sample_every_n_epochs or sample_at_first)))
+            if _planned.get("provisional") and _planned.get("fits"):
+                precision, blocks_to_swap = _planned["precision"], _planned["swap"]
+                logger.info("[precision] Auto resolved %s, %s swaps: %s",
+                            precision, blocks_to_swap, _planned["reason"])
+        if precision != "refined_int4":
+            # A native Auto result (including a saved native checkpoint)
+            # never supplies the unused candidate to the packed loader.
+            refined_int4_archive = None
     refined_base = qualification_recipe(
         family=desc.key, precision=precision, archive_path=refined_int4_archive,
         global_replay=global_replay, selective=selective_global_replay,
