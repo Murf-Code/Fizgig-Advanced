@@ -177,3 +177,41 @@ def test_exact_storage_shortfalls(gpu, host, expected):
             enforce_launch_assessment(plan, qualification=True)
     else:
         assert enforce_launch_assessment(plan, qualification=True) == "unknown"
+
+
+@pytest.mark.parametrize("vram", [8, 12, 16, 24, 32, 48, 96])
+@pytest.mark.parametrize("ram", [32, 64, 128])
+@pytest.mark.parametrize("fraction", [.6, .85, 1.])
+def test_provisional_replay_hardware_matrix(vram, ram, fraction):
+    from fizgig.families.hardware_plan import (
+        krea2_estimated_candidates, choose_replay_estimate, REPLAY_HOST_MARGIN_GIB)
+    shapes = {"attn.wq": (6144, 6144), "attn.wk": (1536, 6144),
+              "attn.wv": (1536, 6144), "attn.gate": (6144, 6144),
+              "attn.wo": (6144, 6144), "mlp.up": (16384, 6144),
+              "mlp.gate": (16384, 6144), "mlp.down": (6144, 16384)}
+    inventory = [(f"blocks.{i}.{name}", shape)
+                 for i in range(28) for name, shape in shapes.items()]
+    budget = Budget(vram*fraction, ram*fraction, 1.5, REPLAY_HOST_MARGIN_GIB)
+    candidates = krea2_estimated_candidates(inventory, 24.48, 1.048576,
+        native_peak=lambda n: 19.1-.42*n, refined_available=True,
+        host_available_gib=budget.host_available_gib)
+    assert len(candidates) == 54
+    selected, results = choose_replay_estimate(candidates, budget)
+    assert bool(selected) == any(a.status == "fits" for a in results)
+    if selected:
+        assert selected.gpu_peak_gib + budget.gpu_margin_gib <= budget.gpu_free_gib
+        assert selected.host_peak_gib + budget.host_margin_gib <= budget.host_available_gib
+    # A high-end GPU is not a substitute for physical RAM.
+    if vram >= 24 and ram == 32 and fraction == .6:
+        assert selected is not None
+        assert selected.candidate.precision == "refined_int4"
+        assert selected.candidate.swap == 0
+    if vram >= 24 and ram >= 64 and fraction == 1.:
+        assert selected is not None and selected.candidate.precision == "int8"
+        assert selected.candidate.swap == 0
+    for n in (0, 22, 26):
+        pinned, matches = choose_replay_estimate(candidates, budget, swap=n)
+        assert all(a.candidate.swap == n for a in matches)
+        if pinned:
+            assert pinned.candidate.swap == n
+    assert choose_replay_estimate(candidates, Budget(vram, None, 1.5, 2))[0] is None
