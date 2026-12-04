@@ -149,3 +149,15 @@ def release_restored_anchors(meta):
     if isinstance(rng, dict):
         rng.pop("selective_anchors", None)
 
+def resolve_saved_base(requested_precision, requested_swap, saved):
+    """Restore a sealed Krea2 checkpoint's resolved execution base."""
+    if not isinstance(saved, dict):
+        raise ValueError("Invalid saved Krea2 base")
+    p, n = saved.get("precision"), saved.get("swap")
+    if (p not in ("bf16", "int8", "nf4", "refined_int4")
+            or type(n) is not int or not 0 <= n <= 26):
+        raise ValueError("Invalid saved Krea2 precision or swap")
+    if requested_precision not in ("auto", p) or requested_swap not in (-1, n):
+        raise ValueError("Resume requires the saved Krea2 precision and swap; start fresh to change the base")
+    return p, n
+
