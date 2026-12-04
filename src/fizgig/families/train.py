@@ -4348,23 +4348,25 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     best_path = os.path.join(output_dir, f"{output_name}-best.safetensors")
     best_tracker = None
     best_auto_path = best_auto_meta = ""
+    best_auto_previous = None
     if best_checkpoint_mode != "off":
         if ftr is not None or slider or share_worker or (best_checkpoint_mode == "validation" and validator is None):
             logger.warning("[best checkpoint] unavailable for this run (fine-tune, slider, share worker "
                            "or fixed validation not ready); ordinary checkpoints are unchanged")
         else:
-            from fizgig.training.best_checkpoint import RollingBest
+            from fizgig.training.best_checkpoint import RollingBest, previous_checkpoint
             best_tracker = RollingBest(best_checkpoint_mode, window=best_checkpoint_window,
                                        cooldown=best_checkpoint_cooldown, min_delta=best_checkpoint_min_delta)
             suffix = "train" if best_checkpoint_mode == "train" else "val"
             best_auto_path = os.path.join(output_dir, f"{output_name}-best-{suffix}.safetensors")
             best_auto_meta = os.path.join(output_dir, f".{output_name}-best-{suffix}.json")
+            best_auto_previous = previous_checkpoint(best_auto_path, best_auto_meta, best_checkpoint_mode)
             if resume_state_dir and best_tracker.restore(best_auto_meta,
-                                                          checkpoint_exists=os.path.isfile(best_auto_path)):
+                                                          checkpoint_exists=best_auto_previous is not None):
                 logger.info(f"[best checkpoint] resumed best {best_tracker.best:.5f} at step {best_tracker.step}")
             logger.info(f"[best checkpoint] on: {best_checkpoint_mode}, min improvement "
                         f"{best_tracker.min_delta * 100:g}%, at least {best_tracker.cooldown} steps between "
-                        f"saves -> {os.path.basename(best_auto_path)}")
+                        f"saves -> {os.path.splitext(os.path.basename(best_auto_path))[0]}-stepNNNNNNN.safetensors")
     if validation_early_stop and validator is None:
         logger.info("[early stop] off: it needs Image Validation, which this run doesn't have")
     elif validation_early_stop:
@@ -4392,33 +4394,40 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
 
     def _save_best_auto(score, epoch_no, *, seg=None):
         """Save at *current* optimizer weights, never an earlier step reconstructed later."""
+        nonlocal best_auto_previous
         if best_tracker is None or score is None or share_now[0] is not None:
             return False
-        from fizgig.training.best_checkpoint import save_snapshot
-        tmp = best_auto_path + ".tmp.safetensors"
+        from fizgig.training.best_checkpoint import checkpoint_path, install_checkpoint, save_snapshot
+        saved_step = step_off + global_step
+        path = checkpoint_path(best_auto_path, saved_step)
         t0_best = time.time()
         try:
-            save_lora(tmp, epoch_no)
-            os.replace(tmp, best_auto_path)
+            install_checkpoint(path, lambda tmp: save_lora(tmp, epoch_no))
         except NumericalError:
             raise
         except (OSError, RuntimeError) as exc:
             logger.warning(f"[best checkpoint] couldn't save best LoRA ({exc}); keeping the previous one")
             return False
         finally:
-            if os.path.exists(tmp):
-                try:
-                    os.remove(tmp)
-                except OSError:
-                    pass
             progress.start_t += time.time() - t0_best
-        best_tracker.saved(score, step_off + global_step, epoch_no, seg=seg)
+        best_tracker.saved(score, saved_step, epoch_no, seg=seg)
         try:
-            save_snapshot(best_auto_meta, best_tracker.snapshot())
+            save_snapshot(best_auto_meta, {**best_tracker.snapshot(), "checkpoint_filename": os.path.basename(path)})
         except OSError as exc:
-            logger.warning(f"[best checkpoint] checkpoint saved, but score metadata failed ({exc})")
+            logger.warning(f"[best checkpoint] checkpoint saved, but score metadata failed ({exc}); keeping prior file")
+        else:
+            # The new file AND its resume metadata must exist before retiring
+            # the previous one. Never remove regular epoch saves or other modes.
+            if best_auto_previous and best_auto_previous != path:
+                try:
+                    os.remove(best_auto_previous)
+                except FileNotFoundError:
+                    pass
+                except OSError as exc:
+                    logger.warning(f"[best checkpoint] couldn't remove prior best ({exc})")
+            best_auto_previous = path
         logger.info(f"[best checkpoint] new {best_checkpoint_mode} best {score:.6f} at step "
-                    f"{step_off + global_step} (epoch {epoch_no}): {os.path.basename(best_auto_path)}")
+                    f"{saved_step} (epoch {epoch_no}): {os.path.basename(path)}")
         return True
 
     def _validate(epoch_no):

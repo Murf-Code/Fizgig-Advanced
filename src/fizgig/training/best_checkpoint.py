@@ -116,3 +116,47 @@ def save_snapshot(path, data):
     finally:
         if os.path.exists(tmp):
             os.remove(tmp)
+
+
+def checkpoint_path(legacy_path, step):
+    """Use the same seven-digit step convention as Save Now."""
+    stem, ext = os.path.splitext(os.fspath(legacy_path))
+    if ext != ".safetensors" or type(step) is not int or step < 0:
+        raise ValueError("Invalid best checkpoint path or step")
+    return f"{stem}-step{step:07d}{ext}"
+
+
+def previous_checkpoint(legacy_path, meta_path, mode):
+    """Resolve only the file identified by this mode's metadata, never glob-delete.
+
+    Older sidecars had no filename and used the fixed legacy name. New sidecars
+    bind the exact step-tagged basename; do not fall back if that file is missing.
+    """
+    try:
+        with open(meta_path, encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict) or data.get("version") != 1 or data.get("mode") != mode:
+            return None
+        named = checkpoint_path(legacy_path, data["step"])
+        if "checkpoint_filename" in data:
+            if data["checkpoint_filename"] != os.path.basename(named):
+                return None
+            path = named
+        else:
+            path = legacy_path
+        return os.fspath(path) if os.path.isfile(path) else None
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+
+
+def install_checkpoint(path, write):
+    """Keep the prior checkpoint untouched if the new LoRA write fails."""
+    tmp = path + ".tmp.safetensors"
+    try:
+        write(tmp)
+        os.replace(tmp, path)
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass

@@ -125,3 +125,49 @@ def test_validation_best_enables_fixed_check_without_early_stop(tmp_path):
     assert cmd[cmd.index("--best_checkpoint_mode") + 1] == "validation"
     assert "--validation_loss" in cmd
     assert "--validation_early_stop" not in cmd
+
+
+def test_step_named_best_checkpoint_and_legacy_resume(tmp_path):
+    from fizgig.training.best_checkpoint import checkpoint_path, previous_checkpoint
+    from pathlib import Path
+    for mode, suffix in (("train", "train"), ("validation", "val")):
+        legacy = tmp_path / f"test-best-{suffix}.safetensors"
+        meta = tmp_path / f".test-best-{suffix}.json"
+        t = RollingBest(mode)
+        t.saved(.2, 260, 10)
+        legacy.write_bytes(b"legacy")
+        save_snapshot(str(meta), t.snapshot())
+        assert previous_checkpoint(legacy, meta, mode) == str(legacy)
+        path = checkpoint_path(legacy, 360)
+        assert Path(path).name == f"test-best-{suffix}-step0000360.safetensors"
+        assert checkpoint_path(legacy, 10000000).endswith("-step10000000.safetensors")
+        Path(path).write_bytes(b"new")
+        t.saved(.1, 360, 14)
+        save_snapshot(str(meta), {**t.snapshot(), "checkpoint_filename": Path(path).name})
+        assert previous_checkpoint(legacy, meta, mode) == path
+        resumed = RollingBest(mode)
+        assert resumed.restore(str(meta), checkpoint_exists=previous_checkpoint(legacy, meta, mode) is not None)
+        assert resumed.step == 360
+        Path(path).unlink()
+        assert previous_checkpoint(legacy, meta, mode) is None  # no false fallback to legacy
+        save_snapshot(str(meta), {**t.snapshot(), "checkpoint_filename": "../unrelated.safetensors"})
+        assert previous_checkpoint(legacy, meta, mode) is None
+
+
+def test_step_named_install_preserves_previous_on_failure(tmp_path):
+    import pytest
+    from pathlib import Path
+    from fizgig.training.best_checkpoint import checkpoint_path, install_checkpoint
+    base = tmp_path / "test-best-train.safetensors"
+    old = Path(checkpoint_path(base, 100))
+    new = checkpoint_path(base, 200)
+    old.write_bytes(b"old")
+    def fail(path):
+        Path(path).write_bytes(b"partial")
+        raise OSError("disk full")
+    with pytest.raises(OSError, match="disk full"):
+        install_checkpoint(new, fail)
+    assert old.read_bytes() == b"old"
+    assert not Path(new).exists() and not Path(new+".tmp.safetensors").exists()
+    install_checkpoint(new, lambda path: Path(path).write_bytes(b"new"))
+    assert Path(new).read_bytes() == b"new" and old.read_bytes() == b"old"

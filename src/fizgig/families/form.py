@@ -1041,7 +1041,7 @@ def form(desc):
         _row("BEST_CHECKPOINT_MODE", "Automatically keep best mid-epoch checkpoint", "choice",
              "Optional, separate from epoch saves and Save Now. Smoothed training loss considers the average "
              "of recent steps (individual batch lows are noisy). Fixed validation loss compares the same images "
-             "and noise. Only one rolling -best-train or -best-val LoRA is kept for the chosen mode; "
+             "and noise. Only one rolling -best-train-step or -best-val-step LoRA is kept for the chosen mode; "
              "normal saves, final checkpoint and training continue unchanged.",
              ["Off", "Smoothed training loss", "Fixed validation loss"], default="Off", place="save_cadence"),
         _row("BEST_CHECKPOINT_WINDOW", "Training loss window (steps)",
