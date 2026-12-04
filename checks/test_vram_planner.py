@@ -676,3 +676,14 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
     standard = batch_plan.run_for(desc,{**values,"KREA2_TRAINING_METHOD":"Standard"},files)
     issue = batch_plan.refined_preview_issue(desc,values,("refined_int4",15,1.,1),standard)
     assert issue["unavailable"] and issue["action"]["values"]["KREA2_TRAINING_METHOD"]=="Global replay"
+
+
+def test_optimizer_panel_components_custom_swap_validation():
+    from fizgig.families import launch
+    for n in range(27):
+        assert not launch.krea2_swap_problem(str(n))
+        assert launch.swap_blocks(str(n)) == n
+    for value in ("Auto", "Auto (detect from GPU)", "16 (Max — 8GB fp8 / 10GB bf16)"):
+        assert not launch.krea2_swap_problem(value)
+    for value in ("-1", "27", "15.5", "15abc", "foo"):
+        assert launch.krea2_swap_problem(value)

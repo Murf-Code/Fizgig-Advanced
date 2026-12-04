@@ -226,10 +226,14 @@ def preview(desc, values, env, busy=False, files=None, margin_gb=None):
     global _preview_running
     if busy or desc.own_plan:
         return None, False
+    from fizgig.families import launch
+    if desc.key == "krea2":
+        problem = launch.krea2_swap_problem(values.get("BLOCKS_SWAP"))
+        if problem:
+            return {"unavailable": True, "reason": problem}, False
     req = request(desc, values, preview=True)
     if req is None:
         return None, False
-    from fizgig.families import launch
     auto_batch = launch.batch_auto(desc, values)
     run = run_for(desc, values, files, margin_gb=margin_gb)
     if run is None:

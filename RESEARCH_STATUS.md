@@ -24,6 +24,8 @@ Last reconciled: 2026-11-30 (local). Canonical ledger: [WIP/RESEARCH_STATUS.md](
 
 **2026-12-03 — VRAM planner audit after screenshots:** Krea 2 swap selector now lists Auto and every legal integer 0–26; custom integer inputs use the same planner. Manual packed estimates remain visible when host telemetry is unknown (never marked fit). Explicit diagnostics and a user-triggered Global replay/batch-1 correction replace silent unavailable states; preserve missing-census diagnostics and reject stale browser responses. Added real-driver header-only regression across all 27 swap counts and Auto, plus form validation coverage. User screenshots alone do not identify the failed prerequisite; CI and local GPU confirmation pending. No new calibration or compatibility claims.
 
+**2026-12-03 — Custom swap input validation:** Reject malformed and out-of-range custom Krea 2 values in preview and launch validation, including negative and fractional values; preserve historical labeled presets and Auto. Added regressions to the VRAM CPU suite.
+
 ## How to use this ledger
 
 - This is a cross-chat index, not a substitute for protocols, raw results or source inspection.

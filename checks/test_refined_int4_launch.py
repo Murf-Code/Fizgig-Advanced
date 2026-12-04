@@ -227,3 +227,10 @@ def test_refined_swap_choices_cover_every_supported_integer(setup):
     for n in range(27):
         st = inputs(BLOCKS_SWAP=str(n))
         assert not launch.precision_problems(desc,st)
+
+
+@pytest.mark.parametrize("value", ["-1", "27", "15.5", "15abc", "foo"])
+def test_invalid_custom_swap_rejected_for_all_krea2_precisions(setup,value):
+    desc, packed, inputs = setup
+    for precision in ("Refined INT4", launch.PRECISION_LABELS["auto"], launch.PRECISION_LABELS["int8"]):
+        assert launch.precision_problems(desc, inputs(FAMILY_PRECISION=precision,BLOCKS_SWAP=value))

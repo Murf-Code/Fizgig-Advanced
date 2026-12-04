@@ -2050,6 +2050,16 @@ def swap_blocks(text):
     return int(m.group()) if m else 0
 
 
+def krea2_swap_problem(text):
+    """Strict custom entry validation while accepting historical labeled presets."""
+    raw = str(text if text is not None else "").strip()
+    if not raw or re.fullmatch(r"auto(?:\s+\([^)]*\))?", raw, re.IGNORECASE):
+        return ""
+    if re.fullmatch(r"\d+(?:\s+\([^)]*\))?", raw) and 0 <= swap_blocks(raw) <= 26:
+        return ""
+    return "Krea 2 block swap must be Auto or a whole number from 0 to 26."
+
+
 def train_side(mp):
     """The square side the dataset TOML trains Target Megapixels at (that area on the 16-pixel grid)."""
     return int((mp * 1_000_000) ** 0.5) // 16 * 16
@@ -2540,6 +2550,10 @@ def precision_problems(desc, inputs):
         prec = precision_key(desc, inputs.get("FAMILY_PRECISION"))
     except ValueError as exc:
         return [str(exc)]
+    if getattr(desc, "key", "") == "krea2":
+        problem = krea2_swap_problem(inputs.get("blocks_swap", inputs.get("BLOCKS_SWAP")))
+        if problem:
+            return [problem]
     if len(desc.precisions) < 2 or not desc.driver:
         return []
     if prec == "refined_int4":
