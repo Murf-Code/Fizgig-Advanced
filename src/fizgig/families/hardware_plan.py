@@ -156,3 +156,59 @@ def host_memory_snapshot(*, virtual_memory=None, container_limit=None):
     except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError, OverflowError):
         return unknown
 
+def krea2_replay_storage(inventory, precision, swap, megapixels, pictures=1):
+    """Exact main-block weight storage plus modeled CPU replay snapshots.
+
+    The H2D offloader preserves classic VRAM residency by streaming
+    swap+ring slots, with a two-slot GPU ring. All values are GiB. These are
+    component estimates, NOT complete load/train/preview peaks; they omit
+    auxiliary weights, allocator and CUDA overhead, dataset and encoder/VAE,
+    optimizer tensors and OS/pagefile effects.
+    """
+    if (precision not in ("bf16", "int8", "refined_int4")
+            or type(swap) is not int or not 0 <= swap <= 26
+            or pictures != 1 or not math.isfinite(megapixels) or megapixels <= 0
+            or not inventory):
+        return None
+    names = {"attn.wq", "attn.wk", "attn.wv", "attn.gate", "attn.wo",
+             "mlp.up", "mlp.gate", "mlp.down"}
+    blocks = {i: {} for i in range(28)}
+    for name, shape in inventory:
+        prefix, sep, tail = name.partition(".")
+        index, sep2, module = tail.partition(".")
+        if (prefix != "blocks" or not sep or not sep2 or not index.isdigit()
+                or int(index) not in blocks or module not in names
+                or module in blocks[int(index)] or len(shape) != 2
+                or any(type(v) is not int or v <= 0 for v in shape)):
+            return None
+        blocks[int(index)][module] = tuple(shape)
+    first = blocks[0]
+    if set(first) != names or any(b != first for b in blocks.values()):
+        return None
+    if precision == "refined_int4" and any(n % 64 for m, n in first.values()):
+        return None
+    def size(shape):
+        m, n = shape
+        if precision == "refined_int4":
+            return m*n//2 + 2*m*(n//64)
+        return m*n*(2 if precision == "bf16" else 1)
+    # All real Krea2 projections have 256-byte-aligned storage. For a
+    # synthetic inventory, count padding conservatively in the component.
+    block = sum((size(shape) + 255)//256*256 for shape in first.values())
+    ring = min(2, 28-swap) if swap else 0
+    streamed = min(28, swap+ring) if swap else 0
+    master = streamed*block
+    # Model snapshots: 28 block inputs + final hidden, padded to 256 tokens.
+    # Pixel area alone is approximate until actual bucket/token census exists.
+    tokens = math.ceil((megapixels*1e6/256 + 512)/256)*256
+    replay = 29*tokens*6144*2
+    return {
+        "main_weights_gib": 28*block/2**30,
+        "gpu_main_weights_gib": (28-swap)*block/2**30,
+        "host_masters_gib": master/2**30,
+        "host_staging_max_gib": ring*block/2**30,
+        "host_replay_modeled_gib": replay/2**30,
+        "streamed_blocks": streamed,
+        "ring_slots": ring,
+    }
+
