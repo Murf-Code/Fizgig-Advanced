@@ -1,0 +1,156 @@
+{
+  "schema": 1,
+  "source": {
+    "branch": "research/krea2-littlebit",
+    "path": "RESEARCH_STATUS.md",
+    "notes": "Transcribed ledger summaries; not raw telemetry. Do not use allocator peaks as dedicated GPU budget estimates."
+  },
+  "scope": {
+    "gpu": "RTX 4070 Ti",
+    "vram_class_gib": 12,
+    "model": "krea2",
+    "optimizer": "muon_me",
+    "global_replay": "unrestricted",
+    "batch": 1
+  },
+  "units": {
+    "allocated": "GiB",
+    "reserved": "GiB",
+    "shared": "MiB",
+    "min_sampled_free": "MiB",
+    "median_step": "s"
+  },
+  "records": [
+    {
+      "phase": 13,
+      "rank": 32,
+      "resolution": "1 MP",
+      "swap": 26,
+      "arms": [
+        {
+          "precision": "int8",
+          "completed": true,
+          "allocated": 5.99206,
+          "median_step": 7.69176
+        },
+        {
+          "precision": "original_int4",
+          "completed": true,
+          "allocated": 6.00292,
+          "median_step": 7.99245
+        },
+        {
+          "precision": "refined_int4",
+          "completed": true,
+          "allocated": 6.00292,
+          "median_step": 8.06869
+        }
+      ]
+    },
+    {
+      "phase": 13,
+      "rank": 32,
+      "resolution": "1 MP",
+      "swap": 22,
+      "arms": [
+        {
+          "precision": "int8",
+          "completed": false,
+          "allocated": 7.61115,
+          "median_step": 7.72956,
+          "min_sampled_free": 766.92
+        },
+        {
+          "precision": "original_int4",
+          "completed": true,
+          "allocated": 6.88573,
+          "median_step": 8.18494,
+          "min_sampled_free": 997.14
+        },
+        {
+          "precision": "refined_int4",
+          "completed": true,
+          "allocated": 6.88573,
+          "median_step": 8.17572,
+          "min_sampled_free": 1097.06
+        }
+      ]
+    },
+    {
+      "phase": 13,
+      "rank": 32,
+      "resolution": "1 MP",
+      "swap": 18,
+      "arms": [
+        {
+          "precision": "refined_int4",
+          "completed": false,
+          "allocated": 7.76854,
+          "median_step": 8.10789,
+          "min_sampled_free": 715.73
+        }
+      ]
+    },
+    {
+      "phase": 16,
+      "rank": 32,
+      "resolution": "1 MP",
+      "swap": 26,
+      "arms": [
+        {
+          "precision": "int8",
+          "completed": true,
+          "allocated": 5.875,
+          "reserved": 7.041,
+          "min_sampled_free": 1989,
+          "shared": 1106,
+          "median_step": 7.83118
+        },
+        {
+          "precision": "original_int4",
+          "completed": true,
+          "allocated": 6.023,
+          "reserved": 7.207,
+          "min_sampled_free": 1835,
+          "shared": 594,
+          "median_step": 8.18733
+        },
+        {
+          "precision": "refined_int4",
+          "completed": true,
+          "allocated": 6.023,
+          "reserved": 7.207,
+          "min_sampled_free": 1920,
+          "shared": 594,
+          "median_step": 8.19593
+        }
+      ],
+      "report_sha256": "852d0564dcd82c45524c946ef769c268d610303a506f4adff51379b60aeb5b80"
+    }
+  ],
+  "host_evidence": [
+    {
+      "source": "geometry-highres-20261129-031042-946e24",
+      "precision": "int8",
+      "swap": 24,
+      "resolution": "~0.98 MP",
+      "rank": 16,
+      "reported_system_ram_gib": 38.545
+    },
+    {
+      "source": "geometry-highres-20261129-031042-946e24",
+      "precision": "int8",
+      "swap": 24,
+      "resolution": "~0.98 MP",
+      "rank": 32,
+      "reported_system_ram_gib": 39.32
+    }
+  ],
+  "limitations": [
+    "Host measurements lack prelaunch baseline and phase-specific ownership; do not use as incremental host peaks.",
+    "Phase 13 short guard-tested probes not sustained qualification.",
+    "Phase 16 data overlaps development; timing and memory are descriptive for this recipe.",
+    "No other GPU architecture calibrated here.",
+    "No automatic candidate fit may be derived from these records alone."
+  ]
+}
