@@ -52,3 +52,25 @@ def test_reject_mutation_during_hash(candidate, monkeypatch):
     monkeypatch.setattr(hashlib, "file_digest", mutate)
     with pytest.raises(ValueError, match="changed during verification"):
         archive.verify_refined_archive(candidate)
+
+def test_fixed_qualification_and_resume_identity():
+    from fizgig.krea2.refined_int4_archive import (
+        qualification_recipe, require_resume_base, ARCHIVE_SHA256,
+    )
+    kwargs = dict(family="krea2", precision="refined_int4", archive_path="locked.safetensors",
+                  global_replay=True, selective=False, optimizer="muon_me", swap=26,
+                  auto_batch=False, auto_reclaim=False)
+    base = qualification_recipe(**kwargs)
+    assert base["archive_sha256"] == ARCHIVE_SHA256
+    require_resume_base(base, dict(base))
+    for key, value in (("family", "zimage"), ("precision", "auto"), ("archive_path", None),
+                       ("global_replay", False), ("selective", True), ("optimizer", "adamw"),
+                       ("swap", -1), ("auto_batch", True), ("auto_reclaim", True)):
+        with pytest.raises(ValueError):
+            qualification_recipe(**{**kwargs, key: value})
+    for saved, requested in ((None, base), (base, None),
+                             (dict(base, archive_sha256="0"*64), base)):
+        with pytest.raises(RuntimeError, match="base identity differs"):
+            require_resume_base(saved, requested)
+    assert qualification_recipe(**{**kwargs, "precision": "int8", "archive_path": None}) is None
+
