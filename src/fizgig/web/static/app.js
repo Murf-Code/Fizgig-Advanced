@@ -270,12 +270,131 @@ function triggerCheckBlock() {
   return d;
 }
 
+
+/* TRAINING_LEAF_BEGIN
+ * Two persistent surfaces over the original schema-driven form. No form values,
+ * run data, or trainer API behavior belong to this presentation layer.
+ */
+function trainingLeaf(page, {focus = false, restore = true} = {}) {
+  const stage = $("trainingLeaves");
+  if (!stage || !["settings", "training"].includes(page)) return;
+  const old = stage.dataset.leaf, settings = page === "settings";
+  const pane = document.querySelector(".notebook-pane");
+  const visible = $("tab-training").classList.contains("active");
+  const positions = S.trainingLeafScroll || (S.trainingLeafScroll = {});
+  if (old !== page && visible && restore) positions[old] = [pane?.scrollTop || 0, window.scrollY];
+  stage.dataset.leaf = page;
+  const front = $(settings ? "trainingSettingsLeaf" : "trainingMonitorLeaf");
+  const back = $(settings ? "trainingMonitorLeaf" : "trainingSettingsLeaf");
+  front.inert = false; front.removeAttribute("aria-hidden");
+  // Move keyboard focus before the formerly active surface becomes inert.
+  if (back.contains(document.activeElement) || focus)
+    $(settings ? "trainingSettingsTab" : "trainingMonitorTab").focus({preventScroll:true});
+  back.inert = true; back.setAttribute("aria-hidden","true");
+  $("trainingSettingsTab").setAttribute("aria-pressed", String(settings));
+  $("trainingMonitorTab").setAttribute("aria-pressed", String(!settings));
+  $("trainingEdgeLabel").textContent = settings ? "Training" : "Settings";
+  const edge = $("trainingLeafEdge");
+  edge.setAttribute("aria-controls", back.id);
+  edge.setAttribute("aria-label", settings ? "Bring Training forward" : "Bring Settings forward");
+  edge.querySelector(".training-edge-arrow").textContent = settings ? "›" : "‹";
+  $("trainingEdgeProgress").hidden = !settings;
+  if (old !== page && visible) {
+    const [py, wy] = restore ? positions[page] || [0,0] : [0,0];
+    if (pane) pane.scrollTop = py;
+    window.scrollTo(0,wy);
+  }
+}
+function trainingReveal(node) {
+  if (!node || node.closest("#trainingForm[inert]")) return;
+  const card = node.closest(".section-card[data-section]");
+  if (card?.querySelector(":scope > .card-content.collapsed"))
+    card.querySelector(":scope > .collapsible-header")?.click();
+  for (let n = node.parentElement; n && n.id !== "trainingForm"; n = n.parentElement) {
+    if (n.matches("details")) n.open = true;
+    if (n.matches(".row-advanced[hidden]")) n.parentElement.querySelector(":scope > .adv-toggle")?.click();
+  }
+  node.scrollIntoView({block:"center",behavior:window.matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth"});
+  const target = node.querySelector("input:not([disabled]):not([type=hidden]),select:not([disabled]),textarea:not([disabled]),button:not([disabled])");
+  if (target && target.getClientRects().length) target.focus({preventScroll:true});
+  else { node.tabIndex = -1; node.focus({preventScroll:true}); }
+  node.classList.add("training-search-hit");
+  setTimeout(()=>node.classList.remove("training-search-hit"),1500);
+}
+function trainingSettingsLinks() {
+  const host = $("trainingSectionLinks");
+  if (!host) return;
+  const cards = [...$("trainingForm").querySelectorAll(":scope > .section-card[data-section]")];
+  const signature = cards.filter(c=>c.style.display !== "none").map(c=>c.id).join("|");
+  if (host.dataset.signature === signature) return;
+  host.dataset.signature = signature;
+  host.replaceChildren(...cards.filter(c=>c.style.display !== "none").map(c=>
+    el("button",{type:"button",text:c.dataset.sectionTitle || c.querySelector(".card-title").textContent.replace(/^[▶▼]\s*/,""),
+      onclick:()=>trainingReveal(c)})));
+}
+function trainingSearch() {
+  const input = $("trainingSettingSearch"), host = $("trainingSearchResults");
+  if (!input || !host) return;
+  const q = input.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  host.replaceChildren(); host.hidden = !q.length;
+  if (!q.length) return;
+  if ($("trainingForm").inert) {
+    host.append(el("div",{class:"field-hint",text:"This run's settings are read-only. Switch to your setup to edit them."})); return;
+  }
+  const candidates = [];
+  for (const sec of (S.fam?.form?.sections || []).filter(s=>s.tab==="training")) {
+    const card = $("sec-"+sec.id);
+    if (!card || card.style.display==="none") continue;
+    candidates.push({label:sec.title,section:"Settings section",node:card,terms:sec.title});
+    for (const r of sec.rows) {
+      if (!r || !r.label || r.kind==="heading" || r.kind==="note") continue;
+      let row = [...card.querySelectorAll(".form-row[data-key]")].find(x=>x.dataset.key===r.key);
+      // Placed controls (such as best checkpoint mode) live inside their owner.
+      if (!row && r.place) row = $("f_"+r.key)?.closest(".form-row") ||
+        [...card.querySelectorAll("[data-part]")].find(x=>x.dataset.part===r.key)?.closest(".form-row");
+      if (!row || row.style.display==="none") continue;
+      let hidden = false;
+      for(let n=row.parentElement;n && n!==card;n=n.parentElement) if(n.style.display==="none"){hidden=true;break;}
+      if (hidden) continue;
+      candidates.push({label:(S.state?.labels||{})[r.key]||r.label,section:sec.title,node:row,terms:r.key+" "+sec.title});
+    }
+  }
+  for (const [label,node] of [["Model",$("trainingSettingsLeaf").querySelector(".family-pick")?.closest(".section-card")],["Presets",$("presets")?.closest(".section-card")]])
+    if(node)candidates.push({label,section:"Model & presets",node,terms:label});
+  const matches = candidates.filter(x=>q.every(w=>(x.label+" "+x.terms).toLowerCase().includes(w)))
+    .sort((a,b)=>Number(!a.label.toLowerCase().includes(q.join(" ")))-Number(!b.label.toLowerCase().includes(q.join(" "))));
+  const count = Math.min(matches.length,16);
+  host.append(el("div",{class:"training-search-count",text:matches.length ? count+" of "+matches.length+" matching settings" : "No matching settings for this model and configuration."}));
+  for(const m of matches.slice(0,count))host.append(el("button",{type:"button",class:"training-search-result",onclick:()=>{
+    input.value="";trainingSearch();trainingReveal(m.node);
+  }},el("span",{text:m.label}),el("small",{text:m.section})));
+}
+function wireTrainingWorkspace() {
+  $("trainingSettingsTab").addEventListener("click",()=>trainingLeaf("settings"));
+  $("trainingMonitorTab").addEventListener("click",()=>trainingLeaf("training"));
+  $("trainingLeafEdge").addEventListener("click",()=>trainingLeaf($("trainingLeaves").dataset.leaf==="settings"?"training":"settings",{focus:true}));
+  const input = $("trainingSettingSearch");
+  input.addEventListener("input",trainingSearch);
+  input.addEventListener("keydown",e=>{
+    if(e.key==="Enter"){const first=$("trainingSearchResults").querySelector("button");if(first){e.preventDefault();first.click();}}
+    if(e.key==="Escape"){input.value="";trainingSearch();e.stopPropagation();}
+  });
+  document.addEventListener("keydown",e=>{
+    if ((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="k"&&$("tab-training").classList.contains("active") &&
+        !document.querySelector(".modal.active") && $("lightbox").style.display==="none") {
+      e.preventDefault(); trainingLeaf("settings"); input.focus(); input.select();
+    }
+  });
+}
+/* TRAINING_LEAF_END */
+
 function renderSections(tab, host) {
   host.innerHTML = "";
   if (!S.secShut) S.secShut = {};
   for (const sec of S.fam.form.sections.filter((s) => s.tab === tab)) {
     // open or closed as the form says, or as you left it this session (a family switch redraws the cards)
-    const key = tab + ":" + sec.id, shut = key in S.secShut ? S.secShut[key] : !!sec.collapsed;
+    const key = tab + ":" + sec.id, shut = key in S.secShut ? S.secShut[key] :
+      tab === "training" ? !["model","output","params","memory","optimizer","edit","slider","finetune"].includes(sec.id) : !!sec.collapsed;
     const body = el("div", {class: "card-content" + (shut ? " collapsed" : "")});
     const label = el("span");
     const head = el("div", {class: "card-title collapsible-header"}, label);
@@ -285,6 +404,13 @@ function renderSections(tab, host) {
       card.classList.toggle("sec-open", !c);
     };
     head.onclick = () => { body.classList.toggle("collapsed"); S.secShut[key] = body.classList.contains("collapsed"); show(); };
+    if (tab === "training") {
+      head.setAttribute("role","button"); head.tabIndex = 0;
+      head.setAttribute("aria-expanded",String(!shut));
+      const toggle = head.onclick;
+      head.onclick = () => { toggle(); head.setAttribute("aria-expanded",String(!body.classList.contains("collapsed"))); };
+      head.addEventListener("keydown",e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();head.click();}});
+    }
     if (sec.help) {         // the card's video, a link across the top of the card
       body.append(el("a", {class: "sec-video", href: sec.help.href, target: "_blank", rel: "noopener"},
         el("span", {class: "sec-video-play", text: "▶"}),
@@ -347,7 +473,18 @@ function renderSections(tab, host) {
     if (sec.extras) host.append(el("div", {class: "extras-divider", "data-extras": "1"}, el("span", {text: "✦ Extras ✦"})));
     if (sec.extras) card.classList.add("sec-extra");
     else if (host.querySelector(".extras-divider")) card.classList.add("sec-extra");
+    if (tab === "training") card.dataset.sectionTitle = sec.title;
     host.append(card);
+  }
+  if (tab === "training") {
+    // Keep the real planner's original view and math; give it a home next to precision and block swap.
+    const graph = host.querySelector(".optimizer-vram");
+    const memory = host.querySelector("#sec-memory > .card-content");
+    if (graph && memory) memory.append(graph);
+    if ($("trainingSectionLinks")) {
+      $("trainingSectionLinks").dataset.signature = "";
+      trainingSettingsLinks(); trainingSearch();
+    }
   }
 }
 
@@ -2137,6 +2274,7 @@ async function refreshState() {
   document.querySelectorAll(".section-card[data-section]").forEach((c) => {
     c.style.display = hidden.has(c.dataset.section) ? "none" : "";
   });
+  trainingSettingsLinks(); trainingSearch();
   document.querySelectorAll(".extras-divider").forEach((d) => {    // no divider over nothing
     const extras = [...d.parentNode.querySelectorAll(".section-card.sec-extra")];
     d.style.display = extras.some((c) => c.style.display !== "none") ? "" : "none";
@@ -2771,6 +2909,7 @@ function paintFetch() {
           onclick: () => api("/api/fetch/cancel", {}).then(watchFetch)}));
     } else {
       S.fetchStart = false;
+      if (st.state !== "done") S.trainingLeafAwaitStart = false;
       box.replaceChildren(...(st.state === "done" ? [] : [el("div", {text: st.state === "cancelled"
         ? "Download cancelled, so the run didn't start. Press Start again to carry on downloading."
         : "Some files didn't download, so the run didn't start. Press Start again to retry just those (Preferences " +
@@ -3242,10 +3381,11 @@ async function start(path, body) {
   try {
     const r = await api(path, path === "/api/start" ? {...runBody(), ...(body || {})} : (body || {}));
     if (r.warnings && r.warnings.length) { showWarnings(r.warnings, body || {}); return; }
-    if (r.fetching) { S.fetchStart = true; watchFetch(); return; }    // the model isn't here yet: it downloads first
+    if (r.fetching) { S.fetchStart = true; S.trainingLeafAwaitStart = true; watchFetch(); return; }    // the model isn't here yet: it downloads first
     showProblems(r.problems || (r.error ? [r.error] : []));    // stays up: the run line below refreshes itself
     // the form went to a run that started: it isn't the queued run being edited any more (Save to queue would have
     // put this run's settings in its place)
+    if (r.ok && path === "/api/start") trainingLeaf("training",{restore:false});
     if (r.ok && S.viewJob && !S.editQueue) viewJob(null);   // a run started: the gallery follows it
     if (r.ok && S.editQueue) {
       queueEditing(null);
@@ -3330,6 +3470,7 @@ async function pollRun() {
   $("podStopKeep").textContent = ps.counting ? "Keep the pod running" : "OK";      // a result note: dismissed
   $("podStopText").textContent = ps.counting ? `Stopping this pod in ${ps.left} s so it stops billing.` : ps.note || "";
   const r = S.run, live = r.running || r.state === "starting";
+  if (S.trainingLeafAwaitStart && live) { S.trainingLeafAwaitStart = false; trainingLeaf("training",{restore:false}); }
   liveNote(live && ctxIsLiveRun());
   $("runPodNote").style.display = S.onPod && live ? "" : "none";     // a pod's run doesn't need this page open
   const label = RUN_LABELS[r.state] || r.state;
@@ -3679,7 +3820,7 @@ function renderWebQueue(q) {
         onclick: async () => {
           try {
             await ctxSwitch({kind: "queue", id: it.id});
-            showTab("training");
+            showTab("training"); trainingLeaf("settings",{restore:false});
             $("runStatus").textContent = `Editing queued run ${i + 1} (${it.lora}): change what you like, then Save to queue.` +
               (it.continues ? " It still continues from its last save, so keep its LoRA name and output folder." : "");
           } catch (e) { $("runStatus").textContent = e.message; }
@@ -3942,6 +4083,9 @@ function showProgress(p, state, name, extraNote) {
   for (const id of ["runBar", "sideRunBar"]) $(id).style.width = pct.toFixed(1) + "%";
   for (const id of ["runBar", "sideRunBar"]) $(id).parentElement.dataset.state = state;
   $("runName").textContent = name || "";
+  const progress = ["running","starting","pausing","paused"].includes(state) ? Math.round(pct)+"%" : "";
+  $("trainingTabProgress").textContent = progress;
+  $("trainingEdgeProgress").textContent = progress;
   $("sideRunName").textContent = name || "No run yet";
   const tiles = $("runTiles");
   tiles.innerHTML = "";
@@ -4445,7 +4589,7 @@ async function startupChoose(choice) {
     // whichever was chosen, the form is left as a clean start (no training folder, the model's defaults, no name):
     // what it held came from the session before, and is neither the run now going nor anything queued
     if (choice === "fresh") await ctxNormal();
-    else { await ctxNormal(true); showTab("training"); }
+    else { await ctxNormal(true); showTab("training"); trainingLeaf("training",{restore:false}); }
     if (r && r.form && choice === "continue") $("runStatus").textContent = "Carrying on from its last save.";
     pollRun();
   } catch (e) {
@@ -4528,6 +4672,7 @@ async function ctxNewLike() {
     jobPillShow();
     // to the top of the Training tab: the new run's settings start there, and the press came from the run card at
     // the bottom
+    trainingLeaf("settings",{restore:false});
     if (S.tabScroll) delete S.tabScroll["tab-training"];
     const pane = document.querySelector(".notebook-pane");
     if (pane) pane.scrollTop = 0;
@@ -5385,7 +5530,7 @@ async function loadRuns() {
         pollRun();
         if (!x.queued) {                    // to the run card itself, as the sidebar's run opens it
           showTab("training");
-          setTimeout(() => document.querySelector(".run-card").scrollIntoView({behavior: "smooth", block: "start"}), 50);
+          trainingLeaf("training",{restore:false});
         } else loadRuns();
       } catch (e) { alertRow.textContent = e.message; } finally { contGoing = false; }
     };
@@ -7414,7 +7559,7 @@ async function loadIntoForm(s) {
   saveState();
   // the Samples gallery follows this job (its previews and likeness scores) until Back or a run starts
   viewJob({lora: S.values.LORA_NAME || "", output_dir: S.values.LORA_OUTPUT_DIR || S.outputDefault || ""});
-  showTab("training");
+  showTab("training"); trainingLeaf("settings",{restore:false});
 }
 
 // a queued run being edited: Add to queue saves it back in its place
@@ -18937,7 +19082,7 @@ function tabsMenu(open) {
 }
 
 // while a run trains, the Training tab opens at its Run card (the loss graph) and the Samples tab at Previews so far
-const TAB_RUN_SPOT = {training: "#tab-training .run-card", samples: "#galleryCard"};
+const TAB_RUN_SPOT = {samples: "#galleryCard"};
 function tabRunScroll(name) {
   if (name === "outputs") { S.runsToCurrent = true; return false; }   // loadRuns scrolls once the list is drawn
   const live = S.run && (S.run.running || S.run.state === "starting");
@@ -19563,6 +19708,7 @@ async function catchUp() {
 function wire() {
   if (wired) return;
   wired = true;
+  wireTrainingWorkspace();
   document.addEventListener("visibilitychange", catchUp);
   window.addEventListener("focus", catchUp);
   wireLightbox();
@@ -19594,8 +19740,7 @@ function wire() {
   }));
   document.querySelectorAll("[data-goto]").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.goto)));
   // the sidebar's run opens the run card itself (it sits under the Training form)
-  $("sideRun").addEventListener("click", () => setTimeout(() =>
-    document.querySelector(".run-card").scrollIntoView({behavior: "smooth", block: "start"}), 50));
+  $("sideRun").addEventListener("click", () => trainingLeaf("training",{restore:false}));
   document.querySelectorAll("[data-close]").forEach((b) =>
     b.addEventListener("click", () => $(b.dataset.close).classList.remove("active")));
   for (const sel of document.querySelectorAll(".family-pick"))

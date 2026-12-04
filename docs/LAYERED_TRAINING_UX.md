@@ -1,0 +1,30 @@
+# Layered Training workspace — experimental UI
+
+Base: WIP `9dac2c2b490ec8e3022483cf1b8e08d3244823ca`. Scope: Training tab only; existing right sidebar and backend are untouched.
+
+## Control inventory / placement
+
+| Existing schema section | Home |
+|---|---|
+| Model, output and presets | Settings, model/output cards |
+| Training parameters, edit pairs, slider, fine-tune | Settings, expanded applicable cards |
+| Memory & Precision | Settings, existing precision/swap controls and real VRAM / optimizer / system RAM estimator |
+| Optimizer | Settings, expanded optimizer card with contextual advanced controls |
+| Other Options | Settings, searchable card |
+| Masked training, caption shuffle & dropout, Subjects, other model-specific extras | Settings, searchable cards; existing conditional visibility |
+| Timestep spread | Settings, existing Training Step Distribution graph beside its control |
+| Start, Add to queue, saved presets, preflight/download/warnings | Settings / shared status area |
+| Existing run, loss, per-image loss, training maps, live slider prompts, run actions, queue, run summary, checkpoints, previews, console | Training leaf; original elements and handlers |
+
+No schema row or value is replaced. The existing renderSections/renderRow/renderPlaced pipeline is retained; dynamic sections and placed controls keep their original ownership. Settings search respects server visibility and opens nested folds/advanced controls. Settings is initially forward; explicit launch success and existing sidebar Run shortcut bring Training forward. Both leaves stay mounted; inactive leaf is inert. Existing context and resume rules are authoritative. Reduced motion and small screens have non-overlapping fallback.
+
+## Verification checklist
+
+- [ ] Browser: Krea 2 and all model families, switch presets, compare every visible control and placed setting against WIP.
+- [ ] Change rank/precision/swap/optimizer and timestep settings: real planner and distribution update.
+- [ ] Ctrl+K, search, focus, nested folds, conditional controls, keyboard navigation, reduced motion, narrow desktop and mobile.
+- [ ] Start failure/warning/download stays visible; successful start opens Training; pause/save/resume/stop/queue/continue, checkpoint and preview controls work.
+- [ ] Settings retain values and scroll position when flipping leaves; job context lock still works; loss chart and live log continue polling.
+- [ ] Right sidebar and other tabs are unchanged; test local WebView2 and browser.
+
+Initial implementation validated by whole-file JavaScript parsing and static original-ID inventory. Interactive browser and trainer checks still required before merging.
