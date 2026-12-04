@@ -223,8 +223,9 @@ def test_chris_4070ti_krea2_config_swaps_at_least_20(tmp_path):
     g = {o: vram_plan.extra_gb(KREA2, dit, "lora", 16, o)[0] for o in ("adamw8bit", "adamw", "prodigy", "muon")}
     assert g["adamw8bit"] == 0 and g["prodigy"] > g["adamw"] > 0 and g["muon"] > 0
     # the user's own Blocks Swap is what the reason says
-    why = quant.plan(KREA2, drv, "auto", 20, free_gb=10.8, megapixels=0.25)[2]
-    assert why == "int8 with your Blocks Swap 20; Auto would swap 17 to fit 10.8 GB"
+    precision, swap, why = quant.plan(KREA2, drv, "auto", 20, free_gb=10.8, megapixels=0.25)
+    assert (precision, swap) == ("int8", 20)
+    assert why == "int8 with your Blocks Swap 20 fits 10.8 GB free"
 
 
 def test_frozen_lora_cost_comes_from_the_file(tmp_path, caplog):
