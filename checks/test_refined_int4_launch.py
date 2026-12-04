@@ -63,6 +63,8 @@ def test_refined_manual_form_command_and_native_auto(setup):
     {"KREA2_SELECTIVE_BLOCK_CHECK": True},
     {"OPTIMIZER_TYPE": "adamw"},
     {"BATCH_SIZE": "2"},
+    {"NETWORK_DIM": "128", "NETWORK_ALPHA": "128"},
+    {"DATASET_MEGAPIXELS": "2.0"},
 ])
 def test_refined_incompatible_form_is_rejected(setup, changes):
     desc, packed, inputs = setup
@@ -73,3 +75,12 @@ def test_refined_missing_archive_is_rejected(setup):
     desc, packed, inputs = setup
     packed.unlink()
     assert any("missing" in p.lower() for p in launch.precision_problems(desc, inputs()))
+
+
+def test_explicit_refined_on_unsupported_family():
+    from types import SimpleNamespace
+    desc = SimpleNamespace(precisions=("bf16","int8"), precision_labels={}, display_name="Other")
+    with pytest.raises(ValueError, match="does not support"):
+        launch.precision_key(desc, "Refined INT4")
+    assert launch.precision_key(desc, "") == "auto"
+    assert launch.precision_problems(desc, {"FAMILY_PRECISION": "Refined INT4"})
