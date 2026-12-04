@@ -568,9 +568,18 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     # Only positive corrections until dedicated-memory telemetry validates downward learning.
     corr = {p: learned(keys[p], desc=desc, previews=previews,
                        card_gb=card_gb, gpu=gpu)[:2] for p in desc.precisions} if use_history else {}
-    p, n, reason = quant.plan(desc, driver, precision, swap, free_gb=free_gb,
-                              margin_gb=safety, megapixels=megapixels, pictures=pictures,
-                              extra_gb={p: extra + c for p, (c, _) in corr.items()} or extra, dit_path=dit)
+    if precision == "refined_int4":
+        # Do not feed the packed runtime to a generic NF4 or INT8 table.
+        # Manual qualification only until full phase calibration is available.
+        if desc.key != "krea2":
+            raise ValueError("Refined INT4 is only a Krea 2 precision")
+        p, n = precision, swap
+        reason = ("Refined INT4 qualification requires 26 fixed swaps; full peak calibration unavailable"
+                  if n != 26 else "Refined INT4 manual qualification; full peak calibration unavailable")
+    else:
+        p, n, reason = quant.plan(desc, driver, precision, swap, free_gb=free_gb,
+                                  margin_gb=safety, megapixels=megapixels, pictures=pictures,
+                                  extra_gb={p: extra + c for p, (c, _) in corr.items()} or extra, dit_path=dit)
     correction_value = corr.get(p, (0.0, ""))[0]
     # The trainer preserves explicit swap; Auto NF4 on non-streaming families uses zero.
     base = quant.predicted_gb(desc, p, n, megapixels, pictures)
@@ -583,17 +592,25 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     if correction_value:
         breakdown.append(["Learned upward adjustment", correction_value])
     breakdown.append(["Safety margin", safety])
-    from fizgig.families.hardware_plan import host_memory_snapshot
+    from fizgig.families.hardware_plan import host_memory_snapshot, krea2_replay_storage
     host = host_memory_snapshot()
-    # Availability is telemetry only until a complete host phase estimate exists.
-    return dict(**host, host_peak_gib=None, host_fit=None,
+    components = None
+    if desc.key == "krea2" and run.get("global_replay") and inventory is not None:
+        components = krea2_replay_storage(inventory, p, n, megapixels, pictures)
+    # Weight masters are only one part of host memory. A known shortfall
+    # can reject a candidate; having room for this component is NOT a fit.
+    host_fit = False if (components and host["host_available_gib"] is not None
+                         and components["host_masters_gib"] > host["host_available_gib"]) else None
+    if host_fit is False:
+        reason += "; system RAM cannot hold the streamed main-block weights"
+    return dict(**host, host_peak_gib=None, host_fit=host_fit, storage_components=components,
                 precision=p, swap=n, reason=reason, extra_gb=extra, extra_why=why,
                 corrections={p: c for p, (c, _) in corr.items()},
                 correction_notes=sorted({w for _, w in corr.values() if w}),
                 peak_gb=peak, total_gb=total, free_gb=free_gb, card_gb=card_gb,
                 margin_gb=safety, breakdown=breakdown, census=census, exact_targets=exact,
                 history_keys=keys, target_inventory=inventory,
-                fits=bool(exact and census and total is not None and total <= free_gb))
+                fits=bool(exact and census and total is not None and total <= free_gb and host_fit is not False))
 
 
 def reserve_gb(desc, card_gb) -> float:
