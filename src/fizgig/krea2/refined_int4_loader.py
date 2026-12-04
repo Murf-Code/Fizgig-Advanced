@@ -6,6 +6,7 @@ requires the exact original RAW BF16 file for the remaining weights.
 """
 import hashlib
 import json
+import os
 import re
 
 import torch
@@ -78,9 +79,17 @@ def load_refined_base(driver, raw_path, archive_path, device, blocks_to_swap,
             or not 0 <= swap <= driver.max_blocks_to_swap()
             or (swap and not send_only)):
         raise ValueError("Refined INT4 requires CUDA, unrestricted Krea 2 Global Replay and H2D-only swapping")
-    if runtime.triton is None:
-        raise RuntimeError("Refined INT4 requires Triton CUDA")
+    if (runtime.triton is None or not torch.cuda.is_available()
+            or torch.version.hip is not None or torch.cuda.get_device_capability(device)[0] < 8):
+        raise RuntimeError("Refined INT4 qualification requires NVIDIA CUDA with BF16 support and Triton")
+    def file_identity(path):
+        st = os.stat(path)
+        return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+    archive_before = file_identity(archive_path)
+    raw_before = file_identity(raw_path)
     archive = verify_refined_archive(archive_path)
+    if file_identity(archive) != archive_before:
+        raise ValueError("Refined INT4 archive changed before loading")
     with safe_open(str(archive), framework="pt", device="cpu") as packed:
         specs, raw_sha = archive_manifest(packed)
         with open(raw_path, "rb") as raw_stream:
@@ -118,6 +127,8 @@ def load_refined_base(driver, raw_path, archive_path, device, blocks_to_swap,
                     quant._quantize_one(module, driver, "int8", device, "cpu" if swap else None)
             if any(v.is_meta for v in model.state_dict().values()):
                 raise ValueError("Refined INT4 incomplete model")
+    if file_identity(archive) != archive_before or file_identity(raw_path) != raw_before:
+        raise ValueError("Refined INT4 source or archive changed during loading")
     model.eval().requires_grad_(False)
     # Non-packed quantized targets still use the stock INT8 execution path.
     model._int8_quantized = True
@@ -127,8 +138,11 @@ def load_refined_base(driver, raw_path, archive_path, device, blocks_to_swap,
         runtime.wrap_group(block.mlp)
     if swap:
         driver.enable_block_swap(model, swap, device, supports_backward, send_only=True)
-        if not hasattr(getattr(model, "offloader", None), "copier"):
+        off = getattr(model, "offloader", None)
+        if not hasattr(off, "copier"):
             raise RuntimeError("Refined INT4 H2D-only streaming declined; no classic fallback")
+        if swap == 26 and (off.S != 28 or off.B != 2):
+            raise RuntimeError("Refined INT4 qualification requires the tested 28-master/two-slot ring")
     else:
         quant.move(model, device)
     return model, swap
