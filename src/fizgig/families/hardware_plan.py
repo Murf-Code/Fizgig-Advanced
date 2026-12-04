@@ -278,7 +278,7 @@ REPLAY_HOST_MARGIN_GIB = 2.0
 
 def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
                                swaps=range(27), refined_available=False,
-                               adjustment_gib=0., previews=False):
+                               adjustment_gib=0., previews=False, host_available_gib=None):
     """Provisional joint planner for ordinary rank32, <=1 MP replay.
 
     The measured anchor is at 26 swaps, not a zero-swap calibration.
@@ -325,6 +325,12 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
             # estimate only when modeling that optional path separately.
             host_load = (c["main_weights_gib"] + c["host_staging_max_gib"]
                          + aux + REPLAY_HOST_ALLOWANCE_GIB + adjustment)
+            if p == "int8" and host_available_gib is not None:
+                # quant._ram_short uses decimal GB and a 6 GB headroom.
+                # When the full RAW load is chosen, account for it; otherwise
+                # the streaming path's packed CPU-model estimate applies.
+                if host_available_gib >= raw_gib + 6e9/2**30:
+                    host_load = max(host_load, raw_gib + 6e9/2**30)
             host_preview = host_train + (1.0 if previews else 0.)
             candidates.append(Candidate(p, n, (
                 PhasePeak(gpu, host_load), PhasePeak(gpu, host_train),
