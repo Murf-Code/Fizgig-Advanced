@@ -1593,6 +1593,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                  learning_rate=1e-4, max_train_epochs=16, save_every_n_epochs=1, save_until_epoch=0,
                  save_every_n_epochs_after=0, save_state=False,
                  save_state_on_train_end=False, keep_last_n_states=2, seed=42, precision="bf16",
+                 refined_int4_archive=None,
                  training_adapter=None, training_adapter_strength=1.0,
                  context_lora_path=None, context_lora_strength=1.0, min_timestep=0.0, max_timestep=1.0,
                  speed_lora=None, speed_lora_strength=None, preview_lora=None, preview_lora_strength=1.0,
@@ -1684,6 +1685,19 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         driver.options.pop("training_method", None)
     global_replay = bool(desc.key == "krea2" and getattr(driver, "global_replay", False))
     selective_global_replay = bool(global_replay and getattr(driver, "selective_global_replay", False))
+    from fizgig.krea2.refined_int4_archive import qualification_recipe, require_resume_base
+    refined_base = qualification_recipe(
+        family=desc.key, precision=precision, archive_path=refined_int4_archive,
+        global_replay=global_replay, selective=selective_global_replay,
+        optimizer=str(optimizer_type), swap=blocks_to_swap, auto_batch=batch_size_auto,
+        auto_reclaim=auto_reclaim_vram)
+    if resume_state_dir:
+        state_header = os.path.join(resume_state_dir, "training_state.json")
+        saved_base = None
+        if os.path.isfile(state_header):
+            with open(state_header, encoding="utf-8") as f:
+                saved_base = json.load(f).get("refined_int4_base")
+        require_resume_base(saved_base, refined_base)
     selective_compensation = str((family_options or {}).get("selective_compensation", "")).strip().lower() in (
         "1", "true", "on", "yes")
     from fizgig.training.optimizers import parse_optimizer_args
@@ -1739,6 +1753,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         train_blocks = driver.expand_train_blocks(train_blocks)
     arch = desc.arch_id
     state_arch = f"{arch}:selective-global-replay-v1" if global_replay else arch   # the test build's tag: its states resume
+    if refined_base is not None:
+        state_arch += ":refined-int4-v1"
     speed_desc = desc.preview_speed() if speed_lora else None
     if speed_lora and speed_desc is None:
         logger.warning(f"[sample] {desc.display_name} declares no preview speed LoRA - ignoring --speed_lora")
@@ -2570,7 +2586,12 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     else:
         send_only = send_only_plan(send_only_swap, blocks_to_swap, precision, gradient_checkpointing, gc_off_blocks,
                                    finetune, wont_help="" if send_only_force else send_only_wont_help(blocks_to_swap, _mp))
-    dit, swapped = quant.load_base(driver, dit_path, device, precision, blocks_to_swap, send_only=send_only)
+    if refined_base is not None:
+        from fizgig.krea2.refined_int4_loader import load_refined_base
+        dit, swapped = load_refined_base(driver, dit_path, refined_int4_archive, device,
+                                         blocks_to_swap, send_only=send_only)
+    else:
+        dit, swapped = quant.load_base(driver, dit_path, device, precision, blocks_to_swap, send_only=send_only)
     if int8_rotated_backward:            # experimental, opt-in (modules/int8_train.py): an INT8 backward too
         from fizgig.modules import int8_train as _i8
         if precision == "int8" and not getattr(driver, "int8_weight_only", False):
@@ -3664,6 +3685,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                             arch_id=state_arch, ema=ema, folder_epoch=None if mid is None else epoch + 1,
                             calibration_path=calibration_file, training_generator=gen, vesper_payload=vesper_payload,
                             extra={"learning_rate": box_learning_rate,
+                                   **({"refined_int4_base": refined_base} if refined_base is not None else {}),
                                    "gradient_accumulation_steps": accum,
                                    "scheduler_steps": None if scheduler is None else int(scheduler.last_epoch),
                                    "scheduler_recipe": scheduler_recipe,
@@ -5015,8 +5037,9 @@ def setup_parser():
     p.add_argument("--dataset_config", default=None, help="The dataset TOML (not used by a prompt-pair slider)")
     p.add_argument("--output_dir", required=True)
     p.add_argument("--output_name", required=True)
-    p.add_argument("--precision", default="bf16", choices=("auto",) + quant.PRECISIONS,
+    p.add_argument("--precision", default="bf16", choices=("auto",) + quant.PRECISIONS + ("refined_int4",),
                    help="base precision: bf16, int8 (8-bit, int8 matmuls), nf4 (4-bit) or auto (fits free VRAM)")
+    p.add_argument("--refined_int4_archive", default=None, help="Locked local archive for fixed-recipe qualification")
     p.add_argument("--blocks_to_swap", type=int, default=0,
                    help="blocks streamed between CPU and GPU (not with nf4); -1 = as few as fit free VRAM")
     p.add_argument("--network_dim", type=int, default=32)
@@ -5286,6 +5309,7 @@ def main():
         prompts = [""]          # a reference alone: 'generate from this picture'
     train_family(
         a.family, a.dit, a.dataset_config, a.output_dir, a.output_name, precision=a.precision,
+        refined_int4_archive=a.refined_int4_archive,
         blocks_to_swap=a.blocks_to_swap, speed_lora_strength=a.speed_lora_strength, network_type=a.network_type, lokr_factor=a.lokr_factor,
         log_per_image_loss=a.log_per_image_loss, per_image_lr=a.per_image_lr, auto_recaption=a.auto_recaption,
         validation_loss=a.validation_loss, validation_images=a.validation_images,
