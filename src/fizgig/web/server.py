@@ -5026,7 +5026,7 @@ class Handler(BaseHTTPRequestHandler):
                     with _lock:
                         busy = _run["proc"] is not None and _run["proc"].poll() is None
                     st["vram_plan"], vpending = batch_plan.preview(
-                        desc, {**vals, **st.get("force", {}),
+                        desc, {**vals, **st.get("force", {}), "image_folder": b.get("image_folder") or "",
                                "vram_reclaim": {k: prefs.get(k, d) for k, d in launch.RECLAIM_PREF_DEFAULTS.items()}},
                         gpu_env(dict(os.environ, PYTHONPATH=os.path.join(BASE_DIR, "src")), prefs),
                         busy=busy, files=batch_plan.models(desc, lambda k: pref_path(prefs, k)),

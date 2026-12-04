@@ -217,3 +217,13 @@ def test_explicit_refined_auto_swap_form_passes_unresolved_to_trainer(setup):
     assert cmd[cmd.index("--refined_int4_archive")+1] == os.path.abspath(packed)
     assert launch.precision_problems(desc, inputs(BLOCKS_SWAP="Auto (detect from GPU)",
                                                 KREA2_TRAINING_METHOD="Standard"))
+
+
+def test_refined_swap_choices_cover_every_supported_integer(setup):
+    desc, packed, inputs = setup
+    row = next(r for s in form.form(desc)["sections"] for r in s["rows"] if r.get("key")=="BLOCKS_SWAP")
+    assert "Auto (detect from GPU)" in row["choices"]
+    assert all(str(n) in row["choices"] for n in range(27))
+    for n in range(27):
+        st = inputs(BLOCKS_SWAP=str(n))
+        assert not launch.precision_problems(desc,st)

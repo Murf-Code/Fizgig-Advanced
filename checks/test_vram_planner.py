@@ -619,3 +619,60 @@ def test_optimizer_panel_components_batch_breakdown(monkeypatch):
     assert plan(4,-1)["swap"] >= plan(1,-1)["swap"]
     desc.batch_gb = (0.,0.)
     assert not plan(4)["batch_memory_calibrated"]
+
+
+def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeypatch):
+    """Real driver target map + actual header parser, without allocating model tensors."""
+    import json
+    import struct
+    from fizgig.families import hardware_plan, form
+    from fizgig.families.registry import get
+    from fizgig.web import batch_plan
+    from fizgig.krea2 import refined_int4_archive as archive
+    desc = get("krea2")
+    driver = desc.load_driver()
+    shapes = {"attn.wq": (6144,6144), "attn.wk": (1536,6144), "attn.wv": (1536,6144),
+              "attn.gate": (6144,6144), "attn.wo": (6144,6144), "mlp.up": (16384,6144),
+              "mlp.gate": (16384,6144), "mlp.down": (6144,16384)}
+    header = {"model.diffusion_model.blocks.%s.%s.weight" % (i,n):
+              {"dtype":"BF16","shape":list(shape)} for i in range(28) for n,shape in shapes.items()}
+    raw = tmp_path/"raw.safetensors"
+    encoded = json.dumps(header).encode()
+    raw.write_bytes(struct.pack("<Q",len(encoded))+encoded)
+    packed = tmp_path/"packed.safetensors"
+    packed.write_bytes(b"pack")
+    monkeypatch.setattr(archive,"ARCHIVE_BYTES",4)
+    real_size = vram_plan.os.path.getsize
+    monkeypatch.setattr(vram_plan.os.path,"getsize",lambda p: int(24.48*2**30) if str(p)==str(raw) else real_size(p))
+    monkeypatch.setattr(hardware_plan,"host_memory_snapshot",lambda: {"host_available_gib":42.83,"host_total_gib":63.90})
+    values = {**form.DEFAULTS,"FAMILY_PRECISION":"Refined INT4","KREA2_TRAINING_METHOD":"Global replay",
+              "NETWORK_DIM":"32","NETWORK_ALPHA":"32","BATCH_SIZE":"1","OPTIMIZER_TYPE":"muon_me",
+              "DATASET_MEGAPIXELS":"1.0","STAGE_MP":"Off"}
+    files = {"krea2_raw_dit":str(raw),"krea2_refined_int4":str(packed)}
+    run = batch_plan.run_for(desc,values,files)
+    assert run["global_replay"]
+    census = vram_plan.target_inventory(driver,str(raw),global_replay=True)
+    assert len(census)==224
+    def estimate(n):
+        return vram_plan.shared_plan(desc,driver,"refined_int4",n,run=run,megapixels=1.,
+                                     free_gb=10.8,card_gb=12.,margin_gb=1.0,use_history=False)
+    results = [estimate(n) for n in range(27)]
+    for n, result in enumerate(results):
+        assert result["swap"]==n and result["provisional"] and result["total_gb"]>0
+        assert result["storage_components"]["main_weights_gib"]*2**30==archive.PAYLOAD_BYTES
+        assert abs(sum(v for _,v in result["breakdown"])-result["total_gb"])<1e-8
+    assert all(a["total_gb"]>b["total_gb"] for a,b in zip(results,results[1:]))
+    assert not results[15]["fits"]
+    auto = estimate(-1)
+    assert auto["provisional"] and 0<=auto["swap"]<=26
+    valid = [r["swap"] for r in results if r["fits"]]
+    if valid:
+        assert auto["swap"]==min(valid)
+    else:
+        assert not auto["fits"]
+    monkeypatch.setattr(hardware_plan,"host_memory_snapshot",lambda: {"host_available_gib":None,"host_total_gib":None})
+    unknown = estimate(15)
+    assert unknown["total_gb"]>0 and not unknown["fits"] and unknown["host_fit"] is None
+    standard = batch_plan.run_for(desc,{**values,"KREA2_TRAINING_METHOD":"Standard"},files)
+    issue = batch_plan.refined_preview_issue(desc,values,("refined_int4",15,1.,1),standard)
+    assert issue["unavailable"] and issue["action"]["values"]["KREA2_TRAINING_METHOD"]=="Global replay"

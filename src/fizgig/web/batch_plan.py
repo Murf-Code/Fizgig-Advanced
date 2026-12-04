@@ -197,6 +197,30 @@ def preview_display(desc, req, got, *, auto_batch=False):
     return {**{k: v for k, v in got.items() if k not in ("target_inventory", "history_keys", "corrections")}, **mode}
 
 
+def refined_preview_issue(desc, values, req, run):
+    """Explain unsupported packed settings before drawing a misleading budget."""
+    from fizgig.families import launch
+    from fizgig.krea2.refined_int4_archive import available_archive
+    precision, swap, _, batch = req
+    if precision != "refined_int4":
+        return None
+    def issue(reason, action=None):
+        return dict(precision=precision, swap=swap, swap_auto=swap == -1,
+                    unavailable=True, reason="Refined INT4: " + reason,
+                    **({"action": action} if action else {}))
+    if not run.get("global_replay"):
+        return issue("requires Global replay (Other Options → Training method).",
+                     {"label":"Use Global replay", "values":{"KREA2_TRAINING_METHOD":"Global replay"}})
+    if batch != 1 or launch.batch_auto(desc, values):
+        return issue("requires fixed batch size 1.",
+                     {"label":"Use batch 1", "values":{"BATCH_SIZE":"1"}})
+    if not -1 <= swap <= 26:
+        return issue("block swap must be Auto or 0–26.")
+    if not available_archive(run.get("refined_archive")):
+        return issue("set the locked Refined INT4 archive in Preferences (missing or wrong size).")
+    return None
+
+
 def preview(desc, values, env, busy=False, files=None, margin_gb=None):
     """Cached shared-planner estimate, also for batch one and manual swap."""
     global _preview_running
@@ -208,7 +232,12 @@ def preview(desc, values, env, busy=False, files=None, margin_gb=None):
     from fizgig.families import launch
     auto_batch = launch.batch_auto(desc, values)
     run = run_for(desc, values, files, margin_gb=margin_gb)
-    if run is None or run["network_type"] != "lora":
+    if run is None:
+        return {"unavailable": True, "reason": "Check the RAW model path, rank and adapter settings."}, False
+    issue = refined_preview_issue(desc, values, req, run)
+    if issue:
+        return issue, False
+    if run["network_type"] != "lora":
         return None, False
     # A changed GPU selection or replaced model invalidates cached results.
     try:
@@ -228,8 +257,11 @@ def preview(desc, values, env, busy=False, files=None, margin_gb=None):
             got = "running"
     if got == "running":
         return {"pending": True}, True
-    if not isinstance(got, dict) or not got.get("census"):
-        return None, False
+    if not isinstance(got, dict):
+        return {"unavailable": True, "reason": "Memory planner did not return a result. Check the selected GPU and model."}, False
+    if not got.get("census"):
+        return {**preview_display(desc, req, got, auto_batch=False), "unavailable": True,
+                "reason": got.get("reason") if req[0] == "refined_int4" else "Could not read the model's adapter target inventory."}, False
     return preview_display(desc, req, got, auto_batch=auto_batch), False
 
 

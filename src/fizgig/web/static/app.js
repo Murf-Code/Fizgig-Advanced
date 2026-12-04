@@ -1366,6 +1366,7 @@ function syncInputs(keys) {
 function showVramPlan(note, plan) {
   if (!plan || plan.optimizer_only) return;
   if (plan.pending) { note.append(el("div", {text: "Estimating memory…"})); return; }
+  if (plan.unavailable) { note.append(el("div",{text:plan.reason || "Memory estimate unavailable."})); return; }
   const fmt = (n) => Number(n).toFixed(2) + " GiB";
   const panel = el("div", {class: "row-note"});
   const knownVram = Number.isFinite(plan.total_gb) && Number.isFinite(plan.free_gb);
@@ -1385,8 +1386,7 @@ function showVramPlan(note, plan) {
     plan.gpu_storage_fit === false ? "GPU weight-storage shortfall" :
     !plan.exact_targets ? "target map unverified" : !knownVram ? "peak fit unknown" :
     plan.fits ? (plan.provisional ? "estimated RAM and VRAM fit" : "estimated VRAM fit") : "may exceed available VRAM";
-  panel.append(el("div", {text: precisionName + " · " + (plan.swap < 0 ? "Auto swap" : plan.swap + " blocks swapped") +
-    " · " + fitText}));
+  panel.append(el("div", {text: vramPlanLabel(plan) + " · " + fitText}));
   if (Number.isFinite(plan.host_available_gib) && Number.isFinite(plan.host_total_gib)) {
     const estimate = Number.isFinite(plan.host_peak_gib) ? "Estimated RAM: " + fmt(plan.host_peak_gib) + " · " : "";
     panel.append(el("div", {text: estimate + "System RAM: " + fmt(plan.host_available_gib) +
@@ -1421,7 +1421,7 @@ function showVramPlan(note, plan) {
 
 // VRAM_CAPACITY_MATH_BEGIN
 function vramCapacityBreakdown(plan) {
-  if (!plan || plan.pending || plan.optimizer_only || !Number.isFinite(plan.total_gb) || plan.total_gb < 0) return null;
+  if (!plan || plan.pending || plan.unavailable || plan.optimizer_only || !Number.isFinite(plan.total_gb) || plan.total_gb < 0) return null;
   const total = plan.total_gb;
   const free = Number.isFinite(plan.free_gb) && plan.free_gb >= 0 ? plan.free_gb : null;
   const card = free !== null && Number.isFinite(plan.card_gb) && plan.card_gb > 0 && plan.card_gb >= free ? plan.card_gb : null;
@@ -1593,6 +1593,12 @@ function renderTotalVram(host, plan) {
       plan && plan.optimizer_only ? "Auto batch resolved at Start. Batch-one candidate: "+vramPlanLabel(plan)+"." :
       plan && plan.reason ? plan.reason :
       "Total VRAM estimate unavailable for this configuration.";
+    if (plan && plan.action && !pending) {
+      const action = plan.action;
+      notice.append(el("div",{},el("button",{type:"button",class:"btn btn-sm",text:action.label,onclick:()=>{
+        Object.assign(S.values,action.values); syncInputs(Object.keys(action.values)); refreshStateSoon(); saveStateSoon();
+      }})));
+    }
     notice.hidden = false;
     summary.hidden = bar.hidden = lower.hidden = !previous;
     if (!previous) residency.hidden = true;
@@ -1723,7 +1729,11 @@ function renderOptimizerVram(plan, kind) {
 }
 
 async function refreshState() {
-  S.state = await api("/api/form/state", {family: S.family, values: S.values, image_folder: S.imageFolder});
+  const requestId = S._formRequestId = (S._formRequestId || 0) + 1;
+  const snapshot = JSON.stringify({family:S.family,values:S.values,image_folder:S.imageFolder});
+  const next = await api("/api/form/state", JSON.parse(snapshot));
+  if (requestId !== S._formRequestId || snapshot !== JSON.stringify({family:S.family,values:S.values,image_folder:S.imageFolder})) return;
+  S.state = next;
   if (S.state.poll) setTimeout(refreshStateSoon, 2000);     // a download under way: its note moves on
   const force = Object.keys(S.state.force || {});      // what a setting turns off (automagic3: Adaptive LR...)
   if (force.length) { Object.assign(S.values, S.state.force); syncInputs(force); saveStateSoon(); }

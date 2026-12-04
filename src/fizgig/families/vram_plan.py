@@ -612,11 +612,17 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                     + max(0., a.host_peak_gib+REPLAY_HOST_MARGIN_GIB-host["host_available_gib"]))
         if free_gb is not None and host["host_available_gib"] is not None:
             estimated = min(assessed, key=deficit)
+    # For a manually requested layout, show its known peaks even if live
+    # budget telemetry is missing. This never changes an unknown into a fit.
+    if estimated is None and precision == "refined_int4" and swap >= 0 and len(assessed) == 1:
+        candidate = assessed[0]
+        if candidate.gpu_peak_gib is not None and candidate.host_peak_gib is not None:
+            estimated = candidate
     if estimated is not None:
         p, n = estimated.candidate.precision, estimated.candidate.swap
         reason = "Provisional joint RAM/VRAM estimate from Phase 13–16 and exact block storage"
         if estimated.status != "fits":
-            reason += "; no estimated candidate fits: " + estimated.reason
+            reason += "; " + estimated.reason
     elif precision == "refined_int4":
         # Do not feed the packed runtime to a generic NF4 or INT8 table.
         # Manual qualification only until full phase calibration is available.

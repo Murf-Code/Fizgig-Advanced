@@ -22,6 +22,8 @@ Last reconciled: 2026-11-30 (local). Canonical ledger: [WIP/RESEARCH_STATUS.md](
 
 **2026-12-03 — Refined INT4 Auto swap and diagnostics:** Form validation now accepts an Auto swap request without relaxing the actual runtime qualification guard. Trainer uses the existing joint Auto recipe/planner restricted to the explicitly requested packed base, fails closed on unresolved/no-fit requests and preserves sealed resume layouts. Unknown peak reasons now distinguish Global replay, batch, target inventory, raw size and budget issues; the total panel surfaces the reason. No new calibration or optimizer/Selective compatibility claimed. Launch and guard regressions added; CI/GPU confirmation pending.
 
+**2026-12-03 — VRAM planner audit after screenshots:** Krea 2 swap selector now lists Auto and every legal integer 0–26; custom integer inputs use the same planner. Manual packed estimates remain visible when host telemetry is unknown (never marked fit). Explicit diagnostics and a user-triggered Global replay/batch-1 correction replace silent unavailable states; preserve missing-census diagnostics and reject stale browser responses. Added real-driver header-only regression across all 27 swap counts and Auto, plus form validation coverage. User screenshots alone do not identify the failed prerequisite; CI and local GPU confirmation pending. No new calibration or compatibility claims.
+
 ## How to use this ledger
 
 - This is a cross-chat index, not a substitute for protocols, raw results or source inspection.
