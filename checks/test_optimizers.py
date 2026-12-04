@@ -453,8 +453,13 @@ const sampleLiveSoon = () => {};
 const saveTriggerSoon = () => {};
 const ctxIsLiveRun = () => false;   // upstream 9.7: the form is not the live run here
 const $ = () => ({value: ""});
+// The isolated optimizer handler also references the timestep-map keys in the full page.
+const keyStart = code.indexOf("const timestepMapKeys =");
+const keyEnd = code.indexOf(";", keyStart) + 1;
+if (keyStart < 0 || keyEnd <= keyStart) throw new Error("Missing timestep map keys");
+const updateTimestepMap = () => {};
 
-eval(snippet + "\nglobalThis.onValue = onValue; globalThis.PRODIGY_DEFAULT_ARGS = PRODIGY_DEFAULT_ARGS; globalThis.MUON_DEFAULT_ARGS = MUON_DEFAULT_ARGS;");
+eval(code.slice(keyStart, keyEnd) + "\n" + snippet + "\nglobalThis.onValue = onValue; globalThis.PRODIGY_DEFAULT_ARGS = PRODIGY_DEFAULT_ARGS; globalThis.MUON_DEFAULT_ARGS = MUON_DEFAULT_ARGS;");
 
 // 1. Switch to prodigy
 onValue({key: "OPTIMIZER_TYPE"}, "prodigy");
