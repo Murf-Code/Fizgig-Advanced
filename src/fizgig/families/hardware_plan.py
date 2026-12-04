@@ -127,3 +127,32 @@ def choose(candidates, budget, *, precision="auto", swap=-1,
     else:
         chosen = min(fitting, key=stable)
     return chosen, assessments
+
+def host_memory_snapshot(*, virtual_memory=None, container_limit=None):
+    """Live physical host RAM, respecting a pod's smaller cgroup budget.
+
+    Both values are GiB; available is not swap/pagefile capacity. No CUDA
+    context is initialized. Missing telemetry stays unknown, not zero.
+    Callers may inject providers for CPU tests.
+    """
+    unknown = {"host_total_gib": None, "host_available_gib": None}
+    try:
+        if virtual_memory is None:
+            import psutil
+            virtual_memory = psutil.virtual_memory
+        if container_limit is None:
+            from fizgig.utils.container_ram import container_ram
+            container_limit = container_ram
+        vm = virtual_memory()
+        total, available = int(vm.total), int(vm.available)
+        limit = container_limit()
+        if limit is not None:
+            total = min(total, int(limit[0]))
+            available = min(available, int(limit[1]))
+        if total <= 0 or available < 0:
+            return unknown
+        return {"host_total_gib": total / 2**30,
+                "host_available_gib": min(total, available) / 2**30}
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError, OverflowError):
+        return unknown
+
