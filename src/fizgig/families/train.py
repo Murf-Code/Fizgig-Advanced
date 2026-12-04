@@ -1685,19 +1685,30 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         driver.options.pop("training_method", None)
     global_replay = bool(desc.key == "krea2" and getattr(driver, "global_replay", False))
     selective_global_replay = bool(global_replay and getattr(driver, "selective_global_replay", False))
-    from fizgig.krea2.refined_int4_archive import qualification_recipe, require_resume_base
+    from fizgig.krea2.refined_int4_archive import qualification_recipe, require_resume_base, qualify_workload
+    requested_precision, requested_swap = precision, blocks_to_swap
+    saved_base = None
+    if resume_state_dir:
+        state_header = os.path.join(resume_state_dir, "training_state.json")
+        if os.path.isfile(state_header):
+            with open(state_header, encoding="utf-8") as f:
+                resume_header = json.load(f)
+            saved_base = resume_header.get("refined_int4_base")
+            saved_plan = resume_header.get("resolved_krea2_base")
+            if desc.key == "krea2" and saved_plan is not None:
+                from fizgig.krea2.refined_int4_archive import resolve_saved_base
+                precision, blocks_to_swap = resolve_saved_base(precision, blocks_to_swap, saved_plan)
     refined_base = qualification_recipe(
         family=desc.key, precision=precision, archive_path=refined_int4_archive,
         global_replay=global_replay, selective=selective_global_replay,
         optimizer=str(optimizer_type), swap=blocks_to_swap, auto_batch=batch_size_auto,
         auto_reclaim=auto_reclaim_vram)
     if resume_state_dir:
-        state_header = os.path.join(resume_state_dir, "training_state.json")
-        saved_base = None
-        if os.path.isfile(state_header):
-            with open(state_header, encoding="utf-8") as f:
-                saved_base = json.load(f).get("refined_int4_base")
         require_resume_base(saved_base, refined_base)
+    if refined_base is not None:
+        from fizgig.krea2.refined_int4_loader import check_device
+        check_device(torch.device("cuda"))
+        qualify_workload(network_dim, network_alpha, 1.0)
     selective_compensation = str((family_options or {}).get("selective_compensation", "")).strip().lower() in (
         "1", "true", "on", "yes")
     from fizgig.training.optimizers import parse_optimizer_args
@@ -2090,6 +2101,13 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     if slider:
         driver.slider_setup(group)           # e.g. H3: still previews unless the pairs are clips
     bsz = max((int(getattr(ds, "batch_size", 1) or 1) for ds in group.datasets), default=1)   # a prompt slider has none
+    if refined_base is not None:
+        # Do not rely on the requested MP alone: actual cached buckets may differ.
+        bucket_areas = [k[-2]*k[-1]/1e6 for ds in group.datasets
+                        for k in ds.batch_manager.bucket_resos]
+        if not bucket_areas or stage_dataset_config:
+            raise RuntimeError("Refined INT4 qualification requires a verified fixed-size bucket inventory")
+        qualify_workload(network_dim, network_alpha, max(bucket_areas))
     if global_replay and bsz != 1:
         raise RuntimeError("Krea 2 Global replay needs Batch Size = 1. Use gradient accumulation "
                            "for an effective batch instead.")
@@ -2307,7 +2325,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         train_blocks=train_blocks, global_replay=global_replay, family_options=family_options,
         ema_decay=0.98 if str(ema_decay).lower().startswith("short") else ema_decay)
     planned = None
-    if precision == "auto" or blocks_to_swap < 0:
+    if precision == "auto" or blocks_to_swap < 0 or (desc.key == "krea2" and global_replay):
         req = (precision, blocks_to_swap)
         mp = _vram_mp
         own = driver.plan_run(precision, blocks_to_swap, group=group, run=run_plan)
@@ -2319,6 +2337,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 margin_gb=vram_margin_gb, gpu=_vram_gpu, previews=_vram_previews,
                 use_history=_vram_learn, include_adapter=_vram_learn)
             precision, blocks_to_swap, why = planned["precision"], planned["swap"], planned["reason"]
+            if desc.key == "krea2":
+                from fizgig.families.hardware_plan import enforce_launch_assessment
+                enforce_launch_assessment(planned, qualification=refined_base is not None)
             _vram_adapter, _vram_why = planned["extra_gb"], planned["extra_why"]
             _vram_corr = planned["corrections"]
             for line in [_vram_why] + planned["correction_notes"] + (
@@ -2374,6 +2395,16 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             logger.info(f"[precision] Auto: {desc.precision_labels.get(alt, alt)} instead of {precision} - this run "
                         "is not compiled, and uncompiled that is the faster base for this file")
             precision = alt
+
+    # Bind the actual resolved base after planning, not the requested label.
+    if desc.key == "krea2":
+        if precision == "refined_int4" and refined_base is None:
+            # No positive Auto profile exists yet. This fail-closed check also
+            # prevents any future candidate from taking the native loader path.
+            raise RuntimeError("Refined INT4 Auto resolution is not qualified")
+        resolved_krea2_base = {"precision": precision, "swap": int(blocks_to_swap)}
+    else:
+        resolved_krea2_base = None
 
     # ---- gradient checkpointing: "auto" goes without it when the measured figure fits the empty card (LoRA only -
     # LoKR without checkpointing measured 3-16 GB over a LoRA at 1 MP, Qwen edit pairs ~26 GB; fine-tunes, sliders, edit pairs and
@@ -2987,6 +3018,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 optimizer._step_count = payload["counter"]
             else:
                 driver.load_selective_state_dict(meta.get("selective_global_replay"))
+                from fizgig.krea2.refined_int4_archive import release_restored_anchors
+                release_restored_anchors(meta)
             logger.info("[selective-replay] restored block activity and descent scores from the resume state: "
                         f"{len(driver.selective_active_blocks())}/{len(dit.blocks)} blocks active.")
     from fizgig.families.loss_watch import Watch
@@ -3680,6 +3713,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                             calibration_path=calibration_file, training_generator=gen, vesper_payload=vesper_payload,
                             extra={"learning_rate": box_learning_rate,
                                    **({"refined_int4_base": refined_base} if refined_base is not None else {}),
+                                   **({"resolved_krea2_base": resolved_krea2_base} if resolved_krea2_base is not None else {}),
                                    "gradient_accumulation_steps": accum,
                                    "scheduler_steps": None if scheduler is None else int(scheduler.last_epoch),
                                    "scheduler_recipe": scheduler_recipe,
