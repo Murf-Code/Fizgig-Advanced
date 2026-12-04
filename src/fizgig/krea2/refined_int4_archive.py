@@ -154,20 +154,20 @@ def preserve_edit_pin(family, values, previous, *, history_values=None):
     return out
 
 def qualify_workload(rank, alpha, megapixels, *, actual_bucket_mp=None):
-    """Restrict the initial qualification to the tested 32/32 ~1 MP envelope.
-
-    1024 squared is 1.048576 decimal MP. This is a temporary release
-    qualification bound, not a claim about maximum supported resolution.
+    """Validate LoRA settings; the joint planner, not a fixed rank/MP cap,
+    determines whether this workload fits. Alpha zero has the ordinary
+    LoRA default semantics; it does not change the allocation size.
     """
     import math
     try:
         rank, alpha, mp = float(rank), float(alpha), float(megapixels)
         actual = mp if actual_bucket_mp is None else float(actual_bucket_mp)
-    except (TypeError, ValueError):
-        raise ValueError("Refined INT4 qualification requires a verified rank and resolution") from None
-    if (rank != 32 or alpha != 32 or not math.isfinite(mp) or not math.isfinite(actual)
-            or not 0 < mp <= 1.048576 or not 0 < actual <= 1.048576):
-        raise ValueError("Refined INT4 qualification requires rank/alpha 32/32 and at most 1024² pixels per bucket")
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("Refined INT4 requires a valid rank, alpha and resolution") from None
+    if (not all(math.isfinite(v) for v in (rank, alpha, mp, actual))
+            or rank < 1 or not rank.is_integer() or alpha < 0
+            or mp <= 0 or actual <= 0):
+        raise ValueError("Refined INT4 requires a positive integer rank, nonnegative alpha and positive resolution")
 
 
 def release_restored_anchors(meta):
