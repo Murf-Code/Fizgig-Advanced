@@ -6287,7 +6287,8 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 .timestep-map-zones { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:5px; }
 .tm-zone { background:var(--bg-inset); color:var(--text-primary); font:inherit; cursor:pointer; text-align:left;
   border:1px solid var(--border); border-radius:7px; padding:6px; min-width:0; overflow-wrap:anywhere; }
-.tm-zone b,.tm-zone small { display:block; margin-top:2px; }
+.tm-zone-metrics { display:flex; flex-wrap:wrap; align-items:baseline; gap:0 5px; margin-top:2px; }
+.tm-zone-metrics b,.tm-zone-metrics small { display:inline-block; margin:0; white-space:nowrap; }
 .tm-zone b { color:var(--accent-hover); font-size:14px; font-variant-numeric:tabular-nums; }
 .tm-zone:hover,.tm-zone[aria-pressed="true"] { border-color:var(--accent); background:var(--accent-subtle); }
 .timestep-map-status { margin-top:4px; min-height:2.5em; line-height:1.35; }
