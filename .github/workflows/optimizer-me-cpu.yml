@@ -18,6 +18,9 @@ on:
       - 'checks/test_*polaris*.py'
       - 'checks/test_memory_budget.py'
       - 'checks/test_krea2_global_replay.py'
+      - 'checks/test_state_safety.py'
+      - 'src/fizgig/krea2/driver.py'
+      - 'src/fizgig/krea2/refined_int4_*.py'
       - 'checks/test_optimizers*.py'
   pull_request:
     branches: [WIP]
@@ -48,7 +51,9 @@ jobs:
           python -c "import torch; print(torch.__version__); assert not torch.cuda.is_available()"
           python -m pytest -v checks/test_muon_me_integration.py checks/test_polaris_me_integration.py checks/test_memory_budget.py
       - name: Krea 2 ME replay lifecycle
-        run: python -m pytest -q checks/test_krea2_global_replay.py -k me_optimizer_replay_lifecycle
+        run: |
+          python -m pytest -q checks/test_krea2_global_replay.py
+          python -m pytest -q checks/test_state_safety.py -k selective_anchor_checkpoint_payload_roundtrip
       - name: Existing optimizer regression checks
         run: |
           python -m pytest -q checks/test_muon_batched_lerp.py checks/test_polora_skip.py checks/test_polora_stacked.py checks/test_polora_adaptive.py checks/test_optimizers.py checks/test_optimizers_upstream.py checks/test_polora_boxes.py checks/test_optimizer_tooltips.py
