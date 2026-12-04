@@ -691,6 +691,27 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
     assert not low["fits"] and not high["fits"]
     assert not ref["optimizer_unqualified"]
     assert ref["runtime_allowance_gib"] == hardware_plan.REPLAY_DEVICE_ALLOWANCE_GIB
+    assert ref["display_runtime_allowance_gib"] == 0.
+    assert ref["display_calibration"] == "matched_replay_delta"
+    # Same native reference for manual INT8, resolved joint Auto INT8 and
+    # manually selected refined. Check all swap counts, not just the screenshot.
+    for n, packed_plan in enumerate(results):
+        native = vram_plan.shared_plan(desc,driver,"int8",n,run=run,megapixels=1.,
+            free_gb=10.8,card_gb=12.,margin_gb=1.0,use_history=False)
+        native_joint = vram_plan.shared_plan(desc,driver,"int8",n,
+            run={**run,"refined_auto_resolved":True},megapixels=1.,
+            free_gb=10.8,card_gb=12.,margin_gb=1.0,use_history=False)
+        relative = hardware_plan.replay_precision_delta(census,n,1.,32)
+        assert abs(packed_plan["display_peak_gb"]-native["display_peak_gb"]-relative)<1e-8
+        assert abs(native_joint["display_peak_gb"]-native["display_peak_gb"])<1e-8
+        assert packed_plan["display_runtime_allowance_gib"]==0.
+        assert native_joint["display_runtime_allowance_gib"]==0.
+    assert abs(hardware_plan.replay_precision_delta(census,26,1024**2/1e6,32)+90/1024)<1e-9
+    assert abs(hardware_plan.replay_precision_delta(census,26,1024**2/1e6,64)+152/1024)<1e-9
+    assert abs(hardware_plan.replay_precision_delta(census,26,1248**2/1e6,32)-302/1024)<1e-9
+    assert hardware_plan.replay_precision_delta(census,20,1.,32)<-1.
+    # Refined is not universally lower; the measured 1248 anchor reversed.
+    assert hardware_plan.replay_precision_delta(census,26,1248**2/1e6,32)>0.
     assert ref["ema_storage_gib"] == ref["optimizer_components"]["weights_gib"]
     assert variant("muon_me",ema=0.)["ema_storage_gib"] == 0.
     from fizgig.training.optimizers import _CATALOG

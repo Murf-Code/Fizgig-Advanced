@@ -572,7 +572,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     # request considers joint budgets before resolving precision or swap.
     from fizgig.families.hardware_plan import (host_memory_snapshot, krea2_replay_storage,
         krea2_estimated_candidates, choose_replay_estimate, replay_workload_growth,
-        Budget, REPLAY_HOST_MARGIN_GIB)
+        Budget, REPLAY_HOST_MARGIN_GIB, replay_precision_delta)
     host = host_memory_snapshot()
     estimated = None
     assessed = ()
@@ -718,6 +718,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         if components is not None:
             components = {**components, "host_replay_modeled_gib": 0.}
     display_storage = components
+    full_inventory = None
     if desc.key == "krea2" and dit:
         # Standard training may target only a subset of blocks. For display,
         # census the entire main-block inventory, not the trainable subset.
@@ -796,6 +797,31 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         visual_peak = sum(value for _, value in visual)
         if math.isfinite(visual_peak) and visual_peak >= 0:
             display_peak, display_breakdown = visual_peak, visual
+    # Compare both replay precisions on the same signed native reference.
+    # The packed engineering reserve is not measured physical consumption;
+    # it remains in total/phase_peaks and the actual launch decision. Do not
+    # transport a learned correction from one precision to the other.
+    # Standard has no paired training anchor and retains its prior estimate.
+    display_calibration = None
+    if (desc.key == "krea2" and p in ("int8", "refined_int4")
+            and run.get("global_replay") and exact and include_adapter and pictures == 1
+            and full_inventory is not None and 0 <= n <= 26
+            and (p != "refined_int4" or estimated is not None)):
+        native_base = quant.predicted_gb(desc, "int8", n, megapixels, pictures)
+        relative = replay_precision_delta(full_inventory, n, megapixels, int(rank))
+        if native_base is not None and relative is not None:
+            reference = native_base + (relative if p == "refined_int4" else 0.)
+            visual = [["Matched native-reference training estimate", reference]]
+            visual.extend([label, amount] for label, amount in terms
+                          if label != "Conservative adapter floor" and not label.endswith(" card reserve"))
+            if correction_value:
+                visual.append(["Learned upward adjustment", correction_value])
+            if selective and selector_block > 0:
+                visual.append(["Selective probe allowance", 2*selector_block])
+            visual_peak = sum(amount for _, amount in visual)
+            if math.isfinite(visual_peak) and reference >= 0 and visual_peak >= 0:
+                display_peak, display_breakdown = visual_peak, visual
+                display_calibration = "matched_replay_delta"
     eligibility_reason = packed_problem if p == "refined_int4" else ""
     if eligibility_reason:
         reason += "; " + eligibility_reason
@@ -842,6 +868,9 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     from fizgig.families.hardware_plan import REPLAY_DEVICE_ALLOWANCE_GIB
     return dict(ema_storage_gib=ema_storage,
                 runtime_allowance_gib=REPLAY_DEVICE_ALLOWANCE_GIB if estimated is not None else None,
+                display_runtime_allowance_gib=(0. if display_calibration else
+                    REPLAY_DEVICE_ALLOWANCE_GIB if estimated is not None else None),
+                display_calibration=display_calibration,
                 auto_no_fit=bool(auto_requested and over_budget), **host, host_peak_gib=(estimated.host_peak_gib + REPLAY_HOST_MARGIN_GIB
                 if estimated is not None else None), host_fit=host_fit, gpu_storage_fit=gpu_storage_fit,
                 provisional=estimated is not None, eligibility_reason=eligibility_reason,

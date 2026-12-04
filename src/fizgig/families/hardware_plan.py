@@ -295,6 +295,34 @@ def replay_workload_growth(precision, rank, megapixels, adjustment_gib):
     rank_growth = max(0., (rank-32)/32)*rank_delta
     resolution_growth = max(0., megapixels-REPLAY_ANCHOR_MP)*REPLAY_RESOLUTION_SLOPE[precision]
     return max(0., adjustment_gib, rank_growth), resolution_growth
+def replay_precision_delta(inventory, swap, megapixels, rank):
+    """Provisional refined-minus-native training peak delta, not a device peak.
+
+    Use matched allocator-reserved observations at 26 swaps, then the exact
+    change in resident main-block bytes relative to that anchor. Rank and
+    resolution differences are bounded to the observed Phase 15 range;
+    no extra savings are credited for extrapolated rank/resolution changes.
+    Phase 13 at 22 swaps observed -696 MiB reserved (different run); the
+    exact-byte extrapolation is approximate, not a calibrated device peak.
+    """
+    native = krea2_replay_storage(inventory, "int8", swap, megapixels)
+    packed = krea2_replay_storage(inventory, "refined_int4", swap, megapixels)
+    native_anchor = krea2_replay_storage(inventory, "int8", 26, megapixels)
+    packed_anchor = krea2_replay_storage(inventory, "refined_int4", 26, megapixels)
+    if any(x is None for x in (native, packed, native_anchor, packed_anchor)):
+        return None
+    key = "gpu_main_weights_gib"
+    anchor_delta = REPLAY_RESERVED_ANCHOR_GIB["refined_int4"] - REPLAY_RESERVED_ANCHOR_GIB["int8"]
+    rank_delta = (REPLAY_R64_RESERVED_MIB["refined_int4"] - REPLAY_R64_RESERVED_MIB["int8"])/1024
+    area_delta = (REPLAY_1248_RESERVED_MIB["refined_int4"] - REPLAY_1248_RESERVED_MIB["int8"])/1024
+    rank_fraction = min(1., max(0., (rank-32)/32))
+    area_fraction = min(1., max(0., (megapixels-REPLAY_ANCHOR_MP)/(1248**2/1e6-REPLAY_ANCHOR_MP)))
+    return (anchor_delta + (packed[key]-packed_anchor[key]) - (native[key]-native_anchor[key])
+            + rank_fraction*(rank_delta-anchor_delta) + area_fraction*(area_delta-anchor_delta))
+
+
+# Engineering reserve, not a separately measured allocation. Retained in
+# conservative launch/Auto candidates, not the matched physical display.
 REPLAY_DEVICE_ALLOWANCE_GIB = 2.0
 REPLAY_HOST_ALLOWANCE_GIB = 8.0
 REPLAY_HOST_MARGIN_GIB = 2.0
@@ -348,10 +376,17 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
                 # Standard measurement. Charge modeled boundary storage and
                 # keep the legacy native training estimate as a floor.
                 gpu += c["host_replay_modeled_gib"]
-            if p == "int8" or not global_replay:
-                legacy = native_peak(n)
-                if legacy is not None:
+            legacy = native_peak(n)
+            if legacy is not None:
+                if p == "int8" or not global_replay:
                     gpu = max(gpu, legacy)
+                else:
+                    relative = replay_precision_delta(inventory, n, megapixels, rank)
+                    if relative is not None:
+                        # Compare against the same native baseline with a
+                        # matched precision delta. Never lower the existing
+                        # conservative packed anchor or Standard floor.
+                        gpu = max(gpu, legacy + relative)
             # Preview overhead is an estimate, not a measured packed peak.
             gpu += max(0., selective_gpu_gib)
             preview_gpu = gpu + (1.0 + 4.*preview_growth if previews else 0.)

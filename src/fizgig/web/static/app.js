@@ -1376,11 +1376,11 @@ function showVramPlan(note, plan) {
   const panel = el("div", {class: "row-note"});
   const knownVram = Number.isFinite(plan.total_gb) && Number.isFinite(plan.free_gb);
   if (knownVram) {
-    panel.append(el("div", {}, el("b", {text: "Estimated VRAM: " + fmt(plan.total_gb)}),
-      " / " + fmt(plan.free_gb) + " free (includes margin)"));
+    panel.append(el("div", {}, el("b", {text: "Launch VRAM budget: " + fmt(plan.total_gb)}),
+      " / " + fmt(plan.free_gb) + " free (includes allowances)"));
     const bar = el("progress", {max: Math.max(plan.free_gb, 0.01), value: Math.max(0, plan.total_gb)});
     bar.style.width = "100%";
-    bar.setAttribute("aria-label", "Estimated VRAM relative to available memory");
+    bar.setAttribute("aria-label", "Conservative launch VRAM budget relative to available memory");
     panel.append(bar);
   } else {
     panel.append(el("div", {text: "Estimated VRAM: not calibrated" +
@@ -1390,7 +1390,7 @@ function showVramPlan(note, plan) {
   const fitText = plan.host_fit === false ? "system RAM shortfall" :
     plan.gpu_storage_fit === false ? "GPU weight-storage shortfall" :
     !plan.exact_targets ? "target map unverified" : !knownVram ? "peak fit unknown" :
-    plan.fits ? (plan.provisional ? "estimated RAM and VRAM fit" : "estimated VRAM fit") : "may exceed available VRAM";
+    plan.fits ? (plan.provisional ? "estimated RAM and VRAM fit" : "estimated VRAM fit") : "launch budget not met";
   panel.append(el("div", {text: vramPlanLabel(plan) + " · " + fitText}));
   if (plan.conditional_preview) panel.append(el("div",{text:"Global replay preview only — current settings are incompatible."}));
   if (plan.optimizer_unqualified) panel.append(el("div",{text:"Optimizer estimate only — Refined INT4 optimizer has no supported LoRA memory model."}));
@@ -1495,7 +1495,7 @@ function vramCapacityBreakdown(plan) {
       {label:"Gradients",value:opt.gradients_gib,color:"gradients"},
       {label:"Optimizer state",value:opt.state_gib,color:"state"},
       {label:"EMA",value:plan.ema_storage_gib,color:"ema"},
-      {label:"Runtime allowance",value:plan.runtime_allowance_gib ?? 0,color:"reserve"}
+      {label:"Runtime allowance (unmeasured)",value:plan.display_runtime_allowance_gib ?? plan.runtime_allowance_gib ?? 0,color:"reserve"}
     ].filter(r => Number.isFinite(r.value) && r.value >= 0);
     const knownTotal = known.reduce((s,r)=>s+r.value,0);
     if (knownTotal <= total + 1e-8) {
@@ -1676,7 +1676,7 @@ function vramSpillStatus(plan, c) {
   if (plan?.eligibility_reason || plan?.host_fit === false)
     return {tone:"muted",text:"Training blocked · see launch details"};
   if (c.launchOver > 0 || plan?.auto_no_fit)
-    return {tone:"caution",text:"Estimated to fit · launch safety budget not met"};
+    return {tone:"caution",text:"Estimated to fit in VRAM · launch safety budget not met"};
   if (c.freeHeadroom < .5)
     return {tone:"caution",text:"Tight VRAM fit · spill risk if usage increases"};
   return {tone:"good",text:"Estimated to fit in dedicated VRAM"};
@@ -1840,6 +1840,10 @@ function renderTotalVram(host, plan) {
     detail.append(el("div",{class:"optimizer-vram-sub",text:"Configured safety margin: "+fmt(plan.margin_gb || 0)+
       " · additional conservative difference: "+fmt(Math.max(0,c.launchRequired-c.total-(plan.margin_gb || 0)))}));
   }
+  if (plan.display_calibration === "matched_replay_delta") {
+    detail.append(el("div",{class:"optimizer-vram-sub",text:"Matched replay estimate: both precisions use the native training reference; Refined INT4 adjusts for paired reserved-memory observations and resident weight bytes. Not a measured dedicated-memory peak. Training display excludes preview-only allowances."}));
+    if (plan.runtime_allowance_gib > 0) detail.append(el("div",{class:"optimizer-vram-sub",text:fmt(plan.runtime_allowance_gib)+" unmeasured device allowance retained in conservative launch model, not an additional measured allocation."}));
+  }
   if (launchWarning) detail.append(el("div",{class:"optimizer-vram-sub",text:launchWarning}));
   const keys = (S.fam?.form?.sections || []).flatMap(s=>s.rows || []).filter(Boolean).map(r=>r.key);
   const actions = vramReductionActions(plan,c,S.values,keys);
@@ -1858,7 +1862,8 @@ function renderTotalVram(host, plan) {
     [plan.provisional ? "Estimated, not measured" : "",!plan.exact_targets ? "Target inventory unverified" : ""].filter(Boolean).join(" · ")}));
   detail.append(residency);
   updateVramResidency(residency,plan);
-  detail.append(el("div",{class:"optimizer-vram-sub",text:plan.provisional ?
+  detail.append(el("div",{class:"optimizer-vram-sub",text:plan.display_calibration === "matched_replay_delta" ?
+    "Common provisional training reference plus modeled precision, rank, optimizer and EMA changes. Launch budget remains separate." : plan.provisional ?
     (Number.isFinite(plan.display_peak_gb) ? "Provisional measured reference plus modeled rank, optimizer and EMA changes. Reductions are not validated peak savings; the conservative launch budget is unchanged." :
      "Provisional combined phase estimate; component allocations are not separately calibrated.") :
     c.aggregate ? "Combined estimate; detailed allocation breakdown unavailable." :
