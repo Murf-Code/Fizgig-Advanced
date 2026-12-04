@@ -2672,11 +2672,6 @@ def plan(desc, inputs):
     else:
         inputs["OPTIMIZER_ARGS"] = raw_oargs
     p = LaunchPlan(problems=start_problems(desc, inputs))
-    if desc.key == "krea2" and _s(inputs.get("OPTIMIZER_TYPE")).lower() in ("muon_me", "polaris_me"):
-        replay_tokens = option_tokens(desc, inputs)[0]
-        if "training_method=global_replay" in replay_tokens and "selective_block_check=1" in replay_tokens:
-            p.problems.append("Muon-ME and Polaris-ME support Global Replay with Selective block check off; "
-                              "Selective checkpoint continuation is being qualified.")
     _cp = detail_crops_problem(desc, inputs) if not p.problems else ""
     if _cp:
         p.problems.append(_cp)
