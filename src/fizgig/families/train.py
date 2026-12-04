@@ -2325,7 +2325,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         train_blocks=train_blocks, global_replay=global_replay, family_options=family_options,
         ema_decay=0.98 if str(ema_decay).lower().startswith("short") else ema_decay)
     planned = None
-    if precision == "auto" or blocks_to_swap < 0 or (desc.key == "krea2" and global_replay):
+    if precision == "auto" or blocks_to_swap < 0 or (desc.key == "krea2" and not finetune):
         req = (precision, blocks_to_swap)
         mp = _vram_mp
         own = driver.plan_run(precision, blocks_to_swap, group=group, run=run_plan)
@@ -2395,6 +2395,14 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             logger.info(f"[precision] Auto: {desc.precision_labels.get(alt, alt)} instead of {precision} - this run "
                         "is not compiled, and uncompiled that is the faster base for this file")
             precision = alt
+            if desc.key == "krea2" and not finetune:
+                planned = vram_plan.shared_plan(desc, driver, precision, blocks_to_swap, run=run_plan,
+                    megapixels=_vram_mp, pictures=bsz, margin_gb=vram_margin_gb, gpu=_vram_gpu,
+                    previews=_vram_previews, use_history=_vram_learn, include_adapter=_vram_learn)
+                from fizgig.families.hardware_plan import enforce_launch_assessment
+                enforce_launch_assessment(planned)
+                _vram_adapter = planned["extra_gb"]
+                _vram_corr = planned["corrections"]
 
     # Bind the actual resolved base after planning, not the requested label.
     if desc.key == "krea2":
@@ -2402,7 +2410,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             # No positive Auto profile exists yet. This fail-closed check also
             # prevents any future candidate from taking the native loader path.
             raise RuntimeError("Refined INT4 Auto resolution is not qualified")
-        resolved_krea2_base = {"precision": precision, "swap": int(blocks_to_swap)}
+        resolved_krea2_base = {"precision": precision, "swap": int(blocks_to_swap),
+                              "requested_precision": requested_precision, "requested_swap": requested_swap}
     else:
         resolved_krea2_base = None
 
@@ -2617,6 +2626,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                          blocks_to_swap, send_only=send_only)
     else:
         dit, swapped = quant.load_base(driver, dit_path, device, precision, blocks_to_swap, send_only=send_only)
+    if resolved_krea2_base is not None:
+        resolved_krea2_base["swap"] = int(swapped)
     if int8_rotated_backward:            # experimental, opt-in (modules/int8_train.py): an INT8 backward too
         from fizgig.modules import int8_train as _i8
         if precision == "int8" and not getattr(driver, "int8_weight_only", False):
