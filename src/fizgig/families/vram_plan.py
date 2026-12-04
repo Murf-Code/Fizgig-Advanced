@@ -583,7 +583,11 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     if correction_value:
         breakdown.append(["Learned upward adjustment", correction_value])
     breakdown.append(["Safety margin", safety])
-    return dict(precision=p, swap=n, reason=reason, extra_gb=extra, extra_why=why,
+    from fizgig.families.hardware_plan import host_memory_snapshot
+    host = host_memory_snapshot()
+    # Availability is telemetry only until a complete host phase estimate exists.
+    return dict(**host, host_peak_gib=None, host_fit=None,
+                precision=p, swap=n, reason=reason, extra_gb=extra, extra_why=why,
                 corrections={p: c for p, (c, _) in corr.items()},
                 correction_notes=sorted({w for _, w in corr.values() if w}),
                 peak_gb=peak, total_gb=total, free_gb=free_gb, card_gb=card_gb,
