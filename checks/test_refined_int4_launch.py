@@ -139,3 +139,42 @@ def test_real_queue_edit_handler_preserves_pin(tmp_path, monkeypatch, continuing
     if continuing:
         assert item["values"]["__continue"] == "run"
 
+
+
+def test_real_pause_resume_handler_preserves_locked_pin(tmp_path, monkeypatch):
+    from fizgig.web import server
+    from fizgig.web import helpers
+    from fizgig.krea2.refined_int4_archive import PIN_KEY, pin_launch, pinned_models
+
+    models = {"krea2_raw_dit": str(tmp_path/"original-raw"),
+              "krea2_refined_int4": str(tmp_path/"original-packed")}
+    values = pin_launch({"FAMILY_PRECISION": "Refined INT4", "BLOCKS_SWAP": "26",
+                         "LORA_NAME": "q4", "LORA_OUTPUT_DIR": str(tmp_path),
+                         "MAX_TRAIN_EPOCHS": "2"}, models)
+    state_dir = tmp_path/"q4-000001-state"
+    state_dir.mkdir()
+    monkeypatch.setattr(server, "_run", dict(server._run, state="paused", proc=None,
+                        family="krea2", values=values, image_folder=str(tmp_path),
+                        resume=str(state_dir), resume_mode="state"))
+    monkeypatch.setattr(helpers, "move_busy", lambda: "")
+    monkeypatch.setattr(server, "_resumed", lambda result: result)
+
+    def start(family, received, folder, resume="", **kw):
+        assert family == "krea2" and folder == str(tmp_path)
+        assert resume == str(state_dir)
+        assert pinned_models(family, received) == models
+        assert received[PIN_KEY] == values[PIN_KEY]
+        assert received["FAMILY_PRECISION"] == "Refined INT4"
+        return {"ok": True}
+    monkeypatch.setattr(server, "_start", start)
+    handler = object.__new__(server.Handler)
+    handler._host_ok = lambda: True
+    handler._api_ok = lambda *a, **kw: True
+    handler.headers = {"X-Fizgig-Token": server.TOKEN}
+    handler.json = lambda data, code=200, **kw: (data, code)
+    handler.path = "/api/resume"
+    # The Resume form may update samples and permitted sizes, not the base.
+    handler._body = lambda: {"FAMILY_PRECISION": "Auto", PIN_KEY: {},
+                             "samples": {}}
+    data, status = handler._post()
+    assert status == 200 and data["ok"], data
