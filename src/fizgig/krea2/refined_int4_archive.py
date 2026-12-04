@@ -38,3 +38,27 @@ def verify_refined_archive(path: str | Path) -> Path:
     if digest != ARCHIVE_SHA256:
         raise ValueError("Refined INT4 archive SHA256 mismatch")
     return archive
+
+def qualification_recipe(*, family, precision, archive_path, global_replay,
+                         selective, optimizer, swap, auto_batch, auto_reclaim):
+    """Initial fixed-config runtime gate, not the eventual Auto policy."""
+    if precision != "refined_int4":
+        if archive_path:
+            raise ValueError("Refined INT4 archive supplied without Refined INT4 precision")
+        return None
+    if (family != "krea2" or not global_replay or selective
+            or optimizer.strip().lower() != "muon_me" or swap != 26
+            or auto_batch or auto_reclaim):
+        raise ValueError("Refined INT4 qualification requires Krea 2 unrestricted Global Replay, "
+                         "Muon-ME, 26 fixed swaps, fixed batch size and automatic VRAM reclaim off")
+    if not archive_path:
+        raise ValueError("Refined INT4 qualification requires the locked local archive")
+    return {"precision": "refined_int4", "archive_sha256": ARCHIVE_SHA256,
+            "protocol": ARCHIVE_PROTOCOL}
+
+
+def require_resume_base(saved, requested):
+    """No silent change to or from the packed training base on resume."""
+    if saved != requested:
+        raise RuntimeError("Refined INT4 checkpoint base identity differs; start fresh from exported LoRA weights")
+
