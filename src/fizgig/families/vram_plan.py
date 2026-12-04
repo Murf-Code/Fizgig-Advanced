@@ -596,7 +596,9 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 native_peak=lambda n: quant.predicted_gb(desc, "int8", n, megapixels, pictures)
                                       + max(0., extra + corr.get("int8", (0., ""))[0]),
                 refined_available=True, adjustment_gib=delta + max(0., corr.get("refined_int4", (0., ""))[0]),
-                previews=previews, host_available_gib=host["host_available_gib"])
+                previews=previews, host_available_gib=host["host_available_gib"],
+                host_total_gib=host["host_total_gib"], direct_pin=quant.pin_swap_requested(),
+                preview_mp=run.get("preview_mp", 1.))
             estimated, assessed = choose_replay_estimate(candidates,
                 Budget(free_gb, host["host_available_gib"], safety, REPLAY_HOST_MARGIN_GIB),
                 precision=precision, swap=swap)
