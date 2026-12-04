@@ -626,3 +626,112 @@ def test_masked_global_replay_matches_standard_loss_gradients_and_optimizer_step
         opt.step()
     for a, b in zip(replay_params, direct_params):
         assert torch.allclose(a, b, rtol=2e-3, atol=2e-3)
+
+@pytest.mark.parametrize("optimizer_id", ["muon_me", "polaris_me"])
+@pytest.mark.parametrize("selective", [False, True])
+def test_me_optimizer_replay_lifecycle(optimizer_id, selective):
+    """Actual Krea2 replay, real factory, bounded updates and disk-format continuation.
+
+    Selective is an engineering test, not yet enabled at the trainer boundary.
+    Resume is tested between probes; exact probe-anchor continuation needs the
+    existing Selective research branch's separate state-safety port.
+    """
+    import copy
+    import io
+    from fizgig.training.optimizers import create_optimizer, polora_pairs
+
+    def build():
+        dit, net = _polora_lora_dit()
+        driver = Krea2Driver()
+        driver.set_options({"training_method": "global_replay",
+                            "selective_block_check": "1" if selective else "0"})
+        assert driver.global_replay and driver.selective_global_replay == selective
+        if selective:
+            driver.configure_selective_global_replay(
+                dit, net, warmup_updates=1, reactivate_every=3)
+        pairs = polora_pairs(net)
+        flat = [p for pair in pairs for p in pair]
+        args = "chunk_memory_mib=0.001"
+        if optimizer_id == "polaris_me":
+            opt, label = create_optimizer(optimizer_id, pairs, .02, args + " compile=False")
+        else:
+            opt, label = create_optimizer(optimizer_id, flat, .00045, args)
+        assert label == optimizer_id
+        return dit, driver, pairs, opt
+
+    def update(dit, driver, pairs, opt, latents, cond, seed):
+        active = set(driver.selective_active_blocks()) if selective else set(range(len(pairs)))
+        opt.zero_grad(set_to_none=True)
+        driver.training_loss(dit, latents, cond, torch.Generator().manual_seed(seed))
+        driver.backward_training_loss()
+        for i, pair in enumerate(pairs):
+            for p in pair:
+                assert (p.grad is not None) == (i in active)
+                if p.grad is not None:
+                    assert torch.isfinite(p.grad).all()
+        snapshot = driver.selective_snapshot_before_step()
+        opt.step()
+        driver.finish_selective_optimizer_step(snapshot)
+        return active
+
+    def local_state(opt, pairs, index):
+        if optimizer_id == "polaris_me":
+            return {k: v.detach().clone() for k, v in opt.pair_state[index].items()}
+        return {f"{j}:{k}": v.detach().clone()
+                for j, p in enumerate(pairs[index]) for k, v in opt.state[p].items()
+                if torch.is_tensor(v)}
+
+    dit, driver, pairs, opt = build()
+    torch.manual_seed(51)
+    latents, cond = _replay_inputs()
+    before = [[p.detach().clone() for p in pair] for pair in pairs]
+    update(dit, driver, pairs, opt, latents, cond, 101)
+    for i, pair in enumerate(pairs):
+        assert all(torch.isfinite(p).all() and not torch.equal(p, q)
+                   for p, q in zip(pair, before[i]))
+
+    if selective:
+        # Force an actual suspended window, independent of stochastic probe scores.
+        driver._selective_active = {0, 2}
+        driver._set_selective_active_parameters()
+    old_weights = [[p.detach().clone() for p in pair] for pair in pairs]
+    old_state = [local_state(opt, pairs, i) for i in range(len(pairs))]
+    active = update(dit, driver, pairs, opt, latents, cond, 102)
+    for i, pair in enumerate(pairs):
+        now = local_state(opt, pairs, i)
+        assert now.keys() == old_state[i].keys()
+        if i not in active:
+            assert all(torch.equal(p, q) for p, q in zip(pair, old_weights[i]))
+            assert all(torch.equal(now[k], old_state[i][k]) for k in now)
+        else:
+            assert any(not torch.equal(p, q) for p, q in zip(pair, old_weights[i]))
+
+    stream = io.BytesIO()
+    torch.save({"model": dit.state_dict(), "optimizer": opt.state_dict(),
+                "selective": driver.selective_state_dict()}, stream)
+    stream.seek(0)
+    saved = torch.load(stream, weights_only=True)
+    other, restored_driver, restored_pairs, restored_opt = build()
+    other.load_state_dict(saved["model"])
+    restored_opt.load_state_dict(saved["optimizer"])
+    if selective:
+        restored_driver.load_selective_state_dict(saved["selective"])
+        assert restored_driver.selective_active_blocks() == driver.selective_active_blocks()
+    # Step 3 is the non-probe update just before scheduled reactivation.
+    a = update(dit, driver, pairs, opt, latents, cond, 103)
+    b = update(other, restored_driver, restored_pairs, restored_opt, latents, cond, 103)
+    assert a == b
+    for i, (pair, restored) in enumerate(zip(pairs, restored_pairs)):
+        for p, q in zip(pair, restored):
+            torch.testing.assert_close(p, q, rtol=0, atol=0)
+        now, then = local_state(opt, pairs, i), local_state(restored_opt, restored_pairs, i)
+        assert now.keys() == then.keys()
+        for key in now:
+            torch.testing.assert_close(now[key], then[key], rtol=0, atol=0)
+    if selective:
+        assert driver.selective_active_blocks() == restored_driver.selective_active_blocks() == list(range(len(pairs)))
+        before = [[p.detach().clone() for p in pair] for pair in restored_pairs]
+        update(other, restored_driver, restored_pairs, restored_opt, latents, cond, 104)
+        for i, pair in enumerate(restored_pairs):
+            assert any(not torch.equal(p, q) for p, q in zip(pair, before[i]))
+
