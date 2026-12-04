@@ -105,3 +105,31 @@ def test_host_snapshot_unavailable_is_not_zero():
     assert host_memory_snapshot(virtual_memory=unavailable, container_limit=lambda: None) == {
         "host_total_gib": None, "host_available_gib": None}
 
+def test_krea2_locked_projection_storage():
+    from fizgig.families.hardware_plan import krea2_replay_storage
+    from fizgig.krea2.refined_int4_archive import PAYLOAD_BYTES
+    # Actual public Krea2 main block geometry, no tensors allocated.
+    shapes = {"attn.wq": (6144, 6144), "attn.wk": (1536, 6144),
+              "attn.wv": (1536, 6144), "attn.gate": (6144, 6144),
+              "attn.wo": (6144, 6144), "mlp.up": (16384, 6144),
+              "mlp.gate": (16384, 6144), "mlp.down": (6144, 16384)}
+    inventory = [(f"blocks.{i}.{name}", shape)
+                 for i in range(28) for name, shape in shapes.items()]
+    native = krea2_replay_storage(inventory, "int8", 26, 1.0)
+    refined = krea2_replay_storage(inventory, "refined_int4", 26, 1.0)
+    assert refined["main_weights_gib"] * 2**30 == PAYLOAD_BYTES
+    assert refined["host_masters_gib"] == refined["main_weights_gib"]
+    assert refined["gpu_main_weights_gib"] == refined["host_staging_max_gib"]
+    assert refined["streamed_blocks"] == 28 and refined["ring_slots"] == 2
+    assert refined["host_replay_modeled_gib"] == native["host_replay_modeled_gib"]
+    assert refined["host_masters_gib"] < native["host_masters_gib"]
+    less = krea2_replay_storage(inventory, "refined_int4", 22, 1.0)
+    assert less["streamed_blocks"] == 24
+    assert less["gpu_main_weights_gib"] == 3 * refined["gpu_main_weights_gib"]
+    assert less["host_masters_gib"] < refined["host_masters_gib"]
+    resident = krea2_replay_storage(inventory, "refined_int4", 0, 1.0)
+    assert resident["host_masters_gib"] == 0
+    assert resident["gpu_main_weights_gib"] == refined["main_weights_gib"]
+    assert krea2_replay_storage(inventory[:-1], "int8", 26, 1.0) is None
+    assert krea2_replay_storage(inventory, "refined_int4", -1, 1.0) is None
+
