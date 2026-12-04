@@ -1466,6 +1466,7 @@ function vramCapacityBreakdown(plan) {
   if (card !== null && card > total) rows.push({label:"Remaining capacity",value:card-total,color:"headroom"});
   return {rows,reductions,adjusted,aggregate,total,card,capacity:card,scale:Math.max(card || 0,total,0.000001),
     over:card === null ? null : Math.max(0,total-card),
+    launchRequired:budget, launchFree:free,
     launchOver:free === null ? null : Math.max(0,budget-free)};
 }
 // VRAM_CAPACITY_MATH_END
@@ -1576,6 +1577,18 @@ function vramPlanLabel(plan) {
     plan.swap_auto ? "Block swap: Auto (unresolved)" : "Block swap unresolved";
   return [precision && (plan.precision_auto ? "Auto: "+precision : precision),swap].filter(Boolean).join(" · ");
 }
+function vramLaunchWarning(plan, c) {
+  if (!plan || !c) return "";
+  const fmt = n => n.toFixed(2)+" GiB";
+  const reasons = [];
+  if (c.launchOver > 0) reasons.push(fmt(c.launchOver)+" launch-budget shortfall");
+  if (plan.host_fit === false) reasons.push("system RAM over budget");
+  if (plan.gpu_storage_fit === false) reasons.push("GPU weight storage exceeds available VRAM");
+  if (!reasons.length) return plan.auto_no_fit ? "Auto: no fitting configuration." : "";
+  const fixed = plan.precision_auto && !plan.swap_auto && Number.isInteger(plan.swap) && plan.swap >= 0;
+  const prefix = plan.auto_no_fit ? (fixed ? "Auto precision: no fit at "+plan.swap+" fixed swap blocks. " : "Auto: no fitting configuration. ") : "";
+  return prefix+reasons.join(" · ")+".";
+}
 // VRAM_LABEL_MATH_END
 
 // VRAM_RECOMMENDATIONS_BEGIN
@@ -1588,6 +1601,12 @@ function vramReductionActions(plan, capacity, values, keys) {
   const rank = Number(values.NETWORK_DIM);
   const alpha = Number(values.NETWORK_ALPHA);
   const standardLora = !String(values.NETWORK_TYPE || "").startsWith("LoKR");
+  // Preserve rank, optimizer and resolution first. Krea 2 accepts 0–26 swaps.
+  if (!resumed && keys.includes("KREA2_TRAINING_METHOD") && keys.includes("BLOCKS_SWAP") &&
+      !plan.swap_auto && Number.isInteger(plan.swap) && plan.swap >= 0 && plan.swap < 26 &&
+      plan.host_fit !== false && (capacity.launchOver > 0 || capacity.over > 0 || plan.gpu_storage_fit === false)) {
+    actions.push({label:"Use Auto block swap",hint:"Let the planner find the fewest swapped blocks that fit both memory budgets.",values:{BLOCKS_SWAP:"Auto (detect from GPU)"}});
+  }
   if (!resumed && standardLora && keys.includes("KREA2_TRAINING_METHOD") &&
       String(values.KREA2_TRAINING_METHOD || "Standard") === "Standard" && !plan.conditional_preview &&
       batch === 1 && !plan.batch_auto) {
@@ -1646,7 +1665,8 @@ function renderTotalVram(host, plan) {
     if (!previous) { summary.replaceChildren(); lower.replaceChildren(); if (!pending) bar._valid = false; }
     return;
   }
-  notice.hidden = !(plan.conditional_preview || plan.auto_no_fit || plan.host_fit === false || plan.optimizer_unqualified);
+  const launchWarning = vramLaunchWarning(plan,c);
+  notice.hidden = !(plan.conditional_preview || launchWarning || plan.optimizer_unqualified);
   notice.replaceChildren();
   if (plan.conditional_preview) {
     notice.append(el("div",{text:"Preview with Global replay — current training method is incompatible."}));
@@ -1655,8 +1675,7 @@ function renderTotalVram(host, plan) {
     }}));
   }
   if (plan.optimizer_unqualified) notice.append(el("div",{class:"total-vram-over",text:"Optimizer estimate only — Refined INT4 currently requires Muon-ME to train."}));
-  if (plan.auto_no_fit) notice.append(el("div",{class:"total-vram-over",text:"Auto: no fitting configuration. Showing closest candidate only; training blocked."}));
-  else if (plan.host_fit === false) notice.append(el("div",{class:"total-vram-over",text:"System RAM over budget."}));
+  if (launchWarning) notice.append(el("div",{class:"total-vram-over",text:launchWarning}));
   summary.hidden = bar.hidden = lower.hidden = false;
   host.classList.remove("vram-updating");
   summary.replaceChildren();
@@ -1698,8 +1717,10 @@ function renderTotalVram(host, plan) {
       el("span",{text:shortLabels[r.color] || r.label}),el("b",{text:fmt(r.value)})));
   }
   lower.append(legend);
-  if (!plan.auto_no_fit && c.launchOver > 0 && !(c.over > 0)) {
-    lower.append(el("div",{class:"optimizer-vram-sub",text:"Launch planner: current safety budget is not met."}));
+  if (c.launchFree !== null && (c.launchOver > 0 || plan.auto_no_fit || plan.host_fit === false)) {
+    lower.append(el("div",{class:"optimizer-vram-sub",text:"Launch budget: "+fmt(c.launchRequired)+" required / "+fmt(c.launchFree)+" free (includes allowances)."}));
+    if (c.card !== null && c.over === 0 && c.launchOver > 0)
+      lower.append(el("div",{class:"optimizer-vram-sub",text:"Fits installed capacity, but not currently available VRAM plus planner allowances."}));
   }
   const keys = (S.fam?.form?.sections || []).flatMap(s=>s.rows || []).filter(Boolean).map(r=>r.key);
   const actions = vramReductionActions(plan,c,S.values,keys);

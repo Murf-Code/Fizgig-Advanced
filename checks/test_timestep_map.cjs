@@ -103,6 +103,23 @@ assert.equal(labels({pictures:1},shown,values,["NETWORK_DIM"]),"Lower rank to 16
 assert.equal(labels({pictures:1},{over:0,launchOver:0}),"");
 assert.equal(labels({pictures:1},shown,{...values,NETWORK_DIM:"4"}),"Use Global replay");
 assert.equal(labels({pictures:1,batch_auto:true},shown),"Lower rank to 16");
+const swapKeys=[...keys,"BLOCKS_SWAP"];
+const fixedSwap={precision_auto:true,swap_auto:false,swap:22,pictures:1,auto_no_fit:true};
+const fixedValues={...values,BLOCKS_SWAP:"22",KREA2_TRAINING_METHOD:"Global replay"};
+assert.equal(recommend(fixedSwap,shown,fixedValues,swapKeys)[0].label,"Use Auto block swap");
+assert.equal(recommend(fixedSwap,shown,fixedValues,swapKeys)[0].values.BLOCKS_SWAP,"Auto (detect from GPU)");
+assert.ok(!recommend({...fixedSwap,swap:26},shown,fixedValues,swapKeys).some(a=>a.label==="Use Auto block swap"));
+assert.ok(!recommend({...fixedSwap,swap_auto:true},shown,fixedValues,swapKeys).some(a=>a.label==="Use Auto block swap"));
+assert.ok(!recommend({...fixedSwap,host_fit:false},shown,fixedValues,swapKeys).some(a=>a.label==="Use Auto block swap"));
+const warningMath=source.split("// VRAM_LABEL_MATH_BEGIN")[1].split("// VRAM_LABEL_MATH_END")[0];
+const launchWarning=vm.runInNewContext(warningMath+"\nvramLaunchWarning");
+const screenshotBudget=capacity({total_gb:12.57,free_gb:10.80,card_gb:11.99,margin_gb:.75,
+  breakdown:[["Measured family baseline",9.8],["LoRA, gradients and optimizer state adjustment",.7],["Optimizer workspace adjustment",.12],["EMA",.4],["12 GB card reserve",.8],["Safety margin",.75]]});
+assert.ok(Math.abs(screenshotBudget.total-11.02)<1e-9);
+assert.ok(Math.abs(screenshotBudget.launchOver-1.77)<1e-9);
+assert.equal(launchWarning(fixedSwap,screenshotBudget),"Auto precision: no fit at 22 fixed swap blocks. 1.77 GiB launch-budget shortfall.");
+assert.equal(screenshotBudget.launchRequired,12.57);
+assert.equal(screenshotBudget.launchFree,10.8);
 console.log("VRAM suggestions: eligible replay, rank/alpha, fixed batch, resume and fit gates passed.");
 
 const slideMath = source.split("// VRAM_SLIDE_MATH_BEGIN")[1].split("// VRAM_SLIDE_MATH_END")[0];

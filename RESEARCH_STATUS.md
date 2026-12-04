@@ -36,6 +36,8 @@ Last reconciled: 2026-11-30 (local). Canonical ledger: [WIP/RESEARCH_STATUS.md](
 
 **2026-12-03 — Refined INT4 visualizer optimizer sensitivity:** The provisional replay anchor was rank32 Muon-ME + EMA and the positive-only workload growth hid lighter optimizer/rank choices. Add signed modeled display-only adjustments for rank, optimizer residency/workspace/compile and EMA relative to that anchor; keep conservative shared launch/Auto budgets and existing qualification unchanged. Explicitly mark non-Muon-ME previews as unqualified. No claim of measured savings or expanded runtime support. Added backend and JS regressions; JS assertions exercised, Python CI pending.
 
+**2026-12-03 — VRAM launch-budget clarity:** User screenshot: manual 22 swaps + Auto precision, INT8, 11.02 GiB physical estimate on 11.99 GiB card; 12.57 GiB conservative launch budget vs 10.80 GiB free. Show the 1.77 GiB shortfall and fixed-swap constraint explicitly, instead of generic training-blocked wording; provide Auto swap action before lower rank where eligible. No alteration to launch safety margins, physical estimate, or Auto candidate selection. JS regression covers the screenshot arithmetic and action eligibility.
+
 ## How to use this ledger
 
 - This is a cross-chat index, not a substitute for protocols, raw results or source inspection.
