@@ -77,7 +77,9 @@ def run_for(desc, values, files, *, margin_gb=None):
         blocks = launch.area_blocks(desc, values)
     if launch.slider_on(desc, values) and desc.slider_ultra_blocks and values.get("FAMILY_SLIDER_ULTRA"):
         blocks = list(desc.slider_ultra_blocks)
-    tokens, _ = launch.option_tokens(desc, {**values, "models": files or {}})
+    from fizgig.families import form
+    tokens, _ = launch.option_tokens(desc, {**values, "models": files or {},
+        "FAMILY_OPTIONS": {**(values.get("FAMILY_OPTIONS") or {}), **form._option_values(desc, values)}})
     options = dict(tok.split("=", 1) for j,tok in enumerate(tokens)
                    if j and tokens[j-1]=="--family_option" and "=" in tok)
     # The web estimate uses the same candidate eligibility as the trainer.
@@ -88,10 +90,10 @@ def run_for(desc, values, files, *, margin_gb=None):
         selective=str(options.get("selective_block_check", "")).lower() in ("1", "true", "on", "yes"),
         optimizer=values.get("OPTIMIZER_TYPE"), rank=rank, alpha=values.get("NETWORK_ALPHA"),
         auto_batch=launch.batch_auto(desc, values), auto_reclaim=launch.reclaim_on(values.get("vram_reclaim")),
-        ordinary=(not lokr and not launch.ft_on(desc, values) and not launch.slider_on(desc, values)
-                  and not launch.edit_on(desc, values) and not adapter
+        ordinary=(not lokr and form._kind(desc, values) == "standard" and not adapter
                   and not values.get("CONTEXT_LORA_PATH") and not values.get("KREA2_AUTO_RECAPTION")
-                  and not values.get("INT8_ROTATED_BACKWARD") and not values.get("STAGE_MP")
+                  and not values.get("INT8_ROTATED_BACKWARD")
+                  and str(values.get("STAGE_MP") or "Off") == "Off"
                   and not values.get("FAMILY_DOP")))
     return {"dit_path": dit, "network_type": "lokr" if lokr else "lora",
             "refined_auto": refined_auto, "refined_archive": (files or {}).get("krea2_refined_int4", ""),
@@ -101,7 +103,7 @@ def run_for(desc, values, files, *, margin_gb=None):
             "optimizer_type": str(values.get("OPTIMIZER_TYPE") or "adamw").strip(),
             "optimizer_args": str(values.get("OPTIMIZER_ARGS") or "").strip(),
             "margin_gb": margin_gb,
-            "previews": bool(str(values.get("SAMPLE_PROMPT") or "").strip()),
+            "previews": bool(values.get("SAMPLE_ENABLED") and str(values.get("SAMPLE_PROMPT") or "").strip()),
             "training_adapter": (files or {}).get(desc.training_adapter, "") if adapter else "",
             "context_lora_path": str(values.get("CONTEXT_LORA_PATH") or "").strip(), "ema_decay": ema}
 
