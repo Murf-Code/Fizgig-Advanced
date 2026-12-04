@@ -77,3 +77,31 @@ def test_invalid_and_duplicate_inputs_rejected():
     c = recipe("int8", 0, 9, 10)
     with pytest.raises(ValueError):
         choose([c, c], Budget(12, 32, 1, 2))
+
+@pytest.mark.parametrize("total,available,limit,expected", [
+    (32, 24, None, (32, 24)),
+    (64, 48, None, (64, 48)),
+    (256, 200, (32, 20), (32, 20)),
+    (64, 10, (32, 20), (32, 10)),
+    (32, 35, None, (32, 32)),
+    (32, 0, None, (32, 0)),
+])
+def test_host_snapshot(total, available, limit, expected):
+    from types import SimpleNamespace
+    from fizgig.families.hardware_plan import host_memory_snapshot
+    gib = 2**30
+    snapshot = host_memory_snapshot(
+        virtual_memory=lambda: SimpleNamespace(total=total*gib, available=available*gib),
+        container_limit=lambda: None if limit is None else tuple(n*gib for n in limit))
+    assert (snapshot["host_total_gib"], snapshot["host_available_gib"]) == expected
+
+
+def test_host_snapshot_unavailable_is_not_zero():
+    from fizgig.families.hardware_plan import host_memory_snapshot
+
+    def unavailable():
+        raise OSError("telemetry unavailable")
+
+    assert host_memory_snapshot(virtual_memory=unavailable, container_limit=lambda: None) == {
+        "host_total_gib": None, "host_available_gib": None}
+
