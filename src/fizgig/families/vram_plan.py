@@ -634,7 +634,12 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     exact = inventory is not None
     peak = base + extra + correction_value if base is not None else None
     total = peak + safety if peak is not None else None
-    breakdown = [["Measured family baseline (includes reference LoRA)", base]]
+    # Display the calibrated batch increment separately, without changing the peak.
+    batch_extra = quant.batch_extra(desc, megapixels, pictures)
+    split_batch = base is not None and batch_extra > 0 and base >= batch_extra
+    breakdown = [["Measured family baseline (includes reference LoRA)", base-batch_extra if split_batch else base]]
+    if split_batch:
+        breakdown.append(["Additional batch memory", batch_extra])
     breakdown.extend([label, value] for label, value in terms)
     if correction_value:
         breakdown.append(["Learned upward adjustment", correction_value])
@@ -665,7 +670,9 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 storage_components=components,
                 optimizer_components=optimizer_components(desc, shapes, rank, opt, optimizer_args=args, exact=exact)
                     if include_adapter and str(network).lower()=="lora" else None,
-                precision=p, swap=n, reason=reason, extra_gb=extra, extra_why=why,
+                precision=p, swap=n, pictures=int(pictures), reason=reason, extra_gb=extra, extra_why=why,
+                batch_extra_gb=(batch_extra if split_batch and estimated is None else None),
+                batch_memory_calibrated=(pictures <= 1 or (batch_extra > 0 and base is not None and estimated is None)),
                 corrections={p: c for p, (c, _) in corr.items()},
                 correction_notes=sorted({w for _, w in corr.values() if w}),
                 peak_gb=peak, total_gb=total, free_gb=free_gb, card_gb=card_gb,

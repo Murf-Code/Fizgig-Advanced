@@ -18,6 +18,8 @@ Last reconciled: 2026-11-30 (local). Canonical ledger: [WIP/RESEARCH_STATUS.md](
 
 **2026-12-03 — VRAM rank and Auto labels:** Display the absolute LoRA weights and rank in the total view without adding to its already accounted budget. Explicit requested Auto precision/swap metadata accompanies resolved counts. True Auto batch on small cards or measured single-picture optimum retains the batch-one total; unresolved large-card Auto batch displays only a conditional batch-one candidate and optimizer inventory. Rank doubling and mode labeling regressions added; no trainer changes. CI/browser verification pending.
 
+**2026-12-03 — VRAM batch size visibility:** Split the existing calibrated extra-batch term from the family baseline into its own animated color segment, preserving the planner total. Display effective batch size and Auto status; flag uncalibrated multi-picture cases. Refined replay provisional estimates remain combined; no invented packed multi-batch calibration. User approved retaining existing Auto batch for 40 GB-class and larger GPUs; smaller GPUs continue to resolve Auto to one. Added fixed-swap and Auto-swap regression coverage; CI/browser verification pending.
+
 ## How to use this ledger
 
 - This is a cross-chat index, not a substitute for protocols, raw results or source inspection.

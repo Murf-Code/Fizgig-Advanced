@@ -183,7 +183,8 @@ def line(desc, values, env, busy=False, files=None, margin_gb=None):
 def preview_display(desc, req, got, *, auto_batch=False):
     """Expose requested Auto modes alongside the planner's actual resolved candidate."""
     precision, swap, mp, batch = req
-    mode = dict(precision_auto=precision == "auto", swap_auto=swap == -1)
+    mode = dict(precision_auto=precision == "auto", swap_auto=swap == -1,
+                batch_auto=bool(auto_batch), pictures=int(batch))
     from fizgig.families import launch
     # Trainer guarantees batch one on smaller cards or if the measured optimum is one.
     # Otherwise this candidate is conditional on batch one, not a final Auto batch fit.

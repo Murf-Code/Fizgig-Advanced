@@ -1430,6 +1430,7 @@ function vramCapacityBreakdown(plan) {
   const scale = Math.max(capacity || 0, existing + total, 0.000001);
   const category = label => {
     if (/safety margin/i.test(label)) return "margin";
+    if (/additional batch memory/i.test(label)) return "batch";
     if (/workspace/i.test(label)) return "workspace";
     if (/compile/i.test(label)) return "compile";
     if (/^EMA$/i.test(label)) return "ema";
@@ -1486,7 +1487,7 @@ function buildVramVisualizer() {
 
 // VRAM_SLIDE_MATH_BEGIN
 function vramSlideSegments(rows, scale) {
-  const colors = ["existing","base","adapter","workspace","compile","ema","reserve","other","margin","headroom"];
+  const colors = ["existing","base","batch","adapter","workspace","compile","ema","reserve","other","margin","headroom"];
   const sums = Object.fromEntries(colors.map(color => [color,0]));
   for (const r of rows) sums[Object.hasOwn(sums,r.color) ? r.color : "other"] += r.value;
   let offset = 0;
@@ -1612,6 +1613,11 @@ function renderTotalVram(host, plan) {
     el("span",{text:"Training budget · incl. margin"}),
     el("b",{class:c.over > 0 ? "total-vram-over" : "",text:headroom})));
   summary.append(el("div",{class:"optimizer-vram-sub",text:vramPlanLabel(plan)}));
+  if (Number.isInteger(plan.pictures) && plan.pictures >= 1) {
+    const batch = plan.batch_auto ? "Auto ("+plan.pictures+")" : String(plan.pictures);
+    summary.append(el("div",{class:"optimizer-vram-sub",text:"Batch size: "+batch+
+      (plan.pictures > 1 && plan.batch_memory_calibrated === false ? " · batch memory not calibrated" : "")}));
+  }
   const adapter = plan.optimizer_components;
   if (adapter && Number.isFinite(adapter.weights_gib) && adapter.weights_gib >= 0) {
     summary.append(el("div",{class:"total-vram-status",title:"Absolute LoRA weights, already included in the training budget; not an additional charge."},
@@ -1625,7 +1631,7 @@ function renderTotalVram(host, plan) {
   const legend = el("div",{class:"total-vram-legend"});
   const shortLabels = {base:plan.provisional || c.aggregate ? "Combined training peak" :
     "Model + reference training"+(c.adjusted ? " (net)" : ""),
-    adapter:"Adapter adjustment",workspace:"Workspace adjustment",compile:"Compile allowance",
+    batch:"Additional batch memory",adapter:"Adapter adjustment",workspace:"Workspace adjustment",compile:"Compile allowance",
     ema:"EMA",margin:"Safety margin",existing:"Already occupied",headroom:"Headroom"};
   for (const r of c.rows) {
     if (r.value <= 0) continue;

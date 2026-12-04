@@ -6367,3 +6367,5 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 .vram-residency-label { display:flex; justify-content:space-between; gap:6px; font-size:11px; font-variant-numeric:tabular-nums; }
 .vram-updating .vram-residency-bar { opacity:.55; }
 @media(prefers-reduced-motion:reduce) { .vram-residency-gpu { transition:none; } }
+
+.vram-color-batch { background:#df925d; }

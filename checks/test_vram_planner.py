@@ -594,3 +594,28 @@ def test_optimizer_panel_components_rank_and_auto_labels():
     unresolved = preview_display(desc, ("auto", -1, 1., 1), {**got, "card_gb": 48.}, auto_batch=True)
     assert unresolved["optimizer_only"] and unresolved["swap"] == 22
     assert unresolved["swap_auto"] and "total_gb" not in unresolved
+
+
+def test_optimizer_panel_components_batch_breakdown(monkeypatch):
+    shapes = [(3072, 1536)] * 12
+    monkeypatch.setattr(vram_plan, "linear_shapes", lambda path: shapes)
+    desc = SimpleNamespace(key="test", train_memory={"int8": (((.25, 8.0), (1., 8.0)), .5)},
+                           train_memory_small={}, precisions=("int8",), auto_precisions=(),
+                           batch_gb=(.25, 1.), display_name="test")
+    driver = SimpleNamespace(max_blocks_to_swap=lambda: 26, precision_problem=lambda p,path: None)
+    def plan(pictures, swap=3):
+        return vram_plan.shared_plan(desc, driver, "int8", swap,
+            run=dict(dit_path="mock", network_dim=32, network_type="lora", optimizer_type="muon_me"),
+            megapixels=1., pictures=pictures, free_gb=12., card_gb=12.,
+            margin_gb=1.5, use_history=False)
+    one, two, four = [plan(n) for n in (1,2,4)]
+    assert abs(two["total_gb"] - one["total_gb"] - 1.25) < 1e-8
+    assert abs(four["total_gb"] - one["total_gb"] - 3.75) < 1e-8
+    assert dict(four["breakdown"])["Additional batch memory"] == 3.75
+    assert four["pictures"] == 4 and four["batch_memory_calibrated"]
+    assert one["optimizer_components"] == four["optimizer_components"]
+    for result in (one,two,four):
+        assert abs(sum(v for _,v in result["breakdown"])-result["total_gb"]) < 1e-8
+    assert plan(4,-1)["swap"] >= plan(1,-1)["swap"]
+    desc.batch_gb = (0.,0.)
+    assert not plan(4)["batch_memory_calibrated"]

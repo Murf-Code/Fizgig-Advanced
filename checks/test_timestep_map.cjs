@@ -91,7 +91,7 @@ const retained=bar._segments.base;
 update(bar,[{color:"base",label:"base",value:6},{color:"adapter",label:"adapter",value:1}],12,12,0);
 assert.equal(bar._segments.base,retained);
 assert.equal(retained.style.width,"50%");
-assert.equal(bar.children.length,11);
+assert.equal(bar.children.length,12);
 assert.ok(source.includes("body.append(buildVramVisualizer())"));
 assert.ok(source.includes("if (!host._view)"));
 console.log("VRAM views: stable segment ordering, retained DOM and slide geometry passed.");
@@ -117,3 +117,11 @@ assert.equal(planLabel({precision:"int8",swap:0,swap_auto:true}),"INT8 · Block 
 assert.equal(planLabel({precision:"int8",swap:26,swap_auto:false}),"INT8 · Block swap: 26 blocks");
 assert.equal(planLabel({precision:"int8",swap:-1,swap_auto:true}),"INT8 · Block swap: Auto (unresolved)");
 console.log("VRAM labels: resolved Auto and manual swap counts passed.");
+
+const batchPlan = {total_gb:9,free_gb:12,card_gb:12,pictures:4,
+  breakdown:[["Measured family baseline",6],["Additional batch memory",2],["Safety margin",1]]};
+const batchBudget = capacity(batchPlan);
+assert.equal(batchBudget.rows.find(r=>r.color==="batch").value,2);
+assert.ok(Math.abs(slide(batchBudget.rows,batchBudget.scale).find(r=>r.color==="batch").width-100/6)<1e-10);
+assert.equal(batchBudget.rows.reduce((s,r)=>s+r.value,0),12);
+console.log("VRAM batch memory: separate animated segment conserves total budget.");
