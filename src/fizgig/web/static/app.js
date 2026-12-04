@@ -19424,6 +19424,23 @@ document.addEventListener("load", (e) => {
   img.classList.toggle("see-through", see);
 }, true);
 
+// Samples: move through the visible layout, not the order of the files.
+function sampleLightboxNeighbor(pics, at, key) {
+  const cur = pics[at] && pics[at].sampleNav;
+  const across = key === "ArrowLeft" || key === "ArrowRight";
+  const direction = {ArrowLeft: -1, ArrowRight: 1, ArrowUp: -1, ArrowDown: 1}[key];
+  if (!cur || !direction) return -1;
+  const axis = across ? "x" : "y", other = across ? "y" : "x";
+  let best = -1, distance = Infinity;
+  pics.forEach((pic, i) => {
+    const pos = pic.sampleNav;
+    if (!pos || Math.abs(pos[other] - cur[other]) > cur.tolerance) return;
+    const delta = (pos[axis] - cur[axis]) * direction;
+    if (delta > cur.tolerance && delta < distance) { best = i; distance = delta; }
+  });
+  return best;
+}
+
 function wireLightbox() {
   document.addEventListener("click", (e) => {
     const img = e.target.closest && e.target.closest(LIGHTBOX_PICS);
@@ -19436,7 +19453,12 @@ function wireLightbox() {
       const cap = fig && fig.querySelector("figcaption, .caption-card-title");
       const label = cap ? [...cap.childNodes].map((n) => n.textContent).filter(Boolean).join(" · ") : "";
       const m = /_e(\d{6})_(\d{2})_/.exec((fig && fig.title) || "");     // a preview: its epoch and prompt number
-      return {src: fullPicture(i.currentSrc || i.src), name: label || i.alt, cap: fig && fig._cap,
+      // Keep the layout coordinates even if the periodic gallery refresh replaces the tiles.
+      const cell = i.closest(".prompt-grid td");
+      const sampleNav = !i.closest("#gallery") ? null : cell ?
+        {x: cell.cellIndex, y: cell.parentElement.rowIndex, tolerance: 0} :
+        (() => { const rect = (fig || i).getBoundingClientRect(); return {x: rect.left, y: rect.top, tolerance: 2}; })();
+      return {src: fullPicture(i.currentSrc || i.src), name: label || i.alt, cap: fig && fig._cap, sampleNav,
               samplePath: i.dataset.sampleBlurPath || "", sampleTime: i.dataset.sampleBlurTime || "",
               mode: (fig && fig._mode) || "", ep: m ? Number(m[1]) : null, idx: m ? Number(m[2]) : null};
     });
@@ -19483,6 +19505,12 @@ function wireLightbox() {
       const d = {ArrowLeft: -1, ArrowRight: 1, ArrowUp: -1, ArrowDown: 1}[e.key];
       if (/^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || "")) return;
       const cur = S.lb.list[S.lb.at], across = e.key === "ArrowLeft" || e.key === "ArrowRight";
+      if (cur && cur.sampleNav) {
+        e.preventDefault();
+        const next = sampleLightboxNeighbor(S.lb.list, S.lb.at, e.key);
+        if (next >= 0) lightboxStep(next);
+        return;
+      }
       // ← → do just what the ‹ › buttons do: the picture before / after
       if (across) { e.preventDefault(); lightboxStep(S.lb.at + d); return; }
       if (!cur || cur.ep == null) return;
