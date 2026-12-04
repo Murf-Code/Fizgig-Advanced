@@ -220,3 +220,30 @@ def test_scheduler_changed_accum_ignores_saved_old_position():
     assert resume_scheduler_steps({"gradient_accumulation_steps": 2, "scheduler_steps": 19},
         start_epoch=2, global_step=25, updates_per_epoch=4, accum=3,
         mid={"steps": 5, "scheduler_steps": 19}, same_batch=True) == 10
+
+def test_selective_anchor_checkpoint_payload_roundtrip(tmp_path):
+    from fizgig.families.train import _save_state, _load_state
+    from safetensors.torch import save_file, load_file
+
+    class Net(torch.nn.Linear):
+        def save(self, path, dtype):
+            save_file({k: v.detach().to(dtype).contiguous() for k, v in self.state_dict().items()}, path)
+        def load_trainable(self, path):
+            self.load_state_dict(load_file(path))
+            return 1
+
+    net = Net(4, 4)
+    opt = torch.optim.AdamW(net.parameters(), lr=.001)
+    anchors = {"0": torch.arange(16, dtype=torch.float32)}
+    state = {"version": 2, "anchors": anchors, "optimizer_steps": 3}
+    path = _save_state(str(tmp_path), "selector", net, opt, epoch=1, global_step=3,
+                       arch_id="test", extra={"selective_global_replay": state})
+    with open(os.path.join(path, "training_state.json"), encoding="utf-8") as f:
+        meta = json.load(f)
+    assert meta["selective_global_replay"] == {"version": 2, "optimizer_steps": 3}
+    assert "anchors" in state
+    other = Net(4, 4)
+    other_opt = torch.optim.AdamW(other.parameters(), lr=.001)
+    _, _, loaded = _load_state(path, other, other_opt, "cpu", "test")
+    assert torch.equal(loaded["selective_global_replay"]["anchors"]["0"], anchors["0"])
+
