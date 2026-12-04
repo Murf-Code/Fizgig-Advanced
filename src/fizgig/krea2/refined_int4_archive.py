@@ -62,3 +62,47 @@ def require_resume_base(saved, requested):
     if saved != requested:
         raise RuntimeError("Refined INT4 checkpoint base identity differs; start fresh from exported LoRA weights")
 
+PIN_KEY = "__refined_int4_launch"
+MODEL_KEYS = ("krea2_raw_dit", "krea2_refined_int4")
+
+
+def pin_launch(values, models):
+    """Freeze the explicit selected base for web queue/history.
+
+    File bytes are still checked by the loader at launch. This is a
+    reference to the exact supported archive identity, not a new hash
+    calculated from an untrusted preference file.
+    """
+    values = dict(values)
+    if values.get("FAMILY_PRECISION") != "Refined INT4":
+        values.pop(PIN_KEY, None)
+        return values
+    paths = {}
+    for key in MODEL_KEYS:
+        path = str(models.get(key) or "").strip()
+        if not path:
+            raise ValueError("Refined INT4 launch requires RAW and packed archive paths")
+        paths[key] = str(Path(path).expanduser().resolve())
+    values[PIN_KEY] = {"precision": "refined_int4", "swap": 26,
+                       "archive_sha256": ARCHIVE_SHA256, "protocol": ARCHIVE_PROTOCOL,
+                       "models": paths}
+    return values
+
+
+def pinned_models(family, values):
+    """Restore a queued/history selection without rereading Preferences."""
+    pin = values.get(PIN_KEY)
+    if pin is None:
+        return {}
+    if (family != "krea2" or not isinstance(pin, dict)
+            or values.get("FAMILY_PRECISION") != "Refined INT4"
+            or pin.get("precision") != "refined_int4" or pin.get("swap") != 26
+            or pin.get("archive_sha256") != ARCHIVE_SHA256
+            or pin.get("protocol") != ARCHIVE_PROTOCOL):
+        raise ValueError("Queued Refined INT4 selection differs from the pinned base")
+    paths = pin.get("models")
+    if (not isinstance(paths, dict) or set(paths) != set(MODEL_KEYS)
+            or any(not isinstance(p, str) or not p or not Path(p).is_absolute() for p in paths.values())):
+        raise ValueError("Queued Refined INT4 model paths are invalid")
+    return dict(paths)
+
