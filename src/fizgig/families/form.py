@@ -432,7 +432,9 @@ def form(desc):
         params.append(_row("TIMESTEP_SPREAD", "Timestep focus", "choice", "Which noise levels training practises "
                            "most. Model default is the model's own usual mix.",
                            [TS.LABELS[k] for k in desc.timestep_spread], TS.LABELS["default"],
-                           aliases=spread_aliases(desc)))
+                           aliases=spread_aliases(desc),
+                           timestep_map=TS.preview_spec(desc.key, desc.bucket_step, bool(desc.train_areas),
+                                                        dict(kinds(desc)).get("finetune", ""))))
     params += [
         _row("NETWORK_DIM", "Network Dim (Rank)"),
         _row("NETWORK_ALPHA", "Network Alpha"),

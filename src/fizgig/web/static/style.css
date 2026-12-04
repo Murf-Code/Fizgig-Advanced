@@ -6263,3 +6263,33 @@ body:has(.caption-removal-backdrop){overflow:hidden}
  #tab-captions .studio-duplicate-card>img{height:clamp(180px,40vw,260px)}
  #tab-captions .studio-duplicate-count{width:100%}
 }
+
+/* Timestep map: beside the focus selector, stacked when the actual card is narrow. */
+.section-card[id^="sec-"] .timestep-map-row { grid-column:1 / -1; display:flex; flex-wrap:wrap; align-items:stretch; gap:12px 28px; margin:4px 0; }
+.timestep-map-row[hidden] { display:none !important; }
+.timestep-map-row > .form-row { flex:1 1 300px; min-width:0; align-self:flex-start; }
+.timestep-map { flex:1 1 300px; min-width:0; padding:10px 12px; border:1px solid var(--border);
+  border-radius:10px; background:var(--bg-inset); color:var(--text-primary); font-size:12px; }
+.timestep-map-title { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:baseline; gap:4px 12px; }
+.timestep-map-title > span,.timestep-map-foot,.timestep-map-legend,.tm-zone small { color:var(--text-secondary); font-size:11px; }
+.timestep-map-plot { display:block; width:100%; height:auto; margin:2px 0 0; cursor:crosshair; }
+.timestep-map-plot:focus-visible,.tm-zone:focus-visible { outline:2px solid var(--accent); outline-offset:2px; border-radius:4px; }
+.tm-grid { stroke:var(--border); stroke-width:1; }
+.tm-window { fill:var(--accent); opacity:.08; }
+.tm-bar { fill:var(--accent); opacity:.85; transition:y .22s ease,height .22s ease; }
+.tm-baseline { stroke:var(--text-secondary); stroke-dasharray:4 3; stroke-width:1.6; pointer-events:none; }
+.tm-marker { fill:var(--text-primary); opacity:.16; pointer-events:none; }
+.tm-tick { fill:var(--text-secondary); font-size:10px; font-family:var(--font-family); }
+.timestep-map-legend { display:flex; gap:10px; flex-wrap:wrap; margin:-2px 0 8px; }
+.tm-selected-key::before,.tm-default-key::before { content:""; display:inline-block; vertical-align:middle; width:12px; margin-right:5px; }
+.tm-selected-key::before { height:6px; border-radius:2px; background:var(--accent); }
+.tm-default-key::before { border-top:2px dashed var(--text-secondary); }
+.timestep-map-zones { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:5px; }
+.tm-zone { background:var(--bg-inset); color:var(--text-primary); font:inherit; cursor:pointer; text-align:left;
+  border:1px solid var(--border); border-radius:7px; padding:6px; min-width:0; overflow-wrap:anywhere; }
+.tm-zone b,.tm-zone small { display:block; margin-top:2px; }
+.tm-zone b { color:var(--accent-hover); font-size:14px; font-variant-numeric:tabular-nums; }
+.tm-zone:hover,.tm-zone[aria-pressed="true"] { border-color:var(--accent); background:var(--accent-subtle); }
+.timestep-map-status { margin-top:7px; min-height:2.5em; line-height:1.35; }
+.timestep-map-foot { margin-top:4px; line-height:1.3; }
+@media(prefers-reduced-motion:reduce) { .tm-bar { transition:none; } }

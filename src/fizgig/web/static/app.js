@@ -296,6 +296,10 @@ function renderSections(tab, host) {
     for (const r of sec.rows) {
       if (r && r.place) continue;                     // a placed row is drawn elsewhere
       const row = renderRow(r);
+      if (r && r.timestep_map) {
+        body.append(el("div", {class: "timestep-map-row"}, row, buildTimestepMap(r.timestep_map)));
+        continue;
+      }
       if (r && r.advanced_of && advancedInto(body, r.advanced_of, row)) continue;
       if (r && r.fold) {                 // a fold of its own at the card's end, closed unless its tick is on
         let f = folds[r.fold];
@@ -339,6 +343,185 @@ function renderSections(tab, host) {
     else if (host.querySelector(".extras-divider")) card.classList.add("sec-extra");
     host.append(card);
   }
+}
+
+// ---- Timestep Map: probability of a training draw, not loss/quality or an inference schedule ----
+// TIMESTEP_MAP_MATH_BEGIN
+const timestepMapKeys = ["TIMESTEP_SPREAD", "MIN_TIMESTEP", "MAX_TIMESTEP", "DATASET_MEGAPIXELS",
+  "STAGE_MP", "FAMILY_KIND"];
+function timestepMapDistribution(spec, values) {
+  const bins = 20;
+  let preset = String(values.TIMESTEP_SPREAD || "default").trim().toLowerCase().split(/\s+/)[0];
+  if (preset === "model") preset = "default";
+  if (!Object.prototype.hasOwnProperty.call(spec.shift, preset) ||
+      (spec.kind === "ddpm" && preset === "balanced")) return {error: "Choose a supported timestep focus."};
+  const full = !spec.window || ["finetune", spec.finetune_label].filter(Boolean).includes(values.FAMILY_KIND);
+  const number = (v, fallback) => v == null || String(v).trim() === "" ? fallback : Number(v);
+  const lo = full ? 0 : number(values.MIN_TIMESTEP, 0);
+  const hi = full ? 1000 : number(values.MAX_TIMESTEP, 1000);
+  if (!Number.isFinite(lo) || !Number.isFinite(hi) || lo < 0 || hi > 1000 || lo >= hi)
+    return {error: "Enter a timestep range with 0 ≤ Min < Max ≤ 1000."};
+  let mu = Math.log(spec.native_shift || 1), size = null;
+  if (spec.dynamic) {
+    const mp = number(values.DATASET_MEGAPIXELS, .25);
+    if (!Number.isFinite(mp) || mp <= 0) return {error: "Enter a valid target megapixel size."};
+    const step = spec.bucket_step;
+    size = Math.max(step, Math.floor(Math.sqrt(mp * 1e6) / step) * step);
+    const d = spec.dynamic, tokens = (size / d.pixels_per_token_side) ** 2;
+    mu = d.base_mu + (d.max_mu - d.base_mu) * (tokens - d.base_tokens) / (d.max_tokens - d.base_tokens);
+    if (!Number.isFinite(mu)) return {error: "Target size is outside the preview range."};
+  }
+  // Standard normal CDF (Abramowitz-Stegun 7.1.26, absolute error < 8e-8).
+  const normal = z => {
+    if (z <= -9) return 0;
+    if (z >= 9) return 1;
+    const x = Math.abs(z) / Math.SQRT2, t = 1 / (1 + .3275911 * x);
+    const erf = 1 - (((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t
+      - .284496736) * t + .254829592) * t) * Math.exp(-x * x);
+    return .5 * (1 + (z < 0 ? -erf : erf));
+  };
+  const roundEven = n => { const f = Math.floor(n); return n - f === .5 ? f + f % 2 : Math.round(n); };
+  const histogram = mode => {
+    const result = Array(bins).fill(0), shift = spec.shift[mode];
+    const cdf = u => {
+      if (u <= 0) return 0;
+      if (u >= 1) return 1;
+      if (spec.kind === "ddpm") return u / (shift + (1 - shift) * u);
+      return normal((Math.log(u / (1 - u)) - mu - Math.log(shift)) / spec.width[mode]);
+    };
+    if (spec.kind === "ddpm") {
+      // SDXL draws an integer in the inclusive window on its 0..999 grid.
+      const first = roundEven(lo / 1000 * 999), end = Math.min(1000, Math.max(first + 1, roundEven(hi / 1000 * 999) + 1));
+      for (let j = first; j < end; j++) {
+        const n = end - first, bin = Math.min(bins - 1, Math.floor(j / 999 * bins));
+        result[bin] += Math.max(0, cdf((j - first + 1) / n) - cdf((j - first) / n));
+      }
+    } else {
+      for (let i = 0; i < bins; i++) {
+        const a = (1000 * i / bins - lo) / (hi - lo);
+        const b = (1000 * (i + 1) / bins - lo) / (hi - lo);
+        result[i] = Math.max(0, cdf(b) - cdf(a));
+      }
+    }
+    return result;
+  };
+  const selected = histogram(preset), baseline = histogram("default");
+  const shares = [selected.slice(0, 7), selected.slice(7, 13), selected.slice(13)]
+    .map(a => a.reduce((sum, v) => sum + v, 0));
+  return {selected, baseline, shares, lo, hi, size, preset};
+}
+// TIMESTEP_MAP_MATH_END
+
+function buildTimestepMap(spec) {
+  const root = el("section", {class: "timestep-map", "aria-label": "Timestep map"});
+  const title = el("div", {class: "timestep-map-title"}, el("b", {text: "Timestep map"}),
+    el("span", {text: "Share of training draws"}));
+  const status = el("div", {class: "timestep-map-status", text: "Move across the chart to explore the noise levels."});
+  const ns = "http://www.w3.org/2000/svg";
+  const svgNode = (tag, attrs = {}, text = "") => {
+    const n = document.createElementNS(ns, tag);
+    Object.entries(attrs).forEach(([k, v]) => n.setAttribute(k, v));
+    if (text) n.textContent = text;
+    return n;
+  };
+  const svg = svgNode("svg", {viewBox: "0 0 420 130", class: "timestep-map-plot", tabindex: "0",
+    role: "group", "aria-label": "Timestep probability chart. Use left and right arrows to explore bins; Enter pins, Escape clears."});
+  const x = 34, y = 10, w = 376, h = 91, n = 20, bw = w / n;
+  const window = svgNode("rect", {x, y, width: w, height: h, class: "tm-window"});
+  svg.append(window);
+  for (const frac of [0, .5, 1]) svg.append(svgNode("line", {x1: x, x2: x+w, y1: y+h*(1-frac), y2: y+h*(1-frac), class: "tm-grid"}));
+  const ticks = [0, .5, 1].map(f => svgNode("text", {x: x-5, y: y+h*(1-f)+3, "text-anchor":"end", class:"tm-tick"}));
+  svg.append(...ticks);
+  const bars = Array.from({length:n}, (_,i) => svgNode("rect", {x: x+i*bw+1, y:y+h, width:bw-2, height:0, rx:2, class:"tm-bar"}));
+  svg.append(...bars);
+  const baseline = svgNode("path", {class:"tm-baseline", fill:"none"});
+  const marker = svgNode("rect", {x, y, width:bw, height:h, class:"tm-marker", visibility:"hidden"});
+  svg.append(baseline, marker);
+  for (const t of [0,250,500,750,1000]) svg.append(svgNode("text", {x:x+w*t/1000, y:116,
+    "text-anchor": t === 0 ? "start" : t === 1000 ? "end" : "middle", class:"tm-tick"}, String(t)));
+  const legend = el("div", {class:"timestep-map-legend"},
+    el("span", {class:"tm-selected-key", text:"Selected focus"}),
+    el("span", {class:"tm-default-key", text:"Model default · same range"}));
+  const zoneData = [
+    ["Detail", "Clean · 0–350", "Lower noise tends to emphasize texture, edges, linework and faces."],
+    ["Structure", "Mid · 350–650", "Intermediate noise tends to emphasize forms, materials and relationships."],
+    ["Composition", "Noisy · 650–1000", "Higher noise tends to emphasize pose, framing and overall layout."]
+  ];
+  const shares = [], zones = el("div", {class:"timestep-map-zones"});
+  zoneData.forEach(([name, range, explanation], i) => {
+    const share = el("b", {text:"—"}); shares.push(share);
+    const button = el("button", {type:"button", class:"tm-zone", title:explanation,
+      "aria-pressed":"false", onclick: () => { pinned = false; inspect([3,9,16][i], true); pinned = true; }},
+      el("span", {text:name}), share, el("small", {text:range}));
+    zones.append(button);
+  });
+  const note = el("div", {class:"timestep-map-foot"});
+  root.append(title, svg, legend, zones, status, note);
+  let data = null, active = -1, pinned = false, last = "";
+  const inspect = (i, announce = false) => {
+    if (!data || data.error) return;
+    active = Math.max(0, Math.min(n-1, i));
+    const zone = active < 7 ? 0 : active < 13 ? 1 : 2;
+    marker.setAttribute("x", x + active*bw);
+    marker.setAttribute("visibility", "visible");
+    [...zones.children].forEach((b, j) => b.setAttribute("aria-pressed", String(j === zone)));
+    if (announce) status.setAttribute("aria-live","polite"); else status.removeAttribute("aria-live");
+    status.textContent = `${active*50}–${(active+1)*50}: ${(data.selected[active]*100).toFixed(1)}% of draws`
+      + (data.preset !== "default" ? ` (default ${(data.baseline[active]*100).toFixed(1)}%)` : "")
+      + ". " + zoneData[zone][2];
+  };
+  const clear = () => {
+    active = -1; pinned = false; marker.setAttribute("visibility","hidden");
+    [...zones.children].forEach(b => b.setAttribute("aria-pressed","false"));
+    if (data && !data.error) status.textContent = "Explore the chart or select a zone to learn what it tends to affect.";
+  };
+  const binAt = e => {
+    const r = svg.getBoundingClientRect();
+    return Math.floor(((e.clientX-r.left)/Math.max(1,r.width)*420-x)/bw);
+  };
+  svg.addEventListener("pointermove", e => { if (!pinned) inspect(binAt(e)); });
+  svg.addEventListener("pointerleave", () => { if (!pinned) clear(); });
+  svg.addEventListener("click", e => { if (pinned) clear(); else { inspect(binAt(e), true); pinned = true; } });
+  svg.addEventListener("keydown", e => {
+    if (e.key === "Escape") { clear(); return; }
+    if (!["ArrowLeft","ArrowRight","Home","End","Enter"," "].includes(e.key)) return;
+    e.preventDefault();
+    if (e.key === "Enter" || e.key === " ") { if (pinned) clear(); else { inspect(active < 0 ? 9 : active, true); pinned=true; } return; }
+    inspect(e.key === "Home" ? 0 : e.key === "End" ? n-1 : active < 0 ? 9 : active+(e.key === "ArrowLeft" ? -1 : 1), true);
+  });
+  root._update = values => {
+    const signature = JSON.stringify(timestepMapKeys.map(k => values[k]));
+    if (signature === last) return;
+    last = signature; data = timestepMapDistribution(spec, values);
+    if (data.error) {
+      bars.forEach(b => { b.setAttribute("height",0); b.setAttribute("y",y+h); });
+      baseline.setAttribute("d",""); window.setAttribute("width",0); clear();
+      ticks.forEach(t => t.textContent = ""); shares.forEach(s => s.textContent="—");
+      status.textContent = data.error; note.textContent = ""; return;
+    }
+    const peak = Math.max(...data.selected,...data.baseline);
+    const top = Math.max(.05, Math.ceil(peak*20)/20);
+    ticks.forEach((t,i) => t.textContent = (top*i*50).toFixed(top<.1?1:0)+"%");
+    window.setAttribute("x",x+w*data.lo/1000); window.setAttribute("width",w*(data.hi-data.lo)/1000);
+    bars.forEach((b,i) => {
+      const height = h*data.selected[i]/top;
+      b.setAttribute("y", y+h-height); b.setAttribute("height",height);
+    });
+    baseline.setAttribute("d", data.preset === "default" ? "" : data.baseline.map((v,i) =>
+      (i===0?"M":"L")+(x+(i+.5)*bw)+" "+(y+h-h*v/top)).join(" "));
+    legend.lastChild.hidden = data.preset === "default";
+    shares.forEach((s,i) => s.textContent = (data.shares[i]*100).toFixed(1)+"%");
+    note.textContent = (data.size ? `Estimated for a ${data.size} × ${data.size} target bucket; actual bucket sizes may differ. ` :
+      spec.kind === "ddpm" ? "Discrete SDXL training timesteps, shown on the 0–1000 UI scale. " : "Model's training sampler. ")
+      + (data.size && values.STAGE_MP && values.STAGE_MP !== "Off" ? "Smaller training stages have their own shift. " : "")
+      + "Probabilities, not a measure of learning quality.";
+    if (active >= 0) inspect(active); else clear();
+  };
+  root._update(S.values);
+  return root;
+}
+function updateTimestepMap() {
+  document.querySelectorAll(".timestep-map").forEach(map => map._update && map._update(S.values));
 }
 
 // Rows the form places outside their card (place): Include sub-folders sits under the Start tab's training folder
@@ -1121,6 +1304,7 @@ function onValue(r, val) {
     [S.values.MIN_TIMESTEP, S.values.MAX_TIMESTEP] = r.timesteps[val];
     syncInputs(["MIN_TIMESTEP", "MAX_TIMESTEP"]);
   }
+  if (timestepMapKeys.includes(r.key)) updateTimestepMap();
   refreshStateSoon();
   saveStateSoon();
 }
@@ -1172,6 +1356,7 @@ function syncInputs(keys) {
     }
     if (i.type === "checkbox") i.checked = !!S.values[k]; else i.value = S.values[k] ?? "";
   }
+  if (typeof updateTimestepMap === "function" && keys.some(k => timestepMapKeys.includes(k))) updateTimestepMap();
 }
 
 function showVramPlan(note, plan) {
@@ -1243,6 +1428,8 @@ async function refreshState() {
   document.querySelectorAll(".form-row[data-key]").forEach((row) => {
     const k = row.dataset.key;
     row.style.display = hidden.has(k) ? "none" : "";
+    if (k === "TIMESTEP_SPREAD" && row.parentElement.classList.contains("timestep-map-row"))
+      row.parentElement.hidden = hidden.has(k);
     const grp = row.closest(".form-group");         // a box shows while any of its rows does
     if (grp) grp.style.display = [...grp.querySelectorAll(".form-row[data-key]")]
       .some((x) => !hidden.has(x.dataset.key)) ? "" : "none";

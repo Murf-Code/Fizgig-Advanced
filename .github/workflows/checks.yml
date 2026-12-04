@@ -23,6 +23,11 @@ jobs:
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -r checks/requirements.txt
           pip install bitsandbytes==0.50.2
+      - name: Timestep map sampler and UI regressions
+        run: |
+          node checks/test_timestep_map.cjs
+          python -m pytest -q checks/test_timestep_spread.py -k "preview_spec"
+          node --check src/fizgig/web/static/app.js
       - name: Starting-rate Adaptive LR regressions
         run: |
           python -m pytest -q checks/test_adaptive_lr_other.py checks/test_adaptive_lr_toggle.py checks/test_adaptive_lr_ceiling.py checks/test_adaptive_lr_smoothing.py checks/test_adaptive_lr_val.py checks/test_adaptive_lr_val_confirm.py checks/test_resume_lr.py checks/test_polora_adaptive.py

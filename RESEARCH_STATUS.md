@@ -6,6 +6,8 @@ Last reconciled: 2026-11-30 (local). Canonical ledger: [WIP/RESEARCH_STATUS.md](
 
 **2026-12-03 — Starting-rate Adaptive LR WIP integration:** Recover the independently useful design from 52e29ba78823500e8dc44c3dce448e11c504d460, already ancestral to research/selective-global-replay. Fresh adaptive runs start at configured Learning Rate; automatic emergency limits are rate × 1e-6 and × 1e6. Retain learned ceiling, feedback logic, validation toggle and native optimizer restrictions. Legacy Min/Max CLI/preset keys are tolerated but ignored; new presets and launch commands omit them. Resume retains the saved adaptive rate and controller history, clamped only to the derived emergency bounds. Previously ignored LR fields in old presets now take effect; review them before launching fresh runs. No changes to Selective compensation or research queues: the Selective release gate still requires native Windows/CUDA and resume evidence. CPU regression coverage added to general CI; execution status must be checked, not inferred.
 
+**2026-12-03 — Timestep Map UI:** Add a read-only, interactive training-timestep probability preview beside Timestep focus. It compares selected and model-default distributions within the same window; uses actual flow shift/width and SDXL discrete sampling formulas; resolution-dependent families use a clearly labelled nominal square target bucket. No changes to training draws, validation or inference. Three educational zones are tendencies, not isolated learning guarantees. CPU/JS regression coverage added; CI status must be checked.
+
 ## How to use this ledger
 
 - This is a cross-chat index, not a substitute for protocols, raw results or source inspection.
