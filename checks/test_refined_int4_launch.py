@@ -65,7 +65,6 @@ def test_refined_manual_form_command_and_native_auto(setup):
 
 @pytest.mark.parametrize("changes", [
     {"BLOCKS_SWAP": "27"},
-    {"KREA2_TRAINING_METHOD": "Standard"},
     {"KREA2_SELECTIVE_BLOCK_CHECK": True},
     {"OPTIMIZER_TYPE": "adamw"},
     {"BATCH_SIZE": "2"},
@@ -217,7 +216,7 @@ def test_explicit_refined_auto_swap_form_passes_unresolved_to_trainer(setup):
     assert cmd[cmd.index("--precision")+1] == "refined_int4"
     assert cmd[cmd.index("--blocks_to_swap")+1] == "-1"
     assert cmd[cmd.index("--refined_int4_archive")+1] == os.path.abspath(packed)
-    assert launch.precision_problems(desc, inputs(BLOCKS_SWAP="Auto (detect from GPU)",
+    assert not launch.precision_problems(desc, inputs(BLOCKS_SWAP="Auto (detect from GPU)",
                                                 KREA2_TRAINING_METHOD="Standard"))
 
 
@@ -236,3 +235,23 @@ def test_invalid_custom_swap_rejected_for_all_krea2_precisions(setup,value):
     desc, packed, inputs = setup
     for precision in ("Refined INT4", launch.PRECISION_LABELS["auto"], launch.PRECISION_LABELS["int8"]):
         assert launch.precision_problems(desc, inputs(FAMILY_PRECISION=precision,BLOCKS_SWAP=value))
+
+
+@pytest.mark.parametrize("swap", ["0","22","26","Auto (detect from GPU)"])
+def test_standard_refined_form_and_auto_recipe(setup, swap):
+    from fizgig.web.batch_plan import run_for, refined_preview_issue
+    desc, packed, inputs = setup
+    st = inputs(KREA2_TRAINING_METHOD="Standard", BLOCKS_SWAP=swap)
+    assert not launch.precision_problems(desc, st)
+    cmd = launch.train_command(desc, st, launch.LaunchPlan())
+    assert cmd[cmd.index("--precision")+1] == "refined_int4"
+    assert "training_method=global_replay" not in cmd
+    run = run_for(desc, st, st["models"])
+    assert not run["global_replay"] and run["refined_auto"]
+    assert refined_preview_issue(desc, st, ("refined_int4", launch.swap_blocks(swap),1.,1), run) is None
+
+def test_refined_specific_eligibility_messages(setup):
+    desc, packed, inputs = setup
+    errors = launch.precision_problems(desc, inputs(OPTIMIZER_TYPE="adamw"))
+    assert any("select Muon-ME" in e for e in errors)
+    assert all("requires Global" not in e for e in errors)

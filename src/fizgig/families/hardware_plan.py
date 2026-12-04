@@ -303,7 +303,8 @@ REPLAY_HOST_MARGIN_GIB = 2.0
 def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
                                swaps=range(27), refined_available=False,
                                adjustment_gib=0., previews=False, host_available_gib=None,
-                               host_total_gib=None, direct_pin=False, preview_mp=1., rank=32, history_gib=0.):
+                               host_total_gib=None, direct_pin=False, preview_mp=1., rank=32, history_gib=0.,
+                               global_replay=True):
     """Provisional joint planner for ordinary replay, including higher rank/MP.
 
     The measured anchor is at 26 swaps, not a zero-swap calibration.
@@ -339,14 +340,20 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
             gpu = (REPLAY_RESERVED_ANCHOR_GIB[p] + REPLAY_DEVICE_ALLOWANCE_GIB
                    + c["gpu_main_weights_gib"] - anchor["gpu_main_weights_gib"]
                    + adjustment + resolution_growth)
-            if p == "int8":
+            if not global_replay:
+                # Standard retains checkpoint boundaries on device rather than
+                # Global Replay's CPU snapshots. The replay anchor is not a
+                # Standard measurement. Charge modeled boundary storage and
+                # keep the legacy native training estimate as a floor.
+                gpu += c["host_replay_modeled_gib"]
+            if p == "int8" or not global_replay:
                 legacy = native_peak(n)
                 if legacy is not None:
                     gpu = max(gpu, legacy)
             # Preview overhead is an estimate, not a measured packed peak.
             preview_gpu = gpu + (1.0 + 4.*preview_growth if previews else 0.)
             host_train = (c["host_masters_gib"] + c["host_staging_max_gib"]
-                          + c["host_replay_modeled_gib"] + aux
+                          + (c["host_replay_modeled_gib"] if global_replay else 0.) + aux
                           + REPLAY_HOST_ALLOWANCE_GIB + adjustment)
             # Loader builds a CPU model before moving unswapped blocks.
             # Native can stream RAW on low RAM; include the RAW full-load

@@ -223,9 +223,6 @@ def refined_preview_issue(desc, values, req, run):
                     unavailable=True, reason="Refined INT4: " + reason,
                     archive_download_required=not available_archive(run.get("refined_archive")),
                     **({"action": action} if action else {}))
-    if not run.get("global_replay"):
-        return issue("requires Global replay (Other Options → Training method).",
-                     {"label":"Use Global replay", "values":{"KREA2_TRAINING_METHOD":"Global replay"}})
     if batch != 1 or launch.batch_auto(desc, values):
         return issue("requires fixed batch size 1.",
                      {"label":"Use batch 1", "values":{"BATCH_SIZE":"1"}})
@@ -255,13 +252,6 @@ def preview(desc, values, env, busy=False, files=None, margin_gb=None):
         return {"unavailable": True, "reason": "Check the RAW model path, rank and adapter settings."}, False
     issue = refined_preview_issue(desc, values, req, run)
     conditional = None
-    # Prospective estimate for the supported method; never mutate the form.
-    if issue and issue.get("action", {}).get("values") == {"KREA2_TRAINING_METHOD":"Global replay"}:
-        prospective = {**values, "KREA2_TRAINING_METHOD":"Global replay"}
-        candidate = run_for(desc, prospective, files, margin_gb=margin_gb)
-        if candidate is not None and not refined_preview_issue(desc, prospective, req, candidate):
-            conditional = issue
-            run = candidate
     if issue and not conditional:
         # A base-compatibility problem must not hide the independent LoRA
         # optimizer estimate. Compute only its tensor inventory in this case.

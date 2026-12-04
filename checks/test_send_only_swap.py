@@ -753,3 +753,41 @@ def test_invalid_replacement_does_not_retire_live_offloader():
     with pytest.raises(AssertionError):
         m.enable_block_swap(8, offloading.BlockSwapConfig(CPU, True, h2d_only=True))
     assert m.offloader is old and old.ring_flat is not None
+
+
+@pytest.mark.parametrize("swap", [1,4,6])
+def test_krea2_standard_refined_int4_checkpointed_ring(swap):
+    """Real Standard autograd, packed frozen projections and H2D ring on CPU."""
+    from fizgig.krea2 import refined_int4_runtime as rt
+    def build(n):
+        torch.manual_seed(0)
+        m = SingleStreamDiT(KCFG)
+        for p in m.parameters():
+            p.data.normal_(0,.05)
+        m.requires_grad_(False)
+        gen = torch.Generator().manual_seed(87)
+        for block in m.blocks:
+            for group in (block.attn,block.mlp):
+                for mod in group.modules():
+                    if type(mod) is not nn.Linear:
+                        continue
+                    o,i = mod.out_features,mod.in_features
+                    codes = torch.randint(0,15,(o,i),dtype=torch.uint8,generator=gen)
+                    scales = (torch.rand(o,i//64,generator=gen)*.01).bfloat16()
+                    payload = torch.cat(((codes[:,::2] | (codes[:,1::2]<<4)).flatten(),
+                                         scales.contiguous().view(torch.uint8).flatten()))
+                    rt.install(mod,payload,{"codec":rt.NAME,"shape":[o,i],"group":64},backend="torch")
+                rt.wrap_group(group)
+        if n:
+            Krea2Driver().enable_block_swap(m,n,CPU,True,send_only=True)
+            assert isinstance(m.offloader,offloading.LoRAStreamOffloader)
+        _wrap(m.blocks,{"wq","wk","wv","wo","gate","up","down"},"lora")
+        m.enable_gradient_checkpointing()
+        m.train()
+        return m
+    def forward(m,step):
+        with torch.autocast("cpu",dtype=torch.bfloat16):
+            return _krea_fwd(m,step)
+    ref,stream = build(0),build(swap)
+    _same(_train(stream,forward,Krea2Driver(),_val(Krea2Driver(),stream,forward)),
+          _train(ref,forward,Krea2Driver()))

@@ -50,12 +50,21 @@ def qualification_recipe(*, family, precision, archive_path, global_replay,
         if archive_path:
             raise ValueError("Refined INT4 archive supplied without Refined INT4 precision")
         return None
-    if (family != "krea2" or not global_replay or selective
-            or optimizer.strip().lower() != "muon_me" or type(swap) is not int
-            or not (0 <= swap <= 26 or (allow_auto_swap and swap == -1))
-            or auto_batch or auto_reclaim):
-        raise ValueError("Refined INT4 qualification requires Krea 2 unrestricted Global Replay, "
-                         "Muon-ME, resolved 0–26 swaps, fixed batch size and automatic VRAM reclaim off")
+    problems = []
+    if family != "krea2":
+        problems.append("requires Krea 2")
+    if selective:
+        problems.append("Selective block check is not supported yet")
+    if str(optimizer).strip().lower() != "muon_me":
+        problems.append("select Muon-ME (other optimizers are not yet qualified)")
+    if type(swap) is not int or not (0 <= swap <= 26 or (allow_auto_swap and swap == -1)):
+        problems.append("block swap must be within 0–26" + (" or Auto" if allow_auto_swap else ""))
+    if auto_batch:
+        problems.append("set a fixed batch size of 1")
+    if auto_reclaim:
+        problems.append("turn off automatic VRAM reclaim in Preferences → Training memory")
+    if problems:
+        raise ValueError("Refined INT4: " + "; ".join(problems))
     if not archive_path:
         raise ValueError("Refined INT4 qualification requires the locked local archive")
     return {"precision": "refined_int4", "archive_sha256": ARCHIVE_SHA256,
@@ -210,7 +219,7 @@ def available_archive(path):
 def auto_recipe(*, global_replay, selective, optimizer, rank, alpha,
                 auto_batch, auto_reclaim, ordinary=True):
     """Shared cheap Auto eligibility; no CUDA or file access."""
-    if (not ordinary or not global_replay or selective or auto_batch or auto_reclaim
+    if (not ordinary or selective or auto_batch or auto_reclaim
             or str(optimizer).strip().lower() != "muon_me"):
         return False
     try:

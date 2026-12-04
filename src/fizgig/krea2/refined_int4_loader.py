@@ -81,11 +81,11 @@ def load_refined_base(driver, raw_path, archive_path, device, blocks_to_swap,
     device = torch.device(device)
     swap = int(blocks_to_swap)
     if (not isinstance(driver, Krea2Driver) or device.type != "cuda"
-            or not supports_backward or not driver.global_replay
+            or not supports_backward
             or driver.selective_global_replay
             or not 0 <= swap <= driver.max_blocks_to_swap()
             or (swap and not send_only)):
-        raise ValueError("Refined INT4 requires CUDA, unrestricted Krea 2 Global Replay and H2D-only swapping")
+        raise ValueError("Refined INT4 requires CUDA, non-Selective Krea 2 training and H2D-only swapping")
     check_device(device)
     def file_identity(path):
         st = os.stat(path)

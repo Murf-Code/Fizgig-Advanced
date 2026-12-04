@@ -721,7 +721,19 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
     assert unknown["total_gb"]>0 and not unknown["fits"] and unknown["host_fit"] is None
     standard = batch_plan.run_for(desc,{**values,"KREA2_TRAINING_METHOD":"Standard"},files)
     issue = batch_plan.refined_preview_issue(desc,values,("refined_int4",15,1.,1),standard)
-    assert issue["unavailable"] and issue["action"]["values"]["KREA2_TRAINING_METHOD"]=="Global replay"
+    assert issue is None
+    # The fixture has only main-block headers; select that actual Standard target subset.
+    packed_standard = {**standard, "train_blocks": [b.id for b in driver.block_map(None)[0].blocks]}
+    for n in range(27):
+        packed = vram_plan.shared_plan(desc,driver,"refined_int4",n,run=packed_standard,
+            megapixels=1.,free_gb=48.,card_gb=48.,margin_gb=1.,use_history=False)
+        assert packed["provisional"] and not packed["eligibility_reason"]
+        assert packed["training_method"] == "standard" and packed["swap"] == n
+        assert packed["storage_components"]["host_replay_modeled_gib"] == 0.
+        assert packed["phase_peaks"]["train"]["gpu_gib"] >= results[n]["phase_peaks"]["train"]["gpu_gib"]
+    packed_auto = vram_plan.shared_plan(desc,driver,"refined_int4",-1,run=packed_standard,
+        megapixels=1.,free_gb=48.,card_gb=48.,margin_gb=1.,use_history=False)
+    assert packed_auto["fits"] and 0 <= packed_auto["swap"] <= 26
     # Standard can train a subset, but model storage includes every main block.
     standard = {**standard, "global_replay": False, "train_blocks": []}
     std = vram_plan.shared_plan(desc,driver,"int8",22,run=standard,megapixels=1.,

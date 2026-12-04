@@ -593,8 +593,12 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 raise ValueError("Refined INT4 archive is missing or has the wrong size")
         except ValueError as exc:
             packed_problem = str(exc)
-    if (desc.key == "krea2" and inventory is not None and pictures == 1
-            and math.isfinite(megapixels) and megapixels > 0 and run.get("global_replay")
+    packed_joint = (desc.key == "krea2" and
+                    (precision == "refined_int4" or run.get("refined_auto") or run.get("refined_auto_resolved")))
+    full_joint_inventory = (target_inventory(driver, dit, global_replay=True)
+                            if packed_joint and not run.get("global_replay") else inventory)
+    if (desc.key == "krea2" and full_joint_inventory is not None and inventory is not None and pictures == 1
+            and math.isfinite(megapixels) and megapixels > 0
             and (precision == "refined_int4" or (precision == "auto" and run.get("refined_auto"))
                  or (precision == "int8" and run.get("refined_auto_resolved")))):
         from fizgig.krea2.refined_int4_archive import available_archive, auto_device_supported
@@ -610,9 +614,11 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
             anchor_extra, _ = extra_gb(desc, dit, "lora", 32, "muon_me", ema=True,
                 card_gb=card_gb, megapixels=megapixels, pictures=pictures, shapes=shapes)
             delta = max(0., extra-anchor_extra) if include_adapter else 0.
-            candidates = krea2_estimated_candidates(inventory, raw_gib, megapixels,
-                native_peak=lambda n: quant.predicted_gb(desc, "int8", n, megapixels, pictures)
-                                      + max(0., extra + corr.get("int8", (0., ""))[0]),
+            def native_peak(n):
+                native = quant.predicted_gb(desc, "int8", n, megapixels, pictures)
+                return None if native is None else native + max(0., extra + corr.get("int8", (0., ""))[0])
+            candidates = krea2_estimated_candidates(full_joint_inventory, raw_gib, megapixels,
+                native_peak=native_peak, global_replay=bool(run.get("global_replay")),
                 refined_available=True, adjustment_gib=delta, rank=int(rank),
                 history_gib=max(0., corr.get("refined_int4", (0., ""))[0]),
                 previews=previews, host_available_gib=host["host_available_gib"],
@@ -637,7 +643,9 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
             estimated = candidate
     if estimated is not None:
         p, n = estimated.candidate.precision, estimated.candidate.swap
-        reason = "Provisional joint RAM/VRAM estimate from Phase 13–16 and exact block storage"
+        reason = ("Provisional joint RAM/VRAM estimate from Phase 13–16 and exact block storage"
+                  if run.get("global_replay") else
+                  "Provisional Standard estimate: full checkpoint boundaries, replay anchor and native training floor; not a measured Standard peak")
         if estimated.status != "fits":
             reason += "; " + estimated.reason
     elif precision == "refined_int4":
@@ -646,9 +654,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         if desc.key != "krea2":
             raise ValueError("Refined INT4 is only a Krea 2 precision")
         p, n = precision, swap
-        if not run.get("global_replay"):
-            why_unknown = "select Global replay training"
-        elif pictures != 1:
+        if pictures != 1:
             why_unknown = "requires batch size 1"
         elif inventory is None:
             why_unknown = "could not match the RAW model's LoRA target inventory"
@@ -685,6 +691,10 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     components = None
     if desc.key == "krea2" and run.get("global_replay") and inventory is not None:
         components = krea2_replay_storage(inventory, p, n, megapixels, pictures)
+    if p == "refined_int4" and not run.get("global_replay") and full_joint_inventory is not None:
+        components = krea2_replay_storage(full_joint_inventory, p, n, megapixels, pictures)
+        if components is not None:
+            components = {**components, "host_replay_modeled_gib": 0.}
     display_storage = components
     if desc.key == "krea2" and dit:
         # Standard training may target only a subset of blocks. For display,

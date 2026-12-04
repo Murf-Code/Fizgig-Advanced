@@ -1716,7 +1716,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                            or training_adapter or context_lora_path))) and auto_device_supported())
         if explicit_packed_auto_swap and not deferred_joint:
             raise RuntimeError("Refined INT4 Auto block swap could not be resolved; "
-                               "check Global replay, batch 1, the locked archive and the RAM/VRAM planner.")
+                               "check optimizer, fixed batch 1, automatic VRAM reclaim, archive and CUDA support.")
         if precision != "refined_int4" and not deferred_joint:
             refined_int4_archive = None
     refined_base = None if deferred_joint else qualification_recipe(
@@ -2431,7 +2431,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     # checkpoint where it fits at the largest bucket.
     do_compile = False
     cb = str(compile_blocks or "off").lower()
-    if desc.compiles and cb != "off" and not global_replay:
+    if desc.compiles and cb != "off" and not global_replay and refined_base is None:
         try:
             mp_max = max(k[-2] * k[-1] / 1e6 for ds in group.datasets for k in ds.batch_manager.bucket_resos)
         except Exception:
@@ -2499,6 +2499,14 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     if do_compile:          # the partial figures are compiled with the checkpoint outside the graph
                         do_compile = "outside"
     gradient_checkpointing = bool(gradient_checkpointing)
+    if refined_base is not None and not global_replay:
+        # Standard autograd must recompute each swapped block before its
+        # backward reads the packed ring. Never allow partial/no checkpointing
+        # with the packed ring or compile across the residency boundary.
+        gradient_checkpointing = True
+        gc_off_blocks = 0
+        do_compile = False
+        logger.info("[refined-int4] Standard training: full gradient checkpointing, compile off; H2D-only swap.")
 
     # ---- optional Krea 2 calibration: before the full DiT/VAE occupy VRAM -----------------------------
     calibration_info = _prepare_krea2_direction_edit(
@@ -2678,8 +2686,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                    finetune, wont_help="" if send_only_force else send_only_wont_help(blocks_to_swap, _mp))
     if refined_base is not None:
         from fizgig.krea2.refined_int4_loader import load_refined_base
+        if bsz != 1 or str(network_type).lower() != "lora" or finetune or slider or share_worker is not None or dop or int8_rotated_backward:
+            raise RuntimeError("Refined INT4 requires ordinary fixed batch-1 LoRA training")
         dit, swapped = load_refined_base(driver, dit_path, refined_int4_archive, device,
-                                         blocks_to_swap, send_only=send_only)
+                                         blocks_to_swap, send_only=bool(blocks_to_swap))
     else:
         load_mode = planned.get("native_load_mode") if planned is not None and precision == "int8" else None
         dit, swapped = quant.load_base(driver, dit_path, device, precision, blocks_to_swap, send_only=send_only,

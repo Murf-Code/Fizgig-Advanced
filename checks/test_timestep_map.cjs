@@ -99,7 +99,7 @@ assert.ok(Math.abs(shown.rows.find(r=>r.color==="headroom").value-2.55)<1e-9);
 assert.ok(Math.abs(shown.launchOver-.19)<1e-9);
 assert.equal(shown.over,0);
 assert.ok(!shown.rows.some(r=>/card reserve|Safety margin|Already occupied/i.test(r.label)));
-assert.ok(source.includes('renderTotalVram(panel.querySelector(".total-vram-content"), plan)'));
+assert.ok(source.includes('renderTotalVram(views.total, plan)'));
 console.log("Total VRAM: physical capacity, signed adjustments, separate launch budget and provisional cases passed.");
 
 const actionMath=source.split("// VRAM_RECOMMENDATIONS_BEGIN")[1].split("// VRAM_RECOMMENDATIONS_END")[0];

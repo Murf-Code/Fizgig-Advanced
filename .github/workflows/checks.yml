@@ -29,6 +29,8 @@ jobs:
         run: |
           node checks/test_optimizer_vram_tabs.cjs
           python -m pytest -q checks/test_vram_planner.py -k "optimizer_panel_components or shared_planner_cap_changes or catalog_optimizer_memory_inventory"
+          python -m pytest -q checks/test_refined_int4_archive.py checks/test_refined_int4_launch.py
+          python -m pytest -q checks/test_send_only_swap.py -k standard_refined_int4
       - name: Timestep map sampler and UI regressions
         run: |
           node checks/test_timestep_map.cjs

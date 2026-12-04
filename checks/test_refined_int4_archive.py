@@ -66,10 +66,11 @@ def test_fixed_qualification_and_resume_identity():
         qualification_recipe(**{**kwargs, "swap": -1, "selective": True}, allow_auto_swap=True)
     with pytest.raises(ValueError):
         qualification_recipe(**{**kwargs, "swap": -2}, allow_auto_swap=True)
+    assert qualification_recipe(**{**kwargs, "global_replay": False}) == base
     assert base["archive_sha256"] == ARCHIVE_SHA256
     require_resume_base(base, dict(base))
     for key, value in (("family", "zimage"), ("precision", "auto"), ("archive_path", None),
-                       ("global_replay", False), ("selective", True), ("optimizer", "adamw"),
+                       ("selective", True), ("optimizer", "adamw"),
                        ("swap", -1), ("auto_batch", True), ("auto_reclaim", True)):
         with pytest.raises(ValueError):
             qualification_recipe(**{**kwargs, key: value})
