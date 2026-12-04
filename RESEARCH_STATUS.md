@@ -56,6 +56,8 @@ Last reconciled: 2026-11-30 (local). Canonical ledger: [WIP/RESEARCH_STATUS.md](
 
 **2026-12-04 — Spill-focused memory UX:** User wants to know whether training will spill into system memory before Start. Total VRAM now leads with the estimated training total / physical capacity, compares it with currently free VRAM, and distinguishes estimated spill/OOM risk from a conservative launch-budget shortfall. Partition modeled absolute LoRA weights, gradients, state, EMA and explicit runtime allowance out of the existing peak when valid; residual is unmeasured model/training memory. Workspace remains in Optimizer because its peak need not coincide. Move block residency, launch details and reduction actions into one expandable section. No change to admission math or safety allowances; regression uses screenshot values 9.64/11.99, 10.80 free, 11.59 launch. CI and actual Windows dedicated-memory validation pending.
 
+**2026-12-04 — Total VRAM sort:** Sort memory consumers by descending estimated size in the legend and bar geometry. Preserve colors, retained animated nodes, stable ties and the separate unused-capacity segment at the end. No estimator or launch-budget changes. Added ordering regressions.
+
 ## How to use this ledger
 
 - This is a cross-chat index, not a substitute for protocols, raw results or source inspection.

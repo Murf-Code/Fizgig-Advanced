@@ -114,6 +114,10 @@ assert.equal(spillFixture.rows.find(r=>r.color==="state").value,.1);
 assert.equal(spillFixture.rows.find(r=>r.color==="reserve").value,2);
 assert.ok(Math.abs(spillFixture.rows.reduce((s,r)=>s+r.value,0)-11.99)<1e-9);
 assert.ok(!spillFixture.rows.some(r=>r.color==="workspace"));
+assert.equal(spillFixture.rows.filter(r=>r.value>0).map(r=>r.color).join(),
+  "runtime,reserve,model,weights,gradients,state,ema,headroom");
+const used = spillFixture.rows.filter(r=>r.color!=="headroom");
+assert.ok(used.every((r,i)=>i===0||r.value<=used[i-1].value));
 console.log("Total VRAM: physical capacity, signed adjustments, absolute tensor partition and separate launch budget passed.");
 
 const actionMath=source.split("// VRAM_RECOMMENDATIONS_BEGIN")[1].split("// VRAM_RECOMMENDATIONS_END")[0];
@@ -164,6 +168,12 @@ assert.equal(first.find(x=>x.color==="adapter").width,0);
 assert.ok(second.find(x=>x.color==="adapter").width>0);
 assert.ok(second.find(x=>x.color==="headroom").left<first.find(x=>x.color==="headroom").left);
 assert.ok(Math.abs(second.reduce((s,x)=>s+x.width,0)-100)<1e-9);
+const ranked = slide(spillFixture.rows,spillFixture.scale).filter(s=>s.width>0).sort((a,b)=>a.left-b.left);
+assert.equal(ranked.map(s=>s.color).join(),spillFixture.rows.filter(r=>r.value>0).map(r=>r.color).join());
+const changed = slide([{color:"model",value:6},{color:"runtime",value:2},{color:"headroom",value:4}],12);
+assert.equal(changed.find(s=>s.color==="model").left,0);
+assert.ok(changed.find(s=>s.color==="runtime").left>0);
+assert.ok(changed.find(s=>s.color==="headroom").left>changed.find(s=>s.color==="runtime").left);
 const grouped=slide([{color:"other",value:1},{color:"other",value:2}],4);
 assert.equal(grouped.find(x=>x.color==="other").width,75);
 // Execute the actual retained-node updater with minimal DOM stand-ins.

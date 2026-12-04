@@ -1498,6 +1498,8 @@ function vramCapacityBreakdown(plan) {
       partitioned = true;
     }
   }
+  // Rank memory consumers by size; unused capacity is not a consumer.
+  rows.sort((a,b)=>b.value-a.value);
   if (card !== null && card > total) rows.push({label:"Remaining capacity",value:card-total,color:"headroom"});
   return {rows,reductions,adjusted,aggregate,splitWeights,partitioned,total,card,capacity:card,scale:Math.max(card || 0,total,0.000001),
     over:card === null ? null : Math.max(0,total-card),
@@ -1539,13 +1541,22 @@ function vramSlideSegments(rows, scale) {
   const colors = ["existing","model","base","weights","gradients","state","adapter","workspace","compile","ema","runtime","batch","reserve","other","margin","headroom"];
   const sums = Object.fromEntries(colors.map(color => [color,0]));
   for (const r of rows) sums[Object.hasOwn(sums,r.color) ? r.color : "other"] += r.value;
+  // Match the size-ranked legend while retaining the same keyed DOM
+  // nodes. Equal-size segments keep their input order; headroom stays last.
+  const first = color => {
+    const i = rows.findIndex(r => (Object.hasOwn(sums,r.color) ? r.color : "other") === color);
+    return i < 0 ? rows.length : i;
+  };
+  const order = colors.slice().sort((a,b) =>
+    (a==="headroom")-(b==="headroom") || sums[b]-sums[a] || first(a)-first(b));
   let offset = 0;
-  return colors.map(color => {
+  const segments = {};
+  for (const color of order) {
     const width = 100*sums[color]/scale;
-    const segment = {color,left:offset,width};
+    segments[color] = {color,left:offset,width};
     offset += width;
-    return segment;
-  });
+  }
+  return colors.map(color=>segments[color]);
 }
 // VRAM_SLIDE_MATH_END
 
