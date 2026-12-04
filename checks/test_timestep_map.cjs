@@ -39,3 +39,33 @@ assert.ok(source.includes('buildTimestepMap(r.timestep_map)'));
 assert.ok(source.includes('timestepMapKeys.includes(r.key)'));
 assert.ok(source.includes('keys.some(k => timestepMapKeys.includes(k))'));
 console.log("Timestep map: sampling distributions, windows, resolution, invalid inputs and UI wiring passed.");
+
+ // Total VRAM visualization: budget conservation, signed deltas, and Auto/unknown handling.
+const capacityMath = source.split("// VRAM_CAPACITY_MATH_BEGIN")[1].split("// VRAM_CAPACITY_MATH_END")[0];
+const capacity = vm.runInNewContext(capacityMath + "\nvramCapacityBreakdown");
+const memory = {total_gb:10,free_gb:11,card_gb:12,exact_targets:true,
+  breakdown:[["Measured family baseline (includes reference LoRA)",9],["Optimizer workspace adjustment",-1],["EMA",1],["Safety margin",1]]};
+let budget = capacity(memory);
+assert.equal(budget.rows.find(r=>r.color==="base").value,8);
+assert.equal(budget.reductions.length,1);
+assert.equal(budget.rows.find(r=>r.color==="existing").value,1);
+assert.equal(budget.rows.find(r=>r.color==="headroom").value,1);
+assert.equal(budget.rows.reduce((s,r)=>s+r.value,0),budget.scale);
+budget = capacity({...memory,free_gb:8});
+assert.equal(budget.over,2);
+assert.equal(budget.scale,14);
+assert.ok(!budget.rows.some(r=>r.color==="headroom"));
+assert.equal(budget.rows.reduce((s,r)=>s+r.value,0),budget.scale);
+assert.equal(capacity({optimizer_only:true,total_gb:2}),null);
+assert.equal(capacity({pending:true}),null);
+assert.equal(capacity({total_gb:null}),null);
+budget = capacity({total_gb:4,free_gb:null,breakdown:[["baseline",1],["negative",-2],["extra",5]]});
+assert.equal(budget.aggregate,true);
+assert.equal(budget.scale,4);
+assert.equal(budget.over,null);
+assert.equal(capacity({...memory,card_gb:8}).card,null);
+budget = capacity({total_gb:5,free_gb:8,card_gb:12,provisional:true,breakdown:[["Provisional estimated peak (including runtime allowances)",4],["Safety margin",1]]});
+assert.equal(budget.rows.find(r=>r.color==="base").value,4);
+assert.equal(budget.rows.find(r=>r.color==="margin").value,1);
+assert.ok(source.includes('renderTotalVram(panel.querySelector(".total-vram-content"), plan)'));
+console.log("Total VRAM budget: signed breakdown, overflow, Auto and provisional cases passed.");

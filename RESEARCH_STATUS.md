@@ -10,6 +10,8 @@ Last reconciled: 2026-11-30 (local). Canonical ledger: [WIP/RESEARCH_STATUS.md](
 
 **2026-12-03 — Optimizer VRAM Estimate UI:** Expose absolute FP32 LoRA weights, gradients, persistent optimizer state and temporary workspace via the existing shared planner's target inventory and adapter/step formulas. No new peak estimator and no double-counting the measured baseline. Include compile allowance separately when applicable; approximate target census and generic optimizers are labelled. Auto batch exposes only batch-independent components, not batch-one fit; unsupported/busy configurations report unavailable. Compact themed panel beside Optimizer Args. Regression coverage added; visual and GPU validation still pending.
 
+**2026-12-03 — Total VRAM visualizer:** Add a compact color-coded budget directly beneath the optimizer component estimate, using only the shared planner's signed breakdown and available/card GiB. Show existing occupancy, remaining headroom and an explicit over-capacity marker when telemetry supports them. Negative adjustments are netted against the measured baseline and disclosed separately; provisional combined peaks remain combined. Auto batch and uncalibrated configurations do not show invented totals. Optimizer component bars get distinct colors. No trainer/planner changes. CPU/JS regression cases added; browser and CI verification pending.
+
 ## How to use this ledger
 
 - This is a cross-chat index, not a substitute for protocols, raw results or source inspection.
