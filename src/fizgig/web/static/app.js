@@ -1192,32 +1192,54 @@ function syncInputs(keys) {
 
 function showVramPlan(note, plan) {
   if (!plan) return;
-  if (plan.pending) { note.append(el("div", {text: "Estimating VRAM…"})); return; }
-  if (!Number.isFinite(plan.total_gb) || !Number.isFinite(plan.free_gb)) return;
+  if (plan.pending) { note.append(el("div", {text: "Estimating memory…"})); return; }
   const fmt = (n) => Number(n).toFixed(2) + " GiB";
   const panel = el("div", {class: "row-note"});
-  panel.append(el("div", {}, el("b", {text: "Estimated VRAM: " + fmt(plan.total_gb)}),
-    " / " + fmt(plan.free_gb) + " free (includes margin)"));
-  const bar = el("progress", {max: Math.max(plan.free_gb, 0.01), value: Math.max(0, plan.total_gb)});
-  bar.style.width = "100%";
-  bar.setAttribute("aria-label", "Estimated VRAM relative to available memory");
+  const knownVram = Number.isFinite(plan.total_gb) && Number.isFinite(plan.free_gb);
+  if (knownVram) {
+    panel.append(el("div", {}, el("b", {text: "Estimated VRAM: " + fmt(plan.total_gb)}),
+      " / " + fmt(plan.free_gb) + " free (includes margin)"));
+    const bar = el("progress", {max: Math.max(plan.free_gb, 0.01), value: Math.max(0, plan.total_gb)});
+    bar.style.width = "100%";
+    bar.setAttribute("aria-label", "Estimated VRAM relative to available memory");
+    panel.append(bar);
+  } else {
+    panel.append(el("div", {text: "Estimated VRAM: not calibrated" +
+      (Number.isFinite(plan.free_gb) ? " / " + fmt(plan.free_gb) + " free" : "")}));
+  }
   const precisionName = plan.precision === "refined_int4" ? "Refined INT4" : String(plan.precision).toUpperCase();
-  panel.append(bar, el("div", {text: precisionName + " · " + plan.swap +
-    " blocks swapped · " + (!plan.exact_targets ? "target map unverified" : plan.fits ? "estimated VRAM fit" : "may exceed available VRAM")}));
+  const fitText = !plan.exact_targets ? "target map unverified" : !knownVram ? "peak fit unknown" :
+    plan.host_fit === false ? "system RAM shortfall" : plan.fits ? "estimated VRAM fit" : "may exceed available VRAM";
+  panel.append(el("div", {text: precisionName + " · " + (plan.swap < 0 ? "Auto swap" : plan.swap + " blocks swapped") +
+    " · " + fitText}));
   if (Number.isFinite(plan.host_available_gib) && Number.isFinite(plan.host_total_gib)) {
     const estimate = Number.isFinite(plan.host_peak_gib) ? "Estimated RAM: " + fmt(plan.host_peak_gib) + " · " : "";
     panel.append(el("div", {text: estimate + "System RAM: " + fmt(plan.host_available_gib) +
       " available / " + fmt(plan.host_total_gib) + " total" +
-      (plan.host_fit === true ? " · estimated fit" : plan.host_fit === false ? " · may exceed available RAM" : " · peak estimate unavailable")}));
+      (plan.host_fit === true ? " · estimated fit" : plan.host_fit === false ? " · insufficient for known weights" : " · peak estimate unavailable")}));
   }
+  if (plan.precision === "refined_int4" && plan.reason) panel.append(el("div", {class: "field-hint", text: plan.reason}));
   const detail = el("details", {});
   detail.open = !!S._vramDetailsOpen;
   detail.addEventListener("toggle", () => { S._vramDetailsOpen = detail.open; });
   detail.append(el("summary", {text: "Memory breakdown"}));
-  for (const [label, value] of plan.breakdown || []) {
-    if (Number.isFinite(value)) detail.append(el("div", {text: label + ": " + fmt(value)}));
+  if (knownVram) {
+    for (const [label, value] of plan.breakdown || []) {
+      if (Number.isFinite(value)) detail.append(el("div", {text: label + ": " + fmt(value)}));
+    }
+    detail.append(el("div", {class: "field-hint", text: "Measured baseline plus configuration adjustments; actual peak may vary."}));
   }
-  detail.append(el("div", {class: "field-hint", text: "Measured baseline plus configuration adjustments; actual peak may vary."}));
+  const storage = plan.storage_components;
+  if (storage) {
+    for (const [label, key] of [
+      ["Main weights on GPU", "gpu_main_weights_gib"], ["CPU master weights", "host_masters_gib"],
+      ["Maximum staged transfer pool", "host_staging_max_gib"],
+      ["Modeled CPU replay snapshots", "host_replay_modeled_gib"]
+    ]) {
+      if (Number.isFinite(storage[key])) detail.append(el("div", {text: label + ": " + fmt(storage[key])}));
+    }
+    detail.append(el("div", {class: "field-hint", text: "Storage components only, not total peak RAM or VRAM. Do not sum with the measured baseline."}));
+  }
   panel.append(detail);
   note.append(panel);
 }
