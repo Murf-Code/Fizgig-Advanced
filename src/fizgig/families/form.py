@@ -47,7 +47,7 @@ CAPTION_DROPOUTS = ("Off", "0.05", "0.10 (strong)")
 # rows that belong together, drawn as one box each on the Training tab (app.js renderSection): the box sits where its
 # first row is, its rows side by side, their hints behind its ?
 ROW_GROUPS = (
-    ("lr", "Learning rate", ("LEARNING_RATE", "ADAPTIVE_LR", "ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX")),
+    ("lr", "Learning rate", ("LEARNING_RATE", "ADAPTIVE_LR")),
     ("network", "Network", ("NETWORK_TYPE", "NETWORK_DIM", "NETWORK_ALPHA", "LOKR_FACTOR")),
     ("length", "Length", ("MAX_TRAIN_EPOCHS", "SEED")),
     ("size", "Picture size", ("DATASET_MEGAPIXELS", "CLIP_MEGAPIXELS", "STAGE_MP", "STAGE_UNTIL")),
@@ -408,11 +408,9 @@ def form(desc):
     if desc.adaptive_lr:
         params += [
             _row("ADAPTIVE_LR", "Adaptive LR (auto-adjust based on loss, gradient clipping & weight-norm growth)",
-                 "check", "When on, the Learning Rate box is ignored: the run starts at the geometric midpoint of "
-                 "Min and Max and the watcher sets the rate from there."),
-            # the usual values, with Other... for one of your own (as Blocks Swap): any positive number, 1e-5 style too
-            _row("ADAPTIVE_LR_MIN", "Min LR", "combo", choices=ADAPTIVE_MIN),
-            _row("ADAPTIVE_LR_MAX", "Max LR", "combo", choices=ADAPTIVE_MAX),
+
+                 "check", "Starts at your Learning Rate and adjusts using loss and stability feedback. "
+                 "No manual minimum or maximum is needed."),
         ]
     if desc.train_areas:
         names = [a[0] for a in desc.train_areas]
@@ -618,7 +616,7 @@ def form(desc):
     if desc.ema_default:
         params.append(_row("FAMILY_EMA", "Weight averaging (EMA)", "choice", desc.ema_hint or EMA_HINT,
                            EMA + ((EMA_SHORT,) if desc.ema_short_run else ())))
-    # the on/off tiles together at the bottom of the card, under every plain box (Adaptive LR stays beside its Min/Max)
+    # the on/off tiles together at the bottom of the card, under every plain box
     TILES = ("KREA2_LOSS_WATCH", "KREA2_PER_IMAGE_LR", "KREA2_WARMUP_LOOK", "KREA2_AUTO_RECAPTION", "FAMILY_FAST_ID",
              "FAMILY_TRAINING_ADAPTER")
     UNDER = ("RECAPTION_FIRST", "RECAPTION_SECOND")      # Auto-recaption's pickers, straight under the tiles
@@ -1265,7 +1263,7 @@ def to_preset(desc, values):
     model_keys = {o.key for o in desc.options if o.tab == "model"}
     kind = _kind(desc, values)
     out = {k: v for k, v in values.items() if not k.startswith("__") and k not in model_keys and k != "FAMILY_KIND"
-           and not _not_in_preset(k) and k not in {d for d, _t, _c in CONCEPT_ROWS}
+           and not _not_in_preset(k) and k not in ("ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX") and k not in {d for d, _t, _c in CONCEPT_ROWS}
            and not (k == "LORA_OUTPUT_DIR" and not str(v or "").strip())}      # an empty folder = the default
     out.update(FAMILY_EDIT=kind == "edit", FAMILY_SLIDER=kind == "slider", FAMILY_FT=kind == "finetune")
     if desc.multi_concept:
@@ -1542,15 +1540,15 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
     lokr = str(values.get("NETWORK_TYPE", "")).startswith("LoKR") and kind not in ("slider", "finetune")
     hidden |= {"NETWORK_DIM", "NETWORK_ALPHA"} if lokr else {"LOKR_FACTOR"}
     if lokr:
-        notes["NETWORK_TYPE"] = "LoKR selected: set your learning rate to 5e-5 - or with Adaptive LR, set Max 1e-4 " \
-                                "and Min 5e-5."
+        notes["NETWORK_TYPE"] = "LoKR selected: consider a starting learning rate of 5e-5."
+    hidden |= {"ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX"}
     bad_lr = {}
-    if not values.get("ADAPTIVE_LR") or kind in ("slider", "finetune"):   # these train at the Learning Rate box
-        hidden |= {"ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX"}
-    else:
-        disabled.add("LEARNING_RATE")
-        bad_lr = adaptive_lr_notes(values)       # a value of your own (Other...): said under its box as you type
-        notes.update(bad_lr)
+    if values.get("ADAPTIVE_LR") and kind not in ("slider", "finetune"):
+        from fizgig.families.checks import learning_rate_range
+        problems = learning_rate_range(values)
+        if problems:
+            bad_lr["LEARNING_RATE"] = problems[0]
+            notes.update(bad_lr)
     if kind == "finetune":       # a fine-tune trains at its own fixed rate: no Adaptive LR, on any model
         hidden.add("ADAPTIVE_LR")
     _polora_boxes(values, hidden, force)
@@ -1566,11 +1564,9 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
         raw_args = cleaned_args = ""
     else:
         if str(values.get("OPTIMIZER_TYPE", "")).strip().lower() in ("polora", "polaris_me") and kind not in ("slider", "finetune"):
-            notes["ADAPTIVE_LR"] = "With PoLoRA, Min and Max are its real learning rates (it trains around 1e-2 to " \
-                                   "4e-2), as with Muon; magnitude_scale stays as you set it."
+            notes["ADAPTIVE_LR"] = "PoLoRA / Polaris-ME adapts its real learning rate from the starting rate; magnitude_scale stays as set."
         if str(values.get("OPTIMIZER_TYPE", "")).strip().lower() == "lora_tsd" and kind not in ("slider", "finetune"):
-            notes["ADAPTIVE_LR"] = "With LoRA-TSD, Min and Max are its real learning rates (it trains around 2e-3 to " \
-                                   "1e-2); magnitude_scale stays as you set it, and each step's change stays " \
+            notes["ADAPTIVE_LR"] = "LoRA-TSD adapts its real learning rate; magnitude_scale stays as set, and each step's change stays " \
                                    "capped by max_delta_norm times magnitude_scale."
         from fizgig.training.optimizers import (
             MUON_DEFAULT_ARGS, PRODIGY_DEFAULT_ARGS, strip_muon_args, strip_prodigy_args,
@@ -1754,10 +1750,9 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
         tip = "💡 Hint: " + small[1].format(n=n_pics)
         notes["MAX_TRAIN_EPOCHS"] = notes["MAX_TRAIN_EPOCHS"] + " " + tip if notes.get("MAX_TRAIN_EPOCHS") else tip
     lr_note = _lr_hint(desc, values, kind, image_folder)
-    if lr_note and lr_note[0] not in bad_lr:       # a box's own problem (not a number, Min not below Max) first
+    if lr_note and lr_note[0] not in bad_lr:       # show an invalid starting rate before a hint
         notes[lr_note[0]] = lr_note[1]
-        actions[lr_note[0]] = ({"label": "Use 1e-4 / 2e-4", "values": {"ADAPTIVE_LR_MIN": "1e-4", "ADAPTIVE_LR_MAX": "2e-4"}}
-                               if values.get("ADAPTIVE_LR") else {"label": "Use 1e-4", "values": {"LEARNING_RATE": "1e-4"}})
+        actions[lr_note[0]] = {"label": "Use 1e-4", "values": {"LEARNING_RATE": "1e-4"}}
     if kind in ("edit", "slider"):
         hidden.add("_overtrain_tip")
     if kind != "edit":
@@ -1948,18 +1943,6 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
             "folder_items": folder_items}
 
 
-def adaptive_lr_notes(values):
-    """Adaptive LR's Min / Max as typed (a value of your own via Other...): {box: what's wrong} for one that isn't a
-    positive number (1e-5 style is fine) or a Min that isn't below Max; {} when both are fine."""
-    from fizgig.families.checks import lr_value
-    lo, hi = lr_value(values.get("ADAPTIVE_LR_MIN")), lr_value(values.get("ADAPTIVE_LR_MAX"))
-    out = {}
-    for k, v in (("ADAPTIVE_LR_MIN", lo), ("ADAPTIVE_LR_MAX", hi)):
-        if v is None:
-            out[k] = "Type a positive number, e.g. 1e-5 or 0.00002."
-    if lo is not None and hi is not None and lo >= hi:
-        out["ADAPTIVE_LR_MIN"] = "Min LR must be lower than Max LR."
-    return out
 
 
 def _extras_found(desc, values, image_folder):
@@ -2128,7 +2111,7 @@ def _default_lr(desc) -> str:
 
 
 def _lr_hint(desc, values, kind, image_folder):
-    """The desktop's large-dataset hint: a standard LoRA whose learning rate (adaptive: Min LR) is at or above the
+    """The desktop's large-dataset hint: a standard LoRA whose learning rate (starting rate) is at or above the
     family's lr_hint rate, on more steps an epoch than its count (one picture a step), moves a long way each epoch -
     the best point can fall between two saves. -> (the box it goes under, the text) or None."""
     hint = getattr(desc, "lr_hint", (2e-4, 125))
@@ -2137,8 +2120,7 @@ def _lr_hint(desc, values, kind, image_folder):
     if str(values.get("OPTIMIZER_TYPE") or "").strip().lower() in ("prodigy", "automagic3", "automagic4", "polora", "polaris_me",
                                                                     "lora_tsd"):
         return None                              # their own rate scales (PoLoRA ~2e-2, LoRA-TSD ~5e-3)
-    adaptive = bool(values.get("ADAPTIVE_LR"))
-    key = "ADAPTIVE_LR_MIN" if adaptive else "LEARNING_RATE"
+    key = "LEARNING_RATE"
     raw = str(values.get(key) or "").split(" ")[0].strip()
     try:
         if float(raw) < hint[0] * 0.999:
@@ -2148,10 +2130,6 @@ def _lr_hint(desc, values, kind, image_folder):
     n = _picture_count(image_folder)
     if n is None or n <= hint[1]:
         return None
-    if adaptive:
-        return key, (f"💡 Hint: a large dataset. With {n} images, a Min LR of {raw} moves the LoRA a long way each "
-                     "epoch, so the best point can fall between two saves. A Min LR of 1e-4 and a Max LR of 2e-4 "
-                     "suit a dataset this size.")
     return key, (f"💡 Hint: a large dataset. With {n} images, a learning rate of {raw} moves the LoRA a long way each "
                  "epoch, so the best point can fall between two saves. 1e-4 suits a dataset this size.")
 
@@ -2174,7 +2152,7 @@ def inputs(desc, values, *, models, python, repo_dir, image_folder, cache_root, 
     b = lambda k: bool(v.get(k))
     s = lambda k: str(v.get(k, "") if v.get(k) is not None else "").strip()
     d = {k: val for k, val in v.items() if not k.startswith("_") and k not in ("FAMILY_KIND",)
-         and k not in launch.LEGACY_RECLAIM_KEYS}       # those moved to Preferences: an old saved run's are ignored
+         and k not in launch.LEGACY_RECLAIM_KEYS and k not in ("ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX")}
     # Start's own conversions (lora_trainer_gui._start_training_launch); text that does not convert stays text, so
     # the plan reports it as a problem
     for key, cast in (("LEARNING_RATE", float), ("LORA_LR_RATIO", int), ("NETWORK_DIM", int),
@@ -2183,8 +2161,7 @@ def inputs(desc, values, *, models, python, repo_dir, image_folder, cache_root, 
         try:
             d[key] = cast(s(key) or (8 if key == "LOKR_FACTOR" else ""))
         except ValueError:
-            if key == "LEARNING_RATE" and b("ADAPTIVE_LR") and desc.adaptive_lr:
-                d[key] = 1e-4                    # ignored by the trainer under Adaptive LR (as Start does)
+            pass  # keep invalid input for launch validation; never silently substitute a rate
     d.update(
         FAMILY_EDIT=kind == "edit", FAMILY_SLIDER=kind == "slider", FAMILY_FT=kind == "finetune",
         FAMILY_SLIDER_SOURCE=(("prompts" if s("FAMILY_SLIDER_SOURCE") == "Prompts" else "pairs")

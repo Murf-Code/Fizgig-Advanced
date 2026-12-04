@@ -1,6 +1,7 @@
 """Epoch-level adaptive learning rate: the bi-directional plateau tracker (probe up on steady descent, halve on a
 plateau or a weight-norm jump, with rollback). Used by the standard-layer trainer (families/train.py)."""
 import logging
+import math
 
 import torch
 
@@ -38,6 +39,14 @@ class AdaptiveLR:
     HARD_SPIKE_REL = 0.10   # within HARD_WINDOW epochs after a raise, train loss 10%+ above the epoch that triggered it:
     HARD_WINDOW = 2         # the raise overshot - back to the pre-raise LR and cool down (no 3-epoch plateau wait)
     COOLDOWN = 2            # after a halving, this many epochs before a plateau can count again: fresh evidence first
+
+    @classmethod
+    def from_start(cls, start_lr, clip_signal=False):
+        start = float(start_lr)
+        lo, hi = start * 1e-6, start * 1e6
+        if not (0 < lo < start < hi and math.isfinite(hi)):
+            raise ValueError("Adaptive LR requires a finite positive starting rate")
+        return cls(lo, hi, clip_signal=clip_signal)
 
     def __init__(self, min_lr, max_lr, clip_signal=False):
         """clip_signal: Klein's rules - a grad-clip ratio over 50% of the epoch's steps is a stability signal
@@ -114,7 +123,7 @@ class AdaptiveLR:
 
     def _top(self):
         """The highest rate a probe may set: max_lr, or the learned ceiling when it is lower."""
-        return self.max_lr if self.ceiling is None else min(self.max_lr, self.ceiling)
+        return self.max_lr if self.ceiling is None else max(self.min_lr, min(self.max_lr, self.ceiling))
 
     def _learn_ceiling(self, epoch, cur_lr):
         """A cut is being made at `epoch` from `cur_lr`: when it follows a probe up closely and comes from the rate
@@ -184,7 +193,7 @@ class AdaptiveLR:
         self._tracker_boundary(epoch, current_loss, network, optimizer, val_loss=val_loss)
         new = optimizer.param_groups[0]["lr"]
         if use_val and hard and new >= cur and self.pre_raise_lr is not None:
-            back = max(float(self.pre_raise_lr), self.min_lr)
+            back = min(self.max_lr, max(float(self.pre_raise_lr), self.min_lr))
             for pg in optimizer.param_groups:
                 pg["lr"] = back
             self.cooldown = self.COOLDOWN

@@ -26,10 +26,8 @@ def number(label, raw, cast, minimum=None):
 
 
 def learning_rate(v):
-    """The Learning Rate box, unless Adaptive LR is on (the box is ignored and greyed then)."""
-    if v.get("ADAPTIVE_LR"):
-        return []
-    return number("Learning Rate", v.get("LEARNING_RATE", ""), float, 0)
+    """Validate the configured starting rate even when Adaptive LR is on."""
+    return learning_rate_range(v)
 
 
 def network(v, lokr=False):
@@ -79,20 +77,16 @@ def lr_value(x):
 
 
 def learning_rate_range(v):
-    """With Adaptive LR on, Min and Max must be positive numbers (any, via Other...) with Min < Max (the run starts
-    at their geometric midpoint); off, the Learning Rate must be positive."""
-    if v.get("ADAPTIVE_LR"):
-        lo, hi = lr_value(v.get("ADAPTIVE_LR_MIN")), lr_value(v.get("ADAPTIVE_LR_MAX"))
-        if lo is None or hi is None:
-            return ["Adaptive Min/Max LR must be positive numbers (e.g. 1e-5)."]
-        if lo >= hi:
-            return [f"Adaptive Min LR ({lo:g}) must be lower than Max LR ({hi:g})."]
-        return []
+    """Legacy Min/Max inputs no longer determine the starting rate."""
+    import math
     try:
-        if float(v.get("LEARNING_RATE")) <= 0:
-            return ["Learning rate must be positive"]
+        rate = float(v.get("LEARNING_RATE"))
     except (TypeError, ValueError):
-        return ["Learning rate must be a valid number"]
+        return ["Learning Rate must be a positive finite number"]
+    if not math.isfinite(rate) or rate <= 0:
+        return ["Learning Rate must be a positive finite number"]
+    if v.get("ADAPTIVE_LR") and not (0 < rate * 1e-6 < rate < rate * 1e6 and math.isfinite(rate * 1e6)):
+        return ["Learning Rate is outside the finite Adaptive LR emergency range"]
     return []
 
 

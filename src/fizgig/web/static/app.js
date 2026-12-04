@@ -964,8 +964,6 @@ function stripMuonArgs(raw) { return _stripOptKeys(raw, MUON_DEFAULT_ARGS, MUON_
 const POLORA_ONLY_KEYS = new Set(["magnitude_scale", "curvature_beta", "beta1", "delta", "higham_iters", "compile",
   "decay_start", "decay_type", "log_norms_every"]);
 const POLORA_DEFAULT_ARGS = {magnitude_scale: "3", compile: "True"};
-const POLORA_ADAPTIVE = {ADAPTIVE_LR_MIN: "1e-2", ADAPTIVE_LR_MAX: "4e-2"};   // Adaptive LR's real range for PoLoRA
-const ADAPTIVE_USUAL = {ADAPTIVE_LR_MIN: "1e-5", ADAPTIVE_LR_MAX: "4e-4"};   // the form's defaults (form.py)
 // to: the optimizer it switches to - LoRA-TSD reads PoLoRA's magnitude_scale too (optimizers.py SHARED_POLORA_KEYS)
 const SHARED_POLORA_KEYS = {lora_tsd: ["magnitude_scale"], polaris_me: [...POLORA_ONLY_KEYS]};
 function stripPoloraArgs(raw, to) {
@@ -985,7 +983,6 @@ function setOptArg(raw, key, val) {      // key=val in place of the word already
 const SOAP_ONLY_KEYS = new Set(["shampoo_beta", "precondition_frequency", "max_precond_dim", "merge_dims",
   "precondition_1d", "normalize_grads", "data_format", "correct_bias", "memory_mode", "chunk_rows", "compact_rank", "variance_transport"]);
 const TSD_ONLY_KEYS = new Set(["ball_iters", "max_delta_norm", "ridge_eps", "balance", "zero_eps", "log_every"]);
-const TSD_ADAPTIVE = {ADAPTIVE_LR_MIN: "2e-3", ADAPTIVE_LR_MAX: "1e-2"};   // Adaptive LR's real range for LoRA-TSD
 const TSD_DEFAULT_ARGS = {magnitude_scale: "3"};   // filled in Optimizer Args when picked (as PoLoRA's)
 
 function familyDefaultLr() {
@@ -1057,9 +1054,6 @@ function onValue(r, val) {
         S.values.OPTIMIZER_ARGS = "max_precond_dim=512 precondition_frequency=10 weight_decay=0.01";
         S.values.PURESOAP_BOUND = "512";
         const touched = ["LEARNING_RATE", "OPTIMIZER_ARGS", "PURESOAP_BOUND"];
-        if (["polora", "polaris_me", "lora_tsd"].includes(prevOpt)) {
-          Object.assign(S.values, ADAPTIVE_USUAL); touched.push(...Object.keys(ADAPTIVE_USUAL));
-        }
         syncInputs(touched);
       }
     } else if (["muon", "muon_me"].includes(opt)) {
@@ -1072,13 +1066,9 @@ function onValue(r, val) {
       syncInputs(touched);
     } else if (["polora", "polaris_me"].includes(opt)) {
       // PoLoRA: magnitude_scale=3 (2.5-3 works well at LR 2e-2) and compile=True pre-filled, each unless the args
-      // already say. Adaptive LR moves its real rate, as with
-      // Muon: Min/Max start around it (1e-2 to 4e-2, midpoint 2e-2)
+      // already say. Adaptive LR starts from the configured real rate.
       const touched = ["OPTIMIZER_ARGS"];
       if (wasProdigy || !["polora", "polaris_me"].includes(prevOpt)) { S.values.LEARNING_RATE = "2e-2"; touched.push("LEARNING_RATE"); }
-      if (prevOpt === "lora_tsd" || (!["polora", "polaris_me"].includes(prevOpt) && !(parseFloat(S.values.ADAPTIVE_LR_MAX) >= 1e-3))) {
-        Object.assign(S.values, POLORA_ADAPTIVE); touched.push(...Object.keys(POLORA_ADAPTIVE));
-      }
       let a = (wasProdigy || wasMuon) ? "" : curArgs;
       for (const [k, v] of Object.entries(opt === "polaris_me" ? {...POLORA_DEFAULT_ARGS, compile: "False"} : POLORA_DEFAULT_ARGS)) {
         if (!new RegExp(`(^|[\\s,])${k}\\s*=`).test(a)) a = (a ? a + " " : "") + `${k}=${v}`;
@@ -1087,12 +1077,9 @@ function onValue(r, val) {
       syncInputs(touched);
     } else if (opt === "lora_tsd") {
       // LoRA-TSD: starts at LR 5e-3 (its reference setting) with magnitude_scale=3 (unless the args already say);
-      // Adaptive LR moves its real rate, 2e-3 to 1e-2
+      // Adaptive LR starts from the configured real rate.
       const touched = ["OPTIMIZER_ARGS"];
       if (prevOpt !== "lora_tsd") { S.values.LEARNING_RATE = "5e-3"; touched.push("LEARNING_RATE"); }
-      if (["polora", "polaris_me"].includes(prevOpt) || (prevOpt !== "lora_tsd" && !(parseFloat(S.values.ADAPTIVE_LR_MAX) >= 1e-3))) {
-        Object.assign(S.values, TSD_ADAPTIVE); touched.push(...Object.keys(TSD_ADAPTIVE));
-      }
       let a = (wasProdigy || wasMuon) ? "" : curArgs;
       for (const [k, v] of Object.entries(TSD_DEFAULT_ARGS)) {
         if (!new RegExp(`(^|[\\s,])${k}\\s*=`).test(a)) a = (a ? a + " " : "") + `${k}=${v}`;
@@ -1105,9 +1092,6 @@ function onValue(r, val) {
           (prevOpt === "lora_tsd" && parseFloat(S.values.LEARNING_RATE) >= 1e-3)) {
         S.values.LEARNING_RATE = (opt === "automagic3" || opt === "automagic4") ? "1e-6" : familyDefaultLr();
         touched.push("LEARNING_RATE");
-      }
-      if ((["polora", "polaris_me", "lora_tsd"].includes(prevOpt)) && parseFloat(S.values.ADAPTIVE_LR_MAX) >= 1e-3) {   // their range: back to the usual
-        Object.assign(S.values, ADAPTIVE_USUAL); touched.push(...Object.keys(ADAPTIVE_USUAL));
       }
       const nextArgs = (wasProdigy || wasMuon) ? "" : curArgs;
       if (wasProdigy || wasMuon || nextArgs !== String(S.values.OPTIMIZER_ARGS || "").trim()) {
@@ -2400,7 +2384,7 @@ const RESUME_KEYS = ["SAMPLE_PROMPT", "SAMPLE_PAIRS", "SAMPLE_PAIRED", "SAMPLE_S
   "FAMILY_TURBO_STRENGTH", "FAMILY_TURBO_ON", "SAMPLE_CHECKPOINT", "BLOCKS_SWAP", "FAMILY_PREVIEW_LOOK",
   "SAMPLE_EVERY_N_EPOCHS", "SAMPLE_LATER", "SAMPLE_UNTIL_EPOCH", "SAMPLE_EVERY_AFTER",
   "SAVE_EVERY_N_EPOCHS", "SAVE_LATER", "SAVE_UNTIL_EPOCH", "SAVE_EVERY_AFTER",
-  "LEARNING_RATE", "ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX"];
+  "LEARNING_RATE"];
 
 // while this model's run is paused, the rows Resume uses are marked "Applies on Resume"
 function resumeMarks() {
@@ -3001,7 +2985,7 @@ function runSummary() {
       `batch ${v.BATCH_SIZE || 1}`, v.DATASET_MEGAPIXELS ? `${v.DATASET_MEGAPIXELS} MP` : "",
       v.STAGE_MP && v.STAGE_MP !== "Off" ? `${v.STAGE_MP} MP for the first ${v.STAGE_UNTIL || "30%"}` : ""].filter(Boolean).join(" · ")),
     cell("Optimizer", [yes("FAMILY_FT") ? (v.FAMILY_FT_OPTIMIZER || "Adafactor (recommended)") : v.OPTIMIZER_TYPE,
-      yes("ADAPTIVE_LR") ? `Adaptive LR ${v.ADAPTIVE_LR_MIN} to ${v.ADAPTIVE_LR_MAX}` :
+      yes("ADAPTIVE_LR") ? `Adaptive LR from ${v.LEARNING_RATE}` :
       v.LEARNING_RATE ? `from ${v.LEARNING_RATE}` : ""].filter(Boolean).join(" · ")),
     cell("Network", net.filter(Boolean).join(" · ")),
     cell("Memory", [v.BLOCKS_SWAP ? `block swap ${first(v.BLOCKS_SWAP)}` : "",

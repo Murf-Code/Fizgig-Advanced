@@ -2944,15 +2944,14 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     "native group LR, full probes, decay and skipped momentum are unchanged.")
     _polora = optimizer.__class__.__name__ == "Polora"
     if _polora:
-        # PoLoRA: Adaptive LR and per-image LR move its learning rate, as with every other optimizer (Min/Max are real
-        # rates; magnitude_scale stays as set); the LR scheduler stands down. Its factor sizes go to the graph and,
+        # PoLoRA: Adaptive LR and per-image LR move its actual starting rate (magnitude_scale stays as set); the LR scheduler stands down. Its factor sizes go to the graph and,
         # at the same steps, to the log (the graph's "PoLoRA factor size" switch shows or hides both).
         optimizer.log_norms_every = optimizer.record_every = optimizer.log_norms_every or POLORA_FACTOR_EVERY
         optimizer.set_magnitude_factors(image=1.0, adaptive=1.0)
         if per_image_lr:
             logger.info("[per-image LR] on with PoLoRA: each image's factor scales the learning rate for its step")
         if adaptive_lr:
-            logger.info("[adaptive_lr] on with PoLoRA: it moves the learning rate between Min and Max "
+            logger.info("[adaptive_lr] on with PoLoRA: it moves the learning rate from its starting value "
                         "(magnitude_scale stays as set)")
         if warmup_look_outliers:
             logger.info("[per-image LR] the look warm-up is off - PoLoRA sets its own step size")
@@ -2975,16 +2974,15 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             per_image_lr = False
         logger.info(f"[optimizer] {opt_label} owns the learning rate from here ({optimizer_lr(optimizer):.2e} is its start); "
                     f"the LR scheduler stands down")
-    box_learning_rate = learning_rate   # the Learning Rate box, before adaptive LR's midpoint (saved for a resume)
-    if adaptive_lr:                   # the watcher owns the rate: start at the geometric midpoint of Min/Max
-        learning_rate = math.sqrt(adaptive_lr_min * adaptive_lr_max)
-        for g in optimizer.param_groups:
-            g["lr"] = learning_rate
-        logger.info(f"[adaptive_lr] ENABLED - start_lr={learning_rate:.3e} min_lr={adaptive_lr_min:.3e} "
-                    f"max_lr={adaptive_lr_max:.3e} (the Learning Rate box is ignored; optimizer {optimizer_type}; "
-                    f"following {'validation loss when it runs' if adaptive_lr_on_val else 'smoothed training loss'})")
-    adaptive = (AdaptiveLR(adaptive_lr_min, adaptive_lr_max, clip_signal=desc.adaptive_lr_clip_signal)
+    box_learning_rate = learning_rate
+    adaptive = (AdaptiveLR.from_start(learning_rate, clip_signal=desc.adaptive_lr_clip_signal)
                 if adaptive_lr else None)
+    if adaptive:
+        adaptive_lr_min, adaptive_lr_max = adaptive.min_lr, adaptive.max_lr
+        logger.info(f"[adaptive_lr] ENABLED - start_lr={learning_rate:.3e} "
+                    f"emergency floor={adaptive_lr_min:.3e} ceiling={adaptive_lr_max:.3e}; "
+                    f"legacy Min/Max ignored; optimizer {optimizer_type}; "
+                    f"following {'validation loss when it runs' if adaptive_lr_on_val else 'smoothed training loss'}")
     ema = None
     from fizgig.training.epoch_safety import TransactionalEMA
     from fizgig.training.ema import EMAWeights
@@ -5289,8 +5287,8 @@ def setup_parser():
     p.add_argument("--share_worker", default=None, help="a helper's training share: take each epoch's start LoRA "
                    "and share from this folder's job files, train this computer's images, write the result back")
     p.add_argument("--adaptive_lr", action="store_true")
-    p.add_argument("--adaptive_lr_min", type=float, default=1e-4)
-    p.add_argument("--adaptive_lr_max", type=float, default=2e-4)
+    p.add_argument("--adaptive_lr_min", type=float, default=1e-4, help="Legacy compatibility only; ignored")
+    p.add_argument("--adaptive_lr_max", type=float, default=2e-4, help="Legacy compatibility only; ignored")
     p.add_argument("--adaptive_lr_train_loss", action="store_true",
                    help="Adaptive LR follows the smoothed training loss even when validation loss is on")
     p.add_argument("--max_grad_norm", type=float, default=1.0)
