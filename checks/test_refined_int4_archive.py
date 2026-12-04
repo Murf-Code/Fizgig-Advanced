@@ -131,3 +131,34 @@ def test_qualification_workload_rejection(rank,alpha,mp):
     with pytest.raises(ValueError):
         qualify_workload(rank,alpha,mp)
     qualify_workload(32,32,1.048576)
+
+
+@pytest.mark.parametrize("has_archive", [False, True])
+def test_auto_queue_pins_candidate_presence_and_manual_swap(tmp_path, monkeypatch, has_archive):
+    from fizgig.families.launch import PRECISION_LABELS
+    raw = tmp_path/"raw"
+    raw.write_bytes(b"raw")
+    packed = tmp_path/"packed"
+    if has_archive:
+        packed.write_bytes(b"pack")
+    monkeypatch.setattr(archive, "ARCHIVE_BYTES", 4)
+    models = {"krea2_raw_dit": str(raw), "krea2_refined_int4": str(packed)}
+    vals = {"FAMILY_PRECISION": PRECISION_LABELS["auto"], "BLOCKS_SWAP": "Auto (detect from GPU)"}
+    pinned = archive.pin_launch(vals, models)
+    expected = dict(models, krea2_refined_int4=str(packed) if has_archive else "")
+    assert archive.pinned_models("krea2", pinned) == expected
+    assert pinned[archive.PIN_KEY]["swap"] == -1
+    replacement = tmp_path/"replacement"
+    replacement.write_bytes(b"pack")
+    edited = archive.preserve_edit_pin("krea2", dict(vals, MAX_TRAIN_EPOCHS=3), pinned)
+    assert {**models, "krea2_refined_int4": str(replacement),
+            **archive.pinned_models("krea2", edited)} == expected
+    with pytest.raises(ValueError, match="differs"):
+        archive.preserve_edit_pin("krea2", dict(vals, BLOCKS_SWAP="22"), pinned)
+    # All legal resolved layouts are accepted; the actual saved swap is sealed.
+    for n in (0, 18, 22, 26):
+        base = archive.qualification_recipe(family="krea2", precision="refined_int4",
+            archive_path=str(packed), global_replay=True, selective=False,
+            optimizer="muon_me", swap=n, auto_batch=False, auto_reclaim=False)
+        archive.require_resume_base(base, base)
+        assert archive.resolve_saved_base("auto", -1, {"precision": "refined_int4", "swap": n}) == ("refined_int4", n)
