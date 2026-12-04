@@ -66,3 +66,86 @@ def test_files_it_cannot_tell_apart_are_left_alone(tmp_path):
     before = dict(prefs)
     assert not fm.repair_links(prefs, str(tmp_path), log=lambda m: None)
     assert prefs == before
+
+
+def test_refined_download_is_opt_in_and_locked(tmp_path, monkeypatch):
+    from fizgig.krea2 import refined_int4_archive as a
+    from fizgig.families.krea2 import KREA2
+    import hashlib
+    payload = b"verified test archive"
+    monkeypatch.setattr(a, "ARCHIVE_BYTES", len(payload))
+    monkeypatch.setattr(a, "ARCHIVE_SHA256", hashlib.sha256(payload).hexdigest())
+    desc = next(f for f in KREA2.model_files if f.pref_key == "krea2_refined_int4")
+    assert desc.repo == a.ARCHIVE_REPO and desc.path == a.ARCHIVE_FILENAME
+    assert not desc.bulk_fetch and not desc.required and not desc.gated
+    assert not any(w.pref_key == desc.pref_key for w in fm.FAMILIES["krea2"])
+    from fizgig.utils import hf_public
+    monkeypatch.setattr(fm, "EMIT_PROGRESS", False)
+    def offline(**kw):
+        raise OSError("offline test")
+    monkeypatch.setattr(hf_public, "download", offline)
+    models = tmp_path / "models"
+    models.mkdir()
+    prefs = tmp_path / "prefs.json"
+    prefs.write_text(json.dumps({"other":"keep"}))
+    assert not fm.fetch_refined_int4(str(models), str(prefs), log=lambda _:None)
+    assert json.loads(prefs.read_text()) == {"other":"keep"}
+    local = models / a.ARCHIVE_LOCAL_NAMES[1]
+    local.write_bytes(payload)
+    assert fm.fetch_refined_int4(str(models), str(prefs), log=lambda _:None)
+    assert json.loads(prefs.read_text()) == {"other":"keep", "krea2_refined_int4":str(local)}
+    local.write_bytes(b"x" * len(payload))
+    assert not fm.fetch_refined_int4(str(models), str(prefs), log=lambda _:None)
+
+
+def test_refined_download_verifies_before_publish(tmp_path, monkeypatch):
+    from fizgig.krea2 import refined_int4_archive as a
+    from fizgig.utils import hf_public
+    import hashlib
+    payload = b"verified test archive"
+    monkeypatch.setattr(a, "ARCHIVE_BYTES", len(payload))
+    monkeypatch.setattr(a, "ARCHIVE_SHA256", hashlib.sha256(payload).hexdigest())
+    monkeypatch.setattr(fm, "EMIT_PROGRESS", False)
+    models = tmp_path / "models"
+    prefs = tmp_path / "prefs.json"
+    prefs.write_text(json.dumps({"other":"keep"}))
+    calls = []
+    def download(**kw):
+        calls.append(kw)
+        path = os.path.join(kw["local_dir"], kw["filename"])
+        with open(path, "wb") as f:
+            f.write(b"x" * len(payload) if len(calls)==1 else payload)
+        return path
+    monkeypatch.setattr(hf_public, "download", download)
+    assert not fm.fetch_refined_int4(str(models), str(prefs), token="test-token", log=lambda _:None)
+    assert not (models / a.ARCHIVE_FILENAME).exists()
+    assert not (models / ".refined_int4_download" / a.ARCHIVE_FILENAME).exists()
+    assert json.loads(prefs.read_text()) == {"other":"keep"}
+    assert fm.fetch_refined_int4(str(models), str(prefs), token="test-token", log=lambda _:None)
+    assert (models / a.ARCHIVE_FILENAME).read_bytes() == payload
+    assert json.loads(prefs.read_text())["krea2_refined_int4"] == str(models / a.ARCHIVE_FILENAME)
+    assert all(c["repo_id"] == a.ARCHIVE_REPO for c in calls)
+    assert fm.fetch_refined_int4(str(models), str(prefs), log=lambda _:None)
+    assert len(calls) == 2
+
+def test_refined_public_download_does_not_require_token(tmp_path, monkeypatch):
+    from fizgig.krea2 import refined_int4_archive as a
+    from fizgig.utils import hf_public
+    import hashlib
+    payload = b"verified public archive"
+    monkeypatch.setattr(a, "ARCHIVE_BYTES", len(payload))
+    monkeypatch.setattr(a, "ARCHIVE_SHA256", hashlib.sha256(payload).hexdigest())
+    monkeypatch.setattr(fm, "EMIT_PROGRESS", False)
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    calls = []
+    def download(**kw):
+        calls.append(kw)
+        path = os.path.join(kw["local_dir"], kw["filename"])
+        with open(path, "wb") as f:
+            f.write(payload)
+        return path
+    monkeypatch.setattr(hf_public, "download", download)
+    prefs = tmp_path / "prefs.json"
+    assert fm.fetch_refined_int4(str(tmp_path / "models"), str(prefs), log=lambda _:None)
+    assert len(calls) == 1 and calls[0]["token"] is None
+    assert json.loads(prefs.read_text())["krea2_refined_int4"].endswith(a.ARCHIVE_FILENAME)

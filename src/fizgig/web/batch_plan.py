@@ -207,6 +207,7 @@ def refined_preview_issue(desc, values, req, run):
     def issue(reason, action=None):
         return dict(precision=precision, swap=swap, swap_auto=swap == -1,
                     unavailable=True, reason="Refined INT4: " + reason,
+                    archive_download_required=not available_archive(run.get("refined_archive")),
                     **({"action": action} if action else {}))
     if not run.get("global_replay"):
         return issue("requires Global replay (Other Options → Training method).",
@@ -217,7 +218,7 @@ def refined_preview_issue(desc, values, req, run):
     if not -1 <= swap <= 26:
         return issue("block swap must be Auto or 0–26.")
     if not available_archive(run.get("refined_archive")):
-        return issue("set the locked Refined INT4 archive in Preferences (missing or wrong size).")
+        return issue("download or locate the verified archive in Krea 2 Preferences (missing or wrong size).")
     return None
 
 

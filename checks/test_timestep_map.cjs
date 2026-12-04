@@ -154,3 +154,17 @@ assert.equal(batchBudget.rows.reduce((s,r)=>s+r.value,0),12);
 console.log("VRAM batch memory: separate animated segment conserves total budget.");
 
 assert.equal(planLabel({precision:"int8",swap:26,swap_auto:true,auto_no_fit:true}),"INT8 · Block swap: Auto (no fit; 26-block candidate)");
+
+const setupStart=source.indexOf("function refinedInt4NeedsSetup(");
+const setupEnd=source.indexOf('// "Download models for me"',setupStart);
+const needsSetup=vm.runInNewContext(source.slice(setupStart,setupEnd)+"\nrefinedInt4NeedsSetup");
+assert.equal(needsSetup("krea2",{FAMILY_PRECISION:"Refined INT4"},{},null),true);
+assert.equal(needsSetup("krea2",{FAMILY_PRECISION:"Refined INT4"},{krea2_refined_int4:"local"},null),false);
+assert.equal(needsSetup("krea2",{FAMILY_PRECISION:"Refined INT4"},{krea2_refined_int4:"local"},{archive_download_required:true}),true);
+assert.equal(needsSetup("krea2",{FAMILY_PRECISION:"Auto"},{},null),false);
+assert.equal(needsSetup("klein",{FAMILY_PRECISION:"Refined INT4"},{},null),false);
+assert.ok(source.includes('refined:true,token:token.value.trim()'));
+assert.ok(!source.includes('accepted:accepted.checked'));
+assert.ok(source.includes('Download and use are subject to the '));
+assert.ok(source.includes('m.repo && m.path && m.bulk_fetch !== false'));
+console.log("Refined INT4 first-use prompt and separate download wiring passed.");

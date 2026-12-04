@@ -8,6 +8,9 @@ from pathlib import Path
 
 ARCHIVE_SHA256 = "80364891a77bb0f0b8b2bf563eeedbf333644bbe0036df6349a3dee4054df251"
 ARCHIVE_BYTES = 6_457_440_864
+ARCHIVE_REPO = "Murf-Codes/Krea-2-RAW-Refined-INT4"
+ARCHIVE_FILENAME = "krea2-raw-refined-int4.safetensors"
+ARCHIVE_LOCAL_NAMES = (ARCHIVE_FILENAME, "q4-refined-research.safetensors")
 PAYLOAD_BYTES = 6_457_393_152
 PROJECTION_COUNT = 224
 ARCHIVE_PROTOCOL = "q4-nibble-execution-v2"

@@ -10,6 +10,8 @@ from fizgig.families.description import (
 )
 from fizgig.training import timestep_spread
 
+from fizgig.krea2.refined_int4_archive import ARCHIVE_REPO, ARCHIVE_FILENAME, ARCHIVE_BYTES
+
 _COMFY = "Comfy-Org/Krea-2"
 
 
@@ -113,9 +115,13 @@ KREA2 = FamilyDescription(
         ModelFile("krea2_raw_dit", "Krea 2 RAW DiT", True, _COMFY, "diffusion_models/krea2_raw_bf16.safetensors",
                   25.9, "The undistilled base the LoRA trains on.", role="dit"),
         ModelFile("krea2_refined_int4", "Refined INT4 projection archive", False,
-                  size_gb=6.46, role="refined_int4_archive", bulk_fetch=False,
-                  note="Local locked archive; the matching RAW BF16 DiT is also required. "
-                       "No public download is available yet."),
+                  ARCHIVE_REPO, ARCHIVE_FILENAME, ARCHIVE_BYTES / 2**30,
+                  role="refined_int4_archive", bulk_fetch=False,
+                  download_label="Model & licence",
+                  download_note="6.46 GB · optional, required only for Refined INT4",
+                  note="Purpose-built for LoRA training in Fizgig. Not a standalone inference checkpoint. "
+                       "Download or locate the verified archive below. The matching RAW BF16 DiT is also required. "
+                       "Download and use are subject to the Krea 2 Community License."),
         ModelFile("krea2_vae", "Qwen-Image VAE", True, _COMFY, "vae/qwen_image_vae.safetensors", 0.25,
                   "16 latent channels, 8x.", role="vae"),
         ModelFile("krea2_text_encoder", "Qwen3-VL-4B text encoder", True, _COMFY,
