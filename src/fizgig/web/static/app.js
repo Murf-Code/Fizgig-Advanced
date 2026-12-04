@@ -424,9 +424,9 @@ function buildTimestepMap(spec) {
     if (text) n.textContent = text;
     return n;
   };
-  const svg = svgNode("svg", {viewBox: "0 0 420 86", class: "timestep-map-plot", tabindex: "0",
+  const svg = svgNode("svg", {viewBox: "0 0 420 114", class: "timestep-map-plot", tabindex: "0",
     role: "group", "aria-label": "Timestep probability chart. Use left and right arrows to explore bins; Enter pins, Escape clears."});
-  const x = 29, y = 9, w = 381, h = 58, n = 20, bw = w / n;
+  const x = 29, y = 9, w = 381, h = 86, n = 20, bw = w / n;
   const window = svgNode("rect", {x, y, width: w, height: h, class: "tm-window"});
   svg.append(window);
   for (const frac of [0, .5, 1]) svg.append(svgNode("line", {x1: x, x2: x+w, y1: y+h*(1-frac), y2: y+h*(1-frac), class: "tm-grid"}));
@@ -437,7 +437,7 @@ function buildTimestepMap(spec) {
   const baseline = svgNode("path", {class:"tm-baseline", fill:"none"});
   const marker = svgNode("rect", {x, y, width:bw, height:h, class:"tm-marker", visibility:"hidden"});
   svg.append(baseline, marker);
-  for (const t of [0,250,500,750,1000]) svg.append(svgNode("text", {x:x+w*t/1000, y:80,
+  for (const t of [0,250,500,750,1000]) svg.append(svgNode("text", {x:x+w*t/1000, y:108,
     "text-anchor": t === 0 ? "start" : t === 1000 ? "end" : "middle", class:"tm-tick"}, String(t)));
   const legend = el("div", {class:"timestep-map-legend"},
     el("span", {class:"tm-selected-key", text:"Selected focus"}),
@@ -455,8 +455,7 @@ function buildTimestepMap(spec) {
       el("span", {text:name}), share, el("small", {text:range}));
     zones.append(button);
   });
-  const note = el("div", {class:"timestep-map-foot"});
-  root.append(title, svg, legend, zones, status, note);
+  root.append(title, svg, legend, zones, status);
   let data = null, active = -1, pinned = false, last = "";
   const inspect = (i, announce = false) => {
     if (!data || data.error) return;
@@ -497,7 +496,7 @@ function buildTimestepMap(spec) {
       bars.forEach(b => { b.setAttribute("height",0); b.setAttribute("y",y+h); });
       baseline.setAttribute("d",""); window.setAttribute("width",0); clear();
       ticks.forEach(t => t.textContent = ""); shares.forEach(s => s.textContent="—");
-      status.textContent = data.error; note.textContent = ""; return;
+      status.textContent = data.error; title.removeAttribute("title"); return;
     }
     const peak = Math.max(...data.selected,...data.baseline);
     const top = Math.max(.05, Math.ceil(peak*20)/20);
@@ -511,7 +510,7 @@ function buildTimestepMap(spec) {
       (i===0?"M":"L")+(x+(i+.5)*bw)+" "+(y+h-h*v/top)).join(" "));
     legend.lastChild.hidden = data.preset === "default";
     shares.forEach((s,i) => s.textContent = (data.shares[i]*100).toFixed(1)+"%");
-    note.textContent = (data.size ? `Estimated for a ${data.size} × ${data.size} target bucket; actual bucket sizes may differ. ` :
+    title.title = (data.size ? `Estimated for a ${data.size} × ${data.size} target bucket; actual bucket sizes may differ. ` :
       spec.kind === "ddpm" ? "Discrete SDXL training timesteps, shown on the 0–1000 UI scale. " : "Model's training sampler. ")
       + (data.size && values.STAGE_MP && values.STAGE_MP !== "Off" ? "Smaller training stages have their own shift. " : "")
       + "Probabilities, not a measure of learning quality.";

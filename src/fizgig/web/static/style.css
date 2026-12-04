@@ -6271,7 +6271,7 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 .timestep-map { justify-self:start; box-sizing:border-box; width:min(100%, 500px); min-width:0; padding:7px 10px; border:1px solid var(--border);
   border-radius:10px; background:var(--bg-inset); color:var(--text-primary); font-size:12px; }
 .timestep-map-title { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:baseline; gap:4px 12px; }
-.timestep-map-title > span,.timestep-map-foot,.timestep-map-legend,.tm-zone small { color:var(--text-secondary); font-size:11px; }
+.timestep-map-title > span,.timestep-map-legend,.tm-zone small { color:var(--text-secondary); font-size:11px; }
 .timestep-map-plot { display:block; width:100%; height:auto; margin:2px 0 0; cursor:crosshair; }
 .timestep-map-plot:focus-visible,.tm-zone:focus-visible { outline:2px solid var(--accent); outline-offset:2px; border-radius:4px; }
 .tm-grid { stroke:var(--border); stroke-width:1; }
@@ -6291,5 +6291,4 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 .tm-zone b { color:var(--accent-hover); font-size:14px; font-variant-numeric:tabular-nums; }
 .tm-zone:hover,.tm-zone[aria-pressed="true"] { border-color:var(--accent); background:var(--accent-subtle); }
 .timestep-map-status { margin-top:4px; min-height:2.5em; line-height:1.35; }
-.timestep-map-foot { margin-top:4px; line-height:1.3; }
 @media(prefers-reduced-motion:reduce) { .tm-bar { transition:none; } }
