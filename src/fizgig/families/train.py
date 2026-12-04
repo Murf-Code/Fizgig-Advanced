@@ -1685,8 +1685,12 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         vesper.verify_sources()
         max_grad_norm = 0.0  # Round 13 performs gauge-invariant tangent clipping internally.
         logger.info("[vesper] WIP candidate: compact Round 13, guarded same-state accelerated selector")
-    if global_replay and str(optimizer_type).strip().lower() in ("muon_me", "polaris_me"):
-        raise RuntimeError("Muon-ME and Polaris-ME are WIP Standard-training candidates; Global Replay support is validated separately.")
+    # Both ME implementations consume the ordinary accumulated LoRA gradients.
+    # Unrestricted replay does not suspend parameters or use probe anchors.
+    # Keep Selective separately gated until its checkpoint lifecycle is reconciled.
+    if selective_global_replay and str(optimizer_type).strip().lower() in ("muon_me", "polaris_me"):
+        raise RuntimeError("Muon-ME and Polaris-ME support Global Replay with Selective block check off; "
+                           "Selective checkpoint continuation is being qualified.")
     if selective_compensation and (not selective_global_replay or str(optimizer_type).strip().lower() != "muon"):
         raise RuntimeError("Selective LR compensation requires Krea 2 Global replay, "
                            "Selective block check and the built-in Muon optimizer.")
