@@ -458,3 +458,38 @@ def test_auto_pinned_swap_filters_incompatible_precision():
         quant.plan(desc, drv, "auto", 8, free_gb=30.0, dit_path="model")
     with pytest.raises(ValueError, match="supported maximum"):
         quant.plan(desc, drv, "auto", 27, free_gb=30.0)
+
+
+def test_refined_shared_plan_reports_and_rejects_exact_storage_shortfalls(monkeypatch):
+    from fizgig.families import hardware_plan, vram_plan
+    from fizgig.families.registry import get
+    from fizgig.krea2.refined_int4_archive import PAYLOAD_BYTES
+    import pytest
+
+    shapes = {"attn.wq": (6144, 6144), "attn.wk": (1536, 6144),
+              "attn.wv": (1536, 6144), "attn.gate": (6144, 6144),
+              "attn.wo": (6144, 6144), "mlp.up": (16384, 6144),
+              "mlp.gate": (16384, 6144), "mlp.down": (6144, 16384)}
+    inventory = [(f"blocks.{i}.{name}", shape)
+                 for i in range(28) for name, shape in shapes.items()]
+    monkeypatch.setattr(vram_plan, "target_inventory", lambda *a, **kw: inventory)
+    desc = get("krea2")
+    run = dict(dit_path="mock", network_type="lora", network_dim=32,
+               optimizer_type="muon_me", ema_decay=.98, global_replay=True)
+    for gpu, host, status in ((.1, 32, "gpu"), (12, 4, "host"),
+                              (12, 32, "unknown"), (12, 64, "unknown")):
+        monkeypatch.setattr(hardware_plan, "host_memory_snapshot",
+                            lambda: {"host_available_gib": host, "host_total_gib": host})
+        result = vram_plan.shared_plan(desc, object(), "refined_int4", 26,
+            run=run, megapixels=1., free_gb=gpu, card_gb=12.,
+            margin_gb=1., use_history=False, include_adapter=False)
+        assert result["precision"] == "refined_int4" and result["swap"] == 26
+        assert result["storage_components"]["main_weights_gib"] * 2**30 == PAYLOAD_BYTES
+        assert result["host_fit"] is (False if status == "host" else None)
+        assert result["gpu_storage_fit"] is (False if status == "gpu" else None)
+        assert not result["fits"] and result["host_peak_gib"] is None
+        if status == "unknown":
+            assert hardware_plan.enforce_launch_assessment(result, qualification=True) == "unknown"
+        else:
+            with pytest.raises(RuntimeError, match="Memory preflight"):
+                hardware_plan.enforce_launch_assessment(result, qualification=True)
