@@ -4,6 +4,7 @@ Target Megapixels x pictures a step; a family with its own planner, description.
 plan_pictures with the run's model file and adapter settings). The planner imports torch and reads the card, so it runs in a short subprocess
 (`python -m fizgig.web.batch_plan ...`), never in the web server, as the fine-tune card's plan line does; answers are
 kept a minute per setup, and line() says "working it out" until one is in."""
+import hashlib
 import json
 import os
 import subprocess
@@ -16,6 +17,9 @@ KEEP_S = 60                      # free VRAM moves (a game closes): a setup's an
 _lock = threading.Lock()
 _cache = {}                      # key -> (time, answer | None | "running")
 _preview_running = False          # at most one live estimate subprocess at once
+_preview_changed = threading.Condition(_lock)
+_preview_requests = {}           # bounded opaque polling tokens; no repeated form construction
+_PREVIEW_REQUEST_LIMIT = 64
 
 
 def request(desc, values, *, preview=False):
@@ -155,10 +159,11 @@ def _run(key, family, req, env, run=None, preview=False):
         got = json.loads((r.stdout.strip().splitlines() or ["null"])[-1])
     except (OSError, ValueError, subprocess.SubprocessError):
         got = None
-    with _lock:
+    with _preview_changed:
         _cache[key] = (time.time(), got)
         if preview:
             _preview_running = False
+            _preview_changed.notify_all()
 
 
 def line(desc, values, env, busy=False, files=None, margin_gb=None):
@@ -265,17 +270,43 @@ def preview(desc, values, env, busy=False, files=None, margin_gb=None):
         return None, False
     gpu_key = tuple((k, env.get(k, "")) for k in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "FIZGIG_SIM_VRAM_GB"))
     key = ("preview", desc.key) + req + (json.dumps(run, sort_keys=True), stat.st_mtime_ns, stat.st_size, gpu_key)
+    token = hashlib.sha256(repr(key).encode()).hexdigest()
     with _lock:
-        at, got = _cache.get(key, (0, "new"))
-        if got == "new" or (got != "running" and time.time() - at > KEEP_S):
-            if _preview_running:
-                return {"pending": True}, True
-            _preview_running = True
-            _cache[key] = (time.time(), "running")
-            threading.Thread(target=_run, args=(key, desc.key, req, env, run, True), daemon=True).start()
-            got = "running"
-    if got == "running":
-        return {"pending": True}, True
+        _preview_requests.pop(token, None)
+        _preview_requests[token] = (key, desc, req, env, run, auto_batch, issue, conditional)
+        while len(_preview_requests) > _PREVIEW_REQUEST_LIMIT:
+            _preview_requests.pop(next(iter(_preview_requests)))
+    return _preview_result(token)
+
+
+def poll_preview(token):
+    """Wait briefly for just the requested memory estimate, not the entire form."""
+    result, pending = _preview_result(token, wait=True)
+    return result
+
+
+def _preview_result(token, *, wait=False):
+    global _preview_running
+    deadline = time.monotonic() + (1.0 if wait else 0.0)
+    with _preview_changed:
+        while True:
+            context = _preview_requests.get(token)
+            if context is None:
+                return {"expired": True}, False
+            key, desc, req, env, run, auto_batch, issue, conditional = context
+            at, got = _cache.get(key, (0, "new"))
+            if got == "new" or (got != "running" and time.time() - at > KEEP_S):
+                if not _preview_running:
+                    _preview_running = True
+                    _cache[key] = (time.time(), "running")
+                    threading.Thread(target=_run, args=(key, desc.key, req, env, run, True), daemon=True).start()
+                got = "running"
+            if got != "running":
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return {"pending": True, "preview_token": token}, True
+            _preview_changed.wait(remaining)
     if not isinstance(got, dict):
         return {"unavailable": True, "reason": "Memory planner did not return a result. Check the selected GPU and model."}, False
     if issue and not conditional:

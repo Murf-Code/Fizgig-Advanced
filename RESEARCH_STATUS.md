@@ -60,6 +60,8 @@ Last reconciled: 2026-11-30 (local). Canonical ledger: [WIP/RESEARCH_STATUS.md](
 
 **2026-12-04 — Device-wide capacity reconciliation:** Total VRAM now includes Windows & other apps (installed minus free, aggregate telemetry), sorts it with other consumers, and reports combined estimated occupancy over installed capacity. Training estimate and launch budget remain separate; unused capacity is actual predicted headroom, not capacity before desktop allocations. Over-capacity bars retain an explicit installed-capacity marker rather than silently clipping the demand. Unknown free telemetry is labeled unknown. Added fit/overflow/unknown regressions; no planner admission changes.
 
+**2026-12-04 — Responsive memory graphs:** Reduce form edit debounce to 85 ms, introduce a bounded opaque preview token with condition-variable result polling through a lightweight endpoint, and stop full-form 2.5-second polling for memory work. Invalidate stale results immediately and keep previous bars visible at full opacity; retain keyed nodes and smooth 280 ms transitions. Keep isolated short-lived planner subprocesses so no persistent CUDA context competes with training. CPU test covers token/wake/expiry; physical timing and browser validation pending. No changes to launch admission or memory formulas.
+
 ## How to use this ledger
 
 - This is a cross-chat index, not a substitute for protocols, raw results or source inspection.

@@ -1364,7 +1364,12 @@ function syncInputs(keys) {
 }
 
 function showVramPlan(note, plan) {
+  // Replace only the estimate, not the surrounding form hints.
+  note.querySelector(".vram-plan-live")?.remove();
   if (!plan || plan.optimizer_only) return;
+  const live = el("div",{class:"vram-plan-live"});
+  note.append(live);
+  note = live;
   if (plan.pending) { note.append(el("div", {text: "Estimating memory…"})); return; }
   if (plan.unavailable) { note.append(el("div",{text:plan.reason || "Memory estimate unavailable."})); return; }
   const fmt = (n) => Number(n).toFixed(2) + " GiB";
@@ -1731,7 +1736,7 @@ function renderTotalVram(host, plan) {
   if (!c) {
     const pending = !!(plan && plan.pending);
     const previous = pending && !!bar._valid;
-    notice.textContent = pending ? (previous ? "Updating · previous estimate" : "Estimating total VRAM…") :
+    notice.textContent = pending ? (previous ? "Updating estimate…" : "Estimating total VRAM…") :
       plan && plan.optimizer_only ? "Auto batch resolved at Start. Batch-one candidate: "+vramPlanLabel(plan)+"." :
       plan && plan.reason ? plan.reason :
       "Total VRAM estimate unavailable for this configuration.";
@@ -1962,7 +1967,7 @@ function renderOptimizerVram(plan, kind) {
   const c = plan && plan.optimizer_components;
   if (!c || !["weights_gib","gradients_gib","state_gib","workspace_gib","resident_gib"].every(k => Number.isFinite(c[k]) && c[k] >= 0)) {
     const pending = !!(plan && plan.pending), previous = pending && view.valid;
-    view.notice.textContent = pending ? (previous ? "Updating · previous estimate" : "Estimating memory…") :
+    view.notice.textContent = pending ? (previous ? "Updating estimate…" : "Estimating memory…") :
       (plan?.reason || "Estimate unavailable for the current model, network or GPU state.");
     view.notice.hidden = false;
     view.subtitle.hidden = view.rows.hidden = view.footer.hidden = !previous;
@@ -1993,6 +1998,26 @@ function renderOptimizerVram(plan, kind) {
   view.footer.textContent = "LoRA + gradients + state: "+fmt(c.resident_gib)+(c.generic_optimizer?" · generic estimate":"")+
     (plan.eligibility_reason || plan.unavailable ? " · estimate only, not a launch approval" : "");
   host.title = "Workspace is temporary; these values are already accounted for in the shared memory planner. Excludes model, activations, EMA and allocator overhead. Paged state is charged as resident.";
+}
+
+// The form response validates/normalizes settings. After that, poll only
+// the opaque memory job. A changed form or newer request invalidates it.
+async function pollMemoryEstimate(token, requestId, snapshot) {
+  const current = () => requestId === S._formRequestId &&
+    snapshot === JSON.stringify({family:S.family,values:S.values,image_folder:S.imageFolder});
+  while (current()) {
+    let plan;
+    try { plan = await api("/api/form/vram",{token}); }
+    catch (_) { if (current()) setTimeout(refreshStateSoon,500); return; }
+    if (!current()) return;
+    if (plan.expired) { refreshStateSoon(); return; }
+    if (plan.pending) continue;
+    S.state.vram_plan = plan;
+    const note = $("note_BLOCKS_SWAP");
+    if (note) showVramPlan(note,plan);
+    renderOptimizerVram(plan,S.state.kind);
+    return;
+  }
 }
 
 async function refreshState() {
@@ -2092,7 +2117,10 @@ async function refreshState() {
   });
   turboFollow();
   renderFolderTable();
-  if (S.state.pending) setTimeout(refreshStateSoon, 2500);   // a note still being worked out (the fine-tune plan)
+  const token = S.state.vram_plan?.preview_token;
+  if (token) pollMemoryEstimate(token,requestId,
+    JSON.stringify({family:S.family,values:S.values,image_folder:S.imageFolder}));
+  if (S.state.pending) setTimeout(refreshStateSoon, 2500);   // other notes (e.g. fine-tune)
 }
 
 // Steps and CFG follow the Turbo LoRA, as the desktop's Samples tab: its own (Qwen: 8 steps, CFG 1) while it renders -
@@ -2227,7 +2255,12 @@ function setFolderOpt(rel, key, val) {
   if (key === "weight") refreshStateSoon();   // a 0 or a typo is refused at Start; the hint updates
 }
 
-const refreshStateSoon = debounce(refreshState, 250);
+const refreshFormDebounced = debounce(refreshState, 85);
+function refreshStateSoon() {
+  // Invalidate any older form/estimate immediately, even during debounce.
+  S._formRequestId = (S._formRequestId || 0) + 1;
+  refreshFormDebounced();
+}
 
 async function renderPresets() {
   const sel = $("presets");

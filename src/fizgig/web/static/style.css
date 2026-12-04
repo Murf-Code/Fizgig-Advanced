@@ -6359,11 +6359,11 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 .optimizer-vram [hidden] { display:none !important; }
 .vram-summary-slot,.vram-lower-slot,.vram-optimizer-rows { display:grid; gap:5px; }
 .vram-refresh-note { font-size:11px; color:var(--text-secondary); }
-.vram-updating .total-vram-bar,.vram-updating .vram-optimizer-rows { opacity:.55; }
+.vram-updating .total-vram-bar,.vram-updating .vram-optimizer-rows { opacity:1; }
 .total-vram-bar { height:22px; display:block; }
-.total-vram-segment { position:absolute; top:0; bottom:0; left:0; transition:left .35s cubic-bezier(.2,.7,.2,1),width .35s cubic-bezier(.2,.7,.2,1); }
+.total-vram-segment { position:absolute; top:0; bottom:0; left:0; transition:left .28s cubic-bezier(.22,.75,.25,1),width .28s cubic-bezier(.22,.75,.25,1); }
 .total-vram-limit { z-index:1; transition:left .35s cubic-bezier(.2,.7,.2,1); }
-.optimizer-vram-fill { transition:width .35s cubic-bezier(.2,.7,.2,1); }
+.optimizer-vram-fill { transition:width .28s cubic-bezier(.22,.75,.25,1); }
 @media(prefers-reduced-motion:reduce) { .total-vram-segment,.total-vram-limit,.optimizer-vram-fill { transition:none; } }
 
 /* Model residency is separate from the already swap-adjusted peak budget. */
@@ -6371,7 +6371,7 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 .vram-residency-bar { height:9px; border-radius:3px; background:#b99a60; overflow:hidden; outline:1px solid var(--border); }
 .vram-residency-gpu { height:100%; background:#6489ce; transition:width .35s cubic-bezier(.2,.7,.2,1); }
 .vram-residency-label { display:flex; justify-content:space-between; gap:6px; font-size:11px; font-variant-numeric:tabular-nums; }
-.vram-updating .vram-residency-bar { opacity:.55; }
+.vram-updating .vram-residency-bar { opacity:1; }
 @media(prefers-reduced-motion:reduce) { .vram-residency-gpu { transition:none; } }
 
 .vram-color-batch { background:#df925d; }

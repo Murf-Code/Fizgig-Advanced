@@ -825,3 +825,34 @@ def test_catalog_optimizer_memory_inventory_all_ranks():
         for args in ("research_r13=compact", "research_r13=compact budget=snr_inv"):
             c = vram_plan.optimizer_components(SimpleNamespace(), shapes, rank, "lora_tsd", optimizer_args=args, exact=True)
             assert c["workspace_gib"] > 0 and c["state_gib"] > 0
+
+
+def test_memory_preview_token_polling(monkeypatch):
+    from fizgig.web import batch_plan as bp
+    from types import SimpleNamespace
+    import threading
+    import time
+    monkeypatch.setattr(bp,"_cache",{})
+    monkeypatch.setattr(bp,"_preview_requests",{})
+    monkeypatch.setattr(bp,"_preview_running",False)
+    started = threading.Event()
+    release = threading.Event()
+    def fake_run(key, family, req, env, run, preview):
+        started.set()
+        assert release.wait(3)
+        with bp._preview_changed:
+            bp._cache[key]=(time.time(),{"census":True,"precision":"int8","swap":2})
+            bp._preview_running=False
+            bp._preview_changed.notify_all()
+    monkeypatch.setattr(bp,"_run",fake_run)
+    desc=SimpleNamespace(key="test")
+    key=("preview","test")
+    bp._preview_requests["token"]=(key,desc,("int8",2,1.,1),{}, {},False,None,None)
+    plan,pending=bp._preview_result("token")
+    assert pending and plan["preview_token"]=="token"
+    assert started.wait(2)
+    release.set()
+    result=bp.poll_preview("token")
+    assert result["precision"]=="int8" and result["swap"]==2
+    assert not result.get("pending")
+    assert bp.poll_preview("missing")=={"expired":True}

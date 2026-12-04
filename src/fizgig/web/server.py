@@ -4990,6 +4990,13 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, OSError) as e:
                 return self.json({"error": str(e)}, 400)
         try:
+            if path == "/api/form/vram":
+                from fizgig.web import batch_plan
+                with _lock:
+                    busy = _run["proc"] is not None and _run["proc"].poll() is None
+                if busy:
+                    return self.json({"unavailable": True, "reason": "Memory estimate paused during training."})
+                return self.json(batch_plan.poll_preview(str(b.get("token") or "")))
             if path == "/api/form/state":
                 if b.get("family") == refmod.KEY:
                     return self.json(form.refmod_state(b.get("values") or {}, b.get("image_folder") or ""))
@@ -5037,7 +5044,8 @@ class Handler(BaseHTTPRequestHandler):
                         gpu_env(dict(os.environ, PYTHONPATH=os.path.join(BASE_DIR, "src")), prefs),
                         busy=busy, files=batch_plan.models(desc, lambda k: pref_path(prefs, k)),
                         margin_gb=prefs.get("vram_margin_gb"))
-                    st["pending"] = st.get("pending") or vpending
+                    # The memory panel has a dedicated, fast result channel.
+                    st["vram_pending"] = vpending
                 if desc.batch_training and "BATCH_SIZE" not in st["disabled"]:   # what the batch needs on this card
                     from fizgig.web import batch_plan
                     with _lock:
