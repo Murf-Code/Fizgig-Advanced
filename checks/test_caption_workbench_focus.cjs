@@ -59,3 +59,33 @@ assert.match(app,/sizeLabel\.hidden=tool!=="remove"/);
 assert.match(app,/applyImage\.hidden=!active/);
 assert.match(css,/\.studio-image-stage \.studio-preview-editing #meStage/);
 console.log("Focus-first Tags status and 11,400-image virtual rail checks passed");
+
+
+const ownershipContext={};
+vm.runInNewContext(get("function captionTextOwnsKeys(","function renderCaptionStudio("),ownershipContext);
+const owns=ownershipContext.captionTextOwnsKeys;
+const field={closest:()=>({})},plain={closest:()=>null},editable={isContentEditable:true};
+for(const [event,focus,expected] of [
+  [{target:field},plain,true],[{target:plain},field,true],
+  [{target:plain,composedPath:()=>[plain,editable]},plain,true],
+  [{target:editable},null,true],[{target:plain},plain,false],
+  [null,field,true],[null,null,false],
+  [{target:plain,composedPath:()=>[plain,{}]},plain,false]
+])assert.equal(owns(event,focus),expected);
+let keyHandler;
+const wire=app.match(/  \$\("tab-captions"\)\.addEventListener\("keydown", e => \{[\s\S]*?\n  \}\);/);
+assert.ok(wire);
+vm.runInNewContext(wire[0],{
+  $:()=>({addEventListener:(_,handler)=>{keyHandler=handler;}}),
+  document:{activeElement:plain},captionTextOwnsKeys:owns
+});
+for(const key of ["ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Enter"]){
+  for(const target of [field,plain]){
+    let stopped=false;
+    keyHandler({key,target,stopPropagation:()=>{stopped=true;},
+      preventDefault:()=>{assert.fail("Native caret movement must not be canceled");}});
+    assert.equal(stopped,target===field&&key.startsWith("Arrow"));
+  }
+}
+assert.match(app,/const typing=captionTextOwnsKeys\(e,document.activeElement\)/);
+console.log("18 caption keyboard ownership checks passed");
