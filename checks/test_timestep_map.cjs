@@ -49,14 +49,17 @@ let budget = capacity(memory);
 assert.equal(budget.total,9);
 assert.equal(budget.rows.find(r=>r.color==="base").value,8);
 assert.equal(budget.reductions.length,1);
-assert.ok(!budget.rows.some(r=>["existing","margin"].includes(r.color)));
-assert.equal(budget.rows.find(r=>r.color==="headroom").value,3);
+assert.ok(!budget.rows.some(r=>r.color==="margin"));
+assert.equal(budget.rows.find(r=>r.color==="existing").value,1);
+assert.equal(budget.rows.find(r=>r.color==="headroom").value,2);
 assert.equal(budget.rows.reduce((s,r)=>s+r.value,0),budget.scale);
 budget = capacity({...memory,free_gb:8});
-assert.equal(budget.over,0);
+assert.equal(budget.over,1);
 assert.equal(budget.launchOver,2);
-assert.equal(budget.scale,12);
-assert.equal(budget.rows.find(r=>r.color==="headroom").value,3);
+assert.equal(budget.scale,13);
+assert.equal(budget.combined,13);
+assert.equal(budget.rows.find(r=>r.color==="existing").value,4);
+assert.ok(!budget.rows.some(r=>r.color==="headroom"));
 assert.equal(capacity({optimizer_only:true,total_gb:2}),null);
 assert.equal(capacity({pending:true}),null);
 assert.equal(capacity({total_gb:null}),null);
@@ -74,7 +77,7 @@ const modeled = capacity({total_gb:14,free_gb:11,card_gb:12,margin_gb:1,provisio
   display_peak_gb:11.5,display_breakdown:[["Provisional reference training peak",13],["LoRA, gradients and optimizer state adjustment",-1],["Optimizer workspace adjustment",-.5]]});
 assert.equal(modeled.total,11.5);
 assert.equal(modeled.launchOver,3);
-assert.equal(modeled.over,0);
+assert.equal(modeled.over,.5);
 assert.equal(modeled.reductions.length,2);
 assert.equal(modeled.rows.find(r=>r.color==="base").value,11.5);
 assert.ok(source.includes("Refined INT4 optimizer has no supported LoRA memory model"));
@@ -84,7 +87,7 @@ const packed = capacity({total_gb:12.45,free_gb:10.8,card_gb:11.99,margin_gb:.75
 assert.ok(packed.splitWeights);
 assert.equal(packed.rows.find(r=>r.color==="model").value,1.29);
 assert.ok(Math.abs(packed.rows.find(r=>r.color==="runtime").value-10.41)<1e-9);
-assert.ok(Math.abs(packed.rows.filter(r=>r.color!=="headroom").reduce((s,r)=>s+r.value,0)-11.7)<1e-9);
+assert.ok(Math.abs(packed.rows.filter(r=>!["headroom","existing"].includes(r.color)).reduce((s,r)=>s+r.value,0)-11.7)<1e-9);
 const native = capacity({total_gb:12.57,free_gb:10.8,card_gb:11.99,margin_gb:.75,
   breakdown:[["Measured family baseline",9.8],["LoRA, gradients and optimizer state adjustment",.7],["Optimizer workspace adjustment",.12],["EMA",.4],["12 GB card reserve",.8],["Safety margin",.75]],
   display_storage_components:{main_weights_gib:11.32,gpu_main_weights_gib:2.43}});
@@ -95,7 +98,7 @@ const example={total_gb:10.99,free_gb:10.8,card_gb:11.99,margin_gb:.75,
   breakdown:[["Measured family baseline",8.12],["LoRA, gradients and optimizer state adjustment",.76],["Optimizer workspace adjustment",.12],["EMA",.44],["12 GB card reserve",.8],["Safety margin",.75]]};
 const shown=capacity(example);
 assert.ok(Math.abs(shown.total-9.44)<1e-9);
-assert.ok(Math.abs(shown.rows.find(r=>r.color==="headroom").value-2.55)<1e-9);
+assert.ok(Math.abs(shown.rows.find(r=>r.color==="headroom").value-1.36)<1e-9);
 assert.ok(Math.abs(shown.launchOver-.19)<1e-9);
 assert.equal(shown.over,0);
 assert.ok(!shown.rows.some(r=>/card reserve|Safety margin|Already occupied/i.test(r.label)));
@@ -115,7 +118,21 @@ assert.equal(spillFixture.rows.find(r=>r.color==="reserve").value,2);
 assert.ok(Math.abs(spillFixture.rows.reduce((s,r)=>s+r.value,0)-11.99)<1e-9);
 assert.ok(!spillFixture.rows.some(r=>r.color==="workspace"));
 assert.equal(spillFixture.rows.filter(r=>r.value>0).map(r=>r.color).join(),
-  "runtime,reserve,model,weights,gradients,state,ema,headroom");
+  "runtime,reserve,existing,model,weights,gradients,state,ema,headroom");
+assert.ok(Math.abs(spillFixture.occupied-1.19)<1e-9);
+assert.ok(Math.abs(spillFixture.combined-10.83)<1e-9);
+assert.ok(Math.abs(spillFixture.rows.find(r=>r.color==="headroom").value-1.16)<1e-9);
+const occupiedOverflow=capacity({total_gb:13.74,free_gb:10.8,card_gb:11.99,
+  display_peak_gb:11.78,display_breakdown:[["Training",11.78]]});
+assert.ok(Math.abs(occupiedOverflow.combined-12.97)<1e-9);
+assert.ok(Math.abs(occupiedOverflow.over-.98)<1e-9);
+assert.ok(Math.abs(occupiedOverflow.scale-12.97)<1e-9);
+assert.ok(!occupiedOverflow.rows.some(r=>r.color==="headroom"));
+assert.ok(Math.abs(occupiedOverflow.rows.reduce((s,r)=>s+r.value,0)-occupiedOverflow.scale)<1e-9);
+const unknownOccupied=capacity({...memory,free_gb:null});
+assert.equal(unknownOccupied.occupied,null);
+assert.ok(!unknownOccupied.rows.some(r=>r.color==="existing"));
+assert.match(unknownOccupied.rows.find(r=>r.color==="headroom").label,/unknown/);
 const used = spillFixture.rows.filter(r=>r.color!=="headroom");
 assert.ok(used.every((r,i)=>i===0||r.value<=used[i-1].value));
 console.log("Total VRAM: physical capacity, signed adjustments, absolute tensor partition and separate launch budget passed.");

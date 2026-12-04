@@ -1498,11 +1498,19 @@ function vramCapacityBreakdown(plan) {
       partitioned = true;
     }
   }
-  // Rank memory consumers by size; unused capacity is not a consumer.
+  // Free-memory telemetry is device-wide; existing use includes desktop,
+  // drivers, other apps and any already allocated GPU memory. Do not
+  // count it twice in the training estimate or launch budget.
+  const occupied = card !== null && free !== null && free <= card ? card-free : null;
+  const combined = total + (occupied ?? 0);
+  if (occupied !== null && occupied > 0)
+    rows.push({label:"Windows & other apps",value:occupied,color:"existing"});
   rows.sort((a,b)=>b.value-a.value);
-  if (card !== null && card > total) rows.push({label:"Remaining capacity",value:card-total,color:"headroom"});
-  return {rows,reductions,adjusted,aggregate,splitWeights,partitioned,total,card,capacity:card,scale:Math.max(card || 0,total,0.000001),
-    over:card === null ? null : Math.max(0,total-card),
+  if (card !== null && card > combined)
+    rows.push({label:occupied===null?"Unused capacity (other use unknown)":"Unused capacity",value:card-combined,color:"headroom"});
+  return {rows,reductions,adjusted,aggregate,splitWeights,partitioned,total,occupied,combined,card,capacity:card,
+    scale:Math.max(card || 0,combined,0.000001),
+    over:card === null ? null : Math.max(0,combined-card),
     freeHeadroom:free === null ? null : free-total,
     spillEstimate:free === null ? null : Math.max(0,total-free),
     launchRequired:budget, launchFree:free,
@@ -1761,7 +1769,9 @@ function renderTotalVram(host, plan) {
   const budget = c.card !== null ? "/ "+fmt(c.card) : "capacity unknown";
   const spill = vramSpillStatus(plan,c);
   summary.append(el("div",{class:"total-vram-summary"},
-    el("b",{text:fmt(c.total)}),el("span",{text:budget})));
+    el("b",{text:fmt(c.combined)}),el("span",{text:budget})));
+  summary.append(el("div",{class:"optimizer-vram-sub",text:"Training: "+fmt(c.total)+
+    (c.occupied===null?" · existing GPU use unknown":" · existing use: "+fmt(c.occupied))}));
   summary.append(el("div",{class:"vram-spill-status vram-spill-"+spill.tone,text:spill.text}));
   if (c.launchFree !== null) {
     summary.append(el("div",{class:"total-vram-status"},
@@ -1795,7 +1805,7 @@ function renderTotalVram(host, plan) {
     model:"Main-block weights (GPU)",runtime:"Other model & training memory",
     batch:"Additional batch memory",adapter:"Adapter adjustment",workspace:"Workspace adjustment",compile:"Compile allowance",
     weights:"LoRA weights",gradients:"Gradients",state:"Optimizer state",
-    ema:"EMA",headroom:"Unused capacity (before other apps)"};
+    ema:"EMA",existing:"Windows & other apps"};
   for (const r of c.rows) {
     if (r.value <= 0) continue;
     legend.append(el("div",{class:"total-vram-item",title:r.label+": "+fmt(r.value)},
@@ -1842,7 +1852,7 @@ function renderTotalVram(host, plan) {
   if (weights && weights.hostMasters !== null) detail.append(el("div",{class:"optimizer-vram-sub",
     text:"CPU master weight copies: "+fmt(weights.hostMasters)+" (includes overlapping ring copies; not additive to GPU storage)."}));
   detail.append(el("div",{class:"optimizer-vram-sub",text:"Block swap is already included in the training peak. Main-block GPU storage is partitioned out of the reference segment where possible; other training memory is a combined residual, not individually measured allocations. Offloaded weights are not added to the GPU total."}));
-  detail.append(el("div",{class:"optimizer-vram-sub",text:"Capacity bar excludes desktop use and explicit launch margin. Spill risk compares the estimate to currently free dedicated VRAM. Other memory is a residual, not measured activation/CUDA allocations. Optimizer workspace is a transient peak shown separately in Optimizer. Actual training peaks and Windows shared-memory behavior may differ."}));
+  detail.append(el("div",{class:"optimizer-vram-sub",text:"Capacity bar includes device-wide existing VRAM use (installed minus free), not a per-app measurement. Explicit launch margin is separate. When combined use exceeds capacity, the red marker shows the installed GPU limit; spill risk compares training to currently free VRAM. Other memory is a residual, not measured activation/CUDA allocations. Optimizer workspace is a transient peak shown separately in Optimizer. Actual training peaks and Windows shared-memory behavior may differ."}));
   lower.append(detail);
 }
 
