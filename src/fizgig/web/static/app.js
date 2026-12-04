@@ -1201,8 +1201,15 @@ function showVramPlan(note, plan) {
   const bar = el("progress", {max: Math.max(plan.free_gb, 0.01), value: Math.max(0, plan.total_gb)});
   bar.style.width = "100%";
   bar.setAttribute("aria-label", "Estimated VRAM relative to available memory");
-  panel.append(bar, el("div", {text: plan.precision.toUpperCase() + " · " + plan.swap +
-    " blocks swapped · " + (!plan.exact_targets ? "target map unverified" : plan.fits ? "estimated fit" : "may exceed available memory")}));
+  const precisionName = plan.precision === "refined_int4" ? "Refined INT4" : String(plan.precision).toUpperCase();
+  panel.append(bar, el("div", {text: precisionName + " · " + plan.swap +
+    " blocks swapped · " + (!plan.exact_targets ? "target map unverified" : plan.fits ? "estimated VRAM fit" : "may exceed available VRAM")}));
+  if (Number.isFinite(plan.host_available_gib) && Number.isFinite(plan.host_total_gib)) {
+    const estimate = Number.isFinite(plan.host_peak_gib) ? "Estimated RAM: " + fmt(plan.host_peak_gib) + " · " : "";
+    panel.append(el("div", {text: estimate + "System RAM: " + fmt(plan.host_available_gib) +
+      " available / " + fmt(plan.host_total_gib) + " total" +
+      (plan.host_fit === true ? " · estimated fit" : plan.host_fit === false ? " · may exceed available RAM" : " · peak estimate unavailable")}));
+  }
   const detail = el("details", {});
   detail.open = !!S._vramDetailsOpen;
   detail.addEventListener("toggle", () => { S._vramDetailsOpen = detail.open; });
