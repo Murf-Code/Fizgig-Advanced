@@ -53,6 +53,42 @@ def test_reject_mutation_during_hash(candidate, monkeypatch):
     with pytest.raises(ValueError, match="changed during verification"):
         archive.verify_refined_archive(candidate)
 
+def test_accept_archive_with_different_handle_metadata(candidate, monkeypatch):
+    """Reproduce stat(path) vs fstat(fd) discrepancies without Windows."""
+    import os
+    from types import SimpleNamespace
+    real_fstat = os.fstat
+    def handle_stat(fd):
+        st = real_fstat(fd)
+        return SimpleNamespace(st_dev=0, st_ino=0, st_size=st.st_size,
+            st_mtime_ns=st.st_mtime_ns, st_ctime_ns=st.st_ctime_ns+100)
+    monkeypatch.setattr(os, "fstat", handle_stat)
+    assert archive.verify_refined_archive(candidate) == candidate.resolve()
+
+
+def test_reject_archive_path_identity_change(candidate, monkeypatch):
+    import os
+    from types import SimpleNamespace
+    real_stat = os.stat
+    real_digest = hashlib.file_digest
+    changed = False
+    def digest(stream, algorithm):
+        nonlocal changed
+        result = real_digest(stream, algorithm)
+        changed = True
+        return result
+    def path_stat(path, *args, **kwargs):
+        st = real_stat(path, *args, **kwargs)
+        if changed and str(path) == str(candidate):
+            return SimpleNamespace(st_dev=st.st_dev, st_ino=st.st_ino+1,
+                st_size=st.st_size, st_mtime_ns=st.st_mtime_ns, st_ctime_ns=st.st_ctime_ns)
+        return st
+    monkeypatch.setattr(hashlib, "file_digest", digest)
+    monkeypatch.setattr(os, "stat", path_stat)
+    with pytest.raises(ValueError, match="changed during verification"):
+        archive.verify_refined_archive(candidate)
+
+
 def test_fixed_qualification_and_resume_identity():
     from fizgig.krea2.refined_int4_archive import (
         qualification_recipe, require_resume_base, ARCHIVE_SHA256,

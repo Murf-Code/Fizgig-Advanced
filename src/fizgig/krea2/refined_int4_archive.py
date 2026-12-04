@@ -26,18 +26,28 @@ def verify_refined_archive(path: str | Path) -> Path:
     archive = Path(path).expanduser().resolve(strict=True)
     if not archive.is_file():
         raise ValueError("Refined INT4 archive must be a regular file")
+    import os
+    def identity(stat):
+        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+    # Windows/filesystems can return different metadata via stat(path) and
+    # fstat(fd) for the same file. Compare each API only against itself.
+    # Reopen the current pathname while the hashed handle is still live to
+    # check that the descriptor identity agrees, not a different stat API.
+    path_before = archive.stat()
     with archive.open("rb") as stream:
-        import os
         before = os.fstat(stream.fileno())
-        if before.st_size != ARCHIVE_BYTES:
+        if before.st_size != ARCHIVE_BYTES or path_before.st_size != ARCHIVE_BYTES:
             raise ValueError("Refined INT4 archive size mismatch")
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
         after = os.fstat(stream.fileno())
-    current = archive.stat()
-    def identity(stat):
-        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
-    if identity(before) != identity(after) or identity(after) != identity(current):
-        raise ValueError("Refined INT4 archive changed during verification")
+        if identity(before) != identity(after):
+            raise ValueError("Refined INT4 archive changed during verification (open file)")
+        with archive.open("rb") as current:
+            reopened = os.fstat(current.fileno())
+        if identity(after) != identity(reopened):
+            raise ValueError("Refined INT4 archive changed during verification (reopened file)")
+        if identity(path_before) != identity(archive.stat()):
+            raise ValueError("Refined INT4 archive changed during verification (path)")
     if digest != ARCHIVE_SHA256:
         raise ValueError("Refined INT4 archive SHA256 mismatch")
     return archive
