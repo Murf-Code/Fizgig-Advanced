@@ -825,3 +825,11 @@ User approved extension of existing Base precision dropdown, Auto including elig
 ### 2026-12-03 — ME replay integration update
 
 User requests resolving staging-only ME/replay restriction. Matrix trainer paths lack blanket guard; integration branch f13e0b0/a56e12a permits ordinary unrestricted Global Replay with Muon-ME/Polaris-ME, matches the mode used by Refined INT4 research. New lifecycle tests 7dbc1a0 and CI 5ba7a33 pending. Selective gate retained until anchor persistence from Selective research is ported and verified; no compensation changes. No executable WIP merge or Hybrid branch rename yet. No new quality research or GPU work.
+
+### 2026-12-03 — Matrix closeout and ME replay coordination
+
+User reports Matrix research is very nearly complete. Treat that as closeout direction, not blanket release certification. Preserve completed optimizer mathematics and evidence; do not reopen Muon-ME, Polaris-ME, Vesper-ME or PureSOAP research or add unrelated work. Coordinate targeted WIP integration with Matrix owner, preserve the approved Adam GPU comparison pin 601329c, and keep new Refined INT4/Auto and replay compatibility engineering on test/refined-int4-integration. No bulk branch merge or premature production promotion.
+
+Verified recorded pending runs at 48615fc: general Checks 46976818822 succeeded; Adam CPU 46976818712/job143806539211 failed 3 lexical-scope regression cases (65 passed, 2 warnings) at checks/test_epoch_safety.py:245, symtable lookup KeyError restore_all for EMA off/.98/short. This is a test-scope failure; actual later EMA/preview behavior was not reached by those cases, do not claim underlying fix verified. No changes to Matrix runtime in this handoff.
+
+Verified at 5ba7a33: Refined INT4 CPU 47243121543 passed; ME CPU 47243121446/job144738579300 failed all four new lifecycle cases at factory label assertion because explicit args are included in label (e.g. muon_me(chunk_memory_mib=0.001)); actual replay assertions not reached. Fixed test at f4671f9 to check canonical label prefix, no fallback, concrete optimizer class and Polaris chunk configuration. Rerun not yet verified. Retain Selective anchor persistence gate and independent audit; WIP runtime untouched.
