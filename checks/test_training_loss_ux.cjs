@@ -19,3 +19,8 @@ assert.equal(api.trainingLossStats({},[[1,1,.1]],[.1],[],[],[],0).rows.length,2)
 for(const anchor of ['rawOn.checked','smoothOn.checked','settingsPanel.open=false','document.removeEventListener("pointerdown",dismissSettings,true)','graph?.querySelector(".lg-settings[open]")','vgSwatch(i)','else box.append(el("div", {class: "field-row loss-graph-ctl"}'])assert.ok(app.includes(anchor),anchor);
 assert.ok(css.includes("backdrop-filter:blur(14px)"));assert.ok(css.includes("prefers-reduced-motion:reduce"));
 console.log("Loss graph UX: legend toggles, accurate metric values, validation group segment matching, optional series, settings cleanup and legacy layout checks passed.");
+
+// Full-screen graph uses native top layer, shared data and per-view responsive axes.
+for(const anchor of ['dialog.showModal()','aria-haspopup','updateTrainingGraph(host._categoryState,d)','splitTrainingGraphs(data,state,current.title)','host._fgResizeObserver=observer','current.grid?._disposeExpanded?.()','dashboard.refreshCategories?.()','if (onlyTitle && title !== onlyTitle) return'])assert.ok(app.includes(anchor),anchor);
+for(const anchor of ['.fg-graph-dialog::backdrop','height:calc(100dvh - 32px)','max-height:none','position:absolute; inset:0; width:100%; height:100%'])assert.ok(css.includes(anchor),anchor);
+assert.ok(!app.includes('classList.toggle("fg-chart-expanded"'));

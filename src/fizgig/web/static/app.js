@@ -7903,23 +7903,60 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
   return box;
 }
 
-function fgExpandButton(card, title, state = null) {
-  const btn = el("button",{type:"button",class:"btn btn-sm fg-graph-expand",text:"↗",title:"Expand "+title,"aria-label":"Expand "+title,"aria-pressed":"false"});
-  const set = expanded => {
-    if (state) { state.expanded = state.expanded || new Set(); if (expanded) state.expanded.add(title); else state.expanded.delete(title); }
-    card.classList.toggle("fg-chart-expanded",expanded);
-    btn.textContent = expanded ? "↙" : "↗";
-    btn.title = (expanded ? "Restore " : "Expand ") + title;
-    btn.setAttribute("aria-label",btn.title); btn.setAttribute("aria-pressed",String(expanded));
-  };
-  if (state && state.expanded && state.expanded.has(title)) set(true);
-  btn.addEventListener("click",()=>set(!card.classList.contains("fg-chart-expanded")));
+// One top-layer dialog, independent of the layered workspace's clipping and stacking contexts.
+let fgGraphDialog = null;
+function fgExpandButton(title, state, data) {
+  const btn = el("button",{type:"button",class:"btn btn-sm fg-graph-expand",text:"↗",
+    title:"Expand "+title,"aria-label":"Expand "+title,"aria-haspopup":"dialog"});
+  btn.addEventListener("click",()=>openTrainingGraph(title,state,data,btn));
   return btn;
+}
+function closeTrainingGraph() {
+  if (fgGraphDialog?.dialog.open) fgGraphDialog.dialog.close();
+}
+function openTrainingGraph(title,state,data,trigger) {
+  if (fgGraphDialog?.dialog.open) return;
+  const dialog=el("dialog",{class:"fg-graph-dialog","aria-label":title});
+  const close=el("button",{type:"button",class:"btn fg-graph-dialog-close",text:"↙",
+    title:"Restore graph (Esc)","aria-label":"Restore graph"});
+  const content=el("div",{class:"fg-graph-dialog-content"});
+  dialog.append(el("div",{class:"fg-graph-dialog-header"},
+    el("div",{class:"fg-graph-dialog-title"},el("span",{text:"Training  /  Graphs"}),el("strong",{text:title})),close),content,
+    el("div",{class:"fg-graph-dialog-footer",text:"Move across the graph to inspect values · Esc to restore"}));
+  const current={dialog,content,title,state,trigger,grid:null,close};
+  fgGraphDialog=current;
+  close.addEventListener("click",()=>dialog.close());
+  dialog.addEventListener("click",ev=>{if(ev.target===dialog)dialog.close();});
+  dialog.addEventListener("close",()=>{
+    current.grid?._disposeExpanded?.();
+    dialog.remove();
+    if(fgGraphDialog===current)fgGraphDialog=null;
+    const replacement=[...document.querySelectorAll(".fg-graph-expand")].find(b=>b.title==="Expand "+title);
+    (trigger.isConnected?trigger:replacement)?.focus({preventScroll:true});
+  },{once:true});
+  document.body.append(dialog);
+  dialog.showModal();
+  updateTrainingGraph(state,data);
+  close.focus({preventScroll:true});
+}
+function updateTrainingGraph(state,data) {
+  const current=fgGraphDialog;
+  if(!current?.dialog.open)return;
+  if(current.state!==state){closeTrainingGraph();return;}
+  // Recreate the selected view from the same fresh samples and saved view settings.
+  const focused=current.content.contains(document.activeElement)?document.activeElement:null;
+  const selected=focused?.closest(".fg-segmented")?focused.textContent:null;
+  current.grid?._disposeExpanded?.();
+  current.grid=splitTrainingGraphs(data,state,current.title);
+  current.content.replaceChildren(current.grid);
+  if(!current.grid.querySelector(".fg-category-card")){closeTrainingGraph();return;}
+  if(selected)[...current.content.querySelectorAll(".fg-segmented button")].find(b=>b.textContent===selected)?.focus({preventScroll:true});
 }
 const TRAIN_VALIDATION_MODE = "fizgig_training_validation_mode";
 
-function splitTrainingGraphs(data, dashboard) {
-  const grid = el("div", {class:"fg-category-grid"});
+function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
+  const grid = el("div", {class:"fg-category-grid" + (onlyTitle ? " fg-category-fullscreen" : "")});
+  grid._disposeExpanded = () => grid.querySelectorAll(".loss-graph-plot").forEach(p=>p._fgResizeObserver?.disconnect());
   const valid = (v) => v != null && Number.isFinite(Number(v));
   const rows = (a, i) => (a || []).filter(p => valid(p[0]) && valid(p[i]));
   const pts = rows(data.points, 2), em = rows(data.epoch_mean, 2), ra = rows(data.running_avg, 1);
@@ -7943,19 +7980,28 @@ function splitTrainingGraphs(data, dashboard) {
   };
   const fmt = (v, rate) => rate ? Number(v).toExponential(2) : Number(v).toPrecision(4);
   function chart(title, lines, options = {}, target = grid) {
+    if (onlyTitle && title !== onlyTitle) return;
     const panel = el("div", {class:"fg-dashboard-card fg-category-card"});
     if (options.wide) panel.classList.add("fg-chart-wide");
     const legend = el("div", {class: "lg-legend"});
     const read = el("div", {class: "field-hint loss-graph-read"});
     const host = el("div", {class: "loss-graph-plot"});
-    panel.append(el("div", {class:"fg-card-heading"}, el("span",{text:title}), fgExpandButton(options.expandTarget || panel,title,dashboard)), host, legend, read);
+    panel.append(el("div", {class:"fg-card-heading"}, el("span",{text:title}), ...(onlyTitle ? [] : [fgExpandButton(title,dashboard,data)])), host, legend, read);
     target.append(panel);
     if (!lines.some(s => s.parts.some(p => p.length))) {
       host.append(el("div", {class: "field-hint", text: options.empty || "Waiting for data."}));
       host.style.padding = "12px";
       return;
     }
-    const W = 620, H = 210, L = 62, R = 14, T = 12, B = 27;
+    let lastSize = "";
+    const draw = () => {
+    const W = onlyTitle ? Math.max(300,host.clientWidth || 620) : 620;
+    const H = onlyTitle ? Math.max(160,host.clientHeight || 210) : 210;
+    const size = W + ":" + H;
+    if(size===lastSize)return;
+    lastSize=size;
+    legend.replaceChildren();
+    const L = 62, R = 14, T = 12, B = 27;
     const log = !!options.log;
     const tf = v => log ? Math.log10(Math.max(v, 1e-8)) : v;
     const values = lines.flatMap(s => s.parts.flatMap(p => p.map(q => q[1])));
@@ -7964,7 +8010,7 @@ function splitTrainingGraphs(data, dashboard) {
     const [lo, hi] = range;
     const X = x => L + (W - L - R) * (x1 === x0 ? .5 : (x - x0) / (x1 - x0));
     const Y = v => T + (H - T - B) * (1 - (tf(v) - lo) / (hi - lo));
-    const svg = mk("svg", {viewBox: "0 0 620 210", class: "loss-graph-svg", role: "img", "aria-label": title});
+    const svg = mk("svg", {viewBox: `0 0 ${W} ${H}`, class: "loss-graph-svg", role: "img", "aria-label": title});
     const addText = (x, y, label, anchor = "end") => {
       const n = mk("text", {x, y, class: "lg-axis", "text-anchor": anchor});
       n.textContent = label; svg.append(n);
@@ -8014,11 +8060,11 @@ function splitTrainingGraphs(data, dashboard) {
       const t = mk("title", {}); t.textContent = "Early stop at step " + data.stop.step; mark.append(t); svg.append(mark);
     }
     const cursor = mk("line", {y1: T, y2: H - B, class: "lg-cursor", style: "display:none"});
-    svg.append(cursor); host.append(svg);
+    svg.append(cursor); host.replaceChildren(svg);
     host._categoryKey = title;
-    if (dashboard.seen.has(title) || options.modeChange) host._trainingEntered = true;
+    if (onlyTitle || dashboard.seen.has(title) || options.modeChange) host._trainingEntered = true;
     else host.dataset.trainingMotion = "loss";
-    if (options.modeChange) requestAnimationFrame(()=>trainingAnimate(svg,[{opacity:.45},{opacity:1}],{duration:180}));
+    if (!onlyTitle && options.modeChange) requestAnimationFrame(()=>trainingAnimate(svg,[{opacity:.45},{opacity:1}],{duration:180}));
     else if (!host._trainingEntered) requestAnimationFrame(()=>trainingMotionWatch(host,"loss"));
     const base = () => { read.textContent = entries.map(([s, a]) => s.name + " " + fmt(a[a.length - 1][1], options.rate)).join(" · "); };
     const nearest = (a, step) => {
@@ -8035,6 +8081,13 @@ function splitTrainingGraphs(data, dashboard) {
     });
     svg.addEventListener("pointerleave", () => { cursor.style.display = "none"; base(); });
     base();
+    };
+    if(onlyTitle){
+      const observer=new ResizeObserver(()=>{if(host.isConnected)draw();});
+      host._fgResizeObserver=observer;
+      observer.observe(host);
+      requestAnimationFrame(()=>{if(host.isConnected)draw();});
+    } else draw();
   }
   let avg = null;
   const smooth = pts.map(p => [p[0], avg = avg == null ? Number(p[2]) : settings.smooth * avg + (1 - settings.smooth) * Number(p[2])]);
@@ -8081,16 +8134,21 @@ function splitTrainingGraphs(data, dashboard) {
     }
     indicator.style.transform = "translateX(" + (100 * modes.findIndex(([id])=>id===next)) + "%)";
     const lines = next === "average" ? [average] : next === "groups" ? groups : [average, ...groups];
-    for (const old of validationBody.querySelectorAll(".loss-graph-plot")) trainingMotionObserver?.unobserve(old);
+    for (const old of validationBody.querySelectorAll(".loss-graph-plot")) {
+      trainingMotionObserver?.unobserve(old); old._fgResizeObserver?.disconnect();
+    }
     if (persist) dashboard.seen.add("Validation loss");
     validationBody.replaceChildren();
     chart("Validation loss", lines, {log: settings.log, minFrac: .01,
       best: next === "groups" ? null : lowest(sections[sections.length - 1] || []),
-      empty: "No validation checks recorded yet.", expandTarget:validationPanel, modeChange:persist}, validationBody);
+      empty: "No validation checks recorded yet.", modeChange:persist}, validationBody);
+    if(onlyTitle && persist) dashboard.refreshCategories?.();
   }
-  validationPanel.append(toolbar, validationBody);
-  grid.append(validationPanel);
-  showValidation(mode);
+  if(!onlyTitle || onlyTitle==="Validation loss"){
+    validationPanel.append(toolbar, validationBody);
+    grid.append(validationPanel);
+    showValidation(mode);
+  }
   chart("Epoch & running averages", [series("Epoch average", "lg-emean", em, 2, true), series("Running average", "lg-ravg", ra, 1)],
     {fit: em.map(p => p[2]).concat(raFit(ra, starts).map(p => p[1])), log: settings.log, best: lowest(em), empty: "Waiting for epoch averages."});
   chart("Training loss", [series("Step loss", "lg-raw", pts, 2), series("Smoothed", "lg-smooth", smooth, 1)], {fit, log: settings.log});
@@ -8121,6 +8179,7 @@ function trainingLossDashboard(data, {reveal = false, state}) {
     state.open = detail.open;
     if (detail.open) requestAnimationFrame(trainingMotionScan);
   });
+  state.refreshCategories=refresh;
   const combined = lossGraph(data,{trainingMotion:true,reveal,onSettingsChange:refresh});
   root.append(combined,detail);
   refresh();
@@ -8139,6 +8198,7 @@ function drawTrainingLoss(d) {
   // Don't replace a graph control while the user is adjusting it.
   if (graph?.querySelector(".lg-settings[open]") || graph?.contains(document.activeElement) || graph?.matches(":hover")) return;
   if (!d || !d.points || d.points.length < 2) {
+    closeTrainingGraph();
     graph?._disposeLoss?.(); host.replaceChildren(); host._lossSignature = null; host._lossData=null; host._lossRevealed=false; return;
   }
   const signature = JSON.stringify(d);
@@ -8147,7 +8207,8 @@ function drawTrainingLoss(d) {
   // coordinates across a changed scale or fabricate intermediate loss values.
   const newRun = !sameRun || host._categoryState.step > d.points[d.points.length-1][0];
   if (newRun) {
-    host._categoryState = {runKey,seen:new Set(),expanded:new Set(),open:true};
+    closeTrainingGraph();
+    host._categoryState = {runKey,seen:new Set(),open:true};
     host._lossRevealed = false;
   }
   host._categoryState.step = d.points[d.points.length-1][0];
@@ -8158,6 +8219,7 @@ function drawTrainingLoss(d) {
   host.replaceChildren(trainingLossDashboard(d,{reveal,state:host._categoryState}));
   host._lossSignature = signature;
   host._lossData = d;
+  updateTrainingGraph(host._categoryState,d);
 }
 async function runLossTick(training) {
   const now = Date.now();
