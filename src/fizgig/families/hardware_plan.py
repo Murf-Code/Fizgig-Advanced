@@ -343,7 +343,8 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
                                host_total_gib=None, direct_pin=False, preview_mp=1., rank=32, history_gib=0.,
                                global_replay=True, optimizer_growth_gib=0.,
                                selective_host_gib=0., selective_gpu_gib=0.,
-                               refined_native_peak=None, history_by_precision=None):
+                               refined_native_peak=None, history_by_precision=None,
+                               calibrated_replay=False):
     """Provisional joint planner for ordinary replay, including higher rank/MP.
 
     The measured anchor is at 26 swaps, not a zero-swap calibration.
@@ -378,7 +379,11 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
             c = krea2_replay_storage(inventory, p, n, megapixels)
             if c is None:
                 continue
-            gpu = (REPLAY_RESERVED_ANCHOR_GIB[p] + REPLAY_DEVICE_ALLOWANCE_GIB
+            # Trial: use the measured replay anchor instead of stacking a legacy
+            # Standard/native floor and the full engineering allowance on it.
+            # Only the caller's explicitly qualified workload opts in.
+            allowance = 1.0 if calibrated_replay and global_replay else REPLAY_DEVICE_ALLOWANCE_GIB
+            gpu = (REPLAY_RESERVED_ANCHOR_GIB[p] + allowance
                    + c["gpu_main_weights_gib"] - anchor["gpu_main_weights_gib"]
                    + adjustment + resolution_growth)
             if not global_replay:
@@ -389,7 +394,7 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
                 gpu += c["host_replay_modeled_gib"]
             legacy = (refined_native_peak(n) if p == "refined_int4" and refined_native_peak is not None
                       else native_peak(n))
-            if legacy is not None:
+            if legacy is not None and not (calibrated_replay and global_replay):
                 if p == "int8" or not global_replay:
                     gpu = max(gpu, legacy)
                 else:
@@ -401,6 +406,8 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
                         gpu = max(gpu, legacy + relative)
             # Preview overhead is an estimate, not a measured packed peak.
             gpu += max(0., selective_gpu_gib) + history
+            # Keep the existing preview allowance even on CPU-decode cards:
+            # denoising and transitions still need device memory.
             preview_gpu = gpu + (1.0 + 4.*preview_growth if previews else 0.)
             host_train = (c["host_masters_gib"] + c["host_staging_max_gib"]
                           + (c["host_replay_modeled_gib"] if global_replay else 0.) + aux
