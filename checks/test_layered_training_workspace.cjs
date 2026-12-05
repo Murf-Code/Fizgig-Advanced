@@ -256,3 +256,28 @@ assert.ok(app.includes('text: name || label, title: name || label'));
   assert.ok(app.includes('optimizerScopedNote(k,S.state.notes[k] || "",S.values.OPTIMIZER_TYPE)'));
   assert.ok(app.includes('optimizerScopedNote("ADAPTIVE_LR",adaptiveNote.textContent,S.values.OPTIMIZER_TYPE)'));
 }
+
+// Search for an optimizer should open its actual selector, not the advanced section.
+{
+  const rank=new Function(app.slice(app.indexOf("function trainingSearchRank("),app.indexOf("function trainingSearch("))+"\nreturn trainingSearchRank;")();
+  const candidates=[
+    {label:"Optimizer",section:"Settings section"},
+    {label:"Optimizer Args",key:"OPTIMIZER_ARGS"},
+    {label:"Optimizer Type",key:"OPTIMIZER_TYPE",primary:true},
+    {label:"Fine-tune optimizer",key:"FT_OPTIMIZER"},
+    {label:"Advanced optimization",section:"Settings section"},
+  ];
+  const ordered=candidates.slice().sort((a,b)=>rank(a,["optimizer"])-rank(b,["optimizer"]));
+  assert.equal(ordered[0].key,"OPTIMIZER_TYPE");
+  assert.ok(rank(candidates[1],["optimizer","args"])<rank(candidates[2],["optimizer","args"]));
+  assert.ok(rank(candidates[3],["fine-tune","optimizer"])<rank(candidates[2],["fine-tune","optimizer"]));
+  const begin=app.indexOf("const TRAINING_MORE_FOLDERS="),end=app.indexOf("function trainingMoreCardVisible(",begin);
+  const sections=new Function(app.slice(begin,end)+"\nreturn trainingUiSections;")();
+  const original={id:"optimizer",title:"Optimizer",tab:"training",rows:[{key:"OPTIMIZER_TYPE"}]};
+  const renamed=sections([original])[0];
+  assert.equal(renamed.title,"Advanced optimization");
+  assert.equal(original.title,"Optimizer");
+  assert.equal(renamed.rows,original.rows);
+  assert.ok(app.includes('target:placedControl||(control&&row.contains(control)?control:null)'));
+  assert.ok(app.includes('section:core?.querySelector(":scope > .card-title")?.textContent||sec.title'));
+}
