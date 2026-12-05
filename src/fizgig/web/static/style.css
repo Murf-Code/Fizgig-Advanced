@@ -6351,10 +6351,6 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training .training-workspace-heading { flex:1 1 250px; min-width:0; }
 #tab-training .training-workspace-heading h1 { font-size:23px; margin:0 0 3px; letter-spacing:-.025em; }
 #tab-training .training-workspace-heading p, #tab-training .training-leaf-heading p { margin:0; color:var(--text-secondary); font-size:12px; line-height:1.45; }
-#tab-training .training-leaf-switch { display:flex; gap:3px; padding:3px; background:var(--bg-inset); border:1px solid var(--border); border-radius:12px; }
-#tab-training .training-leaf-switch button { border:0; background:transparent; color:var(--text-secondary); font:inherit; font-weight:600; padding:8px 15px; border-radius:8px; cursor:pointer; }
-#tab-training .training-leaf-switch button[aria-pressed=true] { background:var(--accent-subtle); color:var(--accent-text); box-shadow:0 1px 3px var(--shadow); }
-#tab-training .training-leaf-switch button:hover { color:var(--text-primary); }
 #tab-training #trainingTabProgress:not(:empty) { margin-left:6px; font-variant-numeric:tabular-nums; font-size:.85em; }
 #tab-training .training-workspace-status { flex:0 0 100%; overflow-wrap:anywhere; margin:0; }
 #tab-training .training-workspace-status:empty, #tab-training .training-workspace-notice:empty { display:none; }
@@ -6412,7 +6408,7 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training .training-live-actions { flex-wrap:wrap; gap:8px; }
 #tab-training .training-log-card .console-terminal { max-height:360px; min-height:130px; }
 #tab-training .training-leaf :is(button,input,select,textarea,[role=button]):focus-visible,
-#tab-training .training-leaf-switch button:focus-visible, #tab-training .training-leaf-edge:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+#tab-training .training-workspace-header button:focus-visible, #tab-training .training-leaf-edge:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 @container training-leaf (min-width:1050px) {
   #tab-training .training-model-preset, #tab-training .training-monitor-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
   #tab-training #trainingForm { grid-template-columns:repeat(2,minmax(0,1fr)); }
@@ -6737,3 +6733,39 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 @keyframes fg-graph-dialog-in { from {opacity:0;transform:scale(.985)} to {opacity:1;transform:scale(1)} }
 @media(prefers-reduced-motion:reduce) { .fg-graph-dialog[open] { animation:none; } }
 @media(max-width:580px) { .fg-graph-dialog { width:calc(100vw - 12px); height:calc(100dvh - 12px); border-radius:10px; } .fg-graph-dialog-content { padding:8px; } }
+
+/* Persistent run controls belong to neither leaf. Only the exposed rear edge changes pages. */
+#tab-training .training-workspace-header { display:grid; grid-template-columns:minmax(0,1fr); gap:6px; padding:9px 16px 10px; }
+#tab-training .training-control-heading { display:flex; align-items:center; gap:8px; min-width:0; flex-wrap:wrap; }
+#tab-training .training-control-heading .training-workspace-heading { flex:0 0 auto; }
+#tab-training .training-control-heading .training-workspace-heading h1 { margin:0; }
+#tab-training .training-control-heading .fg-tab-live { margin:0; }
+#tab-training .training-control-progress { font-size:12px; font-variant-numeric:tabular-nums; color:var(--accent-text); }
+#tab-training .training-control-progress:empty { display:none; }
+#tab-training .training-workspace-status { flex:1 1 180px; min-width:0; text-align:right; font-size:12px; }
+#tab-training .training-workspace-header .run-perf { margin:0; gap:4px 6px; }
+#tab-training .training-workspace-header .perf-chip { padding:3px 8px; font-size:11px; }
+#tab-training .training-workspace-header .perf-hint { line-height:1.35; font-size:11.5px; }
+#tab-training .training-workspace-header .training-live-actions { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin:0; min-width:0; }
+#tab-training .training-workspace-header .training-live-actions .btn { font-size:12px; padding:6px 11px; min-height:32px; white-space:nowrap; }
+#tab-training .training-workspace-header .resume-choice { margin:0; flex-wrap:wrap; }
+#tab-training .training-workspace-header #runNowSay:empty { display:none; }
+#tab-training .training-shared-move { margin:8px 16px; }
+#tab-training .training-leaf .form-row,#tab-training .training-leaf .section-card { scroll-margin-top:170px; }
+/* When the workspace is too narrow for overlapping pages, the same edge becomes a small horizontal handle. */
+@container training-workspace (max-width:640px) {
+  #tab-training .training-leaves { display:flex; flex-direction:column; gap:6px; }
+  #tab-training .training-leaves .training-leaf-edge { display:flex; position:relative; inset:auto; order:-1; width:100%; height:auto; padding:0; align-items:stretch; }
+  #tab-training .training-edge-handle { flex-direction:row; justify-content:center; width:100%; padding:6px 10px; gap:8px; }
+  #tab-training #trainingEdgeLabel { writing-mode:horizontal-tb; }
+  #tab-training .training-edge-arrow { font-size:17px; }
+  #tab-training .training-workspace-status { text-align:left; }
+}
+@media(max-width:760px) {
+  #tab-training .training-leaves { display:flex; flex-direction:column; gap:6px; }
+  #tab-training .training-leaves .training-leaf-edge { display:flex; position:relative; inset:auto; order:-1; width:100%; height:auto; padding:0; align-items:stretch; }
+  #tab-training .training-edge-handle { flex-direction:row; justify-content:center; width:100%; padding:6px 10px; gap:8px; }
+  #tab-training #trainingEdgeLabel { writing-mode:horizontal-tb; }
+  #tab-training .training-edge-arrow { font-size:17px; }
+  #tab-training .training-workspace-status { text-align:left; }
+}

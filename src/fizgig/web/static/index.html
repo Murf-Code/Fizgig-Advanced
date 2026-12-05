@@ -1029,13 +1029,28 @@
 
         <section id="tab-training" class="tab-panel">
           <header class="training-workspace-header">
-            <div class="training-workspace-heading"><h1>Training</h1><p>Configure your run, then follow its progress.</p></div>
-            <nav class="training-leaf-switch" aria-label="Training workspace">
-              <button type="button" id="trainingSettingsTab" aria-controls="trainingSettingsLeaf" aria-pressed="true">Setup</button>
-              <button type="button" id="trainingMonitorTab" aria-controls="trainingMonitorLeaf" aria-pressed="false">Training <span id="trainingTabProgress"></span><span id="trainingLeafLive" class="fg-tab-live" hidden><span class="fg-live-dot" aria-hidden="true"></span>Live</span></button>
-            </nav>
-            <div class="training-workspace-status field-hint" id="runStatus"></div>
+            <div class="training-control-heading">
+              <div class="training-workspace-heading"><h1>Training</h1></div>
+              <span id="trainingLeafLive" class="fg-tab-live" hidden><span class="fg-live-dot" aria-hidden="true"></span>Live</span>
+              <span id="trainingTabProgress" class="training-control-progress"></span>
+              <div class="training-workspace-status field-hint" id="runStatus"></div>
+            </div>
+              <div class="run-perf" id="runPerf"></div>
+              <div class="field-row training-live-actions">
+                <button class="btn btn-warning" id="btnPause">Pause</button>
+                <button class="btn" id="btnSampleNow" style="display:none" title="Make the previews now, after the current training step, without waiting for the epoch to end">Sample now</button>
+                <button class="btn btn-lilac is-off" id="btnImageLoss" style="display:none" title="Each training image's loss by epoch, against the rest of the dataset: which images are still being learned, which are done, and what the loss watch decided about each">Per-image loss</button>
+                <button class="btn btn-lilac" id="btnTrainMaps" style="display:none" title="A few of your pictures, checked before training and after every epoch: where the model is still wrong, what it has learned, and where the LoRA is acting">Training maps</button>
+                <button class="btn" id="btnSaveNow" style="display:none" title="Save the LoRA as it is now, after the current training step (as name-stepNNNNNNN.safetensors)">Save now</button>
+                <button class="btn" id="btnReclaimNow" style="display:none" title="Training slowed down after another app used the graphics card? Close that app, then click: after the current step the run's memory moves back from system RAM into VRAM. Training results don't change.">Reclaim VRAM</button>
+                <button class="btn btn-primary" id="btnResume">Resume</button>
+                <button class="btn" id="btnMove" style="display:none" title="Carry on training this run on another computer running Fizgig (a pod, a laptop) while you use this one: it pauses here and resumes there, and comes back the same way">Move to…</button>
+                <button class="btn btn-danger" id="btnStop">Stop</button>
+              </div>
+              <div class="field-row resume-choice" id="resumeChoice" style="display:none"></div>
+              <div class="field-hint" id="runNowSay"></div>
           </header>
+          <div class="run-move training-shared-move" id="runMove" style="display:none"></div>
           <div id="problems" class="problems training-workspace-notice" role="status"></div>
           <div id="trainingLeaves" class="training-leaves" data-leaf="settings">
             <div class="training-leaf training-settings-leaf" id="trainingSettingsLeaf" aria-labelledby="trainingSettingsHeading">
@@ -1091,26 +1106,11 @@
               </div>
               <div class="run-bar run-bar-lg"><span id="runBar"></span></div>
               <div class="run-tiles" id="runTiles"></div>
-              <div class="run-perf" id="runPerf"></div>
               <div class="run-helper" id="runHelper" style="display:none"></div>
               <div class="field-hint" id="runPodNote" style="display:none">This run trains on the pod: close this
                 window or switch off your computer and it keeps going. Open the pod again to see it. Stopping the pod
                 itself mid-run loses what it trained since its last save: press Pause first.</div>
               
-              <div class="field-row training-live-actions">
-                <button class="btn btn-warning" id="btnPause">Pause</button>
-                <button class="btn" id="btnSampleNow" style="display:none" title="Make the previews now, after the current training step, without waiting for the epoch to end">Sample now</button>
-                <button class="btn btn-lilac is-off" id="btnImageLoss" style="display:none" title="Each training image's loss by epoch, against the rest of the dataset: which images are still being learned, which are done, and what the loss watch decided about each">Per-image loss</button>
-                <button class="btn btn-lilac" id="btnTrainMaps" style="display:none" title="A few of your pictures, checked before training and after every epoch: where the model is still wrong, what it has learned, and where the LoRA is acting">Training maps</button>
-                <button class="btn" id="btnSaveNow" style="display:none" title="Save the LoRA as it is now, after the current training step (as name-stepNNNNNNN.safetensors)">Save now</button>
-                <button class="btn" id="btnReclaimNow" style="display:none" title="Training slowed down after another app used the graphics card? Close that app, then click: after the current step the run's memory moves back from system RAM into VRAM. Training results don't change.">Reclaim VRAM</button>
-                <button class="btn btn-primary" id="btnResume">Resume</button>
-                <button class="btn" id="btnMove" style="display:none" title="Carry on training this run on another computer running Fizgig (a pod, a laptop) while you use this one: it pauses here and resumes there, and comes back the same way">Move to…</button>
-                <button class="btn btn-danger" id="btnStop">Stop</button>
-              </div>
-              <div class="field-row resume-choice" id="resumeChoice" style="display:none"></div>
-              <div class="run-move" id="runMove" style="display:none"></div>
-              <div class="field-hint" id="runNowSay"></div>
               <div id="runLoss"></div>
               <div class="il-box" id="runImageLoss" style="display:none"></div>
               <div class="tm-box" id="runTrainMaps" style="display:none"></div>

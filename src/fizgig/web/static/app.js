@@ -402,10 +402,8 @@ function trainingLeaf(page, {focus = false, restore = true} = {}) {
   front.inert = false; front.removeAttribute("aria-hidden");
   // Move keyboard focus before the formerly active surface becomes inert.
   if (back.contains(document.activeElement) || focus)
-    $(settings ? "trainingSettingsTab" : "trainingMonitorTab").focus({preventScroll:true});
+    $("trainingLeafEdge").focus({preventScroll:true});
   back.inert = true; back.setAttribute("aria-hidden","true");
-  $("trainingSettingsTab").setAttribute("aria-pressed", String(settings));
-  $("trainingMonitorTab").setAttribute("aria-pressed", String(!settings));
   $("trainingEdgeLabel").textContent = settings ? "Training" : "Setup";
   const edge = $("trainingLeafEdge");
   edge.setAttribute("aria-controls", back.id);
@@ -493,8 +491,6 @@ function trainingSearch() {
   }},el("span",{text:m.label}),el("small",{text:m.section})));
 }
 function wireTrainingWorkspace() {
-  $("trainingSettingsTab").addEventListener("click",()=>trainingLeaf("settings"));
-  $("trainingMonitorTab").addEventListener("click",()=>trainingLeaf("training"));
   $("trainingLeafEdge").addEventListener("click",()=>trainingLeaf($("trainingLeaves").dataset.leaf==="settings"?"training":"settings",{focus:true}));
   for(const detail of $("trainingMonitorLeaf").querySelectorAll(".training-monitor-detail"))
     detail.addEventListener("toggle",()=>{if(detail.open)requestAnimationFrame(trainingMotionScan);});
@@ -20473,7 +20469,13 @@ function wire() {
   $("btnTrainMaps").addEventListener("click", async () => {      // the same view as Runs & outputs, for the run going now
     const box = $("runTrainMaps"), id = S.run && S.run.history_id;
     if (!id) return;
-    if (box.style.display !== "none") { box.style.display = "none"; return; }
+    const wasSetup = $("trainingLeaves").dataset.leaf === "settings";
+    if(wasSetup) trainingLeaf("training",{restore:false});
+    if (box.style.display !== "none") {
+      if(!wasSetup) box.style.display = "none";
+      else box.scrollIntoView({block:"nearest"});
+      return;
+    }
     box.style.display = ""; box.textContent = "Loading…";
     try { const load = trainMapsLoad(id); trainMapsPanel(box, await load(), {...S.run, id}, load); }
     catch (e) { box.replaceChildren(el("div", {class: "problems", text: e.message})); }
@@ -20481,7 +20483,13 @@ function wire() {
   $("btnImageLoss").addEventListener("click", async () => {      // the same view as Runs & outputs, for the run going now
     const box = $("runImageLoss"), id = S.run && S.run.history_id;
     if (!id || $("btnImageLoss").classList.contains("is-off")) return;
-    if (box.style.display !== "none") { box.style.display = "none"; return; }
+    const wasSetup = $("trainingLeaves").dataset.leaf === "settings";
+    if(wasSetup) trainingLeaf("training",{restore:false});
+    if (box.style.display !== "none") {
+      if(!wasSetup) box.style.display = "none";
+      else box.scrollIntoView({block:"nearest"});
+      return;
+    }
     box.style.display = ""; box.textContent = "Loading…";
     try { const load = imageLossLoad(id); imageLossPanel(box, await load(), {...S.run, id}, load); }
     catch (e) { box.replaceChildren(el("div", {class: "problems", text: e.message})); }
