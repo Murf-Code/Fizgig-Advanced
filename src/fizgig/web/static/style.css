@@ -6520,11 +6520,23 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 /* Bento workspace: compact live controls, not stretched accordions. */
 .notebook-pane:has(> #tab-training.active) { min-width:0; overflow-x:hidden; }
 #tab-training { min-width:0; max-width:100%; }
+/* Fill the usable notebook height, leaving a small rear-sheet lip at the bottom.
+   Foreground content still grows naturally and the notebook remains scrollable. */
+#tab-training.active { display:flex; flex-direction:column; min-height:100%; box-sizing:border-box; }
+#tab-training .training-workspace-header { flex-shrink:0; }
+#tab-training .training-leaves { display:flex; flex-direction:column; flex:1 0 auto; }
+#tab-training .training-leaves[data-leaf=settings] .training-settings-leaf,
+#tab-training .training-leaves[data-leaf=training] .training-monitor-leaf { flex:1 0 auto; }
+#tab-training .training-leaves[data-leaf=settings] .training-monitor-leaf,
+#tab-training .training-leaves[data-leaf=training] .training-settings-leaf {
+  bottom:8px; height:auto; min-height:0; overflow:hidden;
+}
+
 #tab-training .training-workspace-header { box-sizing:border-box; min-width:0; padding:9px 16px; gap:4px 14px; }
 #tab-training .training-workspace-heading { flex:1 1 130px; }
 #tab-training .training-workspace-heading h1 { font-size:19px; }
 #tab-training .training-workspace-status { flex-basis:auto; }
-#tab-training .training-leaves { --leaf-peek:140px; --leaf-peek:clamp(84px,12cqw,160px); margin:10px 6px 20px; width:calc(100% - 12px); max-width:none; box-sizing:border-box; padding:2px 2px 12px; }
+#tab-training .training-leaves { --leaf-peek:140px; --leaf-peek:clamp(84px,12cqw,160px); margin:10px 6px 8px; width:calc(100% - 12px); max-width:none; box-sizing:border-box; padding:2px 2px 18px; }
 #tab-training .training-leaf { padding:14px; border-color:var(--accent-border); border-radius:19px; }
 #tab-training .training-leaf-heading { margin-bottom:10px; }
 #tab-training .training-leaf-heading h2 { font-size:24px; margin:0; }
