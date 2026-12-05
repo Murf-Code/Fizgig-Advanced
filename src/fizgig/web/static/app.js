@@ -1080,12 +1080,26 @@ function advancedInto(body, ownerKey, row) {
   return true;
 }
 
-// Compact help for the three primary learning settings. Keep schema text and live choice descriptions.
-const COMPACT_LEARNING_HELP_KEYS = new Set(["ADAPTIVE_LR", "FAMILY_EMA", "KREA2_TRAINING_METHOD"]);
-function compactLearningHelpText(r, value) {
+// Compact help across the primary parameter, learning and distribution cards.
+const COMPACT_LEARNING_HELP_KEYS = new Set(TRAINING_CORE_CARDS.filter(card => card.id !== "memory").flatMap(card => card.keys));
+const COMPACT_SETTING_FALLBACKS = {
+  FAMILY_KIND:"Choose the kind of training to run.",
+  NETWORK_DIM:"Rank controls the capacity of the trainable low-rank adapter. Higher ranks use more parameters and memory.",
+  NETWORK_ALPHA:"Scales the LoRA contribution relative to its rank.",
+  MAX_TRAIN_EPOCHS:"Maximum number of complete passes through the training dataset.",
+  LEARNING_RATE:"Starting learning rate for the optimizer. With Adaptive LR enabled, the rate can adjust during training."
+};
+function compactSettingReferenceNote(key, note) {
+  // Only known informational notes move into help; unknown optimizer messages stay visible.
+  if (key === "FAMILY_KIND" || key === "TIMESTEP_SPREAD") return true;
+  if (key !== "OPTIMIZER_TYPE") return false;
+  return note === "PureSOAP: tested LR 0.00025, EMA 0.98. FP32 matrix factors; no full-model fine-tuning." ||
+    note === "muon orthogonalizes 2D LoRA updates via Newton-Schulz; adjust_lr_fn=match_rms_adamw matches AdamW step sizes so standard learning rates (1e-4 to 2e-4) and schedulers apply.";
+}
+function compactLearningHelpText(r, value, reference = "") {
   const choice = r.choice_notes?.[String(value ?? r.default)] || r.hint || "";
   const labelDetail = r.key === "ADAPTIVE_LR" ? r.label.match(/\((.*)\)/)?.[1] : "";
-  return [...new Set([labelDetail ? labelDetail.charAt(0).toUpperCase() + labelDetail.slice(1) + "." : "", choice, r.tip, r.explain].filter(Boolean))].join("\n\n");
+  return [...new Set([labelDetail ? labelDetail.charAt(0).toUpperCase() + labelDetail.slice(1) + "." : "", choice, r.choice_tips?.[String(value ?? r.default)], r.tip, r.explain, reference, !choice && !r.tip && !reference ? COMPACT_SETTING_FALLBACKS[r.key] : ""].filter(Boolean))].join("\n\n");
 }
 function compactLearningHelp(r) {
   const label = r.key === "ADAPTIVE_LR" ? "Adaptive LR" : r.label;
@@ -1093,7 +1107,9 @@ function compactLearningHelp(r) {
   const btn = el("button", {type:"button", class:"explain-btn compact-setting-help", "aria-label":"Help: " + label,
     "aria-controls":box.id, "aria-expanded":"false"}, el("i", {"aria-hidden":"true"}));
   const refresh = () => {
-    const description = compactLearningHelpText(r, S.values[r.key]);
+    const note = S.state?.notes?.[r.key] || "";
+    const reference = compactSettingReferenceNote(r.key, note) ? note : "";
+    const description = compactLearningHelpText(r, S.values[r.key], reference);
     btn.title = description;
     if (box.textContent !== description) box.textContent = description;
   };
@@ -1169,11 +1185,13 @@ function renderRow(r) {
   } else if (r.kind === "radio") {
     const box = el("div", {class: "radio-row"});
     for (const c of r.choices) {
-      const rb = el("input", {type: "radio", name: "f_" + r.key, value: c, onchange: () => set(c)});
+      const rb = el("input", {type: "radio", name: "f_" + r.key, value: c, onchange: () => { set(c); compactHelp?.refresh(); }});
       rb.checked = String(v) === c;
       box.append(el("label", {class: "checkbox-label"}, rb, " " + c));
     }
-    wrap.append(el("span", {class: "field-label", text: r.label + ":"}), box);
+    const lab = el("span", {class: "field-label" + (compactHelp ? " compact-setting-label" : ""), text: compactHelp ? "" : r.label + ":"});
+    if (compactHelp) lab.append(el("span", {class:"compact-setting-label-text", text:compactHelp.label + ":"}), compactHelp.btn);
+    wrap.append(lab, box);
     input = box;
   } else {
     if (r.kind === "choice") {
@@ -1219,7 +1237,7 @@ function renderRow(r) {
       input = el("input", {type: "text", id: "f_" + r.key, oninput: (e) => set(e.target.value)});
       input.value = v ?? "";
     }
-    const lab = el("span", {class: "field-label", text: compactHelp ? null : r.label + ":"});
+    const lab = el("span", {class: "field-label", text: compactHelp ? "" : r.label + ":"});
     if (compactHelp) {
       lab.classList.add("compact-setting-label");
       lab.append(el("span", {class:"compact-setting-label-text", text:compactHelp.label + ":"}), compactHelp.btn);
@@ -2759,7 +2777,10 @@ async function refreshState() {
           return at > 0 ? el("div", {}, el("b", {text: line.slice(0, at) + ": "}), line.slice(at + 2))
                         : el("div", {text: line});
         }));
-      } else n.textContent = S.state.notes[k] || "";
+      } else {
+        const note = S.state.notes[k] || "";
+        n.textContent = row._compactHelp && compactSettingReferenceNote(k, note) && !(S.state.actions || {})[k] ? "" : note;
+      }
       if (k === "BLOCKS_SWAP") showVramPlan(n, S.state.vram_plan);
       if (k === "FAMILY_PRECISION" && refinedInt4NeedsSetup(S.family,S.values,S.prefs,S.state.vram_plan)) {
         n.append(el("div",{class:"field-hint",text:"First use: Refined INT4 needs its verified 6.46 GB archive, in addition to the RAW model."}),

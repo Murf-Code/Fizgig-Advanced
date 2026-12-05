@@ -105,8 +105,8 @@ assert.ok(app.includes('text: name || label, title: name || label'));
 
 // Primary learning settings retain schema help, including current training-method choice notes.
 {
-  const begin=app.indexOf("function compactLearningHelpText("),end=app.indexOf("function compactLearningHelp(",begin);
-  const help=new Function(app.slice(begin,end)+"\nreturn compactLearningHelpText;")();
+  const begin=app.indexOf("const COMPACT_SETTING_FALLBACKS"),end=app.indexOf("function compactLearningHelp(",begin);
+  const {help,reference}=new Function(app.slice(begin,end)+"\nreturn {help:compactLearningHelpText,reference:compactSettingReferenceNote};")();
   const adaptive=help({key:"ADAPTIVE_LR",label:"Adaptive LR (auto-adjust based on loss)",hint:"Starts at your Learning Rate."},true);
   assert.ok(adaptive.includes("Auto-adjust based on loss."));
   assert.ok(adaptive.includes("Starts at your Learning Rate."));
@@ -118,4 +118,19 @@ assert.ok(app.includes('text: name || label, title: name || label'));
   assert.ok(app.includes('if (!i.classList.contains("compact-setting-help"))'));
   assert.ok(app.includes('if (compactHelp) wrap.append(compactHelp.box)'));
   assert.ok(css.includes('#tab-training .compact-setting-help-box[hidden] { display:none; }'));
+}
+
+{
+  const begin=app.indexOf("const COMPACT_SETTING_FALLBACKS"),end=app.indexOf("function compactLearningHelp(",begin);
+  const {help,reference}=new Function(app.slice(begin,end)+"\nreturn {help:compactLearningHelpText,reference:compactSettingReferenceNote};")();
+  const pure="PureSOAP: tested LR 0.00025, EMA 0.98. FP32 matrix factors; no full-model fine-tuning.";
+  assert.equal(reference("OPTIMIZER_TYPE",pure),true);
+  assert.equal(reference("OPTIMIZER_TYPE","Optimizer incompatible with selected training method"),false);
+  assert.equal(reference("OPTIMIZER_TYPE","prodigy estimates its own learning rate"),false);
+  assert.equal(reference("LEARNING_RATE","Invalid learning rate"),false);
+  assert.equal(reference("FAMILY_KIND","Normal LoRA"),true);
+  assert.equal(reference("TIMESTEP_SPREAD","Model default"),true);
+  assert.ok(help({key:"OPTIMIZER_TYPE",label:"Optimizer",tip:"Optimizer details"},"puresoap",pure).includes(pure));
+  assert.ok(help({key:"NETWORK_DIM",label:"Network Dim (Rank)"},32).includes("capacity"));
+  assert.ok(css.includes('[data-key="DATASET_MEGAPIXELS"],[data-key="CLIP_MEGAPIXELS"]) > .field-row::after'));
 }
