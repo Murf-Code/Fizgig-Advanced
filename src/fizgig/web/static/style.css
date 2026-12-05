@@ -6861,3 +6861,24 @@ body:has(.caption-removal-backdrop){overflow:hidden}
   #tab-training .training-leaves[data-leaf=training] .training-monitor-leaf,
   #tab-training .training-monitor-detail:not([hidden]) { animation:none; }
 }
+
+/* More settings uses the same file-folder language as the Training detail panels. */
+#tab-training .training-more-settings[hidden],
+#tab-training .training-more-tabs[hidden],
+#tab-training .training-more-folder[hidden],
+#tab-training .training-more-empty,
+#tab-training .training-more-panels > .extras-divider { display:none!important; }
+#tab-training .training-more-body { display:block; padding:0 10px 10px; }
+#tab-training .training-more-tabs { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:5px; margin:0; }
+#tab-training .training-more-tabs .training-monitor-tab { border-radius:10px 10px 0 0; padding:9px 10px; text-align:left; font-size:12px; }
+#tab-training .training-more-tabs .training-monitor-tab[aria-expanded=true] { border-color:var(--accent-border); border-bottom-color:var(--bg-raised); color:var(--accent-text); background:var(--bg-raised); z-index:1; }
+#tab-training .training-more-panels { margin-top:-1px; border:1px solid var(--accent-border); border-radius:0 0 10px 10px; min-width:0; }
+#tab-training .training-more-folder { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; align-items:start; padding:8px; min-width:0; animation:fg-detail-enter 150ms ease-out; }
+#tab-training .training-more-folder > .section-card { min-width:0; }
+#tab-training .training-more-folder > :is(#sec-params,#sec-model,#sec-edit,#sec-slider,#sec-finetune,#sec-refmod,#sec-other) { grid-column:1/-1; }
+#tab-training .training-more-folder > .section-card:only-child { grid-column:1/-1; }
+@container training-leaf (max-width:700px) {
+  #tab-training .training-more-folder { grid-template-columns:minmax(0,1fr); }
+  #tab-training .training-more-tabs .training-monitor-tab { padding:7px 4px; font-size:11px; text-align:center; overflow-wrap:anywhere; }
+}
+@media(prefers-reduced-motion:reduce) { #tab-training .training-more-folder { animation:none; } }

@@ -449,6 +449,12 @@ function trainingLeaf(page, {focus = false, restore = true} = {}) {
 }
 function trainingReveal(node, target = null) {
   if (!node?.isConnected || node.closest("#trainingForm[inert]")) return;
+  const folder=node.closest(".training-more-folder");
+  if(folder){
+    S.trainingMoreFolder=folder.dataset.folder;
+    $("trainingMoreSettings").open=true;
+    trainingSettingsLinks();
+  }
   const card = node.closest(".section-card[data-section]");
   if (card?.querySelector(":scope > .card-content.collapsed"))
     card.querySelector(":scope > .collapsible-header")?.click();
@@ -468,16 +474,34 @@ function trainingReveal(node, target = null) {
   node._trainingHitTimer=setTimeout(()=>node.classList.remove("training-search-hit"),1900);
 }
 function trainingSettingsLinks() {
-  const host = $("trainingSectionLinks");
-  if (!host) return;
-  const cards = [...$("trainingForm").querySelectorAll(".training-more-body > .section-card[data-section]")].filter(c=>c.id!=="sec-output"||c.querySelector(".form-row[data-key]"));
-  const locked = $("trainingForm").inert;
-  const signature = String(locked)+"|"+cards.filter(c=>c.style.display !== "none").map(c=>c.id).join("|");
-  if (host.dataset.signature === signature) return;
-  host.dataset.signature = signature;
-  host.replaceChildren(...cards.filter(c=>c.style.display !== "none").map(c=>
-    el("button",{type:"button",disabled:locked,text:c.dataset.sectionTitle || c.querySelector(".card-title").textContent.replace(/^[▶▼]\s*/,""),
-      onclick:()=>trainingReveal(c)})));
+  const tabs=$("trainingSectionLinks"), more=$("trainingMoreSettings");
+  if(!tabs||!more)return;
+  const folders=[...more.querySelectorAll(".training-more-folder")];
+  const available=folders.filter(folder=>[...folder.querySelectorAll(".section-card[data-section]")].some(trainingMoreCardVisible));
+  const selected=available.find(p=>p.dataset.folder===S.trainingMoreFolder)||available[0];
+  S.trainingMoreFolder=selected?.dataset.folder||"";
+  const locked=$("trainingForm").inert;
+  for(const folder of folders)folder.hidden=folder!==selected;
+  for(const folder of folders){
+    for(const card of folder.querySelectorAll(".section-card[data-section]"))
+      card.classList.toggle("training-more-empty",!trainingMoreCardVisible(card));
+  }
+  tabs.hidden=!available.length;
+  more.hidden=!available.length;
+  const signature=JSON.stringify([locked,S.trainingMoreFolder,available.map(p=>p.dataset.folder)]);
+  if(tabs.dataset.signature===signature)return;
+  tabs.dataset.signature=signature;
+  tabs.replaceChildren(...available.map(folder=>el("button",{
+    type:"button",class:"training-monitor-tab",disabled:locked,
+    "aria-controls":folder.id,"aria-expanded":String(folder===selected),text:folder.dataset.title,
+    onclick:()=>{
+      S.trainingMoreFolder=folder.dataset.folder;
+      trainingSettingsLinks();
+      [...tabs.children].find(b=>b.getAttribute("aria-controls")===folder.id)?.focus({preventScroll:true});
+      trainingMotionReset(folder);
+      requestAnimationFrame(trainingMotionScan);
+    }
+  })));
 }
 function trainingSearch() {
   const input = $("trainingSettingSearch"), host = $("trainingSearchResults");
@@ -569,6 +593,20 @@ function wireTrainingWorkspace() {
 
 
 /* TRAINING_BENTO_BEGIN */
+const TRAINING_MORE_FOLDERS=[
+  {id:"training",title:"Training & model",sections:["model","params","edit","slider","finetune","refmod"]},
+  {id:"data",title:"Data & captions",sections:["subjects","masks","captions"]},
+  {id:"optimization",title:"Optimizer & memory",sections:["optimizer","memory"]},
+  {id:"files",title:"Files & metadata",sections:["other","output"]}
+];
+function trainingMoreFolderFor(section) {
+  return TRAINING_MORE_FOLDERS.find(f=>f.sections.includes(section))?.id||"training";
+}
+function trainingMoreCardVisible(card) {
+  if(card.style.display==="none")return false;
+  // Core settings keep their original schema owner even when all its controls moved out.
+  return [...card.querySelectorAll(".form-row[data-key]")].some(row=>row.style.display!=="none"&&row.dataset.key!=="_when_read");
+}
 const TRAINING_CORE_CARDS = [
   {id:"parameters",title:"Training parameters",keys:["FAMILY_KIND","NETWORK_DIM","NETWORK_ALPHA","LOKR_FACTOR","DATASET_MEGAPIXELS","MAX_TRAIN_EPOCHS","BATCH_SIZE","NETWORK_TYPE"]},
   {id:"learning",title:"Optimizer & learning rate",keys:["OPTIMIZER_TYPE","LEARNING_RATE","ADAPTIVE_LR","FAMILY_EMA","KREA2_TRAINING_METHOD"]},
@@ -623,11 +661,33 @@ function buildTrainingBento(host,strip,links,expanded) {
     if(!group.querySelector(".form-row[data-key]"))group.remove();
   }
   const more=el("details",{class:"training-more-settings",id:"trainingMoreSettings"},
-    el("summary",{},el("span",{text:"More settings"}),el("small",{text:"All additional and model-specific settings"})),
+    el("summary",{},el("span",{text:"More settings"}),el("small",{text:"Advanced and model-specific settings"})),
     el("div",{class:"training-more-body"}));
   const body=more.lastElementChild;
-  if(links)body.append(links);
-  originals.forEach(n=>body.append(n));
+  if(links){
+    links.classList.add("training-more-tabs");
+    links.setAttribute("aria-label","Additional settings categories");
+    body.append(links);
+  }
+  const panels=el("div",{class:"training-more-panels"});
+  const folders=new Map(TRAINING_MORE_FOLDERS.map(f=>[f.id,el("div",{
+    class:"training-more-folder",id:"training-more-"+f.id,"data-folder":f.id,"data-title":f.title,
+    role:"region","aria-label":f.title,hidden:true})]));
+  for(const folder of folders.values())panels.append(folder);
+  for(const n of originals){
+    if(n.matches(".section-card[data-section]")){
+      const folder=folders.get(trainingMoreFolderFor(n.dataset.section));
+      folder.append(n);
+      // These are subsections of a folder, not a second layer of closed tabs.
+      const content=n.querySelector(":scope > .card-content");
+      if(content?.classList.contains("collapsed") && !S.secShut?.["training:"+n.dataset.section])
+        n.querySelector(":scope > .collapsible-header")?.click();
+    }else{
+      // Keep schema-owned non-card nodes, but the folder headers replace decorative extras dividers.
+      n.hidden=true;panels.append(n);
+    }
+  }
+  body.append(panels);
   more.open=!!expanded||!host.querySelector(".training-core-card .training-core-slot");
   host.append(more);
   trainingCoreSync(host);

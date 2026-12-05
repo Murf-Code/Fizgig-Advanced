@@ -9,7 +9,7 @@ const keys=cards.flatMap(c=>c.keys);
 assert.equal(keys.length,new Set(keys).size);
 for(const k of ["NETWORK_DIM","DATASET_MEGAPIXELS","MAX_TRAIN_EPOCHS","BATCH_SIZE","OPTIMIZER_TYPE","LEARNING_RATE","FAMILY_EMA","KREA2_TRAINING_METHOD","FAMILY_PRECISION","BLOCKS_SWAP","TIMESTEP_SPREAD"])assert.ok(keys.includes(k),k);
 assert.ok(src.includes("slot.append(node);body.append(slot)"));
-assert.ok(src.includes("originals.forEach(n=>body.append(n))"));
+assert.ok(src.includes("folder.append(n)"));
 assert.ok(src.includes("owner?.style.display"));
 assert.ok(app.includes("trainingCoreSync();"));
 assert.ok(app.includes('dataset.trainingOrigin===card.id'));
@@ -58,4 +58,23 @@ assert.ok(css.includes('@container training-workspace (min-width:1250px)'));
   assert.ok(row.includes('id="runPerf"')&&row.includes('id="btnStop"'));
   assert.ok(css.includes('.training-control-row { display:flex; flex-wrap:wrap;'));
   assert.ok(css.includes('margin-left:auto; justify-content:flex-end; align-self:flex-start;'));
+}
+
+// Advanced folders preserve original schema cards and suppress empty categories.
+{
+  const {folders,folderFor,visible}=new Function(src+"\\nreturn {folders:TRAINING_MORE_FOLDERS,folderFor:trainingMoreFolderFor,visible:trainingMoreCardVisible};".replace("\\n","\n"))();
+  assert.equal(folders.length,4);
+  assert.equal(folderFor("captions"),"data");
+  assert.equal(folderFor("subjects"),"data");
+  assert.equal(folderFor("memory"),"optimization");
+  assert.equal(folderFor("other"),"files");
+  assert.equal(folderFor("refmod"),"training");
+  assert.equal(folderFor("future"),"training");
+  assert.equal(visible({style:{display:"none"},querySelectorAll:()=>[]}),false);
+  assert.equal(visible({style:{},querySelectorAll:()=>[]}),false);
+  assert.equal(visible({style:{},querySelectorAll:()=>[{style:{display:"none"},dataset:{key:"X"}}]}),false);
+  assert.equal(visible({style:{},querySelectorAll:()=>[{style:{},dataset:{key:"X"}}]}),true);
+  assert.ok(app.includes('const folder=node.closest(".training-more-folder")'));
+  assert.ok(app.includes('S.trainingMoreFolder=folder.dataset.folder'));
+  assert.ok(css.includes('.training-more-folder[hidden]'));
 }
