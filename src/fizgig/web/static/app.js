@@ -9581,17 +9581,20 @@ async function maskInfo() {
     $("maskSamDrawn").addEventListener("change", () => { maskSamDrawnWords(S.prep.maskOpts || r); maskSamSave();
       maskShow(S.prep.maskOpts || r); });
     $("maskSamPreview").addEventListener("click", maskSamPreview);
-    // Just hide the watermarks: its own radio, beside the finder's kinds (quick) or the words (SAM 3.1)
+    // Explicit subject/watermark mode; keep the stored subject method when switching.
     $("maskWmOnly").checked = !!sv.maskWmOnly;
-    $("maskWmTrace").checked = sv.maskWmTrace !== false;
+    $("maskWmTrace").checked = sv.maskWmTrace === true || (sv.maskWmTrace == null && !!r.sam?.path);
     if (sv.maskWmScore != null) $("maskWmScore").value = sv.maskWmScore;
     $("maskWmScoreVal").textContent = Number($("maskWmScore").value).toFixed(2);
     $("maskWmScore").addEventListener("input", () => {
       $("maskWmScoreVal").textContent = Number($("maskWmScore").value).toFixed(2); });
     $("maskWmScore").addEventListener("change", () => { S.prepSaved = {...(S.prepSaved || {}),
       maskWmScore: Number($("maskWmScore").value)}; api("/api/state", {prep: S.prepSaved}).catch(() => {}); });          // on unless turned off (needs SAM 3.1)
-    $("maskWmTrace").addEventListener("change", () => { S.prepSaved = {...(S.prepSaved || {}),
-      maskWmTrace: $("maskWmTrace").checked}; api("/api/state", {prep: S.prepSaved}).catch(() => {}); });
+    $("maskWmMethod").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => {
+      $("maskWmTrace").checked = b.dataset.trace === "1";
+      S.prepSaved = {...(S.prepSaved || {}), maskWmTrace: $("maskWmTrace").checked};
+      api("/api/state", {prep: S.prepSaved}).catch(() => {}); maskShow(S.prep.maskOpts || r);
+    }));
     $("maskWatermarks").addEventListener("change", () => maskShow(S.prep.maskOpts || r));
     const wmPick = (on) => { $("maskWmOnly").checked = on;
       if (on) document.querySelectorAll('input[name="maskKind"]').forEach((i) => { i.checked = false; });
@@ -9601,7 +9604,7 @@ async function maskInfo() {
       }
       S.prepSaved = {...(S.prepSaved || {}), maskWmOnly: on};
       api("/api/state", {prep: S.prepSaved}).catch(() => {}); maskShow(S.prep.maskOpts || r); };
-    $("maskWmOnly").addEventListener("change", () => wmPick(true));
+    $("maskWmMode").addEventListener("click", () => wmPick(true));
     $("maskWmBack").addEventListener("click", () => wmPick(false));
     $("maskWmInstall").addEventListener("click", maskWatermarkInstall);
     $("maskWmConfirm").addEventListener("change", () => maskWatermarkInstallShow(S.prep.maskOpts || r));
@@ -9645,13 +9648,21 @@ function maskSamShow(r) {
   $("maskSamWordsRow").style.display = on && !wm ? "" : "none";
   $("maskMethodStep").style.display = wm ? "none" : "";
   $("maskMethod").style.display = wm ? "none" : "";
-  $("maskWmBack").style.display = wm ? "" : "none";
+  $("maskTargetStep").style.display = wm ? "none" : "";
+  $("maskOptionsStep").style.display = wm ? "none" : "";
+  for (const [id, active] of [["maskWmBack", !wm], ["maskWmMode", wm]]) {
+    $(id).classList.toggle("active", active);
+    $(id).setAttribute("aria-pressed", String(active));
+  }
   $("maskSamWords").checked = on && !wm;
   const rb = $("maskRmbg").checked;
   $("maskKinds").style.display = on || rb || wm ? "none" : "";
   $("maskWhoBox").style.display = on || wm || rb ? "none" : "";
-  $("maskMethod").querySelectorAll("button").forEach((b) => b.classList.toggle("active",
-    b.dataset.sam === (rb ? "2" : on ? "1" : "0")));
+  $("maskMethod").querySelectorAll("button").forEach((b) => {
+    const active = b.dataset.sam === (rb ? "2" : on ? "1" : "0");
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-pressed", String(active));
+  });
   const who = maskWho();
   $("maskMethodHint").textContent = rb ? "Bria's RMBG-3.0: a Fibo 2.0 edit that paints a soft alpha matte, the " +
     "best at fur, hair and whiskers. No typing; it masks the whole subject. An 8B model: about 17 GB of downloads " +
@@ -9661,9 +9672,15 @@ function maskSamShow(r) {
     "\"the dog\") and it finds it, with sharper edges. A 1.75 GB download, once; it runs on the GPU." :
     "Finds the person or character for you, no typing: pick who's in your pictures, then what the masks show. " +
     "Small and quick, on the CPU." + (wm ? " Just hide the watermarks uses only the watermark detectors, either way." : "");
-  if (wm) $("maskMethodHint").textContent = "Watermark detection uses the small CPU YOLO detectors below. No subject masking model is needed.";
+  const help = $("maskMethodHint");
+  help.title = help.textContent;
+  help.textContent = wm ? "Existing masks are preserved unless Replace masks is enabled." :
+    rb ? "Soft foreground or background mattes · NVIDIA GPU · non-commercial weights" :
+    on ? "Specify what to learn or exclude using words." : "Automatic person or character masks.";
+  help.style.display = wm ? "none" : "";
   $("maskWhoHint").textContent = MASK_WHO_HINTS[who] || "";
-  $("maskRunHint").textContent = wm ? "It runs the watermark detectors on the CPU, a fraction of a second a picture." :
+  $("maskRunHint").textContent = wm ? ($("maskWmTrace").checked ?
+    "YOLO finds the watermarks; SAM refines their shapes." : "YOLO runs on the CPU, a fraction of a second per picture.") :
     rb ? ($("maskRmbgRefinish").checked ? "It remakes the masks from the saved mattes on the CPU, no model." :
       "It runs on the GPU: the text encoder reads every picture first, then RMBG-3.0 paints the mattes, several " +
       "seconds a picture (INT8 with some blocks streamed from RAM on a 12 GB card; loading it needs about 20 GB " +
@@ -9677,8 +9694,11 @@ function maskSamShow(r) {
   $("maskSamDrawnHint").textContent = "SAM then keeps finds it's 40% sure of instead of 50%, and Only my subject " +
     "outlines each figure as a character instead of a person. Ticked while Mask these says \"person\", it fills in \"" +
     (sam.drawn_words || []).join(", ") + "\".";
-  const st = $("maskSamState");
-  st.style.display = on && !wm ? "" : "none";
+  const st = $("maskSamState"), subjectSam = on && !wm;
+  const watermarkSam = (wm || $("maskWatermarks").checked) && $("maskWmTrace").checked;
+  const mount = $(subjectSam ? "maskSamSubjectMount" : "maskSamWatermarkMount");
+  if (st.parentElement !== mount) mount.append(st);
+  st.style.display = subjectSam || watermarkSam ? "" : "none";
   if (f.state === "running") {
     st.replaceChildren(`Downloading SAM 3.1: ${f.gb} of ${f.of} GB …`);
     clearTimeout(S.prep.samTimer);
@@ -9870,6 +9890,7 @@ function maskBlocked(r) {
     const w=r.watermark||{};
     if (S.prep.wmInstalling || w.fetch?.state==="running") return "Installing watermark detectors…";
     if (!w.ready) return "Install or enable a watermark detector first.";
+    if ($("maskWmTrace").checked && !(r.sam || {}).path) return "Download SAM 3.1 first, or choose YOLO.";
   }
   if ($("maskWmOnly").checked) return "";
   if ($("maskRmbg").checked) return maskRmbgBlocked(r);
@@ -9970,12 +9991,15 @@ function maskShow(r) {
   const samHere = !!(r.sam || {}).path, tr = $("maskWmTrace");
   $("maskWmTraceBox").style.display = wm || wmBox.checked ? "" : "none";
   tr.disabled = !samHere;
-  if (!samHere) tr.checked = false;
-  else if (tr.dataset.seen == null) { tr.checked = (S.prepSaved || {}).maskWmTrace !== false; tr.dataset.seen = "1"; }
-  $("maskWmTraceHint").textContent = samHere ? "SAM 3.1 outlines the watermark inside each box the detectors find, " +
-    "so only the letters or logo are blacked out, not the whole box. Off, or where SAM finds nothing: the whole box. " +
-    "Fast on a GPU, a few seconds a picture on the CPU." :
-    "Needs SAM 3.1: switch back to subject masking, choose SAM 3.1 and press Download. Until then the whole box is blacked out.";
+  $("maskWmMethod").querySelectorAll("button").forEach((b) => {
+    const active = b.dataset.trace === (tr.checked ? "1" : "0");
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-pressed", String(active));
+  });
+  const traceHint = $("maskWmTraceHint");
+  traceHint.textContent = tr.checked ? (samHere ? "Refines the detected boxes into outlines." :
+    "Download SAM 3.1 here, or select YOLO to continue without it.") : "Blacks out the full detected rectangle.";
+  traceHint.title = "SAM traces the letters or logo inside each YOLO box. If SAM finds nothing, the full box is used.";
   $("maskSubjectHint").textContent = wm ? "Not for Just hide the watermarks: nobody is looked for." :
     rb ? "Not for RMBG-3.0: it masks every subject in the picture. Paint out anyone else in the mask editor." : (sam ? (!r.faces ? "Needs face detection, which isn't installed here (run install_fizgig.py)." :
     r.baselines ? "Finds your subject by their face, with the Look Filter's 3 baselines, and keeps only what's on them." :

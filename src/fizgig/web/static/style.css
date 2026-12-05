@@ -7320,3 +7320,12 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 .fg-choice-sr { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
 @media (pointer:coarse) { .fg-choice-option { min-height:44px; } .fg-choice-panel .fg-choice-search { height:42px; } }
 @media (prefers-reduced-motion:reduce) { .fg-choice-panel,.fg-choice-panel.fg-choice-closing { animation:none; } .fg-choice-option { transition:none; } }
+
+/* Image Prep: persistent masking modes and method cards, using the existing theme tokens. */
+#maskCard .mask-choice-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); gap: 8px; margin: 6px 0 10px; }
+#maskCard .mask-choice { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; text-align: left; white-space: normal; min-width: 0; padding: 12px 14px; border-radius: 10px; min-height: 62px; }
+#maskCard .mask-choice strong { font-size: 10.5pt; font-weight: 650; }
+#maskCard .mask-choice span { font-size: 9pt; color: var(--text-secondary); line-height: 1.35; }
+#maskCard .mask-choice.active { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+#maskCard .mask-choice:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#maskCard .mask-method-help { margin-bottom: 10px; }

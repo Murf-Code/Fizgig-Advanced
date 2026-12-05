@@ -163,3 +163,18 @@ def test_unexpected_error_is_redacted(monkeypatch, tmp_path):
     assert w.status()["state"] == "failed"
     assert "secret" not in w.status()["message"]
     assert "download or installation failed" in w.status()["message"]
+
+
+def test_explicit_masking_modes_and_watermark_sam_download():
+    root = Path(__file__).resolve().parents[1]
+    html = (root / "src/fizgig/web/static/index.html").read_text(encoding="utf-8")
+    js = (root / "src/fizgig/web/static/app.js").read_text(encoding="utf-8")
+    for ident in ("maskMode", "maskWmMode", "maskWmMethod", "maskSamSubjectMount", "maskSamWatermarkMount"):
+        assert html.count('id="' + ident + '"') == 1
+    assert 'data-trace="0"' in html and 'data-trace="1"' in html
+    assert html.index('id="maskMode"') < html.index('id="maskMethod"')
+    assert '$("maskWmMode").addEventListener("click", () => wmPick(true))' in js
+    assert '$("maskWmBack").addEventListener("click", () => wmPick(false))' in js
+    assert '$("maskWmBack").style.display' not in js
+    assert 'subjectSam ? "maskSamSubjectMount" : "maskSamWatermarkMount"' in js
+    assert 'Download SAM 3.1 first, or choose YOLO.' in js

@@ -509,33 +509,38 @@
               <div class="card-content"><pre class="console-terminal prep-log" id="prepLog"></pre></div>
             </div>
             <div class="section-card" id="maskCard">
-              <div class="card-title">Masks for masked training (optional)</div>
-              <div class="card-desc">Makes a black-and-white mask for each picture, for the Training tab's Masked
-                training: what you want the LoRA to learn is white, the rest black. Each is saved beside its picture as
-                photo-masklabel.png; the pictures themselves don't change.</div>
+              <div class="card-title">Masked training (optional)</div>
+              <div class="card-desc" title="Masks are saved beside each picture as photo-masklabel.png. The original pictures are unchanged.">White is learned; black is ignored. Choose what to mask.</div>
               <div class="card-content">
                 <div class="field-hint" id="maskInfo"></div>
-                <div class="mask-step" id="maskMethodStep">1. How the masks are made</div>
+                <div class="mask-step">Masking mode</div>
+                <input type="checkbox" id="maskWmOnly" hidden>
+                <div class="mask-choice-grid" id="maskMode" role="group" aria-label="Masking mode">
+                  <button type="button" class="btn mask-choice active" id="maskWmBack" aria-pressed="true"><strong>Subject masking</strong><span>Learn selected subjects or areas</span></button>
+                  <button type="button" class="btn mask-choice" id="maskWmMode" aria-pressed="false" title="Existing masks are kept and watermarks blacked out on top unless Replace masks is enabled. Images with no watermark or existing mask train normally."><strong>Watermark masking</strong><span>Learn the image, exclude watermarks</span></button>
+                </div>
+                <div class="mask-step" id="maskMethodStep">Subject detection method</div>
                 <input type="checkbox" id="maskSam" hidden>
                 <input type="checkbox" id="maskRmbg" hidden>
-                <span class="seg" id="maskMethod"><button class="btn" data-sam="0">Quick finder</button><button
-                  class="btn" data-sam="1">SAM 3.1: from words</button><button
-                  class="btn" data-sam="2">RMBG-3.0: soft mattes</button></span>
-                <div class="field-hint" id="maskMethodHint"></div>
-                <button class="btn btn-sm" id="maskWmBack" style="display:none">Change to subject masking</button>
+                <div class="mask-choice-grid" id="maskMethod" role="group" aria-label="Subject detection method">
+                  <button type="button" class="btn mask-choice" data-sam="0" aria-pressed="false"><strong>Quick finder</strong><span>Automatic · CPU</span></button>
+                  <button type="button" class="btn mask-choice" data-sam="1" aria-pressed="false"><strong>SAM 3.1</strong><span>Text-guided · Precise</span></button>
+                  <button type="button" class="btn mask-choice" data-sam="2" aria-pressed="false"><strong>RMBG-3.0</strong><span>Soft mattes · Hair and fur</span></button>
+                </div>
+                <div class="field-hint mask-method-help" id="maskMethodHint"></div>
                 <div id="maskWhoBox">
                   <div class="field-row"><span class="field-label">Who's in your pictures:</span>
                     <span class="seg" id="maskWho"></span></div>
                   <div class="field-hint" id="maskWhoHint"></div>
                   <div class="mask-sam-state" id="maskCharState" style="display:none"></div>
                 </div>
-                <div class="mask-sam-state" id="maskSamState" style="display:none"></div>
+                <div id="maskSamSubjectMount"><div class="mask-sam-state" id="maskSamState" style="display:none"></div></div>
                 <div id="maskRmbgModelBox" style="display:none">
                   <div class="field-row"><span class="field-label">Model file:</span>
                     <select id="maskRmbgVariant"></select></div>
                   <div class="mask-sam-state" id="maskRmbgState"></div>
                 </div>
-                <div class="mask-step">2. What the masks show</div>
+                <div class="mask-step" id="maskTargetStep">What to learn</div>
                 <div id="maskRmbgBox" style="display:none">
                   <label class="radio-label"><input type="radio" name="maskRmbgKind" value="subject" checked>
                     The subject (the character, fur and all)</label>
@@ -586,23 +591,32 @@
                   <div class="field-hint radio-hint" id="maskSamDrawnHint"></div>
                 </div>
                 <div id="maskKinds"></div>
-                <label class="radio-label"><input type="radio" id="maskWmOnly"> Just hide the watermarks</label>
-                <div class="field-hint radio-hint">Everything is learned except watermarks, signatures and text, which
-                  are blacked out. No character finder needed. A picture that already has a mask (from a character run, say) keeps
-                  it, with the watermarks blacked out on top. With Replace masks already there ticked, old masks are
-                  ignored. A picture with no mask and no watermark found gets none, so it trains as normal.</div>
-                <div class="field-row"><button class="btn" id="maskSamPreview">Preview on 2 random pictures</button>
-                  <span class="field-hint" id="maskSamPrevState"></span></div>
-                <div class="mask-sam-previews" id="maskSamPreviews"></div>
-                <div class="mask-step">3. Options</div>
+                <div class="mask-step" id="maskOptionsStep">Options</div>
                 <label class="checkbox-label"><input type="checkbox" id="maskSubject">
                   Only my subject, when there are several people</label>
                 <div class="field-hint radio-hint" id="maskSubjectHint">Finds your subject by their face, with the
                   Look Filter's 3 baselines (the last card on this tab); everyone else counts as background.</div>
-                <label class="checkbox-label"><input type="checkbox" id="maskWatermarks"> Mask watermarks too</label>
+                <label class="checkbox-label"><input type="checkbox" id="maskWatermarks"> Also exclude watermarks</label>
                 <div class="field-hint radio-hint" id="maskWmHint">Finds watermarks and signatures with the two watermark detectors
                   (Anime/furry/drawn characters, Body-part and watermark detectors) and blacks them out of each mask,
                   so training ignores them.</div>
+                <div id="maskWmTraceBox" style="display:none">
+                  <div class="mask-step">Watermark detection method</div>
+                  <input type="checkbox" id="maskWmTrace" hidden>
+                  <div class="mask-choice-grid" id="maskWmMethod" role="group" aria-label="Watermark detection method">
+                    <button type="button" class="btn mask-choice" data-trace="0" aria-pressed="false"><strong>YOLO</strong><span>Fast · Rectangular masks</span></button>
+                    <button type="button" class="btn mask-choice" data-trace="1" aria-pressed="false"><strong>YOLO + SAM 3.1</strong><span>Precise · Watermark outlines</span></button>
+                  </div>
+                  <div id="maskSamWatermarkMount"></div>
+                  <div class="field-hint" id="maskWmTraceHint"></div>
+                  <div class="field-row"><span class="field-label">Watermark detector sureness:</span>
+                    <input type="range" id="maskWmScore" min="0.1" max="0.9" step="0.05" value="0.5"
+                      style="width: 66%; max-width: 66%; flex: 0 1 auto; vertical-align: middle">
+                    <span id="maskWmScoreVal" style="margin-left: 8px; white-space: nowrap; vertical-align: middle">0.50</span></div>
+                  <div class="field-hint radio-hint">How sure the watermark detectors must be before a box counts.
+                    Lower finds faint signatures but also blacks out things that aren't watermarks; 0.50 suits most
+                    sets.</div>
+                </div>
                 <div id="maskWmSetup" class="tc-box" style="display:none">
                   <div class="field-label">Watermark detectors</div>
                   <div class="field-hint" id="maskWmInstallStatus" role="status" aria-live="polite"></div>
@@ -621,30 +635,21 @@
                   </div>
                   <button class="btn btn-sm" id="maskWmConfigure">Manage YOLO detectors</button>
                 </div>
-                <div id="maskWmTraceBox" style="display:none">
-                  <label class="checkbox-label"><input type="checkbox" id="maskWmTrace"> Trace watermark shape with SAM 3.1</label>
-                  <div class="field-hint radio-hint" id="maskWmTraceHint"></div>
-                  <div class="field-row"><span class="field-label">Watermark detector sureness:</span>
-                    <input type="range" id="maskWmScore" min="0.1" max="0.9" step="0.05" value="0.5"
-                      style="width: 66%; max-width: 66%; flex: 0 1 auto; vertical-align: middle">
-                    <span id="maskWmScoreVal" style="margin-left: 8px; white-space: nowrap; vertical-align: middle">0.50</span></div>
-                  <div class="field-hint radio-hint">How sure the watermark detectors must be before a box counts.
-                    Lower finds faint signatures but also blacks out things that aren't watermarks; 0.50 suits most
-                    sets.</div>
-                </div>
                 <label class="checkbox-label"><input type="checkbox" id="maskReplace"> Replace masks already there</label>
                 <div class="field-hint radio-hint">Off: masks already in the folder, including any you painted
                   yourself, are kept.</div>
-                <div class="field-row" style="margin-top: 16px"><button class="btn btn-primary" id="maskRun">Make masks</button>
+                <div class="field-row" style="margin-top: 16px"><button class="btn" id="maskSamPreview">Preview masks</button><button class="btn btn-primary" id="maskRun">Make masks</button>
                   <button class="btn" id="maskStop" style="display:none">Stop</button>
                   <span class="field-hint" id="maskState"></span></div>
+                <div class="field-hint" id="maskSamPrevState"></div>
+                <div class="mask-sam-previews" id="maskSamPreviews"></div>
                 <div class="field-hint"><span id="maskRunHint">It runs on the CPU, a fraction of a second a picture.
                   The first time, it downloads Google's person finder (16 MB).</span><br><br>Check the masks on the Captions tab: a picture
                   with a mask has a Show mask button. A mask that's wrong can be painted over in any editor, or
                   deleted (the picture then trains as normal).</div>
                 <pre class="console-terminal prep-log" id="maskLog" style="display:none"></pre>
                 <details class="mask-edit" id="maskEdit">
-                  <summary title="Launch the Image Prep editor in a floating glass workspace"><span class="me-sum-title">4. Open Image Editor</span><span class="me-sum-sub">Launch the glass workspace to edit masks, remove watermarks or crop images</span><span class="me-launch-icon" aria-hidden="true">↗</span></summary>
+                  <summary title="Launch the Image Prep editor in a floating glass workspace"><span class="me-sum-title">Open Image Editor</span><span class="me-sum-sub">Launch the glass workspace to edit masks, remove watermarks or crop images</span><span class="me-launch-icon" aria-hidden="true">↗</span></summary>
                   <div class="me-dialog-backdrop" id="meDialogBackdrop">
                     <section class="me-dialog-window" id="meDialogWindow" role="dialog" aria-modal="true" aria-labelledby="meDialogTitle" tabindex="-1">
                       <header class="me-dialog-heading">
