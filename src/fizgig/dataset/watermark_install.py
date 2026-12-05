@@ -9,6 +9,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -138,6 +139,36 @@ def _download(session, key, token, dest):
         raise InstallError("Downloaded detector failed size or SHA256 verification.")
 
 
+def _converter_process_options():
+    # A dedicated process group on POSIX keeps pip/export grandchildren with the converter.
+    return ({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt"
+            else {"start_new_session": True})
+
+
+def _terminate_converter(proc):
+    """Terminate the converter tree before waiting or removing its temporary directory."""
+    try:
+        if os.name == "nt":
+            # Use the system executable, not an untrusted PATH entry.
+            taskkill = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "taskkill.exe")
+            result = subprocess.run([taskkill, "/PID", str(proc.pid), "/T", "/F"],
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW,
+                                    timeout=15, check=False)
+            if result.returncode and proc.poll() is None:
+                raise OSError("Could not terminate converter process tree")
+        else:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+    finally:
+        # Reap the parent even if tree termination failed.
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=15)
+
+
 def _convert(key, pt, out, tmp):
     root = Path(__file__).resolve().parents[3]
     # Separate converter venv from both the app and any manual conversion.
@@ -174,14 +205,13 @@ def _convert(key, pt, out, tmp):
                                key, str(pt), "--out", str(out), "--keep-venv"],
                               cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL,
-                              **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {})) as proc:
+                              **_converter_process_options()) as proc:
             deadline = time.monotonic() + 1200
             while True:
                 read_progress()
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    proc.kill()
-                    proc.wait()
+                    _terminate_converter(proc)
                     raise subprocess.TimeoutExpired(proc.args, 1200)
                 try:
                     code = proc.wait(timeout=min(1, remaining))
