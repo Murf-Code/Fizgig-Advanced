@@ -108,11 +108,14 @@ def start(path, target, register):
             raise ValueError()
     except (OSError, ValueError):
         raise ValueError("Choose an existing, non-empty .pt detector up to 512 MiB.") from None
-    with _lock:
-        if _state["state"] == "running":
-            raise ValueError("Another detector conversion is already running.")
-        job_id = uuid.uuid4().hex
-        _state.update(id=job_id, state="running", message="Preparing detector conversion")
+    with watermark_install.start_lock:
+        if watermark_install.status()["state"] == "running":
+            raise ValueError("Wait for the watermark detector installation to finish.")
+        with _lock:
+            if _state["state"] == "running":
+                raise ValueError("Another detector conversion is already running.")
+            job_id = uuid.uuid4().hex
+            _state.update(id=job_id, state="running", message="Preparing detector conversion")
 
     def work():
         try:
