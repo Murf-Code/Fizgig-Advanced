@@ -495,10 +495,14 @@ function trainingSettingsLinks() {
   S.trainingMoreFolder=selected?.dataset.folder||"";
   const locked=$("trainingForm").inert;
   const modelFolder=$("training-more-training"), modelButton=$("trainingModelOpen");
-  const modelAvailable=!!modelFolder&&[...modelFolder.querySelectorAll(".section-card[data-section]")].some(trainingMoreCardVisible);
+  const modelCards=modelFolder?[...modelFolder.querySelectorAll(".section-card[data-section]")].filter(trainingMoreCardVisible):[];
+  const modelCount=modelCards.reduce((n,card)=>n+[...card.querySelectorAll(".form-row[data-key]")].filter(row=>row.style.display!=="none"&&row.dataset.key!=="_when_read").length,0);
+  const modelAvailable=modelCount>0;
   if(modelButton){
     modelButton.hidden=!modelAvailable;
     modelButton.disabled=locked;
+    const count=modelButton.querySelector(".training-model-count");
+    if(count)count.textContent=modelCount+" additional "+(modelCount===1?"setting":"settings");
     if(modelAvailable&&modelButton.closest(".training-core-card"))
       modelButton.closest(".training-core-card").hidden=false;
   }
@@ -684,10 +688,15 @@ function buildTrainingBento(host,strip,links) {
       body.append(buildVramVisualizer());
     }
     if(def.id==="learning"){
-      card.querySelector(".card-title").append(el("button",{type:"button",id:"trainingModelOpen",
-        class:"btn btn-sm training-model-open",text:"Training & model",hidden:true,
+      body.prepend(el("button",{type:"button",id:"trainingModelOpen",
+        class:"btn training-model-open",hidden:true,
         "aria-haspopup":"dialog","aria-controls":"trainingModelDialog","aria-expanded":"false",
-        title:"Additional training and model settings",onclick:openTrainingModelDialog}));
+        title:"Open additional training and model settings",onclick:openTrainingModelDialog},
+        el("span",{class:"training-model-open-icon","aria-hidden":"true",text:"⚙"}),
+        el("span",{class:"training-model-open-copy"},
+          el("strong",{text:"Training & model settings"}),
+          el("span",{class:"training-model-count"})),
+        el("span",{class:"training-model-open-arrow","aria-hidden":"true",text:"›"})));
     }
     if(!body.children.length&&def.id!=="memory"&&def.id!=="learning")continue;
     if(after)after.after(card);else host.prepend(card);

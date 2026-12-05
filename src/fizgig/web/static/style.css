@@ -6902,8 +6902,14 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 /* Model-specific settings remain schema-owned inside the real Training form.
    Native top-layer dialog avoids clipping by either layered workspace leaf. */
 #tab-training .training-more-tabs { grid-template-columns:repeat(3,minmax(0,1fr)); }
-#tab-training #sec-core-learning > .card-title { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px 10px; }
-#tab-training .training-model-open { margin-left:auto; white-space:nowrap; font-size:12px; font-weight:500; }
+#tab-training #sec-core-learning .training-model-open { display:flex; grid-column:1/-1; align-items:center; gap:9px; width:100%; min-width:0; box-sizing:border-box; margin:0 0 2px; padding:8px 10px; text-align:left; border:1px solid var(--accent); border-radius:9px; background:color-mix(in srgb,var(--accent) 10%,var(--bg-inset)); color:var(--text-primary); white-space:normal; }
+#tab-training #sec-core-learning .training-model-open:not(:disabled):hover { background:color-mix(in srgb,var(--accent) 19%,var(--bg-inset)); border-color:var(--accent-hover); }
+#tab-training .training-model-open:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+#tab-training .training-model-open-icon { display:grid; place-items:center; flex:none; width:28px; height:28px; border-radius:6px; color:var(--accent-text); background:var(--accent-subtle); font-size:17px; line-height:1; }
+#tab-training .training-model-open-copy { display:flex; flex:1 1 auto; min-width:0; flex-direction:column; gap:2px; }
+#tab-training .training-model-open-copy strong { font-size:13px; font-weight:650; line-height:1.3; }
+#tab-training .training-model-count { color:var(--text-secondary); font-size:11px; line-height:1.25; }
+#tab-training .training-model-open-arrow { flex:none; font-size:21px; line-height:1; color:var(--accent-text); }
 #tab-training .training-model-open[hidden], #tab-training .training-model-dialog:not([open]) { display:none!important; }
 #tab-training .training-model-dialog { position:fixed; inset:0; margin:auto; width:min(820px,calc(100vw - 24px),max(65vw,520px)); max-width:calc(100vw - 24px); height:auto; max-height:min(850px,calc(100dvh - 24px),max(65dvh,360px)); padding:0; box-sizing:border-box; overflow:hidden; border:1px solid var(--border); border-radius:15px; background:var(--bg-raised); color:var(--text); box-shadow:0 24px 90px rgba(0,0,0,.55); }
 #tab-training .training-model-dialog[open] { display:flex; flex-direction:column; animation:fg-graph-dialog-in 180ms ease-out; }

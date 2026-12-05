@@ -147,3 +147,10 @@ console.log("Training & model popup placement, search routing and lock checks pa
 }
 
 assert.ok(css.includes('#tab-training .form-row.row-resume .field-label::after { display:block; width:max-content; margin:3px 0 0; white-space:nowrap;'));
+
+// Important model settings have a prominent full-width entry before the optimizer controls.
+assert.ok(src.includes('body.prepend(el("button",{type:"button",id:"trainingModelOpen"'));
+assert.ok(src.includes('text:"Training & model settings"'));
+assert.ok(app.includes('count.textContent=modelCount+" additional "'));
+assert.ok(css.includes('#sec-core-learning .training-model-open { display:flex; grid-column:1/-1;'));
+assert.ok(css.includes('.training-model-open-copy strong { font-size:13px;'));
