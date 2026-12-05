@@ -6570,7 +6570,23 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 
 #tab-training .training-search { display:block; width:min(42%,340px); margin:0; }
 #tab-training .training-search > label { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
-#tab-training #trainingSettingSearch { height:34px; }
+/* Match the Tag search silhouette: a quiet rounded field with a persistent
+   theme-accent leading edge and magnifier. Keep the shortcut discoverable. */
+#tab-training #trainingSettingSearch {
+  height:38px; border-radius:15px; border-left:4px solid var(--accent);
+  padding:0 14px 0 42px; transition:border-color 150ms ease, box-shadow 150ms ease;
+}
+#tab-training .training-search-icon {
+  left:18px; width:16px; height:16px; color:var(--accent-text);
+}
+#tab-training #trainingSettingSearch::placeholder { color:var(--text-secondary); opacity:.85; }
+#tab-training .training-search-input kbd { opacity:0; transition:opacity 150ms ease; }
+#tab-training .training-search-input:is(:hover,:focus-within) kbd { opacity:1; }
+#tab-training .training-search-input:is(:hover,:focus-within) #trainingSettingSearch { padding-right:72px; }
+#tab-training #trainingSettingSearch:focus { box-shadow:0 0 0 2px var(--accent-subtle); }
+@media(prefers-reduced-motion:reduce) {
+  #tab-training #trainingSettingSearch,#tab-training .training-search-input kbd { transition:none; }
+}
 #tab-training .training-search-results { position:absolute; top:calc(100% + 5px); right:0; width:min(430px,calc(100vw - 40px)); z-index:12; background:var(--bg-raised); box-shadow:0 12px 30px #0004; }
 /* The entire rear-page strip remains clickable, but only the slim handle is painted. */
 #tab-training .training-leaf-edge { top:12px; bottom:22px; height:auto; min-height:0; width:var(--leaf-peek); box-sizing:border-box; border:0; border-radius:0 17px 17px 0; background:transparent; justify-content:flex-start; align-items:flex-end; padding:8px 7px; gap:0; transition:background 180ms ease,color 180ms ease; }
