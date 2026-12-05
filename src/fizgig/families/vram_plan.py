@@ -692,8 +692,9 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
             calibrated_replay = bool(include_adapter and run.get("global_replay")
                 and int(rank) == 32 and 0.95 <= megapixels <= 1.05
                 and ema and not run.get("context_lora_path") and not run.get("training_adapter")
-                and str(opt).lower() in ("muon_me", "polaris_me", "lora_tsd")
-                and (str(opt).lower() != "lora_tsd" or _args(args).get("research_r13") == "compact")
+                and str(opt).lower() == "lora_tsd"
+                and _args(args).get("research_r13") == "compact"
+                and _args(args).get("budget") == "snr_inv"
                 and current["compile_gib"] == 0.)
             candidates = krea2_estimated_candidates(full_joint_inventory, raw_gib, megapixels,
                 native_peak=native_peak, global_replay=bool(run.get("global_replay")),
