@@ -4997,7 +4997,7 @@ function jobPillMenu(open) {
   const row = (label, name, on, go, strong) => el("button", {class: "job-pill-row" + (on ? " on" : "") + (strong ? " strong" : ""),
     type: "button", "aria-current": on?"true":null, onclick: on ? () => { jobPillMenu(false); $("jobPillText").focus(); } : go},
     el("span",{class:"job-pill-row-copy"},
-      el("span", {class: "job-pill-row-v", text: name || label}),
+      el("span", {class: "job-pill-row-v", text: name || label, title: name || label}),
       name?el("span", {class: "job-pill-row-k", text: label}):null),
     on?el("span",{class:"job-pill-check","aria-hidden":"true",text:"✓"}):null);
   const rows = [], same = ctxSetupIsRun();

@@ -60,3 +60,5 @@ The combined training graph no longer displays idle instructional text; its step
 Start Training and Add to queue now live with Pause, Resume and Stop in the shared top control bar, outside both leaves. Existing IDs, click handlers, job-context checks and button-state logic are preserved; the former setup footer and redundant monitor subtitle are removed.
 
 The shared sidebar Queue card uses a compact selected-run button, a single paused badge when the queue is empty, no empty list spacing, and a full-width Manage queue action. Selected menu rows are marked with a check; full run names and view status remain accessible. Polling avoids rebuilding an unchanged selector. Queue visibility, switching, editing and hold/start behavior remain unchanged.
+
+Queue run names and dropdown labels remain single-line at every sidebar width, truncating with an ellipsis when necessary. Full run names remain accessible via hover titles and the underlying accessible button text.

@@ -96,3 +96,8 @@ assert.ok(app.includes('class:"job-pill-name",text:displayName'));
 assert.ok(app.includes('"aria-current": on?"true":null'));
 assert.ok(css.includes('.side-queue-list:empty { display:none; }'));
 assert.ok(html.includes('<span>Manage queue</span>'));
+
+// Long queue names stay on one line; full names remain available in hover titles.
+assert.ok(css.includes('.job-pill-name { display:block; font-weight:600; line-height:1.35; min-width:0; max-width:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }'));
+assert.ok(css.includes('.side-queue :is(.job-pill-row-v,.job-pill-row-k,.job-pill-state) { min-width:0; max-width:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }'));
+assert.ok(app.includes('text: name || label, title: name || label'));
