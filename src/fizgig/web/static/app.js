@@ -8170,23 +8170,27 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
   function chart(title, lines, options = {}, target = grid) {
     if (onlyTitle && title !== onlyTitle) return;
     const panel = el("div", {class:"fg-dashboard-card fg-category-card"});
-    if (options.wide) panel.classList.add("fg-chart-wide");
+    if (!onlyTitle && options.externalHeading) panel.classList.add("fg-category-no-heading");
     const legend = el("div", {class: "lg-legend"});
     const read = el("div", {class: "field-hint loss-graph-read"});
     const host = el("div", {class: "loss-graph-plot"});
-    panel.append(el("div", {class:"fg-card-heading"}, el("span",{text:title}), ...(onlyTitle ? [] : [fgExpandButton(title,dashboard,data)])), host, legend, read);
+    if (!options.externalHeading || onlyTitle)
+      panel.append(el("div", {class:"fg-card-heading"}, el("span",{text:title}), ...(onlyTitle ? [] : [fgExpandButton(title,dashboard,data)])));
+    panel.append(host, legend, read);
     target.append(panel);
     if (!lines.some(s => s.parts.some(p => p.length))) {
       host.append(el("div", {class: "field-hint", text: options.empty || "Waiting for data."}));
-      host.style.padding = "12px";
+      host.classList.add("fg-category-empty");
       return;
     }
     let lastSize = "";
     const draw = () => {
-    const W = onlyTitle ? Math.max(300,host.clientWidth || 620) : 620;
-    const H = onlyTitle ? Math.max(160,host.clientHeight || 210) : 210;
+    // Match the actual content box in both dashboard and popup; avoid letterboxing.
+    const W = host.clientWidth, H = host.clientHeight;
+    if(W<100 || H<100)return; // hidden disclosure / tab, observed again when shown
     const size = W + ":" + H;
     if(size===lastSize)return;
+    const firstDraw = !lastSize;
     lastSize=size;
     legend.replaceChildren();
     const L = 62, R = 14, T = 12, B = 27;
@@ -8252,7 +8256,7 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
     host._categoryKey = title;
     if (onlyTitle || dashboard.seen.has(title) || options.modeChange) host._trainingEntered = true;
     else host.dataset.trainingMotion = "loss";
-    if (!onlyTitle && options.modeChange) requestAnimationFrame(()=>trainingAnimate(svg,[{opacity:.45},{opacity:1}],{duration:180}));
+    if (!onlyTitle && options.modeChange && firstDraw) requestAnimationFrame(()=>trainingAnimate(svg,[{opacity:.45},{opacity:1}],{duration:180}));
     else if (!host._trainingEntered) requestAnimationFrame(()=>trainingMotionWatch(host,"loss"));
     const base = () => { read.textContent = entries.map(([s, a]) => s.name + " " + fmt(a[a.length - 1][1], options.rate)).join(" · "); };
     const nearest = (a, step) => {
@@ -8270,12 +8274,10 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
     svg.addEventListener("pointerleave", () => { cursor.style.display = "none"; base(); });
     base();
     };
-    if(onlyTitle){
-      const observer=new ResizeObserver(()=>{if(host.isConnected)draw();});
-      host._fgResizeObserver=observer;
-      observer.observe(host);
-      requestAnimationFrame(()=>{if(host.isConnected)draw();});
-    } else draw();
+    const observer=new ResizeObserver(()=>{if(host.isConnected)draw();});
+    host._fgResizeObserver=observer;
+    observer.observe(host);
+    requestAnimationFrame(()=>{if(host.isConnected)draw();});
   }
   let avg = null;
   const smooth = pts.map(p => [p[0], avg = avg == null ? Number(p[2]) : settings.smooth * avg + (1 - settings.smooth) * Number(p[2])]);
@@ -8294,8 +8296,8 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
   const groups = nGroups > 1 && val.length ? Array.from({length: nGroups}, (_,gi) => ({
     ...series("Group " + (gi+1), "lg-vg lg-vg-" + (gi+1), [], 2, true, valGroupParts(val,vgRows,gi)), group: gi
   })).filter(s => s.parts.some(p => p.length)) : [];
-  const validationPanel = el("div", {class:"fg-validation-card fg-chart-wide"});
-  const validationBody = el("div", {});
+  const validationPanel = el("div", {class:"fg-validation-card"});
+  const validationBody = el("div", {class:"fg-validation-body"});
   const modes = [["all", "All"], ["average", "Avg. validation"], ["groups", "Groups"]];
   const toolbar = el("div", {class:"fg-segmented"});
   toolbar.setAttribute("aria-label", "Validation graph view");
@@ -8329,11 +8331,13 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
     validationBody.replaceChildren();
     chart("Validation loss", lines, {log: settings.log, minFrac: .01,
       best: next === "groups" ? null : lowest(sections[sections.length - 1] || []),
-      empty: "No validation checks recorded yet.", modeChange:persist}, validationBody);
+      empty: "No validation checks recorded yet.", modeChange:persist, externalHeading:!onlyTitle}, validationBody);
     if(onlyTitle && persist) dashboard.refreshCategories?.();
   }
   if(!onlyTitle || onlyTitle==="Validation loss"){
-    validationPanel.append(toolbar, validationBody);
+    if(onlyTitle)validationPanel.append(toolbar, validationBody);
+    else validationPanel.append(el("div",{class:"fg-card-heading fg-validation-heading"},
+      el("span",{text:"Validation loss"}),toolbar,fgExpandButton("Validation loss",dashboard,data)),validationBody);
     grid.append(validationPanel);
     showValidation(mode);
   }
@@ -8355,6 +8359,7 @@ function trainingLossDashboard(data, {reveal = false, state}) {
   const remember = () => {
     for (const plot of categories.querySelectorAll(".loss-graph-plot")) {
       if (plot._trainingEntered && plot._categoryKey) state.seen.add(plot._categoryKey);
+      plot._fgResizeObserver?.disconnect();
       trainingMotionObserver?.unobserve(plot);
     }
   };

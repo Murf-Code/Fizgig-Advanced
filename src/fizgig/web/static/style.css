@@ -6639,30 +6639,35 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 
 /* Training dashboard: dominant original graph, compact category cards and quiet motion. */
 .fg-training-dashboard { display:grid; gap:12px; min-width:0; margin:8px 0; }
-.fg-category-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; align-items:start; }
+.fg-category-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); grid-auto-rows:1fr; gap:8px; align-items:stretch; }
 .fg-dashboard-card,.fg-validation-card { min-width:0; border:1px solid var(--border); border-radius:12px; background:var(--bg-inset); padding:12px; box-sizing:border-box; }
-.fg-chart-wide { grid-column:span 2; }
 .fg-card-heading { display:flex; align-items:center; gap:8px; min-height:28px; margin-bottom:8px; font-weight:600; font-size:13px; }
 .fg-card-heading>span:first-child { flex:1; min-width:0; }
 .fg-graph-expand { flex:0 0 auto; min-width:27px; padding:2px 6px; font-size:15px; line-height:1.2; }
 .fg-category-card .lg-legend { gap:4px 10px; font-size:11px; }
 .fg-category-card .loss-graph-read { font-size:11px; line-height:1.45; margin-top:5px; }
 .fg-validation-card>.fg-category-card,.fg-validation-card>div:last-child>.fg-category-card { border:0; padding:0; background:transparent; }
-.fg-validation-card .fg-card-heading { margin-bottom:5px; }
+.fg-validation-card .fg-card-heading { margin-bottom:8px; }
 .fg-segmented { position:relative; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); isolation:isolate; gap:0; border:1px solid var(--border); border-radius:8px; margin-bottom:8px; overflow:hidden; }
 .fg-segmented>button { z-index:1; border:0!important; border-radius:0!important; background:transparent!important; padding:6px 3px; min-width:0; font-size:11px; white-space:normal; }
 .fg-segmented>button[aria-pressed="true"] { color:var(--text-primary); }
 .fg-segment-indicator { position:absolute; pointer-events:none; top:0; bottom:0; left:0; width:33.333333%; box-sizing:border-box; background:var(--bg-hover); border-radius:7px; transition:transform 200ms cubic-bezier(.2,.7,.25,1); }
-@media(max-width:1000px){ .fg-category-grid{grid-template-columns:repeat(2,minmax(0,1fr));} }
-@media(max-width:580px){ .fg-category-grid{grid-template-columns:minmax(0,1fr);} .fg-chart-wide{grid-column:auto;} .fg-dashboard-card,.fg-validation-card{padding:9px;} }
+@media(max-width:580px){ .fg-category-grid{grid-template-columns:minmax(0,1fr);} .fg-dashboard-card,.fg-validation-card{padding:9px;} }
 
 #tab-training .fg-category-disclosure { border:1px solid var(--border); border-radius:11px; background:var(--bg-raised); min-width:0; }
 #tab-training .fg-category-disclosure > summary { cursor:pointer; padding:9px 12px; font-size:12px; font-weight:600; }
 #tab-training .fg-category-area { padding:0 8px 8px; min-width:0; }
 #tab-training .fg-training-dashboard { gap:6px; }
-#tab-training .fg-category-card .loss-graph-svg { max-height:210px; }
-@container training-leaf (max-width:850px) { #tab-training .fg-category-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
-@container training-leaf (max-width:560px) { #tab-training .fg-category-grid { grid-template-columns:minmax(0,1fr); } #tab-training .fg-chart-wide { grid-column:auto; } }
+/* The dashboard uses equal tracks, equal plot boxes and real measured SVG axes. */
+#tab-training .fg-category-grid:not(.fg-category-fullscreen) { --fg-category-plot-height:clamp(170px,22cqw,240px); }
+#tab-training .fg-category-grid:not(.fg-category-fullscreen) .loss-graph-plot { position:relative; box-sizing:border-box; height:var(--fg-category-plot-height); min-width:0; overflow:hidden; }
+#tab-training .fg-category-grid:not(.fg-category-fullscreen) .loss-graph-svg { position:absolute; inset:0; width:100%; height:100%; max-height:none; }
+#tab-training .fg-category-grid .fg-category-empty { padding:12px; box-sizing:border-box; }
+#tab-training .fg-validation-heading { flex-wrap:wrap; }
+#tab-training .fg-validation-heading > .fg-segmented { flex:0 1 58%; min-width:0; margin:0; }
+#tab-training .fg-validation-heading > .fg-segmented > button { padding:4px 3px; }
+#tab-training .fg-validation-heading > span:first-child { flex:1 1 100px; }
+@container training-leaf (max-width:560px) { #tab-training .fg-category-grid { grid-template-columns:minmax(0,1fr); } }
 @keyframes fg-axis-fade { from {opacity:0} }
 @keyframes fg-series-draw { from {transform:scaleX(0)} to {transform:scaleX(1)} }
 #tab-training .fg-series-reveal :is(.lg-grid,.lg-epoch,.lg-axis) { animation:fg-axis-fade 180ms ease-out backwards; }

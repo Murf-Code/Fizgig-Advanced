@@ -36,3 +36,17 @@ assert.ok(!app.includes('classList.toggle("fg-chart-expanded"'));
   assert.equal(size(320,360),296);
   assert.ok(!css.includes('.fg-graph-dialog { width:calc(100vw - 12px)'));
 }
+
+ // Equal-size dashboard plots, with responsive redraws and observer cleanup.
+assert.ok(css.includes('.fg-category-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); grid-auto-rows:1fr;'));
+assert.ok(!css.includes('.fg-chart-wide'));
+assert.ok(!app.includes('fg-validation-card fg-chart-wide'));
+assert.ok(css.includes('height:var(--fg-category-plot-height)'));
+assert.ok(css.includes('.fg-category-grid:not(.fg-category-fullscreen) .loss-graph-svg { position:absolute; inset:0; width:100%; height:100%; max-height:none; }'));
+assert.ok(app.includes('const W = host.clientWidth, H = host.clientHeight;'));
+assert.ok(app.includes('if(W<100 || H<100)return;'));
+assert.ok(app.includes('plot._fgResizeObserver?.disconnect()'));
+assert.ok(app.includes('old._fgResizeObserver?.disconnect()'));
+assert.ok(app.includes('externalHeading:!onlyTitle'));
+assert.ok(app.includes('fg-card-heading fg-validation-heading'));
+assert.ok(css.includes('@container training-leaf (max-width:560px) { #tab-training .fg-category-grid { grid-template-columns:minmax(0,1fr); } }'));
