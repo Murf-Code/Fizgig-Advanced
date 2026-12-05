@@ -314,10 +314,21 @@ function trainingMotionEntrance(node, kind) {
         [{transform:"scaleX(0)"},{transform:"scaleX(1)"}],{duration:400,delay:Math.min(i,8)*18,fill:"backwards"}));
   } else if (kind==="loss") {
     const svg=node.querySelector("svg");
-    // Fade axes separately; reveal the plotted series without obscuring readouts.
-    // Use an SVG class with a common viewport clip, avoiding per-point animations.
+    // Fade axes separately; use one shared SVG clip for all plotted series.
     svg.classList.add("fg-series-reveal");
-    trainingAnimate(svg,[{opacity:.68},{opacity:1}],{duration:240});
+    const series=[...svg.children].filter(n=>n.matches(".lg-raw,.lg-smooth,.lg-ravg,.lg-emean,.lg-emean-dot,.lg-val,.lg-val-dot,.lg-vg,.lg-vg-dot,.lg-lr,.lg-lr-now,.lg-pf,.lg-best,.lg-stop-best,.lg-steps-fit,.fg-category-series"));
+    if (series.length && svg.viewBox?.baseVal) {
+      const {width,height}=svg.viewBox.baseVal, ns="http://www.w3.org/2000/svg";
+      const clip=document.createElementNS(ns,"clipPath"), rect=document.createElementNS(ns,"rect"), group=document.createElementNS(ns,"g");
+      const id="training-reveal-"+(++lgClipN);
+      clip.setAttribute("id",id);
+      rect.setAttribute("width",width); rect.setAttribute("height",height);
+      rect.setAttribute("class","fg-series-clip");
+      clip.append(rect); svg.append(clip);
+      group.setAttribute("clip-path","url(#"+id+")");
+      svg.insertBefore(group,series[0]);
+      series.forEach(n=>group.append(n));
+    }
   } else if (kind==="progress") {
     const arc = node.querySelector(".training-progress-arc");
     if (arc) trainingAnimate(arc,[{strokeDashoffset:"100"},{strokeDashoffset:arc.style.strokeDashoffset}],{duration:560});
@@ -8095,24 +8106,26 @@ function drawTrainingLoss(d) {
   if (activeTab() !== "training" || document.hidden) return;
   const host = $("runLoss");
   const graph = host.firstElementChild;
-  if (host._lossData === d && graph) return;
+  const runKey = String(S.run?.lora || "") + ":" + String(S.run?.started_at || "");
+  const sameRun = host._categoryState?.runKey === runKey;
+  if (sameRun && (host._lossData === d && graph)) return;
   // Don't replace a graph control while the user is adjusting it.
   if (graph?.querySelector(".lg-settings[open]") || graph?.contains(document.activeElement) || graph?.matches(":hover")) return;
   if (!d || !d.points || d.points.length < 2) {
     graph?._disposeLoss?.(); host.replaceChildren(); host._lossSignature = null; host._lossData=null; host._lossRevealed=false; return;
   }
   const signature = JSON.stringify(d);
-  if (host._lossSignature === signature && graph) {host._lossData=d;return;}
+  if (sameRun && (host._lossSignature === signature && graph)) {host._lossData=d;return;}
   // The new series is rendered using its own real axes. Do not tween data
   // coordinates across a changed scale or fabricate intermediate loss values.
-  const runKey = String(S.run?.lora || "") + ":" + String(S.run?.started_at || "");
-  if (!host._categoryState || host._categoryState.runKey !== runKey || host._categoryState.step > d.points[d.points.length-1][0]) {
+  const newRun = !sameRun || host._categoryState.step > d.points[d.points.length-1][0];
+  if (newRun) {
     host._categoryState = {runKey,seen:new Set(),expanded:new Set(),open:true};
     host._lossRevealed = false;
   }
   host._categoryState.step = d.points[d.points.length-1][0];
   const oldPlot = graph?.querySelector(".loss-graph-plot");
-  if (oldPlot?._trainingEntered) host._lossRevealed = true;
+  if (!newRun && oldPlot?._trainingEntered) host._lossRevealed = true;
   const reveal = !host._lossRevealed;
   graph?._disposeLoss?.();
   host.replaceChildren(trainingLossDashboard(d,{reveal,state:host._categoryState}));
