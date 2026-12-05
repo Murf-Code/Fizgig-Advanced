@@ -3347,8 +3347,17 @@ function stopConfirmReset() {
 const RUN_LABELS = {idle: "Idle", starting: "Starting", running: "Running", pausing: "Pausing", paused: "Paused",
                     completed: "Finished", failed: "Failed", stopped: "Stopped", moved: "Moved"};
 
+// Navigation status follows the backend run, never the selected tab.
+function fgTrainingLive() {
+  const r = S.run || {};
+  const live = !!(r.running || r.state === "starting");
+  const tab = $("trainingTabLive"), mobile = $("trainingMobileLive");
+  if (tab) tab.hidden = !live;
+  if (mobile) mobile.hidden = !(live && activeTab() === "training");
+}
 async function pollRun() {
   try { S.run = await api("/api/run"); } catch (e) { return; }
+  fgTrainingLive();
   startupOffer();
   resumeMarks();
   jobPillShow();
@@ -19332,6 +19341,7 @@ function showTab(name) {
   });
   document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === "tab-" + name));
   fgRevealSections(document.getElementById("tab-" + name));
+  fgTrainingLive();
   if (!was || was.id !== "tab-" + name) {
     const [py, wy] = name === "prefs" ? [0, 0] : S.tabScroll["tab-" + name] || [0, 0];   // Preferences: always its top
     const put = () => { if (pane) pane.scrollTop = py; window.scrollTo(0, wy); };
