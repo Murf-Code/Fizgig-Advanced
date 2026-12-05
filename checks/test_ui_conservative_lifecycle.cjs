@@ -5,11 +5,11 @@ const cut=(a,b)=>{const i=src.indexOf(a),j=src.indexOf(b,i+a.length);assert.ok(i
 function node(tag,attrs={},...children){
   const n={tag,children,className:attrs.class||"",title:attrs.title||"",textContent:attrs.text||"",style:{},isConnected:true,onclick:attrs.onclick,
     addEventListener(name,cb){this["on"+name]=cb;},replaceChildren(...c){this.children=c;this.rebuilds=(this.rebuilds||0)+1;},
-    get firstElementChild(){return this.children[0];}};
+    get firstElementChild(){return this.children[0];},get firstChild(){return this.children[0];},get classList(){return {contains:x=>this.className.split(" ").includes(x)};}};
   return n;
 }
 const taps=[];
-const stats=new Function("el","showTab","showSharedGpuRam",cut("function statusRows(","// ---- the Training tab's Run summary")+"return {statusRows,renderStatusRows};")(node,x=>taps.push(x),s=>!!s.shared_gpu_bytes);
+const stats=new Function("el","showTab","showSharedGpuRam","fxSync",cut("function statusRows(","// ---- the Training tab's Run summary")+"return {statusRows,renderStatusRows};")(node,x=>taps.push(x),s=>!!s.shared_gpu_bytes,()=>{});
 const host=node("div");
 const base={device_name:"GPU",util:10,temp:60,vram:[1,2],ram:[2,4],disk:{total:100*2**30,used:30*2**30,free:70*2**30,path:"disk"},loaded:[{tab:"studio",what:"Studio"}],jobs:[{tab:"prep",what:"Masking",done:1,total:8}]};
 stats.renderStatusRows(host,stats.statusRows(base,false));
@@ -41,4 +41,19 @@ console.log("Form retry coalescing, earlier deadline and stale generation passed
   a=view.openTrainMaps(map,{id:"a"},load);view.closeTrainMaps(map);b=view.openTrainMaps(map,{id:"b"},load);
   pending[3]("new");await b;pending[2]("old");await a;assert.deepEqual(rendered,["new"]);view.closeTrainMaps(map);assert.equal(disposed,2);
   console.log("Closed and superseded history/map viewer responses cannot recreate content; disposal passed.");
+})().catch(e=>{console.error(e);process.exitCode=1;});
+
+(async()=>{
+  const st={key:"a",t:"all",i:0},d={timesteps:[.25,.5],epochs:[]},stage={isConnected:true};
+  const scrub={},scales=new Map(),floors=new Map(),requests=[];let draws=0;
+  const f=new Function("st","d","stage","scrub","scales","floors","load","draw",
+    "let disposed=false,fetchRevision=0;"+cut("  const fetchOne = async () => {","  const tKey = (t) =>")+"return {fetchOne,dispose:()=>{disposed=true}};");
+  const panel=f(st,d,stage,scrub,scales,floors,(key,t)=>new Promise((resolve,reject)=>requests.push({key,t,resolve,reject})),()=>draws++);
+  const response=(key,t,n)=>({epochs:[{epoch:n,maps:{[key]:{[t]:{v:[n]}}}}],live:true});
+  const a=panel.fetchOne();st.key="b";st.t="0.5";const b=panel.fetchOne();
+  requests[2].resolve(response("b","0.5",2));await b;
+  requests[0].resolve(response("a","0.25",1));requests[1].resolve(response("a","0.5",1));await a;
+  assert.equal(draws,1);assert.equal(d.epochs[0].epoch,2);assert.ok(d.epochs[0].maps.b["0.5"]);
+  const c=panel.fetchOne();panel.dispose();requests[3].resolve(response("b","0.5",3));await c;assert.equal(draws,1);
+  console.log("Actual map data merge rejects stale picture/level and disposed-view responses.");
 })().catch(e=>{console.error(e);process.exitCode=1;});

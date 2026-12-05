@@ -5579,11 +5579,15 @@ function renderStatusRows(host, rows) {
   rows.forEach((row,i)=>{
     const it=view.items[i];
     const cls=row.kind==="device"?"gpu-name":row.kind==="loaded"?"side-loaded":row.kind==="shared"?"meter warn":row.className;
-    if(it.node.className!==cls)it.node.className=cls;
+    if(it.node.className!==cls){
+      const wasWarn=it.node.classList.contains("warn");
+      it.node.className=cls;
+      if(wasWarn && !it.node.classList.contains("warn") && it.fill)fxSync(it.fill);
+    }
     if(it.node.title!==(row.title||""))it.node.title=row.title||"";
     if(it.label)setText(it.label,row.label);
     setText(it.value,row.value);
-    if(it.fill && it.fill.style.width!==row.width)it.fill.style.width=row.width;
+    if(it.fill && it.width!==row.width){it.fill.style.width=row.width;it.width=row.width;}
   });
 }
 
@@ -7189,6 +7193,7 @@ async function loadRunDetails(runs, apply, current, request=api) {
 function closeHistoryLoss(box) {
   box._lossRequest=null;
   box.firstElementChild?._disposeLoss?.();
+  if(box.firstChild)box.replaceChildren();
   box.style.display="none";
 }
 async function openHistoryLoss(box,id) {
@@ -7542,6 +7547,7 @@ function closeTrainMaps(box) {
   box._tmDispose?.();
   box._tmDispose=null;
   box._tmRunId=null;
+  if(box.firstChild)box.replaceChildren();
   box.style.display="none";
 }
 async function openTrainMaps(box, run, load) {

@@ -18,6 +18,25 @@ const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default
   await page.setContent('<style>'+css+'</style><style>body{display:block!important;padding:24px;overflow:auto!important;height:auto!important} #fixture{display:block!important;width:340px} #fixture select{width:300px;height:34px;display:block;margin:8px 0} #graph{width:340px} #tab-captions{display:block!important}</style><main id="fixture"><label for="method">Training method</label><select id="method"><option value="standard">Standard</option><option value="replay">Global replay</option><option value="off" disabled>Disabled</option></select><label for="f_OPTIMIZER_TYPE">Optimizer</label><select id="f_OPTIMIZER_TYPE"><option value="adamw8bit">AdamW8bit</option><option value="muon">Muon</option><option value="muon_me">Muon-ME</option><option value="vesper_me">Vesper-ME</option></select><button id="next">Next</button><select id="multiple" multiple><option>One</option><option>Two</option></select><section id="tab-captions"><select id="captionChoice"><option>Original</option><option>Other</option></select></section><div id="graph"></div></main>');
   await page.addScriptTag({content:picker+'\nconst S={values:{TIMESTEP_SPREAD:"default"}};\n'+graph+'\nwindow.mountGraph=(spec)=>document.getElementById("graph").append(buildTimestepMap(spec));window.syncPicker=syncChoicePicker;window.testEligibility=choicePickerEligible;'});
   await page.evaluate(()=>{window.changes=[];document.querySelectorAll("select").forEach(s=>s.addEventListener("change",()=>window.changes.push([s.id,s.value])));});
+  // Actual sidebar rendering with stable meter identities, all existing themes and narrow/desktop widths.
+  await page.addScriptTag({content:slice("function showSharedGpuRam(","async function pollStats(")+slice("function statusRows(","// ---- the Training tab's Run summary")+'\nwindow.fxSync=()=>{};window.showTab=t=>window.statusTab=t;window.renderStats=s=>renderStatusRows(document.getElementById("statsFixture"),statusRows(s,false));'});
+  await page.evaluate(()=>{const h=document.createElement("aside");h.id="statsFixture";h.style.width="220px";document.body.append(h);});
+  const stats={device_name:"RTX test",util:50,temp:70,vram:[11*2**30,12*2**30],ram:[32*2**30,64*2**30],shared_gpu_bytes:2**30,disk:{total:100*2**30,used:30*2**30,free:70*2**30,path:"test"},jobs:[{tab:"prep",what:"Masking",done:1,total:10}]};
+  await page.evaluate(s=>{window.renderStats(s);window.oldMeter=document.querySelector("#statsFixture .meter");},stats);
+  for(const theme of ["","light-orange","seventies","synthwave","cosmic-pigeon","deep-space","graphite","colour-safe","high-contrast","dim"]){
+    await page.evaluate(t=>{if(t)document.documentElement.dataset.theme=t;else delete document.documentElement.dataset.theme;},theme);
+    for(const width of [340,900]){
+      await page.setViewportSize({width,height:800});
+      await page.evaluate(s=>window.renderStats({...s,util:51,temp:86,jobs:[{...s.jobs[0],done:5}]}),stats);
+      assert.equal(await page.evaluate(()=>window.oldMeter===document.querySelector("#statsFixture .meter")),true);
+      assert.equal(await page.locator("#statsFixture .meter-head").first().textContent(),"GPU51% · 86°C");
+      assert.equal(await page.locator("#statsFixture .meter").first().evaluate(n=>n.classList.contains("warn")),true);
+      assert.equal(await page.locator("#statsFixture .side-job .meter-head").textContent(),"Masking5 of 10");
+    }
+  }
+  await page.locator("#statsFixture .side-job").click();assert.equal(await page.evaluate(()=>window.statusTab),"prep");
+  await page.evaluate(()=>{document.getElementById("statsFixture").remove();delete document.documentElement.dataset.theme;});
+  await page.setViewportSize({width:900,height:800});
   const panel=page.locator(".fg-choice-panel");
   const closed=()=>page.waitForFunction(()=>!document.querySelector(".fg-choice-panel"));
   const value=id=>page.locator(id).inputValue();
