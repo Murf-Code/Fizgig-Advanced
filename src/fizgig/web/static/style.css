@@ -7329,3 +7329,38 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #maskCard .mask-choice.active { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
 #maskCard .mask-choice:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 #maskCard .mask-method-help { margin-bottom: 10px; }
+
+/* Image Prep workspace: scoped to this tab; keep the existing editor and job controls. */
+#tab-prep .prep-workspace-header { display:flex; align-items:center; justify-content:space-between; gap:12px 24px; flex-wrap:wrap; margin-bottom:12px; }
+#tab-prep .prep-workspace-header p { margin-bottom:0; }
+#tab-prep .prep-folder-pill { min-width:0; max-width:min(100%, 520px); padding:8px 12px; border:1px solid var(--border); border-radius:10px; background:var(--bg-surface); }
+#tab-prep .prep-folder-pill > span { display:block; font-size:10px; font-weight:600; color:var(--text-secondary); }
+#tab-prep #prepFolder { font-size:12px; color:var(--text-primary); overflow-wrap:anywhere; }
+#tab-prep .prep-workspace-nav { display:flex; flex-wrap:wrap; gap:6px; margin:0 32px 14px; padding:8px; border:1px solid var(--border); border-radius:12px; background:var(--bg-surface); }
+#tab-prep .prep-workspace-nav[hidden] { display:none; }
+#tab-prep .prep-workspace-nav .btn { flex:1 1 120px; min-width:0; white-space:normal; justify-content:center; text-align:center; }
+#tab-prep .prep-workspace-grid { display:grid; grid-template-columns:minmax(0, 1.5fr) minmax(0, 1fr); gap:12px; margin:0 32px 16px; align-items:start; }
+#tab-prep .prep-workspace-grid > .section-card, #tab-prep .prep-workspace-side > .section-card { margin:0; min-width:0; }
+#tab-prep .prep-workspace-side { display:grid; gap:12px; min-width:0; }
+#tab-prep .prep-output-card { grid-column:1/-1; }
+#tab-prep .prep-output-card:not([open]) { padding-bottom:0; }
+#tab-prep .prep-output-card > summary { cursor:pointer; padding-bottom:12px; }
+#tab-prep .prep-summary-note { color:var(--text-secondary); font-size:11px; font-weight:400; margin-left:8px; }
+#tab-prep .prep-mode-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+#tab-prep .prep-mode-choice { display:flex; align-items:flex-start; gap:8px; min-width:0; padding:10px; border:1px solid var(--border); border-radius:10px; cursor:pointer; background:var(--bg-raised); }
+#tab-prep .prep-mode-choice:hover { border-color:var(--accent); }
+#tab-prep .prep-mode-choice:has(input:checked) { border-color:var(--accent); background:var(--accent-subtle); box-shadow:inset 0 0 0 1px var(--accent); }
+#tab-prep .prep-mode-choice input { flex:none; margin-top:2px; }
+#tab-prep .prep-mode-choice strong, #tab-prep .prep-mode-choice small { display:block; white-space:normal; overflow-wrap:anywhere; }
+#tab-prep .prep-mode-choice small { color:var(--text-secondary); font-size:11px; margin-top:3px; }
+#tab-prep .prep-help-details { margin:8px 0; color:var(--text-secondary); }
+#tab-prep .prep-help-details > summary { cursor:pointer; font-size:12px; }
+#tab-prep .prep-help-body { display:grid; gap:7px; margin:8px 0; line-height:1.45; }
+#tab-prep .prep-control-heading { margin:14px 0 5px; padding-top:10px; border-top:1px solid var(--border); color:var(--text-primary); font-size:13px; font-weight:600; }
+#tab-prep .prep-run-actions { flex-wrap:wrap; }
+#tab-prep .prep-run-actions .btn { flex:1 1 auto; }
+#tab-prep #prepPrepareCard .field-row, #tab-prep #maskCard .field-row, #tab-prep #lookCard .field-row { flex-wrap:wrap; min-width:0; }
+#tab-prep #prepPrepareCard select, #tab-prep #prepPrepareCard input:not([type="radio"]):not([type="checkbox"]), #tab-prep #maskCard select { max-width:100%; min-width:0; }
+#tab-prep #prepPrepareCard, #tab-prep #maskCard, #tab-prep #maskEdit, #tab-prep #lookCard { scroll-margin-top:12px; }
+@media(max-width:1000px) { #tab-prep .prep-workspace-grid { grid-template-columns:minmax(0,1fr); } }
+@media(max-width:700px) { #tab-prep .prep-workspace-grid, #tab-prep .prep-workspace-nav { margin-left:8px; margin-right:8px; } #tab-prep .prep-mode-grid { grid-template-columns:minmax(0,1fr); } }

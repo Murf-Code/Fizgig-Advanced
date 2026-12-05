@@ -178,3 +178,18 @@ def test_explicit_masking_modes_and_watermark_sam_download():
     assert '$("maskWmBack").style.display' not in js
     assert 'subjectSam ? "maskSamSubjectMount" : "maskSamWatermarkMount"' in js
     assert 'Download SAM 3.1 first, or choose YOLO.' in js
+
+
+def test_image_prep_workspace_keeps_original_controls():
+    root = Path(__file__).resolve().parents[1]
+    html = (root / "src/fizgig/web/static/index.html").read_text(encoding="utf-8")
+    js = (root / "src/fizgig/web/static/app.js").read_text(encoding="utf-8")
+    prep = html.split('<section id="tab-prep"', 1)[1].split('<section id="tab-captions"', 1)[0]
+    for ident in ("prepNav", "prepFolder", "prepPrepareCard", "prepSummary", "prepOriginals", "prepRun", "prepTest", "prepLog", "prepOutputDetails", "maskCard", "maskEdit", "lookCard"):
+        assert prep.count('id="' + ident + '"') == 1
+    for value in ("Auto Prep (Face Crops)", "Resize Only", "Face Crop Only", "Detail Crops (Style)"):
+        assert 'name="prepMode" value="' + value + '"' in prep
+    for target in ("prepPrepareCard", "maskCard", "maskEdit", "lookCard"):
+        assert 'data-prep-jump="' + target + '"' in prep
+    assert '$("prepNav").hidden = !!r.audio_only' in js
+    assert '$("prepOutputDetails").open = true' in js

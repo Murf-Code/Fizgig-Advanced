@@ -11594,7 +11594,7 @@ async function prepSummary() {
   if (crops) $("prepNoFaces").style.display = "none";
   else $("prepNoFaces").style.display = S.prep.opts.face_tools ? "none" : "";
   $("prepMpHint").textContent = crops ? "MP" : "MP (larger images shrink to fit; smaller are left alone)";
-  $("prepRunTitle").textContent = crops ? "2 · Run it" : "3 · Run it";
+  $("prepRunTitle").textContent = crops ? "Run detail crops" : "Run preparation";
   if (!S.imageFolder) { $("prepSummary").textContent = ""; return; }
   const r = await api(`/api/prep/summary?folder=${encodeURIComponent(S.imageFolder)}&mode=${encodeURIComponent(p.mode)}` +
     `&face=${encodeURIComponent(p.face)}&find=${encodeURIComponent(p.find)}` +
@@ -11602,10 +11602,11 @@ async function prepSummary() {
   if (!r) return;
   $("prepAudioOnly").style.display = r.audio_only ? "" : "none";
   $("prepMain").style.display = r.audio_only ? "none" : "";
+  $("prepNav").hidden = !!r.audio_only;
   $("prepSummary").replaceChildren(...r.lines.map((t) => el("div", {text: t})));
   $("prepMpWarn").textContent = r.warn || "";
-  if (!S.prep.running) $("prepRun").textContent = crops ? "✨ Make Detail Crops Now" :
-    r.count ? `✨ Prepare ${r.count} Image${r.count === 1 ? "" : "s"} Now` : "✨ Prepare Images Now";
+  if (!S.prep.running) $("prepRun").textContent = crops ? "Make detail crops" :
+    r.count ? `Prepare ${r.count} image${r.count === 1 ? "" : "s"}` : "Prepare images";
 }
 
 async function pollPrep() {
@@ -11618,6 +11619,8 @@ async function pollPrep() {
     S.prep.logSize = r.size;
     const was = S.prep.running;
     S.prep.running = r.state === "running";
+    $("prepLogState").textContent = S.prep.running ? "Working…" : r.state === "done" ? "Done" : r.state === "failed" ? "Error" : "";
+    if (!S.prep.masking && ((!was && S.prep.running) || r.state === "failed")) $("prepOutputDetails").open = true;
     $("prepRun").disabled = S.prep.running || !!prepBlocked();
     $("prepRun").title = S.prep.running ? "" : prepBlocked();
     if (S.prep.running) $("prepRun").textContent = "Preparing…";
@@ -12060,6 +12063,16 @@ function presetSaveOpen() {
 }
 
 function wirePrep() {
+  $("prepNav").querySelectorAll("[data-prep-jump]").forEach((button) => button.addEventListener("click", () => {
+    const target = $(button.dataset.prepJump);
+    if (!target) return;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    target.scrollIntoView({block: "start", behavior: reduced ? "instant" : "smooth"});
+    if (target.id === "maskEdit") {
+      const summary = target.querySelector("summary");
+      if (summary) summary.focus({preventScroll: true});
+    }
+  }));
   document.querySelectorAll('input[name="prepMode"], input[name="prepReplace"]').forEach((r) =>
     r.addEventListener("change", () => { prepSummary(); savePrepSoon(); }));
   for (const id of ["prepMp", "prepFace", "prepPadding", "prepMinFace", "prepCropsOnly"]) $(id).addEventListener("change", () => { prepSummary(); savePrepSoon(); });

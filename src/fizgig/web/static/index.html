@@ -316,11 +316,18 @@
         </section>
 
         <section id="tab-prep" class="tab-panel">
-          <div class="tab-banner">
-            <h1>Image Prep</h1>
-            <p>Resize, convert to PNG, and optionally face-crop your training images. Optional: skip straight to
-              Captions if your images are already prepared.</p>
+          <div class="tab-banner prep-workspace-header">
+            <div><h1>Image Prep</h1><p>Prepare, mask and review your training images.</p></div>
+            <div class="prep-folder-pill" title="Change the training folder on the Start tab. Prepared images are saved in that folder.">
+              <span>Training folder</span><div id="prepFolder"></div>
+            </div>
           </div>
+          <nav class="prep-workspace-nav" id="prepNav" aria-label="Image Prep tools">
+            <button type="button" class="btn" data-prep-jump="prepPrepareCard" aria-controls="prepPrepareCard">Prepare images</button>
+            <button type="button" class="btn" data-prep-jump="maskCard" aria-controls="maskCard">Masks</button>
+            <button type="button" class="btn" data-prep-jump="maskEdit" aria-controls="maskEdit">Image editor</button>
+            <button type="button" class="btn" data-prep-jump="lookCard" aria-controls="lookCard">Look consistency</button>
+          </nav>
           <div class="section-card" id="gizmoCard" style="display:none">
             <div class="card-title">Working from video or audio?</div>
             <div class="card-desc">Gizmo cuts training clips, voice segments and song sections. Video: scrub to a moment, pick a
@@ -331,12 +338,6 @@
               <div class="field-row"><button class="btn btn-primary" id="gizmoOpen">🎬🎙 Open Gizmo</button>
                 <span class="field-hint" id="gizmoNote">opens in its own window on this computer - Fizgig keeps running</span></div>
             </div>
-          </div>
-          <div class="section-card">
-            <div class="card-title">Training folder</div>
-            <div class="card-desc">Everything below happens inside the training folder from the Start tab: prepared
-              images land there, ready for the Captions tab and training.</div>
-            <div class="card-content"><div class="field-hint" id="prepFolder"></div></div>
           </div>
           <div class="section-card" id="gizmoAway" style="display:none">
             <div class="card-title">Working from video or audio?</div>
@@ -351,32 +352,25 @@
               already ready to train.</div>
           </div>
           <div id="prepMain">
-            <div class="section-card">
-              <div class="card-title">1 · What to do</div>
+            <div class="prep-workspace-grid">
+            <div class="section-card" id="prepPrepareCard">
+              <div class="card-title">Prepare images</div>
               <div class="card-content">
-                <label class="radio-label"><input type="radio" name="prepMode" value="Auto Prep (Face Crops)">
-                  Resize + close-up crops (recommended for people and characters)</label>
-                <div class="field-hint radio-hint">Every picture is resized and saved as PNG, plus a zoomed-in crop of
-                  what you picked under Crop to (a face, or anything you type) saved beside it (FaceCrop_001.png,
-                  Crop_paw_001.png and on): more detail shots for better likeness. 💡 Works best on high-res originals: if your pictures are already shrunk to
-                  training size, the crops come out soft. Start from the biggest versions you have.</div>
-                <label class="radio-label"><input type="radio" name="prepMode" value="Resize Only"> Resize only</label>
-                <div class="field-hint radio-hint">Just resize and convert to PNG. Use for styles, objects, or
-                  already-cropped sets.</div>
-                <label class="radio-label"><input type="radio" name="prepMode" value="Face Crop Only">
-                  Close-up crops only</label>
-                <div class="field-hint radio-hint">Add a crop of each picture (a face, or whatever you picked under
-                  Crop to) beside it, named like the crops above: FaceCrop_001.png for faces, Crop_paw_001.png for
-                  what you type, each with its own caption. The full picture and its caption stay in the dataset
-                  untouched. A picture where nothing is found is just resized.</div>
-                <label class="radio-label"><input type="radio" name="prepMode" value="Detail Crops (Style)">
-                  Detail crops — for a style</label>
-                <div class="field-hint radio-hint">Each picture also trains as one square crop
-                  at its own scale, so brushwork and texture aren't shrunk away. The crop is at a random spot, moved off
-                  flat areas, and the same spot at every size. It makes the crops at the Target megapixels picked
-                  below; Start makes any other size a run trains at. Each size's crops get their own captions: the
-                  picture's caption when "Copy the picture's caption to its crops" is ticked, else the Captions tab's
-                  model, captioning each crop as it looks at that size.</div>
+                <div class="prep-mode-grid" role="group" aria-label="Preparation method">
+                  <label class="prep-mode-choice"><input type="radio" name="prepMode" value="Auto Prep (Face Crops)"><span><strong>Resize + close-ups</strong><small>People and characters</small></span></label>
+                  <label class="prep-mode-choice"><input type="radio" name="prepMode" value="Resize Only"><span><strong>Resize only</strong><small>Styles, objects or prepared sets</small></span></label>
+                  <label class="prep-mode-choice"><input type="radio" name="prepMode" value="Face Crop Only"><span><strong>Close-ups only</strong><small>Keep full-size originals</small></span></label>
+                  <label class="prep-mode-choice"><input type="radio" name="prepMode" value="Detail Crops (Style)"><span><strong>Detail crops</strong><small>Preserve brushwork and texture</small></span></label>
+                </div>
+                <details class="prep-help-details"><summary>How the preparation methods work</summary>
+                  <div class="field-hint prep-help-body">
+                    <div><strong>Resize + close-ups:</strong> Every picture is resized and saved as PNG, plus a zoomed-in crop of what you picked under Crop to (a face, or anything you type) saved beside it (FaceCrop_001.png, Crop_paw_001.png and on): more detail shots for better likeness. 💡 Works best on high-res originals: if your pictures are already shrunk to training size, the crops come out soft. Start from the biggest versions you have.</div>
+                    <div><strong>Resize only:</strong> Just resize and convert to PNG. Use for styles, objects, or already-cropped sets.</div>
+                    <div><strong>Close-ups only:</strong> Add a crop of each picture (a face, or whatever you picked under Crop to) beside it, named like the crops above: FaceCrop_001.png for faces, Crop_paw_001.png for what you type, each with its own caption. The full picture and its caption stay in the dataset untouched. A picture where nothing is found is just resized.</div>
+                    <div><strong>Detail crops:</strong> Each picture also trains as one square crop at its own scale, so brushwork and texture aren't shrunk away. The crop is at a random spot, moved off flat areas, and the same spot at every size. It makes the crops at the Target megapixels picked below; Start makes any other size a run trains at. Each size's crops get their own captions: the picture's caption when "Copy the picture's caption to its crops" is ticked, else the Captions tab's model, captioning each crop as it looks at that size.</div>
+                  </div>
+                </details>
+                <div class="prep-control-heading">Sizing and crops</div>
                 <label class="checkbox-label radio-hint" id="prepCropsOnlyRow"><input type="checkbox" id="prepCropsOnly">
                   Train on the crops only</label>
                 <div class="field-hint radio-hint" id="prepCropsOnlyHint">Moves the full pictures, with their captions
@@ -401,6 +395,7 @@
                 <div class="field-hint" id="prepFindHint" style="display:none"></div>
                 <div class="field-hint" id="prepFinderNow"></div>
                 <div class="prep-opts prep-caps">
+                  <div class="prep-control-heading">Crop captions</div>
                   <div><label class="checkbox-label"><input type="checkbox" id="prepCapCopy" checked>
                     Copy the picture's caption to its crops</label></div>
                   <div><label class="checkbox-label"><input type="checkbox" id="prepCapCloseup" checked>
@@ -440,7 +435,7 @@
                     close-up, so that photo gets none (0: every face)</span>
                 </div>
                 <details class="tc-box prep-chars" id="prepChars">
-                  <summary>Anime/furry/drawn characters</summary>
+                  <summary>Detection settings <span class="prep-summary-note">Face finder · YOLO · character matching</span></summary>
                   <div class="field-hint">Face close-ups, the Look Filter and likeness scores are made for people's
                     faces. For anime, furry or drawn characters (fursuits too), pick Anime/furry/drawn for both
                     choices here. People's sets need nothing changed. More in docs/FACE_BACKENDS.md.</div>
@@ -476,8 +471,13 @@
                 <div class="problems" id="prepMpWarn"></div>
               </div>
             </div>
+            <div class="prep-workspace-side">
+            <div class="section-card accent-card">
+              <div class="card-title">Preparation summary</div>
+              <div class="card-content"><div class="prep-summary" id="prepSummary" aria-live="polite"></div></div>
+            </div>
             <div class="section-card" id="prepOriginals">
-              <div class="card-title">2 · Your originals</div>
+              <div class="card-title">Original files</div>
               <div class="card-content">
                 <div class="field-hint">Your pictures and captions are never changed. Resized copies go in a
                   'resized' sub-folder, close-ups in 'crops', and pictures the cropping skipped are copied to
@@ -489,24 +489,22 @@
                 </div>
               </div>
             </div>
-            <div class="section-card accent-card">
-              <div class="card-title">📋 What will happen</div>
-              <div class="card-content"><div class="prep-summary" id="prepSummary"></div></div>
-            </div>
             <div class="section-card">
-              <div class="card-title" id="prepRunTitle">3 · Run it</div>
+              <div class="card-title" id="prepRunTitle">Run preparation</div>
               <div class="card-content">
-                <div class="field-row"><button class="btn btn-primary" id="prepRun">✨ Prepare Images Now</button>
+                <div class="field-row prep-run-actions"><button class="btn btn-primary" id="prepRun">Prepare images</button>
                   <span class="field-hint" id="prepState"></span></div>
-                <div class="field-row" id="prepTestRow"><span class="field-hint">Want to check first?</span>
-                  <button class="btn btn-sm" id="prepTest">Test the crop on one photo…</button>
-                  <span class="field-hint">optional and safe: shows the crop, writes nothing</span></div>
+                <div class="field-row" id="prepTestRow">
+                  <button class="btn" id="prepTest" title="Preview a crop without saving any changes">Test crop…</button>
+                  <span class="field-hint">Preview only · nothing saved</span></div>
                 <div id="prepTestResult"></div>
               </div>
             </div>
-            <div class="section-card">
-              <div class="card-title">Output log</div>
+            </div>
+            <details class="section-card prep-output-card" id="prepOutputDetails">
+              <summary class="card-title">Output log <span id="prepLogState" class="prep-summary-note" role="status"></span></summary>
               <div class="card-content"><pre class="console-terminal prep-log" id="prepLog"></pre></div>
+            </details>
             </div>
             <div class="section-card" id="maskCard">
               <div class="card-title">Masked training (optional)</div>
@@ -745,17 +743,10 @@
             </div>
           </div>
           <div class="section-card" id="lookCard">
-            <div class="card-title">Final step: Look Consistency Filter (faces)</div>
-            <div class="card-desc">For a person or character LoRA: it scores faces, so skip it for a style, object or
-              place. Run it last, after every other prep stage: it scores the finished training folder. Pick three
-              baseline pictures that best show the face you're training; every picture's face is scored against
-              all three and averaged (face similarity; for anime, furry or drawn characters see "Anime/furry/drawn
-              characters" in step 1), so no one photo's angle, expression or light sets the bar.
-              It finds pictures that drifted off-look, the near-misses a loss curve can't see. Click pictures to mark
-              them, or let Auto-Suggest flag the outliers, then move the marked ones out in one go (to an
-              excluded_by_look subfolder; nothing is deleted). The scores are saved with the dataset, so low scorers
-              you keep can ease in with the Training tab's "Warm up look outliers".</div>
+            <div class="card-title">Look consistency <span class="prep-summary-note">Optional · run after preparation</span></div>
+            <div class="card-desc">Choose three representative faces, then scan the finished dataset for likeness outliers.</div>
             <div class="card-content">
+              <details class="prep-help-details"><summary>How likeness filtering works</summary><div class="field-hint prep-help-body">For person and character LoRAs, not styles or objects. Each face is scored against all three baselines. Configure anime or furry face matching in Detection settings. Mark outliers or use Auto-Suggest, then move marked files into excluded_by_look (nothing is deleted). Saved scores can also drive Training's Warm up look outliers.</div></details>
               <div class="field-row">
                 <button class="btn" id="lookPick">Choose 3 baselines…</button>
                 <span class="look-bases" id="lookBases"></span>
