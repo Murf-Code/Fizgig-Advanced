@@ -6431,3 +6431,12 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 .fg-stat-value { font-family:var(--font-mono); font-size:clamp(15px,1.3vw,21px); font-weight:600; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
 .fg-stat-card .field-hint { font-size:10px; margin-top:3px; }
 @media(max-width:580px){ .fg-stat-strip{grid-template-columns:repeat(2,minmax(0,1fr));} }
+
+/* A quiet run indicator, independent of the selected navigation item. */
+.fg-tab-live { display:inline-flex; align-items:center; gap:5px; margin-left:auto; flex:none; color:var(--success); font-size:10px; font-weight:600; white-space:nowrap; }
+.fg-tab-live[hidden] { display:none!important; }
+.fg-live-dot { width:6px; height:6px; border-radius:50%; background:currentColor; }
+.tab-item.active .fg-tab-live { color:inherit; }
+@keyframes fg-live-breathe { 0%,100% { opacity:1; } 50% { opacity:.48; } }
+.fg-live-dot { animation:fg-live-breathe 2.4s ease-in-out infinite; }
+@media(prefers-reduced-motion:reduce) { .fg-live-dot { animation:none; } }
