@@ -7337,33 +7337,18 @@ function lossGraph(data) {
   return box;
 }
 
-// Training info: separate metric scales by default; the original combined graph remains available.
-const TRAIN_GRAPH_LAYOUT = "fizgig_training_graph_layout";
+// Training info keeps the original full-width overview, with focused category charts below.
 function trainingGraph(data) {
   const box = el("div", {class: "loss-graph"});
-  let mode = "split";
-  try { if (localStorage.getItem(TRAIN_GRAPH_LAYOUT) === "combined") mode = "combined"; } catch (_) {}
-  const body = el("div", {});
-  const split = el("button", {class: "btn btn-sm", type: "button", text: "Split"});
-  const combined = el("button", {class: "btn btn-sm", type: "button", text: "Combined"});
-  const toolbar = el("div", {class: "field-row loss-graph-ctl"},
-    el("span", {class: "field-label", text: "Graph view"}), split, combined);
-  function show(next) {
-    mode = next;
-    try { localStorage.setItem(TRAIN_GRAPH_LAYOUT, mode); } catch (_) {}
-    for (const [button, value] of [[split, "split"], [combined, "combined"]]) {
-      button.setAttribute("aria-pressed", String(mode === value));
-      button.style.fontWeight = mode === value ? "700" : "";
-      button.style.borderColor = mode === value ? "var(--accent)" : "";
-    }
-    body.replaceChildren(mode === "combined" ? lossGraph(data) : splitTrainingGraphs(data));
-  }
-  split.addEventListener("click", () => { if (mode !== "split") show("split"); });
-  combined.addEventListener("click", () => { if (mode !== "combined") show("combined"); });
-  box.append(toolbar, body);
-  show(mode);
+  box.append(lossGraph(data));
+  const categories = el("div", {});
+  categories.style.marginTop = "16px";
+  categories.append(el("div", {class: "field-label", text: "Category graphs"}), splitTrainingGraphs(data));
+  box.append(categories);
   return box;
 }
+
+const TRAIN_VALIDATION_MODE = "fizgig_training_validation_mode";
 
 function splitTrainingGraphs(data) {
   const grid = el("div", {});
@@ -7390,14 +7375,14 @@ function splitTrainingGraphs(data) {
     return node;
   };
   const fmt = (v, rate) => rate ? Number(v).toExponential(2) : Number(v).toPrecision(4);
-  function chart(title, lines, options = {}) {
+  function chart(title, lines, options = {}, target = grid) {
     const panel = el("div", {});
     panel.style.minWidth = "0";
     const legend = el("div", {class: "lg-legend"});
     const read = el("div", {class: "field-hint loss-graph-read"});
     const host = el("div", {class: "loss-graph-plot"});
     panel.append(el("div", {class: "field-label", text: title}), host, legend, read);
-    grid.append(panel);
+    target.append(panel);
     if (!lines.some(s => s.parts.some(p => p.length))) {
       host.append(el("div", {class: "field-hint", text: options.empty || "Waiting for data."}));
       host.style.padding = "12px";
@@ -7489,19 +7474,51 @@ function splitTrainingGraphs(data) {
   chart("Training loss", [series("Step loss", "lg-raw", pts, 2), series("Smoothed", "lg-smooth", smooth, 1)], {fit, log: settings.log});
   chart("Epoch & running averages", [series("Epoch average", "lg-emean", em, 2, true), series("Running average", "lg-ravg", ra, 1)],
     {fit: em.map(p => p[2]).concat(raFit(ra, starts).map(p => p[1])), log: settings.log, best: lowest(em), empty: "Waiting for epoch averages."});
-  // Validation's actual loss, never connected across changes to the validation configuration.
+  // One validation category, with separately fitted views of real loss values.
+  // Keep sections separate if a resume changes the validation configuration.
   const sections = valSections(val);
-  chart("Validation loss", [series("Validation", "lg-val", val, 2, true, sections)],
-    {log: settings.log, minFrac: .01, best: lowest(sections[sections.length - 1] || []), empty: "No validation checks recorded yet."});
-  if (lr.length) chart("Learning rate", [series("Learning rate", "lg-lr", lr, 3)], {range: [0, lrAxis(lr.map(p => p[3])).top], rate: true});
+  const average = series("Average", "lg-val", val, 2, true, sections);
   const vgRows = (data.val_groups || []).filter(g => Array.isArray(g[2]));
   const nGroups = vgRows.reduce((m,g) => Math.max(m,g[2].length),0);
-  if (nGroups > 1 && val.length) {
-    const groups = Array.from({length: nGroups}, (_,gi) => ({
-      ...series("Group " + (gi+1), "lg-vg lg-vg-" + (gi+1), [], 2, true, valGroupParts(val,vgRows,gi)), group: gi
-    }));
-    chart("Validation groups · actual loss", groups, {log: settings.log, minFrac: .01});
+  const groups = nGroups > 1 && val.length ? Array.from({length: nGroups}, (_,gi) => ({
+    ...series("Group " + (gi+1), "lg-vg lg-vg-" + (gi+1), [], 2, true, valGroupParts(val,vgRows,gi)), group: gi
+  })).filter(s => s.parts.some(p => p.length)) : [];
+  const validationPanel = el("div", {});
+  validationPanel.style.minWidth = "0";
+  const validationBody = el("div", {});
+  const modes = [["all", "All"], ["average", "Avg. validation"], ["groups", "Groups"]];
+  const toolbar = el("div", {class: "field-row loss-graph-ctl"});
+  toolbar.setAttribute("aria-label", "Validation graph view");
+  const buttons = modes.map(([id, label]) => {
+    const btn = el("button", {class: "btn btn-sm", type: "button", text: label});
+    if (id === "groups" && !groups.length) { btn.disabled = true; btn.title = "No validation group data"; }
+    toolbar.append(btn);
+    btn.addEventListener("click", () => showValidation(id, true));
+    return [id, btn];
+  });
+  let mode = "all";
+  try {
+    const saved = localStorage.getItem(TRAIN_VALIDATION_MODE);
+    if (modes.some(([id]) => id === saved)) mode = saved;
+  } catch (_) {}
+  function showValidation(next, persist = false) {
+    if (next === "groups" && !groups.length) next = "all";
+    if (persist) try { localStorage.setItem(TRAIN_VALIDATION_MODE, next); } catch (_) {}
+    for (const [id, btn] of buttons) {
+      btn.setAttribute("aria-pressed", String(id === next));
+      btn.style.fontWeight = id === next ? "700" : "";
+      btn.style.borderColor = id === next ? "var(--accent)" : "";
+    }
+    const lines = next === "average" ? [average] : next === "groups" ? groups : [average, ...groups];
+    validationBody.replaceChildren();
+    chart("Validation loss", lines, {log: settings.log, minFrac: .01,
+      best: next === "groups" ? null : lowest(sections[sections.length - 1] || []),
+      empty: "No validation checks recorded yet."}, validationBody);
   }
+  validationPanel.append(toolbar, validationBody);
+  grid.append(validationPanel);
+  showValidation(mode);
+  if (lr.length) chart("Learning rate", [series("Learning rate", "lg-lr", lr, 3)], {range: [0, lrAxis(lr.map(p => p[3])).top], rate: true});
   if (pf.length) chart("PoLoRA factor size", [series("Factor size", "lg-pf", pf, 1)], {range: [0, Math.max(...pf.map(p => p[1])) * 1.1 || 1]});
   return grid;
 }
