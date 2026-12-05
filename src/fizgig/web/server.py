@@ -313,7 +313,13 @@ def _side_extras() -> dict:
     try:
         from fizgig.web import prep_jobs
         if prep_jobs.busy():
-            jobs.append({"what": "Image Prep", "done": 0, "total": 0, "tab": "prep"})
+            ps = prep_jobs.status()
+            pp = ps.get("progress", {})
+            done = (pp.get("offset") or 0) + (pp.get("done") or 0)
+            total = ((pp.get("offset") or 0) + pp["total"] + (pp.get("extra") or 0)
+                     if pp.get("total") is not None else 0)
+            jobs.append({"what": "Image Prep", "done": done if ps["state"] == "running" else 0,
+                         "total": total if ps["state"] == "running" else 0, "tab": "prep"})
         from fizgig.dataset import watermark_install
         wf = watermark_install.status()
         if wf["state"] == "running":

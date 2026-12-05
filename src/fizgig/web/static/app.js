@@ -10052,7 +10052,7 @@ function maskStopClick() {
   $("maskState").textContent = "Stopping after this picture…";
 }
 async function maskRun() {
-  if (S.prep.previewBusy || S.prep.running) return;
+  if (S.prep.previewBusy || S.prep.running || S.prep.detectorConverting || S.prep.wmInstalling) return;
   if (!S.imageFolder) { $("maskState").textContent = "Choose the training folder on the Start tab first."; return; }
   const kind = (document.querySelector('input[name="maskKind"]:checked') || {}).value || "person";
   try {
@@ -11662,7 +11662,21 @@ async function pollPrep() {
   clearTimeout(S.prep.timer);
   const r = await api("/api/prep/status?since=" + S.prep.logSize).catch(() => null);
   if (r) {
-    if (r.size < S.prep.logSize) { $("prepLog").textContent = ""; $("maskLog").textContent = ""; S.prep.logSize = 0; }
+    if (r.started && S.prep.logStarted !== r.started) {
+      const oldOffset = S.prep.logSize;
+      S.prep.logStarted = r.started;
+      $("prepLog").textContent = ""; $("maskLog").textContent = ""; S.prep.logSize = 0;
+      if (oldOffset) {
+        // A new job began elsewhere: fetch its complete log before using offsets.
+        S.prep.timer = setTimeout(pollPrep, 0);
+        return;
+      }
+    }
+    if (r.size < S.prep.logSize) {
+      $("prepLog").textContent = ""; $("maskLog").textContent = ""; S.prep.logSize = 0;
+      S.prep.timer = setTimeout(pollPrep, 0);
+      return;
+    }
     if (r.log) { $("prepLog").textContent += r.log; $("prepLog").scrollTop = $("prepLog").scrollHeight; }
     if (r.kind === "mask") { S.prep.masking = true; $("maskLog").style.display = ""; }
     else if (r.kind === "prep") { S.prep.masking = false; $("maskLog").style.display = "none"; }
@@ -11697,7 +11711,7 @@ async function pollPrep() {
 }
 
 async function prepRun() {
-  if (S.prep.previewBusy || S.prep.running) return;
+  if (S.prep.previewBusy || S.prep.running || S.prep.detectorConverting || S.prep.wmInstalling) return;
   if (!S.imageFolder) { $("prepState").textContent = "Choose the training folder on the Start tab first."; return; }
   const p = prepSettings(), block = prepBlocked();
   if (block) { $("prepState").textContent = block; return; }

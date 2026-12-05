@@ -32,3 +32,22 @@ def test_progress_snapshot_and_phase_preserve_total(monkeypatch):
     assert second["offset"] + second["total"] == 8
     jobs._progress(1, 4)
     assert second["done"] == 0
+
+
+def test_prep_reservation_rejects_detector_jobs(monkeypatch):
+    import pytest
+    from fizgig.web import prep_jobs as jobs
+    from fizgig.dataset import detector_import, watermark_install
+    monkeypatch.setattr(detector_import, "status", lambda: {"state": "running"})
+    monkeypatch.setattr(watermark_install, "status", lambda: {"state": "idle"})
+    with pytest.raises(ValueError, match="detector conversion"):
+        with jobs._reserve_prep():
+            pytest.fail("must not reserve prep while converting")
+    monkeypatch.setattr(detector_import, "status", lambda: {"state": "idle"})
+    monkeypatch.setattr(watermark_install, "status", lambda: {"state": "running"})
+    with pytest.raises(ValueError, match="detector conversion"):
+        with jobs._reserve_prep():
+            pytest.fail("must not reserve prep while installing")
+    monkeypatch.setattr(watermark_install, "status", lambda: {"state": "idle"})
+    with jobs._reserve_prep():
+        pass

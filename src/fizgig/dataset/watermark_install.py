@@ -24,7 +24,7 @@ ORIGIN = "https://civitai.com"
 MAX_BYTES = 512 * 1024 * 1024
 _lock = threading.Lock()
 # Serialize the check-and-reserve transition for both detector job types.
-start_lock = threading.Lock()
+start_lock = threading.RLock()
 _state = {"state": "idle", "message": "", "done": 0, "total": 0}
 
 
@@ -235,6 +235,9 @@ def start(token, confirmed, activate):
         raise InstallError("Confirm the source and .pt conversion risks before downloading.")
     from fizgig.dataset import detector_import
     with start_lock:
+        from fizgig.web import prep_jobs
+        if prep_jobs.busy():
+            raise InstallError("Wait for the current Image Prep job to finish.")
         if detector_import.status()["state"] == "running":
             raise InstallError("Wait for the current detector conversion to finish.")
         with _lock:

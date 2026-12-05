@@ -113,6 +113,9 @@ def start(path, target, register):
     except (OSError, ValueError):
         raise ValueError("Choose an existing, non-empty .pt detector up to 512 MiB.") from None
     with watermark_install.start_lock:
+        from fizgig.web import prep_jobs
+        if prep_jobs.busy():
+            raise ValueError("Wait for the current Image Prep job to finish.")
         if watermark_install.status()["state"] == "running":
             raise ValueError("Wait for the watermark detector installation to finish.")
         with _lock:

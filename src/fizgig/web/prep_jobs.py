@@ -4,6 +4,7 @@ fizgig/dataset/prep.py - the same code the desktop app's Image Prep tab runs. Fa
 finder and look match Image Prep's face settings pick (face_utils: InsightFace / YOLO / Auto, ArcFace / DINOv2).
 """
 import base64
+from contextlib import contextmanager
 import io
 import json
 import os
@@ -187,12 +188,25 @@ def busy() -> bool:
         return _job["state"] == "running" or _look["state"] == "running"
 
 
+@contextmanager
+def _reserve_prep():
+    """Serialize prep and detector reservations in both directions."""
+    from fizgig.dataset import detector_import, watermark_install
+    with watermark_install.start_lock:
+        if (detector_import.status()["state"] == "running"
+                or watermark_install.status()["state"] == "running"):
+            raise ValueError("Wait for the current YOLO detector conversion or installation to finish.")
+        with _lock:
+            yield
+
+
 # ---- a prep run -------------------------------------------------------------------------------------------------
 def status(since=0):
     with _lock:
         log = _job["log"]
         return {"state": _job["state"], "folder": _job["folder"], "log": log[since:], "size": len(log),
-                "kind": _job.get("kind", ""), "progress": dict(_job.get("progress", {}))}
+                "kind": _job.get("kind", ""), "started": _job.get("started", 0.0),
+                "progress": dict(_job.get("progress", {}))}
 
 
 def _progress(done, total):
@@ -406,7 +420,7 @@ def start(folder, mode, mp, face_label, padding, replace, find="", captions=None
         else (None, "")
     if mode in prep.FACE_MODES and not words and not faces_available():
         raise ValueError("Face detection isn't installed on this machine: run install_fizgig.py to add it.")
-    with _lock:
+    with _reserve_prep():
         if _job["state"] == "running":
             raise ValueError("A prep run is already going.")
         if _look["state"] == "running":
@@ -597,7 +611,7 @@ def look_scan(folder, baselines):
     files = prep.look_files(folder)
     if not files:
         raise ValueError("No pictures in the training folder.")
-    with _lock:
+    with _reserve_prep():
         if _look["state"] == "running":
             raise ValueError("A scan is already going.")
         if _job["state"] == "running":
@@ -760,7 +774,7 @@ def start_masks(folder, kind, subject_only=False, overwrite=False, sam=None, who
                          "folder (the last card on this tab) first.")
     if subject_only and not faces_available():
         raise ValueError("Face detection isn't installed on this machine: run install_fizgig.py to add it.")
-    with _lock:
+    with _reserve_prep():
         if _job["state"] == "running":
             raise ValueError("A prep run is already going.")
         if _look["state"] == "running":
