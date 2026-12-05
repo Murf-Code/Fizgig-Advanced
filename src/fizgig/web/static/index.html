@@ -1095,12 +1095,15 @@
               <div class="training-leaf-heading"><div><h2 id="trainingMonitorHeading">Training</h2><p>Live progress, diagnostics and saved outputs.</p></div></div>
               <div class="training-monitor-grid">
           <div class="section-card accent-card run-card">
-            <div class="card-title training-run-heading"><span class="run-name" id="runName"></span><span class="run-badge" id="runCardBadge"></span></div>
-            <div class="card-content">
+            <div class="card-title training-run-heading">
+              <span class="run-name" id="runName"></span>
               <div class="training-flat-progress-row">
                 <div class="run-bar run-bar-lg" id="trainingFlatProgress" role="progressbar" aria-label="Run progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="runBar"></span></div>
                 <span id="trainingProgressPercent" class="training-progress-percent" aria-hidden="true">0%</span>
               </div>
+              <span class="run-badge" id="runCardBadge"></span>
+            </div>
+            <div class="card-content">
               <div class="field-hint training-run-note" id="runWhen"></div>
               <div class="run-tiles" id="runTiles"></div>
               <div class="run-helper" id="runHelper" style="display:none"></div>

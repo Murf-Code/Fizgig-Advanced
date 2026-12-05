@@ -81,3 +81,11 @@ assert.match(css,/prefers-reduced-motion:reduce\)\s*\{\s*\.tab-panel\.active,[\s
 assert.ok(app.includes('if (was?.id !== "tab-training") trainingMotionVisit();'));
 assert.ok(app.includes('if (typeof trainingMotionVisit === "function") trainingMotionVisit();'));
 assert.ok(app.includes('svgHost._trainingEntered=true;'));
+
+// Name, progress and status share one header instead of separate vertical rows.
+{
+ const header=html.slice(html.indexOf('class="card-title training-run-heading"'),html.indexOf('<div class="card-content">',html.indexOf('class="card-title training-run-heading"')));
+ for(const id of ["runName","trainingFlatProgress","runBar","trainingProgressPercent","runCardBadge"])assert.ok(header.includes('id="'+id+'"'),id);
+ assert.ok(css.includes('.training-flat-progress-row { display:flex; flex:1 1 140px;'));
+ assert.ok(css.includes('@container training-leaf (max-width:480px)'));
+}

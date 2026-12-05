@@ -6438,10 +6438,14 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 }
 
 /* Training information motion — no global/sidebar animation overrides. */
-#tab-training .training-monitor-grid .run-card > .training-run-heading { display:flex; align-items:center; justify-content:space-between; gap:6px 12px; padding:7px 12px 3px; }
-#tab-training .training-run-heading .run-name { min-width:0; font-size:14px; }
+#tab-training .training-monitor-grid .run-card > .training-run-heading { display:flex; align-items:center; flex-wrap:wrap; justify-content:space-between; gap:4px 12px; padding:7px 12px 4px; }
+#tab-training .training-run-heading .run-name { flex:0 1 auto; min-width:0; max-width:45%; font-size:14px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 #tab-training .training-run-heading .run-badge { flex:none; }
-#tab-training .training-flat-progress-row { display:flex; align-items:center; gap:8px; min-width:0; }
+#tab-training .training-flat-progress-row { display:flex; flex:1 1 140px; align-items:center; gap:8px; min-width:0; }
+@container training-leaf (max-width:480px) {
+  #tab-training .training-run-heading .run-name { flex:1 1 0; max-width:none; }
+  #tab-training .training-run-heading .training-flat-progress-row { order:2; flex:1 1 100%; }
+}
 #tab-training .training-flat-progress-row .run-bar { flex:1 1 auto; min-width:0; }
 #tab-training .training-flat-progress-row .run-bar > span { transform-origin:left center; }
 #tab-training .training-progress-percent { flex:none; min-width:3.2em; text-align:right; font-size:12px; font-weight:600; font-variant-numeric:tabular-nums; }
