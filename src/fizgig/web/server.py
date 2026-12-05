@@ -28,6 +28,7 @@ import subprocess
 import sys
 import threading
 import time
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -1405,23 +1406,30 @@ def _safe(name):
     return re.sub(r"[^A-Za-z0-9_.-]+", "_", name)[:80] or "run"
 
 
-_meta_cache: dict = {}         # path -> (mtime, metadata) - a folder of LoRAs is read once, not on every look
-
-
-def _safetensors_meta(path) -> dict:
-    """A .safetensors file's metadata header (a few KB, never the tensors)."""
-    try:
-        mtime = os.path.getmtime(path)
-        hit = _meta_cache.get(path)
-        if hit and hit[0] == mtime:
-            return hit[1]
-        with open(path, "rb") as f:
-            n = int.from_bytes(f.read(8), "little")
-            meta = json.loads(f.read(n)).get("__metadata__") or {} if 0 < n < (64 << 20) else {}
-    except (OSError, ValueError):
-        meta = {}
-    _meta_cache[path] = (mtime if "mtime" in locals() else 0, meta)
+@lru_cache(maxsize=4096)
+def _read_safetensors_meta(path, signature) -> dict:
+    """Cache only successfully parsed headers, keyed by file identity and revision."""
+    with open(path, "rb") as f:
+        n = int.from_bytes(f.read(8), "little")
+        if not 0 < n < (64 << 20):
+            raise ValueError("Invalid safetensors header length")
+        header = json.loads(f.read(n))
+    if not isinstance(header, dict):
+        raise ValueError("Invalid safetensors header")
+    meta = header.get("__metadata__") or {}
+    if not isinstance(meta, dict):
+        raise ValueError("Invalid safetensors metadata")
     return meta
+
+
+def _safetensors_meta(path, st=None) -> dict:
+    """Shared, bounded header cache for output listings and checkpoint polling."""
+    try:
+        st = st if st is not None else os.stat(path)
+        signature = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+        return _read_safetensors_meta(os.fspath(path), signature)
+    except (OSError, ValueError):
+        return {}
 
 
 def _fizgig_made(meta) -> bool:
@@ -1462,20 +1470,26 @@ def list_outputs(fizgig_only=True) -> dict:
     samples (how many previews)}; `hidden` counts the other LoRAs left out when fizgig_only."""
     from concurrent.futures import ThreadPoolExecutor
     runs, hidden, now = {}, 0, time.time()
-    for folder in output_folders():
+    folders = output_folders()
+    for folder in folders:
         try:
             entries = [e for e in os.scandir(folder) if e.is_file() and e.name.lower().endswith(".safetensors")]
         except OSError:
             continue
-        entries = [e for e in entries if now - e.stat().st_mtime >= 5]       # not one still being written
-        # each file's header, read side by side (a ComfyUI loras folder can hold a thousand LoRAs; one at a time
-        # that is a long wait on a slow disk), then remembered until the file changes
-        with ThreadPoolExecutor(16) as pool:
-            metas = dict(zip((e.path for e in entries), pool.map(lambda e: _safetensors_meta(e.path), entries)))
-        previews = _folder_previews(folder)
+        stats = []
         for e in entries:
-            st = e.stat()
-            meta = metas[e.path]
+            try:
+                st = e.stat()
+            except OSError:
+                continue                         # a file disappeared during the scan
+            if now - st.st_mtime >= 5:            # not one still being written
+                stats.append((e, st))
+        # Read independent headers in parallel on cold scans; reuse the stat
+        # already obtained for age and size instead of querying the path again.
+        with ThreadPoolExecutor(16) as pool:
+            metas = list(pool.map(lambda pair: _safetensors_meta(pair[0].path, pair[1]), stats))
+        previews = _folder_previews(folder)
+        for (e, st), meta in zip(stats, metas):
             if fizgig_only and not _fizgig_made(meta):
                 hidden += 1
                 continue
@@ -1490,7 +1504,7 @@ def list_outputs(fizgig_only=True) -> dict:
     for r in runs.values():
         r["files"].sort(key=lambda f: (f["epoch"] is not None, -(f["epoch"] or 0), -f["time"]))
     return {"runs": sorted(runs.values(), key=lambda r: -r["time"]), "hidden": hidden,
-            "folders": output_folders()}
+            "folders": folders}
 
 
 def _folder_previews(folder) -> dict:
@@ -1592,18 +1606,9 @@ def samples_zip(folder, name) -> str:
     return out
 
 
-def _checkpoint_kind(path) -> str:
-    """'finetune' (a whole model, the source file with the trained tensors replaced) or 'lora', from the file's
-    metadata header - a few KB read, never the tensors."""
-    try:
-        with open(path, "rb") as f:
-            n = int.from_bytes(f.read(8), "little")
-            if not 0 < n < (64 << 20):
-                return "lora"
-            meta = json.loads(f.read(n)).get("__metadata__") or {}
-    except (OSError, ValueError):
-        return "lora"
-    return "finetune" if meta.get("fizgig_finetune") else "lora"
+def _checkpoint_kind(path, st=None) -> str:
+    """Classify a checkpoint using the shared cached header, never its tensors."""
+    return "finetune" if _safetensors_meta(path, st).get("fizgig_finetune") else "lora"
 
 
 def run_outputs(folder, name) -> dict:
@@ -4618,7 +4623,7 @@ class Handler(BaseHTTPRequestHandler):
         stats.sort(key=lambda x: x[1].st_mtime, reverse=True)
         base = lambda n: (lambda m: m.group(1) if m else n)(_CKPT.match(n[:-len(".safetensors")]))
         out = [{"name": e.name, "path": e.path, "size": st.st_size, "time": st.st_mtime,
-                "kind": _checkpoint_kind(e.path), "run": base(e.name)} for e, st in stats]
+                "kind": _checkpoint_kind(e.path, st), "run": base(e.name)} for e, st in stats]
         from fizgig.web import stars                  # a star on the epoch's own preview (stars.starred_checkpoints)
         starred = stars.starred_checkpoints(folder, out, sample_info)
         for it in out:
