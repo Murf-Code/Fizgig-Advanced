@@ -59,3 +59,19 @@ assert.equal(S.values.rank,32);
 leaf("training",{restore:false});
 assert.equal(pane.scrollTop,0);
 console.log("Layered workspace: all "+original.length+" original IDs, placement, focus, scroll, and state checks passed.");
+
+// The view selector is owned by the queue, which vanishes without paused or queued work.
+{
+  const visibility=new Function(app.slice(app.indexOf("function sideQueueVisible("),app.indexOf("function queueSummary("))+"\\nreturn sideQueueVisible;".replace("\\n","\n"))();
+  assert.equal(visibility({items:[]},{state:"idle"}),false);
+  assert.equal(visibility({items:[]},{state:"running",lora:"active"}),false);
+  assert.equal(visibility({items:[]},{state:"paused",lora:"paused"}),true);
+  assert.equal(visibility({items:[{id:"one"}]},{state:"idle"}),true);
+  assert.equal(visibility({items:[{id:"one"}]},{state:"paused",lora:"paused"}),true);
+  assert.equal(visibility({items:[]},{state:"finished",lora:"done"}),false);
+  const markup=html.slice(html.indexOf('id="sideQueue"'),html.indexOf('id="statusBar"'));
+  assert.ok(markup.includes('id="jobPill"'));
+  assert.ok(markup.includes('id="sideQueueOpen"'));
+  assert.ok(!html.includes('id="jobPillGrip"'));
+  assert.ok(css.includes(".side-queue[hidden] { display:none !important; }"));
+}

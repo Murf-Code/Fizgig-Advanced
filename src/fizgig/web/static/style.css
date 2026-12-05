@@ -2341,58 +2341,31 @@ img.see-through { background: repeating-conic-gradient(var(--pic-text) 0 25%,
 #rvModal .rv-window { max-width: 96vw; }
 #rvModal select.st-small-select { width: auto !important; min-width: 0; }
 
-/* the job the tabs show, and the switch to another: top right, narrow enough to stay clear of the app window's bar
-   (top middle, up to 60% of the window); under modals and lightboxes. A narrow window or a phone has it bottom right,
-   above the status bar, and its list comes up from the bottom as a sheet */
-.job-pill { position: fixed; top: 10px; right: 16px; z-index: 30; display: flex; align-items: center; gap: 4px;
-  max-width: min(34vw, 460px); padding: 5px 6px; border-radius: 999px; background: var(--bg-surface);
-  border: 1px solid var(--accent); box-shadow: 0 2px 10px color-mix(in srgb, var(--shadow) 40%, transparent); }
-/* in the app window on a pod or another computer, the window's own bar sits top middle: the pill starts under it */
-.fizgig-app-bar .job-pill { top: 56px; }
-.job-pill-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: none;
-  border: 0; color: var(--text-primary); font-size: 13.5px; padding: 4px 10px 4px 4px; cursor: pointer; text-align: left;
-  touch-action: none; user-select: none; display: flex; align-items: center; gap: 8px; }
-.job-pill-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* the grip: six dots, the handle to drag the pill by (a wide window only) */
-.job-pill-grip { flex: none; display: grid; grid-template-columns: repeat(2, 3px); gap: 3px; padding: 5px 4px 5px 8px;
-  cursor: grab; touch-action: none; }
-.job-pill-grip i { width: 3px; height: 3px; border-radius: 50%; background: var(--text-muted); }
-.job-pill-grip:hover i { background: var(--text-primary); }
-.job-pill.dragging .job-pill-grip { cursor: grabbing; }
-.job-pill-text b { color: var(--accent); font-weight: 600; }
-.job-pill.dragging { cursor: grabbing; }
-.job-pill.dragging .job-pill-text { cursor: grabbing; }
-/* dragged somewhere its list would run off the window: the list opens upward, or from the pill's left edge */
-.job-pill-menu.up { top: auto; bottom: calc(100% + 8px); }
-.job-pill-menu.left { right: auto; left: 0; }
-.job-pill-caret { flex: none; color: var(--text-secondary); font-size: 17px; line-height: 1; }
-.job-pill-state { color: var(--text-secondary); }
-/* the job on show has finished (or another has started): the pill pulses in the theme's --pulse until you switch */
-.job-pill.attention { border-color: var(--pulse); animation: job-pill-pulse 1.4s ease-out infinite; }
-.job-pill.attention .job-pill-text b { color: var(--pulse); }
-@keyframes job-pill-pulse {
-  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--pulse) 70%, transparent); }
-  70% { box-shadow: 0 0 0 12px color-mix(in srgb, var(--pulse) 0%, transparent); }
-  100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--pulse) 0%, transparent); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .job-pill.attention { animation: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--pulse) 55%, transparent); }
-}
-.job-pill-menu { position: absolute; top: calc(100% + 8px); right: 0; z-index: 31; min-width: 300px; max-width: min(92vw, 420px);
-  padding: 6px; border-radius: 12px; background: var(--bg-raised); border: 1px solid var(--border);
-  box-shadow: 0 10px 30px color-mix(in srgb, var(--shadow) 55%, transparent); display: flex; flex-direction: column; gap: 2px; }
-.job-pill-menu[hidden] { display: none; }
-.job-pill-head { color: var(--text-muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; padding: 4px 10px 6px; }
-.job-pill-row { display: flex; align-items: baseline; gap: 10px; width: 100%; padding: 8px 10px; border: 0; border-radius: 8px;
-  background: none; color: var(--text-primary); font-size: 13px; text-align: left; cursor: pointer; }
-.job-pill-row:hover { background: var(--bg-hover); }
-.job-pill-row.on { background: var(--accent-subtle); cursor: default; }
-.job-pill-row.strong { border: 1px solid var(--pulse); }
-.job-pill-row-k { flex: none; color: var(--text-secondary); font-size: 12px; min-width: 104px; }
-.job-pill-row.strong .job-pill-row-k { color: var(--pulse); font-weight: 600; }
-.job-pill-row-v { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-.job-pill-shade { position: fixed; inset: 0; z-index: 29; background: transparent; }
-.job-pill-shade[hidden] { display: none; }
+/* Run-view selector lives in the Queue card, not over the workspace. */
+.side-queue[hidden] { display:none !important; }
+.side-queue { cursor:default; min-width:0; box-sizing:border-box; }
+.side-queue .side-queue-open { display:block; align-self:flex-start; background:none; border:0; padding:2px 0; cursor:pointer; text-align:left; font-family:inherit; }
+.side-queue .side-queue-open:hover { text-decoration:underline; }
+.job-pill { display:flex; flex-direction:column; gap:4px; min-width:0; width:100%; }
+.job-pill-text { width:100%; min-width:0; border:1px solid var(--border); border-radius:9px; background:var(--bg-inset); color:var(--text-primary); padding:8px; cursor:pointer; text-align:left; font:inherit; font-size:12px; display:flex; align-items:center; gap:6px; box-sizing:border-box; }
+.job-pill-text:hover,.job-pill-text[aria-expanded="true"] { border-color:var(--accent); }
+.job-pill-label { display:block; flex:1; min-width:0; overflow-wrap:anywhere; }
+.job-pill-text b { color:var(--accent); font-weight:600; }
+.job-pill-caret { flex:none; color:var(--text-secondary); font-size:15px; transition:transform .15s; }
+.job-pill-text[aria-expanded="true"] .job-pill-caret { transform:rotate(180deg); }
+.job-pill-state { display:block; color:var(--text-secondary); font-size:11px; margin-top:3px; }
+.job-pill.attention .job-pill-text { border-color:var(--pulse); }
+.job-pill-menu { display:flex; flex-direction:column; gap:3px; padding:4px; border:1px solid var(--border); border-radius:9px; background:var(--bg-raised); min-width:0; max-height:40vh; overflow:auto; }
+.job-pill-menu[hidden] { display:none; }
+.job-pill-row { display:flex; flex-direction:column; align-items:flex-start; gap:3px; width:100%; padding:7px; border:0; border-radius:6px; background:none; color:var(--text-primary); font-size:12px; text-align:left; cursor:pointer; box-sizing:border-box; }
+.job-pill-row:hover { background:var(--bg-hover); }
+.job-pill-row.on { background:var(--accent-subtle); cursor:default; }
+.job-pill-row.strong { border:1px solid var(--pulse); }
+.job-pill-row-k { color:var(--text-secondary); font-size:11px; overflow-wrap:anywhere; }
+.job-pill-row.strong .job-pill-row-k { color:var(--pulse); font-weight:600; }
+.job-pill-row-v { min-width:0; max-width:100%; overflow-wrap:anywhere; font-weight:600; }
+.job-pill-row-v:empty { display:none; }
+@media(prefers-reduced-motion:reduce) { .job-pill-caret { transition:none; } }
 /* the start-up question after a run was cut off (an inline card, no pop-up): carry it on, the next in the queue, or a fresh start */
 .startup-choices { display: flex; flex-direction: column; gap: 8px; margin: 14px 0 6px; max-width: 560px; }
 .startup-choice { display: flex; flex-direction: column; gap: 3px; width: 100%; padding: 12px 14px; border-radius: 10px;
@@ -2405,18 +2378,6 @@ img.see-through { background: repeating-conic-gradient(var(--pic-text) 0 25%,
 /* whose content a tab shows, while it isn't your own setup */
 .ctx-line { margin: 0 0 12px; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--accent);
   background: var(--accent-subtle); color: var(--text-primary); font-size: 13px; }
-@media (max-width: 900px) {
-  /* a phone: where it is (never dragged there), whatever place a wider window left it */
-  .job-pill { top: auto !important; left: auto !important; right: 16px !important; bottom: 112px; padding: 3px 4px;
-    max-width: min(78vw, 340px); }
-  .job-pill-text { font-size: 14px; padding: 8px 12px; }
-  .job-pill-grip { display: none; }
-  .job-pill-menu { position: fixed; top: auto; left: 0; right: 0; bottom: 0; max-width: none; min-width: 0;
-    border-radius: 16px 16px 0 0; padding: 12px 12px calc(16px + env(safe-area-inset-bottom)); gap: 6px; }
-  .job-pill-row { padding: 14px 12px; font-size: 15px; min-height: 52px; }
-  .job-pill-row-k { font-size: 13px; }
-  .job-pill-shade { background: color-mix(in srgb, var(--overlay) 55%, transparent); }
-}
 /* a pod's auto-stop countdown, over every tab */
 .pod-stop-bar { position: sticky; top: 0; z-index: 20; }
 /* editing a queued run: fixed to the bottom of the window, on every tab, until Save to queue or Cancel edit */

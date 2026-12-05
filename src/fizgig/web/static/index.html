@@ -146,12 +146,16 @@
           <span class="side-run-spark" id="sideRunSpark" style="display:none"></span>
           <span class="side-run-text" id="sideRunText"></span>
         </button>
-        <div class="side-queue" id="sideQueue" role="button" tabindex="0" title="The queue - open it on Runs &amp; outputs">
+        <div class="side-queue" id="sideQueue" role="region" aria-label="Queue and run view" hidden>
           <div class="side-queue-head"><span class="side-queue-title">Queue</span><span class="run-badge" id="sideQueueBadge"></span></div>
+          <div class="job-pill" id="jobPill">
+            <button class="job-pill-text" id="jobPillText" type="button" aria-expanded="false" aria-controls="jobPillMenu"></button>
+            <div class="job-pill-menu" id="jobPillMenu" hidden></div>
+          </div>
           <div class="side-queue-list" id="sideQueueList"></div>
           <div class="side-queue-held" id="sideQueueHeld"></div>
           <button class="btn btn-sm btn-primary" id="sideQueueStart" style="display:none">Start queue</button>
-          <span class="side-queue-open">Manage the queue ›</span>
+          <button type="button" class="side-queue-open" id="sideQueueOpen">Manage the queue ›</button>
         </div>
         <div class="gpu-monitor" id="statusBar"></div>
         <a class="runpod-btn" id="sideDeploy" href="https://console.runpod.io/deploy?type=GPU&amp;gpu=RTX+5090&amp;count=1&amp;template=bdrdew7hxw&amp;ref=vkb387ep"
@@ -2540,14 +2544,6 @@
       </div>
     </div>
   </div>
-
-  <!-- the job the tabs show (app.js jobPillShow): top right, clear of the app window's bar in the top middle -->
-  <div class="job-pill" id="jobPill" style="display:none">
-    <span class="job-pill-grip" id="jobPillGrip" aria-hidden="true" title="Drag to move it; double-click puts it back"><i></i><i></i><i></i><i></i><i></i><i></i></span>
-    <button class="job-pill-text" id="jobPillText" aria-haspopup="true"></button>
-    <div class="job-pill-menu" id="jobPillMenu" role="menu" hidden></div>
-  </div>
-  <div class="job-pill-shade" id="jobPillShade" hidden></div>
 
   <div class="modal-backdrop" id="loginModal">
     <div class="modal-window" style="width: 380px;">

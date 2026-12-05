@@ -3992,31 +3992,38 @@ function held(btn, fn) {
 const IL_ON_TIP = "Each training image's loss by epoch, against the rest of the dataset: which images are still being learned, which are done, and what the loss watch decided about each";
 const IL_OFF_TIP = "Each training image's loss by epoch, and what the loss watch decided about each. To use it, tick one of these on the Training tab before you press Start: Track how each image trains, per-image LR, the look warm-up or auto-recaption.";
 
-// the queue at a glance, from every tab (the sidebar, under the run, always there) and at the top of the Run card:
+// The queue and view selector share the sidebar card; idle queues take no space.
 // what's next, or that it's held and why, with Start queue right there; the queue itself is on Runs & outputs
 function toQueue() {
   showTab("outputs");
   setTimeout(() => $("webQueueCard").scrollIntoView({behavior: "smooth", block: "start"}), 50);
 }
 
+function sideQueueVisible(q, r) {
+  return !!((q?.items || []).length || (r?.state === "paused" && r.lora));
+}
 function queueSummary(q, r) {
   const items = q.items || [], n = items.length;
   const side = $("sideQueue"), up = $("runUpNext");
+  const hasPause = r?.state === "paused" && !!r.lora;
+  side.hidden = !sideQueueVisible(q,r);
+  if(side.hidden) jobPillMenu(false);
   up.style.display = n ? "" : "none";
   if (!n) {
-    if (S.queueSumSig === "empty") return;
-    S.queueSumSig = "empty";
+    const sig = hasPause ? "paused-only" : "empty";
+    if (S.queueSumSig === sig) return;
+    S.queueSumSig = sig;
     side.classList.remove("held");
-    $("sideQueueBadge").textContent = "Empty";
-    $("sideQueueBadge").dataset.state = "idle";
-    $("sideQueueList").replaceChildren(el("div", {class: "side-queue-empty", text: "Nothing queued"}));
+    $("sideQueueBadge").textContent = hasPause ? "Paused" : "";
+    $("sideQueueBadge").dataset.state = hasPause ? "paused" : "idle";
+    $("sideQueueList").replaceChildren();
     $("sideQueueHeld").textContent = "";
     $("sideQueueStart").style.display = "none";
     return;
   }
   const text = q.held ? `Queue held: ${q.reason || "press Start queue to carry on"}` :
     q.waiting ? `Queue waiting: ${q.waiting}` : q.failed || "";
-  const sig = JSON.stringify([text, q.held, q.reason, q.waiting, q.failed, items.map((it) => [it.id, it.lora])]);
+  const sig = JSON.stringify([text, q.held, q.reason, q.waiting, q.failed, hasPause, items.map((it) => [it.id, it.lora])]);
   if (sig === S.queueSumSig) return;              // as renderWebQueue: a rebuild mid-click drops Start queue's click
   S.queueSumSig = sig;
   side.classList.toggle("held", !!q.held);
@@ -4754,10 +4761,9 @@ function jobPillShow() {
   ctxLock();                                   // a run that paused (or resumed) while on show: its form opens (or locks)
   const c = S.ctx, live = jobAlive() && S.run && S.run.lora;
   const items = (S.run && S.run.web_queue && S.run.web_queue.items) || [];
-  const show = !!live || items.length > 0 || c.kind !== "draft" || !!c.ended;
-  p.style.display = show ? "" : "none";
-  if (!show) { jobPillMenu(false); return; }
-  if (S.pillPlace && !p.classList.contains("dragging")) S.pillPlace();
+  const show = sideQueueVisible({items},S.run);
+  $("sideQueue").hidden = !show;
+  if (!show) jobPillMenu(false);
   // Always "Viewing: <what the tabs show>": a job's name, or "not yet queued" (the form is no job yet). After it,
   // what that is doing (training, paused, queued 2, finished) - or, when it is no job yet, what is going on meanwhile
   const same = ctxSetupIsRun(), doing = paused() ? "paused" : "training";
@@ -4774,8 +4780,7 @@ function jobPillShow() {
   $("jobPillText").title = c.ended
     ? `${c.lora} is finished` + (c.next ? `, and ${c.next} is training. Press to switch.` : ".")
     : (c.kind === "draft" && !same ? "These tabs show a run that is not yet queued or started. Press to look at a job instead."
-    : "The job these tabs show. Press to switch to another, or back to the normal view.") +
-      (window.innerWidth > 900 ? " Drag it to move it; double-click puts it back." : "");
+    : "The job these tabs show. Press to switch to another, or back to the normal view.");
   // the line at the top of each tab saying whose content it is, while it is another job's than your own setup
   const say = c.kind === "run" ? (c.ended ? `${c.lora} is finished` + (c.next ? `, and ${c.next} is training now.` : ".") +
       " These tabs still show it until you change tab or switch with the pill."
@@ -4790,16 +4795,21 @@ function jobPillShow() {
     let line = panel.querySelector(":scope > .ctx-line");
     if (!line) { line = el("div", {class: "ctx-line"}); panel.prepend(line); }
     line.textContent = say;
+    // When the queue disappears while viewing an active/finished run, keep a way back to the draft.
+    if (!show && c.kind === "run") line.append(" ", el("button",{type:"button",class:"btn btn-sm",
+      text:"Back to setup",onclick:()=>ctxSwitch({kind:"draft"})}));
     line.style.display = say ? "" : "none";
   }
   if (!$("jobPillMenu").hidden) jobPillMenu(true);         // open: its rows follow what changed
 }
 
 function jobPillMenu(open) {
-  const menu = $("jobPillMenu"), shade = $("jobPillShade");
+  const menu = $("jobPillMenu");
   if (!menu) return;
-  menu.hidden = shade.hidden = !open;
-  if (!open) return;
+  open = !!open && !$("sideQueue").hidden;
+  menu.hidden = !open;
+  $("jobPillText").setAttribute("aria-expanded",String(open));
+  if (!open) { S.jobPillMenuSig = null; return; }
   const c = S.ctx || {kind: "draft"}, live = jobAlive() && S.run && S.run.lora;
   const items = (S.run && S.run.web_queue && S.run.web_queue.items) || [];
   const row = (label, name, on, go, strong) => el("button", {class: "job-pill-row" + (on ? " on" : "") + (strong ? " strong" : ""),
@@ -4819,12 +4829,10 @@ function jobPillMenu(open) {
   // defaults, no name). There unless the form is that clean start already
   const clean = c.kind === "draft" && !S.imageFolder && !String((S.values || {}).LORA_NAME || "").trim();
   if (!clean) rows.push(row("Back to the normal view", "", false, ctxNormal));
-  menu.replaceChildren(...rows);
-  menu.classList.remove("up", "left");
-  if (window.innerWidth > 900) {                // the pill may have been dragged near an edge
-    const b = $("jobPill").getBoundingClientRect();
-    menu.classList.toggle("up", b.bottom + menu.offsetHeight + 12 > window.innerHeight && b.top > menu.offsetHeight + 12);
-    menu.classList.toggle("left", b.right - menu.offsetWidth < 8);
+  const sig = JSON.stringify([c.kind,c.id,c.key,c.ended,c.next,live,paused(),same,clean,activeTab(),items.map(it=>[it.id,it.lora])]);
+  if (sig !== S.jobPillMenuSig) {
+    S.jobPillMenuSig = sig;
+    menu.replaceChildren(...rows);
   }
 }
 
@@ -20483,7 +20491,10 @@ function wire() {
   }));
   document.querySelectorAll("[data-goto]").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.goto)));
   // the sidebar's run opens the run card itself (it sits under the Training form)
-  $("sideRun").addEventListener("click", () => trainingLeaf("training",{restore:false}));
+  $("sideRun").addEventListener("click", () => {
+    trainingLeaf("training",{restore:false});
+    if ($("sideQueue").hidden && jobAlive() && !ctxSetupIsRun() && ctxKind()==="draft") ctxSwitch({kind:"run"});
+  });
   document.querySelectorAll("[data-close]").forEach((b) =>
     b.addEventListener("click", () => $(b.dataset.close).classList.remove("active")));
   for (const sel of document.querySelectorAll(".family-pick"))
@@ -20606,60 +20617,11 @@ function wire() {
   $("galleryRun").addEventListener("change", () => { S.galleryRun = $("galleryRun").value; loadGallery(); });
   LIK_TITLE = $("likBtn").title;
   $("likBtn").addEventListener("click", () => likenessPicker());
-  // the pill can be dragged anywhere on a wide window (kept in this browser; a double-click puts it back). A press
-  // that didn't move it opens its list. A narrow window or a phone keeps it where it is
-  {
-    const pill = $("jobPill"), KEY = "fizgig.pill", wide = () => window.innerWidth > 900;
-    const place = (x, y) => {
-      const b = pill.getBoundingClientRect();
-      pill.style.left = Math.max(4, Math.min(window.innerWidth - b.width - 4, x)) + "px";
-      pill.style.top = Math.max(4, Math.min(window.innerHeight - b.height - 4, y)) + "px";
-      pill.style.right = "auto";
-    };
-    const home = () => { pill.style.left = pill.style.top = pill.style.right = ""; };
-    const saved = () => { try { return JSON.parse(localStorage.getItem(KEY) || "null"); } catch (e) { return null; } };
-    S.pillPlace = () => { const at = saved(); if (at && wide() && pill.style.display !== "none") place(at[0], at[1]); };
-    window.addEventListener("resize", () => S.pillPlace());
-    let drag = null;
-    const grab = (e) => {
-      if (!wide() || e.button) return;
-      const b = pill.getBoundingClientRect();
-      drag = {x: e.clientX, y: e.clientY, l: b.left, t: b.top, moved: false};
-      e.currentTarget.setPointerCapture(e.pointerId);
-    };
-    const move = (e) => {
-      if (!drag) return;
-      const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-      if (!drag.moved && Math.hypot(dx, dy) < 5) return;
-      if (!drag.moved) { drag.moved = true; pill.classList.add("dragging"); jobPillMenu(false); }
-      place(drag.l + dx, drag.t + dy);
-    };
-    const drop = () => {
-      if (drag && drag.moved) {
-        const b = pill.getBoundingClientRect();
-        try { localStorage.setItem(KEY, JSON.stringify([Math.round(b.left), Math.round(b.top)])); } catch (e) { /* private window */ }
-        S.pillDragged = true;                       // the click that ends a drag opens nothing
-      }
-      pill.classList.remove("dragging");
-      drag = null;
-    };
-    for (const part of [$("jobPillText"), $("jobPillGrip")]) {     // the grip is the handle; the text drags too
-      part.addEventListener("pointerdown", grab);
-      part.addEventListener("pointermove", move);
-      part.addEventListener("pointerup", drop);
-      part.addEventListener("pointercancel", drop);
-      part.addEventListener("dblclick", () => {
-        try { localStorage.removeItem(KEY); } catch (e) { /* private window */ }
-        home(); jobPillMenu(false);
-      });
-    }
-    $("jobPillGrip").addEventListener("pointerup", () => { S.pillDragged = false; });   // no click follows a grip drag
-  }
-  $("jobPillText").addEventListener("click", () => {
-    if (S.pillDragged) { S.pillDragged = false; return; }
-    jobPillMenu($("jobPillMenu").hidden);
+  // The selector is anchored inside Queue; the menu expands inline and cannot float over the workspace.
+  $("jobPillText").addEventListener("click", () => jobPillMenu($("jobPillMenu").hidden));
+  document.addEventListener("pointerdown", e => {
+    if (!$("jobPill").contains(e.target)) jobPillMenu(false);
   });
-  $("jobPillShade").addEventListener("click", () => jobPillMenu(false));
   $("startupLater").addEventListener("click", () => { $("startupCard").style.display = "none"; });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") jobPillMenu(false); });
   $("styBtn").addEventListener("click", async () => {       // the Style score on or off for the shown run's folder
@@ -20763,8 +20725,7 @@ function wire() {
     for (const id of ids) await api("/api/queue/remove", {id}).catch(() => {});
     pollRun();
   });
-  $("sideQueue").addEventListener("click", toQueue);
-  $("sideQueue").addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toQueue(); } });
+  $("sideQueueOpen").addEventListener("click", toQueue);
   $("sideQueueStart").addEventListener("click", (e) => {
     e.stopPropagation();                          // starts it; the panel's own click opens the queue
     api("/api/queue/start", {}).then(pollRun).catch((er) => showProblems([er.message]));
