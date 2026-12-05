@@ -6,6 +6,7 @@ plan_pictures with the run's model file and adapter settings). The planner impor
 kept a minute per setup, and line() says "working it out" until one is in."""
 import hashlib
 import json
+import math
 import os
 import subprocess
 import sys
@@ -20,6 +21,42 @@ _preview_running = False          # at most one live estimate subprocess at once
 _preview_changed = threading.Condition(_lock)
 _preview_requests = {}           # bounded opaque polling tokens; no repeated form construction
 _PREVIEW_REQUEST_LIMIT = 64
+_CACHE_LIMIT = 256
+
+
+def _file_revision(path):
+    """Cheap file identity; a missing optional input is a distinct cache revision."""
+    if not path:
+        return None
+    try:
+        st = os.stat(path)
+        return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    except OSError:
+        return None
+
+
+def _cache_key(prefix, desc, req, run, env, cache_epoch):
+    gpu = tuple((k, env.get(k, "")) for k in (
+        "CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "FIZGIG_SIM_VRAM_GB"))
+    revisions = tuple(_file_revision(run.get(k)) for k in (
+        "dit_path", "refined_archive", "training_adapter", "context_lora_path"))
+    if revisions[0] is None:  # the required DiT vanished after run_for
+        return None
+    return (prefix, desc.key, *req, json.dumps(run, sort_keys=True), revisions, gpu, cache_epoch)
+
+
+def _prune_cache():
+    """Called under _lock. Never evict an active subprocess entry."""
+    now = time.time()
+    for key, (at, result) in list(_cache.items()):
+        if result != "running" and now - at > KEEP_S:
+            _cache.pop(key, None)
+    excess = len(_cache) - _CACHE_LIMIT
+    if excess > 0:
+        finished = sorted(((at, key) for key, (at, result) in _cache.items() if result != "running"),
+                          key=lambda pair: pair[0])
+        for _, key in finished[:excess]:
+            _cache.pop(key, None)
 
 
 def request(desc, values, *, preview=False):
@@ -39,10 +76,16 @@ def request(desc, values, *, preview=False):
         mp = float(str(values.get("DATASET_MEGAPIXELS") or "").split()[0])
     except (ValueError, IndexError):
         return None
-    if mp <= 0:
+    if not math.isfinite(mp) or mp <= 0:
         return None
-    side = launch.train_side(mp)
-    return precision, swap, side * side / 1e6, batch
+    try:
+        side = launch.train_side(mp)
+        area = side * side / 1e6
+    except (OverflowError, ValueError):
+        return None
+    if side <= 0 or not math.isfinite(area):
+        return None
+    return precision, swap, area, batch
 
 
 def models(desc, lookup):
@@ -67,11 +110,13 @@ def run_for(desc, values, files, *, margin_gb=None):
             and not launch.slider_on(desc, values))
     adapter = desc.training_adapter and values.get("FAMILY_TRAINING_ADAPTER", True)
     try:
-        rank = int(values.get("NETWORK_DIM") or 16)
-        factor = int(values.get("LOKR_FACTOR") or 8)
-        if rank <= 0 or factor <= 0:
+        rank = int(values.get("NETWORK_DIM", 16) if values.get("NETWORK_DIM") not in (None, "") else 16)
+        factor = int(values.get("LOKR_FACTOR", 8) if values.get("LOKR_FACTOR") not in (None, "") else 8)
+        if rank <= 0 or factor <= 0 or any(
+                isinstance(values.get(k), (float, bool)) and (isinstance(values[k], bool) or values[k] != n)
+                for k, n in (("NETWORK_DIM", rank), ("LOKR_FACTOR", factor))):
             return None
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
         return None  # a partially typed number is not a valid run
     # Mirror the launcher's training block selection.
     blocks = []
@@ -157,24 +202,33 @@ def _run(key, family, req, env, run=None, preview=False):
                             str(batch)] + ([json.dumps(run)] if run else []), capture_output=True, text=True, timeout=120, cwd=BASE_DIR, env=env,
                            **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}))
         got = json.loads((r.stdout.strip().splitlines() or ["null"])[-1])
-    except (OSError, ValueError, subprocess.SubprocessError):
-        got = None
+        if preview and r.returncode:
+            got = {"unavailable": True, "reason": "Memory planner exited with an error. Check the Fizgig server console for details."}
+            print("[memory planner] " + (r.stderr or r.stdout or "No subprocess output")[-4000:], file=sys.stderr, flush=True)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        got = {"unavailable": True, "reason": "Memory planner timed out or could not run. Check the Fizgig server console."} if preview else None
+        if preview:
+            print(f"[memory planner] {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
     with _preview_changed:
         _cache[key] = (time.time(), got)
+        _prune_cache()
         if preview:
             _preview_running = False
             _preview_changed.notify_all()
 
 
-def line(desc, values, env, busy=False, files=None, margin_gb=None):
+def line(desc, values, env, busy=False, files=None, margin_gb=None, cache_epoch=None):
     """(note or "", pending) for the Batch size row. busy: a run is training on this card now, so its free memory
     says nothing about an empty card's - no note. files: models(desc, ...), for an own_plan family."""
     req = None if busy else request(desc, values)
     run = run_for(desc, values, files, margin_gb=margin_gb) if req else None
     if req is None or run is None:
         return "", False
-    key = (desc.key,) + req + ((json.dumps(run, sort_keys=True),) if run else ())
+    key = _cache_key("batch", desc, req, run, env, cache_epoch)
+    if key is None:
+        return "", False
     with _lock:
+        _prune_cache()
         at, got = _cache.get(key, (0, "new"))
         if got == "new" or (got != "running" and time.time() - at > KEEP_S):
             _cache[key] = (time.time(), "running")
@@ -238,11 +292,14 @@ def refined_preview_issue(desc, values, req, run):
     return None
 
 
-def preview(desc, values, env, busy=False, files=None, margin_gb=None):
+def preview(desc, values, env, busy=False, files=None, margin_gb=None, cache_epoch=None):
     """Cached shared-planner estimate, also for batch one and manual swap."""
     global _preview_running
-    if busy or desc.own_plan:
-        return None, False
+    if busy:
+        return {"unavailable": True, "busy": True,
+                "reason": "Memory estimate paused during training. It will refresh when the run ends."}, False
+    if desc.own_plan:
+        return {"unavailable": True, "reason": "This model uses its own memory planner."}, False
     from fizgig.families import launch
     if desc.key == "krea2":
         problem = launch.krea2_swap_problem(values.get("BLOCKS_SWAP"))
@@ -250,11 +307,15 @@ def preview(desc, values, env, busy=False, files=None, margin_gb=None):
             return {"unavailable": True, "reason": problem}, False
     req = request(desc, values, preview=True)
     if req is None:
-        return None, False
+        return {"unavailable": True, "reason": "Memory estimate requires a valid target megapixel setting and a supported training mode."}, False
     auto_batch = launch.batch_auto(desc, values)
     run = run_for(desc, values, files, margin_gb=margin_gb)
     if run is None:
-        return {"unavailable": True, "reason": "Check the RAW model path, rank and adapter settings."}, False
+        dit = desc.model_path("dit", (files or {}).get)
+        reason = ("Set the training model file in Preferences; the planner needs its tensor header."
+                  if not dit or not os.path.isfile(dit) else
+                  "Enter a valid positive network rank and adapter factor.")
+        return {"unavailable": True, "reason": reason}, False
     issue = refined_preview_issue(desc, values, req, run)
     conditional = None
     if issue and not conditional:
@@ -262,16 +323,14 @@ def preview(desc, values, env, busy=False, files=None, margin_gb=None):
         # optimizer estimate. Compute only its tensor inventory in this case.
         run = {**run, "optimizer_preview_only": True}
     if run["network_type"] != "lora":
-        return None, False
+        return {"unavailable": True, "reason": "This memory estimate is available for standard LoRA, not LoKR."}, False
     # A changed GPU selection or replaced model invalidates cached results.
-    try:
-        stat = os.stat(run["dit_path"])
-    except OSError:
-        return None, False
-    gpu_key = tuple((k, env.get(k, "")) for k in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "FIZGIG_SIM_VRAM_GB"))
-    key = ("preview", desc.key) + req + (json.dumps(run, sort_keys=True), stat.st_mtime_ns, stat.st_size, gpu_key)
+    key = _cache_key("preview", desc, req, run, env, cache_epoch)
+    if key is None:
+        return {"unavailable": True, "reason": "The planner cannot access the training model file. Check Preferences."}, False
     token = hashlib.sha256(repr(key).encode()).hexdigest()
     with _lock:
+        _prune_cache()
         _preview_requests.pop(token, None)
         _preview_requests[token] = (key, desc, req, env, run, auto_batch, issue, conditional)
         while len(_preview_requests) > _PREVIEW_REQUEST_LIMIT:
@@ -300,6 +359,7 @@ def _preview_result(token, *, wait=False):
                     _preview_running = True
                     _cache[key] = (time.time(), "running")
                     threading.Thread(target=_run, args=(key, desc.key, req, env, run, True), daemon=True).start()
+                # Never return an expired estimate just because a different job owns the worker.
                 got = "running"
             if got != "running":
                 break
@@ -311,9 +371,11 @@ def _preview_result(token, *, wait=False):
         return {"unavailable": True, "reason": "Memory planner did not return a result. Check the selected GPU and model."}, False
     if issue and not conditional:
         return {**issue, "optimizer_components": got.get("optimizer_components")}, False
+    if got.get("unavailable"):
+        return got, False
     if not got.get("census"):
         return {**preview_display(desc, req, got, auto_batch=False), "unavailable": True,
-                "reason": got.get("reason") if req[0] == "refined_int4" else "Could not read the model's adapter target inventory."}, False
+                "reason": got.get("reason") or "Could not read the model's adapter target inventory."}, False
     display = preview_display(desc, req, got, auto_batch=auto_batch)
     if conditional:
         display.update(conditional_preview=True, compatibility_reason=conditional["reason"],
@@ -411,7 +473,13 @@ if __name__ == "__main__":        # the subprocess: [family, precision, blocks_t
         print(json.dumps(optimizer_preview(desc, driver, run)))
         raise SystemExit
     if not torch.cuda.is_available():
-        print("null")
+        if previewing:
+            result = {"unavailable": True, "reason": "No CUDA GPU is visible to the memory planner. Check the GPU selection and PyTorch installation."}
+            if run and run.get("network_type") == "lora":
+                result.update(optimizer_preview(desc, driver, run))
+            print(json.dumps(result))
+        else:
+            print("null")
         raise SystemExit
     free = quant.free_vram_gb()
 

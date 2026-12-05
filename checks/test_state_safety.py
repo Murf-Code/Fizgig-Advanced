@@ -308,3 +308,71 @@ def test_refined_int4_sealed_checkpoint_roundtrip(tmp_path, mid_epoch):
     update(other, other_opt)
     for p, q in zip(net.parameters(), other.parameters()):
         assert torch.equal(p, q)
+
+
+def test_history_shared_directory_inventory_preserves_resume_validation(tmp_path, monkeypatch):
+    import time
+    from fizgig.families import launch
+    from fizgig.web import server
+
+    for name in ("first", "second"):
+        dst = str(tmp_path / (name + "-000001-state"))
+        with staged_state(dst) as stage:
+            write_state(stage, 1)
+    first = str(tmp_path / "first-000001-state")
+    os.replace(first, first + ".previous")
+    (tmp_path / "first-000002-state").mkdir()  # incomplete newer state is not resumable
+    (tmp_path / "first-000003.safetensors").touch()
+    names = os.listdir(tmp_path)
+    assert launch.latest_state(str(tmp_path), "first", entries=names) == launch.latest_state(str(tmp_path), "first")
+    assert launch.latest_state(str(tmp_path), "first", entries=names) == first + ".previous"
+    assert launch.latest_state(str(tmp_path), "first", time.time() + 100, entries=names) == ""
+    assert launch.latest_ft_checkpoint(str(tmp_path), "first", entries=names) == launch.latest_ft_checkpoint(str(tmp_path), "first")
+
+    monkeypatch.setattr(server, "get_family", lambda _: SimpleNamespace(finetune=False))
+    real_listdir = os.listdir
+    scans = []
+    def listdir(folder):
+        if os.fspath(folder) == str(tmp_path):
+            scans.append(folder)
+        return real_listdir(folder)
+    monkeypatch.setattr(os, "listdir", listdir)
+    def rec(name):
+        return dict(source="web", result="finished", family="krea2", lora=name,
+                    output_dir=str(tmp_path), values={"MAX_TRAIN_EPOCHS": "3"})
+    listings = {}
+    assert server._continue_point(rec("first"), directory_entries=listings)["path"] == first + ".previous"
+    assert server._continue_point(rec("second"), directory_entries=listings)["done"] == 1
+    assert len(scans) == 1
+    # The action itself must ignore the preview snapshot and see newly saved state.
+    dst = str(tmp_path / "first-000003-state")
+    with staged_state(dst) as stage:
+        write_state(stage, 3)
+    assert server._continue_point(rec("first"))["path"] == dst
+
+
+def test_history_image_loss_owner_stat_once_and_missing_log(tmp_path, monkeypatch):
+    import time
+    from fizgig.web import image_loss
+
+    log = tmp_path / image_loss.LOG
+    log.parent.mkdir()
+    log.write_text("")
+    now = time.time()
+    os.utime(log, (now, now))
+    runs = [dict(id=str(i), output_dir=str(tmp_path), started_at=now - 200 + i)
+            for i in range(200)]
+    runs += [dict(id="future", output_dir=str(tmp_path), started_at=now + 100),
+             dict(id="missing", output_dir=str(tmp_path / "missing"), started_at=now)]
+    real_stat = os.stat
+    paths = []
+    def counted(path, *a, **k):
+        if os.fspath(path) == str(log):
+            paths.append(path)
+        return real_stat(path, *a, **k)
+    with monkeypatch.context() as m:
+        m.setattr(os, "stat", counted)
+        assert image_loss.owner_runs(runs) == {"199": True}
+    assert len(paths) == 1
+    log.unlink()
+    assert image_loss.owner_runs(runs) == {}

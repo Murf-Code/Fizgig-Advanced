@@ -4,7 +4,7 @@ on:
   push:
     branches: [test/refined-int4-integration]
   pull_request:
-    branches: [fizgig-wip]
+    branches: [WIP]
     paths:
       - 'src/fizgig/krea2/refined_int4_*.py'
       - 'checks/test_refined_int4_*.py'

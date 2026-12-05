@@ -151,7 +151,7 @@ def test_run_details_only_scan_requested_runs_and_preserve_ownership(monkeypatch
     other = {**newest, "id": "other", "lora": "other"}
     checked = []
     monkeypatch.setattr(image_loss, "owner_runs", lambda rs: {"new": True})
-    monkeypatch.setattr(server, "_continue_point", lambda r: checked.append(r["id"]) or {"done": 4})
+    monkeypatch.setattr(server, "_continue_point", lambda r, **kwargs: checked.append(r["id"]) or {"done": 4})
     monkeypatch.setattr(server, "_maps_has", lambda *a: True)
     details = server._run_list_details([newest, older, other], {"old", "other"})
     assert [d["id"] for d in details] == ["old", "other"]

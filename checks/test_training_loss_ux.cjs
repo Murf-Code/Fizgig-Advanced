@@ -152,12 +152,13 @@ assert.ok(!css.includes(".fg-wait-content::after"));
 // Confirmed Stop must preserve the current view and dashboard while termination is outstanding.
 (async()=>{
   const a=app.indexOf("const STOP_CONFIRM ="),b=app.indexOf("const RUN_LABELS =",a);
-  const p=app.indexOf("async function pollRun()"),q=app.indexOf("  trainingLiveIndicator();",p);
+  const h=app.indexOf("function responseOrder()"),p=app.indexOf("async function pollRun(signal)"),q=app.indexOf("  trainingLiveIndicator();",p);
+  assert.ok(h>=0&&p>h&&q>p);
   const S={run:{state:"running",lora:"mine"},editQueue:{id:"q"},viewJob:{lora:"another"}};
   const nodes=new Map(),requests=[],applied=[];
   const $=id=>{if(!nodes.has(id))nodes.set(id,{dataset:{},textContent:"",disabled:false});return nodes.get(id);};
   const api=path=>new Promise(resolve=>requests.push({path,resolve}));
-  const f=new Function("S","$","api","clearTimeout","applied",app.slice(a,b)+app.slice(p,q)+"applied.push(S.run);}\nreturn {stopRun,pollRun};")(S,$,api,()=>{},applied);
+  const f=new Function("S","$","api","clearTimeout","applied",app.slice(a,b)+app.slice(h,p)+app.slice(p,q)+"applied.push(S.run);}\nreturn {stopRun,pollRun};")(S,$,api,()=>{},applied);
   const stale=f.pollRun();
   const stopping=f.stopRun();
   assert.equal($("btnStop").textContent,"Stopping…");

@@ -28,6 +28,7 @@ import subprocess
 import sys
 import threading
 import time
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -408,6 +409,8 @@ def _log_where():
 
 # ---- prefs and the web UI's own state ---------------------------------------------------------------------------
 def _read_json(path) -> dict:
+    if path in (PREFS_FILE, STATE_FILE, LAST_USED_FILE):
+        return user_data.read_json(path, dict, {})
     try:
         with open(path, encoding="utf-8") as f:
             d = json.load(f)
@@ -417,6 +420,8 @@ def _read_json(path) -> dict:
 
 
 def _write_json(path, data):
+    if path in (PREFS_FILE, STATE_FILE, LAST_USED_FILE):
+        return user_data.write_json(path, data)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
@@ -935,10 +940,7 @@ def _studio_post(what, b):
         if os.path.exists(p) and not b.get("overwrite"):
             return {"exists": True, "name": os.path.basename(p)[:-5]}
         os.makedirs(STUDIO_SETUPS, exist_ok=True)
-        tmp = p + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-        os.replace(tmp, p)
+        user_data.write_json(p, data)
         return {"ok": True, "name": os.path.basename(p)[:-5]}
     if what == "load":
         if _gpu_training():
@@ -1405,23 +1407,45 @@ def _safe(name):
     return re.sub(r"[^A-Za-z0-9_.-]+", "_", name)[:80] or "run"
 
 
-_meta_cache: dict = {}         # path -> (mtime, metadata) - a folder of LoRAs is read once, not on every look
+def _metadata_revision(st):
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
-def _safetensors_meta(path) -> dict:
-    """A .safetensors file's metadata header (a few KB, never the tensors)."""
-    try:
-        mtime = os.path.getmtime(path)
-        hit = _meta_cache.get(path)
-        if hit and hit[0] == mtime:
-            return hit[1]
-        with open(path, "rb") as f:
-            n = int.from_bytes(f.read(8), "little")
-            meta = json.loads(f.read(n)).get("__metadata__") or {} if 0 < n < (64 << 20) else {}
-    except (OSError, ValueError):
-        meta = {}
-    _meta_cache[path] = (mtime if "mtime" in locals() else 0, meta)
+@lru_cache(maxsize=4096)
+def _read_safetensors_meta(path, signature) -> dict:
+    """Cache only successfully parsed headers, keyed by file identity and revision."""
+    # Windows path and descriptor stat fields can legitimately differ.
+    # Compare each kind against its own snapshot, as archive verification does.
+    if _metadata_revision(os.stat(path)) != signature:
+        raise ValueError("Checkpoint changed before header read")
+    with open(path, "rb") as f:
+        opened = _metadata_revision(os.fstat(f.fileno()))
+        n = int.from_bytes(f.read(8), "little")
+        if not 0 < n < (64 << 20) or n > opened[2] - 8:
+            raise ValueError("Invalid safetensors header length")
+        raw = f.read(n)
+        if len(raw) != n:
+            raise ValueError("Incomplete safetensors header")
+        header = json.loads(raw)
+        if (_metadata_revision(os.fstat(f.fileno())) != opened
+                or _metadata_revision(os.stat(path)) != signature):
+            raise ValueError("Checkpoint changed during header read")
+    if not isinstance(header, dict):
+        raise ValueError("Invalid safetensors header")
+    meta = header.get("__metadata__") or {}
+    if not isinstance(meta, dict):
+        raise ValueError("Invalid safetensors metadata")
     return meta
+
+
+def _safetensors_meta(path, st=None) -> dict:
+    """Shared, bounded header cache for output listings and checkpoint polling."""
+    try:
+        st = st if st is not None else os.stat(path)
+        signature = _metadata_revision(st)
+        return _read_safetensors_meta(os.fspath(path), signature)
+    except (OSError, ValueError):
+        return {}
 
 
 def _fizgig_made(meta) -> bool:
@@ -1462,20 +1486,26 @@ def list_outputs(fizgig_only=True) -> dict:
     samples (how many previews)}; `hidden` counts the other LoRAs left out when fizgig_only."""
     from concurrent.futures import ThreadPoolExecutor
     runs, hidden, now = {}, 0, time.time()
-    for folder in output_folders():
+    folders = output_folders()
+    for folder in folders:
         try:
             entries = [e for e in os.scandir(folder) if e.is_file() and e.name.lower().endswith(".safetensors")]
         except OSError:
             continue
-        entries = [e for e in entries if now - e.stat().st_mtime >= 5]       # not one still being written
-        # each file's header, read side by side (a ComfyUI loras folder can hold a thousand LoRAs; one at a time
-        # that is a long wait on a slow disk), then remembered until the file changes
-        with ThreadPoolExecutor(16) as pool:
-            metas = dict(zip((e.path for e in entries), pool.map(lambda e: _safetensors_meta(e.path), entries)))
-        previews = _folder_previews(folder)
+        stats = []
         for e in entries:
-            st = e.stat()
-            meta = metas[e.path]
+            try:
+                st = e.stat()
+            except OSError:
+                continue                         # a file disappeared during the scan
+            if now - st.st_mtime >= 5:            # not one still being written
+                stats.append((e, st))
+        # Read independent headers in parallel on cold scans; reuse the stat
+        # already obtained for age and size instead of querying the path again.
+        with ThreadPoolExecutor(16) as pool:
+            metas = list(pool.map(lambda pair: _safetensors_meta(pair[0].path, pair[1]), stats))
+        previews = _folder_previews(folder)
+        for (e, st), meta in zip(stats, metas):
             if fizgig_only and not _fizgig_made(meta):
                 hidden += 1
                 continue
@@ -1490,7 +1520,7 @@ def list_outputs(fizgig_only=True) -> dict:
     for r in runs.values():
         r["files"].sort(key=lambda f: (f["epoch"] is not None, -(f["epoch"] or 0), -f["time"]))
     return {"runs": sorted(runs.values(), key=lambda r: -r["time"]), "hidden": hidden,
-            "folders": output_folders()}
+            "folders": folders}
 
 
 def _folder_previews(folder) -> dict:
@@ -1592,18 +1622,9 @@ def samples_zip(folder, name) -> str:
     return out
 
 
-def _checkpoint_kind(path) -> str:
-    """'finetune' (a whole model, the source file with the trained tensors replaced) or 'lora', from the file's
-    metadata header - a few KB read, never the tensors."""
-    try:
-        with open(path, "rb") as f:
-            n = int.from_bytes(f.read(8), "little")
-            if not 0 < n < (64 << 20):
-                return "lora"
-            meta = json.loads(f.read(n)).get("__metadata__") or {}
-    except (OSError, ValueError):
-        return "lora"
-    return "finetune" if meta.get("fizgig_finetune") else "lora"
+def _checkpoint_kind(path, st=None) -> str:
+    """Classify a checkpoint using the shared cached header, never its tensors."""
+    return "finetune" if _safetensors_meta(path, st).get("fizgig_finetune") else "lora"
 
 
 def run_outputs(folder, name) -> dict:
@@ -1837,6 +1858,7 @@ def _run_list_details(runs, ids=None):
     folders = {folder(r) for r in selected if r.get("output_dir")}
     owners = image_loss.owner_runs([r for r in runs if folder(r) in folders])
     newest = set()
+    directory_entries = {}
     out = []
     for r in runs:
         key = (folder(r), (r.get("lora") or "").lower())
@@ -1849,12 +1871,12 @@ def _run_list_details(runs, ids=None):
                    "image_loss": bool(owners.get(r.get("id")) and d is not None and getattr(d, "loss_watch", False)),
                    "train_maps": owns and _maps_has(r.get("output_dir"), r.get("lora")),
                    "loss_graph": owns and os.path.isfile(step_log.loss_path(r.get("output_dir") or "", r.get("lora") or "")),
-                   "continue": _continue_point(r) if owns else None}
+                   "continue": _continue_point(r, directory_entries=directory_entries) if owns else None}
         out.append({**r, **details} if ids is None else details)
     return out
 
 
-def _continue_point(rec):
+def _continue_point(rec, *, directory_entries=None):
     """Where Continue on a run's card carries on from: {kind "state" | "ft", path, done, of, key, unit} - a LoRA's
     newest saved state (its epoch, of Max Train Epochs) or a fine-tune's newest checkpoint (its rotations, of Train
     for) - or None when there's nothing to continue from (no save left, a run training or moved away)."""
@@ -1864,15 +1886,26 @@ def _continue_point(rec):
     values, name, out = rec.get("values") or {}, rec.get("lora") or "", rec.get("output_dir") or ""
     if desc is None or not name or not out:
         return None
+    # History may show many runs in one directory. Share only this request's
+    # listing; actual Continue/Resume calls still discover and validate afresh.
+    entries = {}
+    if directory_entries is not None:
+        key = os.path.normcase(os.path.abspath(out))
+        if key not in directory_entries:
+            try:
+                directory_entries[key] = os.listdir(out)
+            except OSError:
+                directory_entries[key] = ()
+        entries["entries"] = directory_entries[key]
     if desc.finetune and form._kind(desc, values) == "finetune":
-        path = launch.latest_ft_checkpoint(out, name)
+        path = launch.latest_ft_checkpoint(out, name, **entries)
         if not path:
             return None
         left, done, _c = launch.ft_rotations_left(path, values.get("FAMILY_FT_ROTATIONS"),
                                                   values.get("FAMILY_FT_ROTATE_EVERY"))
         return {"kind": "ft", "path": path, "done": done, "of": done + left, "key": "FAMILY_FT_ROTATIONS",
                 "unit": "rotation"}
-    path = launch.latest_state(out, name, rec.get("started_at") or 0)     # not an earlier run's, same name and folder
+    path = launch.latest_state(out, name, rec.get("started_at") or 0, **entries)  # not an earlier run's
     m = re.search(r"-(\d{6})-state$", path.removesuffix(".previous"))
     if not m:
         return None
@@ -4116,8 +4149,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.json({"setups": _setups()})
         if path == "/api/studio/setup":
             try:
-                with open(_setup_path((qs.get("name") or [""])[0]), encoding="utf-8") as f:
-                    d = json.load(f)
+                d = user_data.read_json(_setup_path((qs.get("name") or [""])[0]))
             except (OSError, ValueError) as e:
                 return self.json({"error": f"Could not read the setup: {e}"}, 404)
             if not isinstance(d, dict) or not d.get("fizgig_repair_setup"):
@@ -4657,7 +4689,7 @@ class Handler(BaseHTTPRequestHandler):
         stats.sort(key=lambda x: x[1].st_mtime, reverse=True)
         base = lambda n: (lambda m: m.group(1) if m else n)(_CKPT.match(n[:-len(".safetensors")]))
         out = [{"name": e.name, "path": e.path, "size": st.st_size, "time": st.st_mtime,
-                "kind": _checkpoint_kind(e.path), "run": base(e.name)} for e, st in stats]
+                "kind": _checkpoint_kind(e.path, st), "run": base(e.name)} for e, st in stats]
         from fizgig.web import stars                  # a star on the epoch's own preview (stars.starred_checkpoints)
         starred = stars.starred_checkpoints(folder, out, sample_info)
         for it in out:
@@ -5083,9 +5115,10 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/form/vram":
                 from fizgig.web import batch_plan
                 with _lock:
-                    busy = _run["proc"] is not None and _run["proc"].poll() is None
+                    busy = (_run["proc"] is not None and _run["proc"].poll() is None
+                            or _run["state"] in ("starting", "running"))
                 if busy:
-                    return self.json({"unavailable": True, "reason": "Memory estimate paused during training."})
+                    return self.json({"unavailable": True, "busy": True, "reason": "Memory estimate paused during training. It will refresh when the run ends."})
                 return self.json(batch_plan.poll_preview(str(b.get("token") or "")))
             if path == "/api/form/state":
                 if b.get("family") == refmod.KEY:
@@ -5127,24 +5160,29 @@ class Handler(BaseHTTPRequestHandler):
                 if st["kind"] != "finetune" and desc.train_memory and not desc.own_plan:
                     from fizgig.web import batch_plan
                     with _lock:
-                        busy = _run["proc"] is not None and _run["proc"].poll() is None
+                        busy = (_run["proc"] is not None and _run["proc"].poll() is None
+                            or _run["state"] in ("starting", "running"))
+                        cache_epoch = _run.get("started_at")
                     st["vram_plan"], vpending = batch_plan.preview(
                         desc, {**vals, **st.get("force", {}), "image_folder": b.get("image_folder") or "",
                                "vram_reclaim": {k: prefs.get(k, d) for k, d in launch.RECLAIM_PREF_DEFAULTS.items()}},
                         gpu_env(dict(os.environ, PYTHONPATH=os.path.join(BASE_DIR, "src")), prefs),
                         busy=busy, files=batch_plan.models(desc, lambda k: pref_path(prefs, k)),
-                        margin_gb=prefs.get("vram_margin_gb"))
+                        margin_gb=prefs.get("vram_margin_gb"), cache_epoch=cache_epoch)
                     # The memory panel has a dedicated, fast result channel.
                     st["vram_pending"] = vpending
                 if desc.batch_training and "BATCH_SIZE" not in st["disabled"]:   # what the batch needs on this card
                     from fizgig.web import batch_plan
                     with _lock:
-                        busy = _run["proc"] is not None and _run["proc"].poll() is None
+                        busy = (_run["proc"] is not None and _run["proc"].poll() is None
+                                or _run["state"] in ("starting", "running"))
+                        cache_epoch = _run.get("started_at")
                     bn, bpend = batch_plan.line(desc, {**vals, "vram_reclaim": {
                         k: prefs.get(k, d) for k, d in launch.RECLAIM_PREF_DEFAULTS.items()}},
                         gpu_env(dict(os.environ, PYTHONPATH=os.path.join(
                         BASE_DIR, "src")), prefs), busy=busy,
-                        files=batch_plan.models(desc, lambda k: pref_path(prefs, k)), margin_gb=prefs.get("vram_margin_gb"))
+                        files=batch_plan.models(desc, lambda k: pref_path(prefs, k)), margin_gb=prefs.get("vram_margin_gb"),
+                        cache_epoch=cache_epoch)
                     if bn:
                         st["notes"]["BATCH_SIZE"] = bn
                     st["pending"] = st.get("pending") or bpend
@@ -5173,11 +5211,10 @@ class Handler(BaseHTTPRequestHandler):
                 if os.path.exists(path_) and not b.get("overwrite"):
                     return self.json({"exists": True})
                 os.makedirs(d, exist_ok=True)
-                with open(path_, "w", encoding="utf-8") as f:
-                    vals = b.get("values") or {}
-                    json.dump(form.to_preset(desc, vals) if desc is not _RefModPresets else
-                              {k: v for k, v in vals.items() if not str(k).startswith("__") and k != "H3_TRAIN_BASE"},
-                              f, indent=4)
+                vals = b.get("values") or {}
+                user_data.write_json(path_, form.to_preset(desc, vals) if desc is not _RefModPresets else
+                                     {k: v for k, v in vals.items() if not str(k).startswith("__") and k != "H3_TRAIN_BASE"},
+                                     indent=4)
                 return self.json({"ok": True, "user": user_presets(desc)})
             if path in ("/api/prompt_set", "/api/prompt_set/save", "/api/prompt_set/delete"):
                 try:
@@ -5209,8 +5246,9 @@ class Handler(BaseHTTPRequestHandler):
                 preset = dict(desc.presets or ()).get(b.get("name")) if desc else None
                 if preset is None and desc is not None and b.get("name") in user_presets(desc):
                     try:                             # one you saved, in either app
-                        with open(os.path.join(PRESETS_DIR, desc.gui_label, b["name"] + ".json"), encoding="utf-8") as f:
-                            preset = json.load(f)
+                        preset = user_data.read_json(os.path.join(PRESETS_DIR, desc.gui_label, b["name"] + ".json"))
+                        if preset is None:
+                            raise ValueError("Invalid preset")
                     except (OSError, ValueError):
                         return self.json({"error": "That preset's file can't be read."}, 400)
                 if preset is None:
@@ -5605,14 +5643,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json({"ok": True})
             if path == "/api/state":
                 one = b.get("model_values")
-                if isinstance(one, dict) and one.get("family") and isinstance(one.get("values"), dict):
-                    with _lock:                         # one model's settings, merged into the saved ones
+                changes = {k: v for k, v in b.items() if k in ("family", "image_folder", "tab", "captions", "prep")}
+                model_change = isinstance(one, dict) and one.get("family") and isinstance(one.get("values"), dict)
+                if model_change or changes:
+                    # Commit the entire autosave together: no partial state or
+                    # extra backup rotation between model settings and its folder.
+                    with _lock:
                         st = load_state()
-                        vals = st.get("values") if isinstance(st.get("values"), dict) else {}
-                        vals[str(one["family"])] = _draft_values(one["values"])
-                        st["values"] = vals
+                        if model_change:
+                            vals = st.get("values") if isinstance(st.get("values"), dict) else {}
+                            vals[str(one["family"])] = _draft_values(one["values"])
+                            st["values"] = vals
+                        st.update(changes)
                         _write_json(STATE_FILE, st)
-                save_state({k: v for k, v in b.items() if k in ("family", "image_folder", "tab", "captions", "prep")})
                 if isinstance(b.get("image_folder"), str) and b["image_folder"].strip():
                     update_last_used({"image_folder": b["image_folder"].strip()})     # the desktop shows it too
                     remember_folder(b["image_folder"])

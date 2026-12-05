@@ -231,21 +231,13 @@ def _valid_safetensors(path, min_bytes):
 
 
 def _load_prefs(prefs_file):
-    if os.path.exists(prefs_file):
-        try:
-            with open(prefs_file, encoding="utf-8") as f:
-                return json.load(f)
-        except Exception:
-            pass
-    return {}
+    from fizgig.user_data import read_json
+    return read_json(prefs_file, dict, {})
 
 
 def _save_prefs(prefs_file, prefs):
-    """Atomic — a half-written prefs.json would take the GUI down on next launch."""
-    tmp = prefs_file + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(prefs, f, indent=2)
-    os.replace(tmp, prefs_file)
+    from fizgig.user_data import write_json
+    write_json(prefs_file, prefs)
 
 
 def _incomplete_bytes(models_dir):

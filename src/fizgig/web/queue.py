@@ -11,13 +11,14 @@ the queue carries on after it is resumed and finishes, as the desktop's does. se
 when a run ends and start_next() to launch; this module never touches the run itself.
 """
 import json
+import logging
 import os
 import threading
 import time
 import uuid
 
 from fizgig.web import push_notifications
-from fizgig.user_data import user_file  # noqa: E402  (Fizgig's own files: user_data/)
+from fizgig.user_data import user_file, read_json, write_json  # noqa: E402  (Fizgig's own files: user_data/)
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 QUEUE_FILE = user_file("web_queue.json")
 WAIT_S = 30                                   # how often a waiting queue looks again
@@ -27,22 +28,15 @@ _q = {"items": [], "held": False, "reason": "", "waiting": "", "timer": None, "f
 
 
 def _save():
-    tmp = QUEUE_FILE + ".tmp"
     try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(_q["items"], f, default=str)
-        os.replace(tmp, QUEUE_FILE)
+        write_json(QUEUE_FILE, _q["items"], default=str)
     except OSError:
-        pass
+        logging.getLogger(__name__).exception("Could not persist training queue")
 
 
 def load():
     """At start-up: the queue as it was, held if it holds anything (a restart never launches a run by itself)."""
-    try:
-        with open(QUEUE_FILE, encoding="utf-8") as f:
-            items = json.load(f)
-    except (OSError, ValueError):
-        items = []
+    items = read_json(QUEUE_FILE, list, [])
     items = [i for i in items if isinstance(i, dict) and i.get("family") and isinstance(i.get("values"), dict)]
     with _lock:
         _q.update(items=items, held=bool(items), waiting="", batch=bool(items),
