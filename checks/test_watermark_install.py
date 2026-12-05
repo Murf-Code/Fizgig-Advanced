@@ -204,3 +204,30 @@ def test_image_prep_audit_regressions():
     assert "request !== S.prep.summaryRequest || folder !== S.imageFolder" in js
     assert "Subject preview only; extra exclusions are applied when making masks." in js
     assert "finally {\n    S.prep.previewBusy = false;" in js
+
+
+def test_converter_process_group_termination(monkeypatch):
+    from types import SimpleNamespace
+    if w.os.name == "nt":
+        pytest.skip("POSIX process-group test")
+    calls = []
+    monkeypatch.setattr(w.os, "killpg", lambda pid, sig: calls.append((pid, sig)))
+    proc = SimpleNamespace(pid=123, poll=lambda: -9, wait=lambda **kw: calls.append(kw))
+    assert w._converter_process_options() == {"start_new_session": True}
+    w._terminate_converter(proc)
+    assert calls == [(123, w.signal.SIGKILL), {"timeout": 15}]
+
+
+def test_converter_timeout_uses_tree_cleanup(monkeypatch, tmp_path):
+    calls = []
+    class Proc:
+        args = ["converter"]
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+    monkeypatch.setattr(w.subprocess, "Popen", lambda *a, **kw: Proc())
+    times = iter([0, 1201])
+    monkeypatch.setattr(w.time, "monotonic", lambda: next(times))
+    monkeypatch.setattr(w, "_terminate_converter", lambda proc: calls.append(proc))
+    with pytest.raises(w.InstallError, match="conversion failed"):
+        w._convert("watermark", tmp_path/"x.pt", tmp_path/"x.onnx", tmp_path)
+    assert len(calls) == 1
