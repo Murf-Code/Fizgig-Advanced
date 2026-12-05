@@ -140,7 +140,7 @@ For particularly complex research, follow an iterative cycle of implementation, 
 
 - Repository identity: `Murf-Code/Fizgig-Advanced`. Verify the remote repository as well as the exact branch name before acting; other projects may also have branches called WIP.
 - `fizgig-advanced` is the production/default branch.
-- `fizgig-wip` is the single canonical development and integration branch. The old `WIP` name is retired from active use; do not recreate or target it, even if its legacy ref still exists during migration. Historical WIP references denote the former name of this development line.
+- `fizgig-wip` is the single canonical development and integration branch. The old `WIP` remote ref was retired on 2026-12-05 after all migration CI passed and its complete history was preserved. Do not recreate or target `WIP`. Historical WIP references denote the former name of this development line.
 - Use dedicated branches for substantial experimental changes.
 - Verify the repository, current branch and intended destination before editing or pushing.
 - Small, tested fixes may be committed directly to the active work branch. Substantial maintenance, integration and research changes use a dedicated branch and pull request; merge only after relevant checks pass.

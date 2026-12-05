@@ -4,7 +4,7 @@ Status: **HOLD**. Fixes to the independently reproduced P0/P1 defects are on WIP
 
 ## 1. Windows process-interruption / recovery (CPU, real writer)
 
-Use a clean WIP checkout and Fizgig's installed Python. From repository root:
+For current development follow-up use a clean `fizgig-wip` checkout and Fizgig's installed Python; for exact historical reproduction use the original pinned revision. The old WIP name is retired. From repository root:
 
 ```powershell
 $env:PYTHONPATH = (Resolve-Path .\src).Path

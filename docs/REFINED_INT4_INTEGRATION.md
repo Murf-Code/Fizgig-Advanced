@@ -1,6 +1,6 @@
 # Refined INT4 integration gate
 
-Selected by the user on 2026-12-03. This branch starts from WIP, not the diverged LittleBit research tree. The guarded manual and provisional Auto Refined INT4 options are the WIP candidate. See the current merge scope immediately below; older gate descriptions are retained as historical context, not additional research requirements.
+Selected by the user on 2026-12-03. Status update 2026-12-05: PR #7 and PR #8 are merged and ancestral to canonical `fizgig-wip`; the migration's Refined INT4 CPU workflow passed. The dated implementation notes below describe earlier revisions and pending gates at their time, not current branch status. Live CUDA continuation and planner accuracy remain unverified by the migration audit. This branch starts from WIP, not the diverged LittleBit research tree. The guarded manual and provisional Auto Refined INT4 options are the WIP candidate. See the current merge scope immediately below; older gate descriptions are retained as historical context, not additional research requirements.
 
 ## Current WIP merge scope (user decision, 2026-12-03)
 
