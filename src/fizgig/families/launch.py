@@ -205,7 +205,7 @@ STATE_MARKERS = ("training_state.json", "random_states_0.pkl")   # written last:
                                                                   # half-written save
 
 
-def latest_state(out_dir, name, since=0.0):
+def latest_state(out_dir, name, since=0.0, *, entries=None):
     """The run's newest complete state folder (<name>-NNNNNN-state with its commit marker), or "". since: the time the
     run started; a state saved before it belongs to an earlier run that had the same name and folder, and is left out
     (it used to be taken for this run's, so a 20-epoch run read as 50 epochs done)."""
@@ -219,8 +219,9 @@ def latest_state(out_dir, name, since=0.0):
         return max(times) if times else None
 
     try:
-        found = {d.removesuffix(".previous") for d in os.listdir(out_dir)
-                 if re.fullmatch(re.escape(name) + r"-\d{6}-state(?:\.previous)?", d)}
+        names = os.listdir(out_dir) if entries is None else entries
+        pattern = re.compile(re.escape(name) + r"-\d{6}-state(?:\.previous)?")
+        found = {d.removesuffix(".previous") for d in names if pattern.fullmatch(d)}
     except OSError:
         return ""
     from fizgig.training.state_safety import available_state
@@ -232,10 +233,12 @@ def latest_state(out_dir, name, since=0.0):
     return max(valid)[1] if valid else ""
 
 
-def latest_ft_checkpoint(out_dir, name):
+def latest_ft_checkpoint(out_dir, name, *, entries=None):
     """A fine-tune's newest checkpoint (<name>-NNNNNN.safetensors - a fine-tune has no state folders), or ""."""
     try:
-        found = [f for f in os.listdir(out_dir) if re.fullmatch(re.escape(name) + r"-\d{6}\.safetensors", f)]
+        names = os.listdir(out_dir) if entries is None else entries
+        pattern = re.compile(re.escape(name) + r"-\d{6}\.safetensors")
+        found = [f for f in names if pattern.fullmatch(f)]
     except OSError:
         return ""
     return os.path.join(out_dir, max(found)) if found else ""

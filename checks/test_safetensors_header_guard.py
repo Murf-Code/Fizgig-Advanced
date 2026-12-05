@@ -173,3 +173,38 @@ def test_web_output_listing_resolves_folders_once(tmp_path, monkeypatch):
     assert calls == [1]
     assert result["folders"] == [str(tmp_path)]
     assert result["runs"][0]["files"][0]["name"] == p.name
+
+
+def test_web_checkpoint_metadata_rejects_stale_scan_revision(tmp_path):
+    from fizgig.web import server
+
+    path = tmp_path / "model.safetensors"
+    save_file({"x": torch.zeros(1)}, str(path), metadata={"ss_network_module": "fizgig"})
+    scanned = path.stat()
+    replacement = tmp_path / "replacement.safetensors"
+    save_file({"x": torch.zeros(2)}, str(replacement), metadata={"fizgig_finetune": "yes"})
+    replacement.replace(path)
+    server._read_safetensors_meta.cache_clear()
+    assert server._safetensors_meta(path, scanned) == {}
+    assert server._read_safetensors_meta.cache_info().currsize == 0
+    assert server._checkpoint_kind(path) == "finetune"
+
+
+def test_web_checkpoint_metadata_accepts_windows_stat_kind_difference(tmp_path, monkeypatch):
+    import os
+    from types import SimpleNamespace
+    from fizgig.web import server
+
+    path = tmp_path / "model.safetensors"
+    save_file({"x": torch.zeros(1)}, str(path), metadata={"ss_network_module": "fizgig"})
+    real_fstat = os.fstat
+
+    def different_handle_fields(fd):
+        st = real_fstat(fd)
+        return SimpleNamespace(st_dev=st.st_dev, st_ino=st.st_ino + 1,
+                               st_size=st.st_size, st_mtime_ns=st.st_mtime_ns,
+                               st_ctime_ns=st.st_ctime_ns)
+
+    server._read_safetensors_meta.cache_clear()
+    monkeypatch.setattr(os, "fstat", different_handle_fields)
+    assert server._safetensors_meta(path)["ss_network_module"] == "fizgig"

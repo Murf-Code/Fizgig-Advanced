@@ -1406,17 +1406,29 @@ def _safe(name):
     return re.sub(r"[^A-Za-z0-9_.-]+", "_", name)[:80] or "run"
 
 
+def _metadata_revision(st):
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
 @lru_cache(maxsize=4096)
 def _read_safetensors_meta(path, signature) -> dict:
     """Cache only successfully parsed headers, keyed by file identity and revision."""
+    # Windows path and descriptor stat fields can legitimately differ.
+    # Compare each kind against its own snapshot, as archive verification does.
+    if _metadata_revision(os.stat(path)) != signature:
+        raise ValueError("Checkpoint changed before header read")
     with open(path, "rb") as f:
+        opened = _metadata_revision(os.fstat(f.fileno()))
         n = int.from_bytes(f.read(8), "little")
-        if not 0 < n < (64 << 20) or n > signature[2] - 8:
+        if not 0 < n < (64 << 20) or n > opened[2] - 8:
             raise ValueError("Invalid safetensors header length")
         raw = f.read(n)
         if len(raw) != n:
             raise ValueError("Incomplete safetensors header")
         header = json.loads(raw)
+        if (_metadata_revision(os.fstat(f.fileno())) != opened
+                or _metadata_revision(os.stat(path)) != signature):
+            raise ValueError("Checkpoint changed during header read")
     if not isinstance(header, dict):
         raise ValueError("Invalid safetensors header")
     meta = header.get("__metadata__") or {}
@@ -1429,7 +1441,7 @@ def _safetensors_meta(path, st=None) -> dict:
     """Shared, bounded header cache for output listings and checkpoint polling."""
     try:
         st = st if st is not None else os.stat(path)
-        signature = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+        signature = _metadata_revision(st)
         return _read_safetensors_meta(os.fspath(path), signature)
     except (OSError, ValueError):
         return {}
@@ -1826,7 +1838,7 @@ def _restore_pause():
     webqueue.hold("The last run is paused. Resume it: the queue carries on after it finishes.", for_pause=True)
 
 
-def _continue_point(rec):
+def _continue_point(rec, *, directory_entries=None):
     """Where Continue on a run's card carries on from: {kind "state" | "ft", path, done, of, key, unit} - a LoRA's
     newest saved state (its epoch, of Max Train Epochs) or a fine-tune's newest checkpoint (its rotations, of Train
     for) - or None when there's nothing to continue from (no save left, a run training or moved away)."""
@@ -1836,15 +1848,26 @@ def _continue_point(rec):
     values, name, out = rec.get("values") or {}, rec.get("lora") or "", rec.get("output_dir") or ""
     if desc is None or not name or not out:
         return None
+    # History may show many runs in one directory. Share only this request's
+    # listing; actual Continue/Resume calls still discover and validate afresh.
+    entries = {}
+    if directory_entries is not None:
+        key = os.path.normcase(os.path.abspath(out))
+        if key not in directory_entries:
+            try:
+                directory_entries[key] = os.listdir(out)
+            except OSError:
+                directory_entries[key] = ()
+        entries["entries"] = directory_entries[key]
     if desc.finetune and form._kind(desc, values) == "finetune":
-        path = launch.latest_ft_checkpoint(out, name)
+        path = launch.latest_ft_checkpoint(out, name, **entries)
         if not path:
             return None
         left, done, _c = launch.ft_rotations_left(path, values.get("FAMILY_FT_ROTATIONS"),
                                                   values.get("FAMILY_FT_ROTATE_EVERY"))
         return {"kind": "ft", "path": path, "done": done, "of": done + left, "key": "FAMILY_FT_ROTATIONS",
                 "unit": "rotation"}
-    path = launch.latest_state(out, name, rec.get("started_at") or 0)     # not an earlier run's, same name and folder
+    path = launch.latest_state(out, name, rec.get("started_at") or 0, **entries)  # not an earlier run's
     m = re.search(r"-(\d{6})-state$", path.removesuffix(".previous"))
     if not m:
         return None
@@ -4195,6 +4218,7 @@ class Handler(BaseHTTPRequestHandler):
             owners = image_loss.owner_runs(runs)
             from fizgig.training import step_log
             newest = set()                       # a run's loss file is its name's: only the newest such run owns it
+            directory_entries = {}
             for r in runs:
                 key = (os.path.normcase(os.path.abspath(r.get("output_dir") or ".")), (r.get("lora") or "").lower())
                 d = get_family(r.get("family") or "")
@@ -4203,7 +4227,7 @@ class Handler(BaseHTTPRequestHandler):
                 r["loss_graph"] = key not in newest and os.path.isfile(
                     step_log.loss_path(r.get("output_dir") or "", r.get("lora") or ""))
                 # Continue: the newest run with its name and folder owns its saves (an older one's are overwritten)
-                r["continue"] = _continue_point(r) if key not in newest else None
+                r["continue"] = _continue_point(r, directory_entries=directory_entries) if key not in newest else None
                 newest.add(key)
             return self.json({"runs": runs})
         if path == "/api/queue/item":                # a queued run's settings, for Edit
@@ -5111,12 +5135,15 @@ class Handler(BaseHTTPRequestHandler):
                 if desc.batch_training and "BATCH_SIZE" not in st["disabled"]:   # what the batch needs on this card
                     from fizgig.web import batch_plan
                     with _lock:
-                        busy = _run["proc"] is not None and _run["proc"].poll() is None
+                        busy = (_run["proc"] is not None and _run["proc"].poll() is None
+                                or _run["state"] in ("starting", "running"))
+                        cache_epoch = _run.get("started_at")
                     bn, bpend = batch_plan.line(desc, {**vals, "vram_reclaim": {
                         k: prefs.get(k, d) for k, d in launch.RECLAIM_PREF_DEFAULTS.items()}},
                         gpu_env(dict(os.environ, PYTHONPATH=os.path.join(
                         BASE_DIR, "src")), prefs), busy=busy,
-                        files=batch_plan.models(desc, lambda k: pref_path(prefs, k)), margin_gb=prefs.get("vram_margin_gb"))
+                        files=batch_plan.models(desc, lambda k: pref_path(prefs, k)), margin_gb=prefs.get("vram_margin_gb"),
+                        cache_epoch=cache_epoch)
                     if bn:
                         st["notes"]["BATCH_SIZE"] = bn
                     st["pending"] = st.get("pending") or bpend
