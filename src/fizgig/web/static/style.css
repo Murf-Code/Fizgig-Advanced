@@ -6699,9 +6699,11 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training .block-memory-detail-title { margin-top:5px; font-weight:600; color:var(--text-primary); }
 #tab-training .block-memory-pending { color:var(--text-secondary); padding:5px 0; }
 
-/* Expanded training graph: native modal top layer, glass backdrop and a real viewport-sized plot. */
+/* Expanded training graph: centered floating modal, normally 65% of the viewport. */
 .fg-graph-dialog {
-  position:fixed; inset:0; margin:auto; width:calc(100vw - 32px); height:calc(100dvh - 32px);
+  position:fixed; inset:0; margin:auto;
+  width:min(calc(100vw - 24px),max(65vw,520px));
+  height:min(calc(100dvh - 24px),max(65dvh,360px));
   max-width:none; max-height:none; box-sizing:border-box; padding:0; overflow:hidden;
   border:1px solid var(--border); border-radius:16px; color:var(--text-primary);
   background:var(--bg-raised); box-shadow:0 24px 85px color-mix(in srgb,var(--shadow) 80%,transparent);
@@ -6732,7 +6734,7 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 .fg-graph-dialog .loss-graph-read { min-height:2em; }
 @keyframes fg-graph-dialog-in { from {opacity:0;transform:scale(.985)} to {opacity:1;transform:scale(1)} }
 @media(prefers-reduced-motion:reduce) { .fg-graph-dialog[open] { animation:none; } }
-@media(max-width:580px) { .fg-graph-dialog { width:calc(100vw - 12px); height:calc(100dvh - 12px); border-radius:10px; } .fg-graph-dialog-content { padding:8px; } }
+@media(max-width:580px) { .fg-graph-dialog { border-radius:10px; } .fg-graph-dialog-content { padding:8px; } }
 
 /* Persistent run controls belong to neither leaf. Only the exposed rear edge changes pages. */
 #tab-training .training-workspace-header { display:grid; grid-template-columns:minmax(0,1fr); gap:6px; padding:9px 16px 10px; }

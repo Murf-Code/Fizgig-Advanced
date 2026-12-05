@@ -44,3 +44,5 @@ Monitoring also keeps run controls and the live chart above a row of optional lo
 
 ## Training & model popup
 The remaining model-specific and advanced training controls move from the folder row into a native dialog launched from the Optimizer & learning rate card. Core fields, model selection and presets remain visible in Setup. Data & captions, Optimizer & memory, and Files & metadata remain file-folder disclosures. The dialog contains the original schema cards inside the Training form, so conditional visibility, value persistence, search reveal, and context locking retain their existing paths. Done, Escape and backdrop dismissal close the dialog without resetting edits. Browser/WebView2 visual verification remains required.
+
+Expanded graph popups use a centered 65% viewport width and height on normal desktop windows, rather than nearly full-window coverage. A 520px width and 360px height floor (capped to the available viewport with 12px edge clearance) preserves usability on smaller windows. Graph layout and data are unchanged.

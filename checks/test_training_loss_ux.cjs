@@ -22,5 +22,17 @@ console.log("Loss graph UX: legend toggles, accurate metric values, validation g
 
 // Full-screen graph uses native top layer, shared data and per-view responsive axes.
 for(const anchor of ['dialog.showModal()','aria-haspopup','updateTrainingGraph(host._categoryState,d)','splitTrainingGraphs(data,state,current.title)','host._fgResizeObserver=observer','current.grid?._disposeExpanded?.()','dashboard.refreshCategories?.()','if (onlyTitle && title !== onlyTitle) return'])assert.ok(app.includes(anchor),anchor);
-for(const anchor of ['.fg-graph-dialog::backdrop','height:calc(100dvh - 32px)','max-height:none','position:absolute; inset:0; width:100%; height:100%'])assert.ok(css.includes(anchor),anchor);
+for(const anchor of ['.fg-graph-dialog::backdrop','width:min(calc(100vw - 24px),max(65vw,520px))','height:min(calc(100dvh - 24px),max(65dvh,360px))','max-height:none','position:absolute; inset:0; width:100%; height:100%'])assert.ok(css.includes(anchor),anchor);
 assert.ok(!app.includes('classList.toggle("fg-chart-expanded"'));
+
+// Graph dialogs leave the workspace visible at desktop sizes, with a viewport-safe minimum on small windows.
+{
+  const size=(viewport,floor)=>Math.min(viewport-24,Math.max(viewport*.65,floor));
+  assert.equal(size(1920,520),1248);
+  assert.equal(size(1080,360),702);
+  assert.equal(size(1280,520),832);
+  assert.equal(size(720,360),468);
+  assert.equal(size(480,520),456);
+  assert.equal(size(320,360),296);
+  assert.ok(!css.includes('.fg-graph-dialog { width:calc(100vw - 12px)'));
+}
