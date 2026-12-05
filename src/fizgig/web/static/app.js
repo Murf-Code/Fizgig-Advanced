@@ -7743,7 +7743,7 @@ function lossChart(curve) {
 // ---- the loss graph: a run's loss at every step (the trainer's .fizgig_loss_<name>.jsonl), with smoothing, a log
 // scale and outliers clipped - its settings kept in this browser
 const LG_KEY = "fizgig_lossgraph";
-const LG_DEF = {smooth: 0.9, log: false, clip: true, lr: true, emean: false, ravg: false, val: false, vg: true};
+const LG_DEF = {smooth: 0.9, log: false, clip: true, lr: true, emean: false, ravg: false, val: false, vg: true, snapEpochs: true};
 const lgSet = () => { try { const s = {...LG_DEF, ...JSON.parse(localStorage.getItem(LG_KEY) || "{}")}; delete s.vgband; return s; } catch (e) { return {...LG_DEF}; } };
 const lgSave = (s) => { try { localStorage.setItem(LG_KEY, JSON.stringify(s)); } catch (e) { /* private window */ } };
 
@@ -7878,6 +7878,13 @@ function trainingLossStats(data,pts,sm,em,val,vgRows,nGroups) {
     detail:String(data.steps??latest[0])+" steps"+(data.stride>1?" · every "+data.stride+"th step drawn":""),
     stopped:data.stop?"Stopped early at step "+data.stop.step+" · final LoRA: step "+data.stop.best_step+" (epoch "+data.stop.best_epoch+")":""};
 }
+// Epoch axis entries are [epoch, end step], not equally spaced screen indices.
+function trainingEpochHover(ends, step, enabled) {
+  if (!enabled || !ends.length) return {step, epoch:null};
+  let best = ends[0];
+  for (const end of ends) if (Math.abs(end[1] - step) < Math.abs(best[1] - step)) best = end;
+  return {step:best[1], epoch:best[0]};
+}
 /* TRAINING_LOSS_UX_END */
 
 function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChange = null} = {}) {
@@ -7904,6 +7911,8 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
   const tog = (k) => { const i = el("input", {type: "checkbox"}); i.checked = !!set[k]; return i; };
   const emOn = tog("emean"), raOn = tog("ravg"), valOn = tog("val");
   const vgOn = el("input", {type: "checkbox"}); vgOn.checked = set.vg !== false;
+  const snapOn = el("input",{type:"checkbox"}); snapOn.checked=set.snapEpochs!==false;
+  snapOn.title="Snap the smaller training graphs to completed epoch boundaries. The combined graph stays step-based.";
   const rawOn = el("input",{type:"checkbox"}); rawOn.checked=set.trainingRaw!==false;
   const smoothOn = el("input",{type:"checkbox"}); smoothOn.checked=set.trainingSmooth!==false;
   const em = (data.epoch_mean || []).filter((p) => isFinite(p[2]));
@@ -7919,13 +7928,15 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
   const redraw = () => {
     Object.assign(set, {smooth: Number(smooth.value), log: log.checked, clip: clip.checked, lr: lrOn.checked, pf: pfOn.checked,
       emean: emOn.checked, ravg: raOn.checked, val: valOn.checked, vg: vgOn.checked});
-    if(trainingMotion) Object.assign(set,{trainingRaw:rawOn.checked,trainingSmooth:smoothOn.checked});
+    if(trainingMotion) Object.assign(set,{trainingRaw:rawOn.checked,trainingSmooth:smoothOn.checked,snapEpochs:snapOn.checked});
     lgSave(set);
     legendFill();
     draw();
     onSettingsChange?.();
   };
   for (const i of [smooth, log, clip, lrOn, pfOn, emOn, raOn, valOn, vgOn, rawOn, smoothOn]) i.addEventListener("input", redraw);
+  // Snapping changes only the category charts, not the combined chart or its reveal.
+  snapOn.addEventListener("input",()=>{set.snapEpochs=snapOn.checked;lgSave(set);onSettingsChange?.();});
   // what each line and mark is
   const key = (cls, text) => el("span", {class: "lg-key"}, el("i", {class: "lg-sw " + cls}), text);
   const legend = el("div", {class: "lg-legend"});
@@ -7987,6 +7998,7 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
         el("div",{class:"lg-settings-body"},
           el("div",{class:"lg-smoothing-head"},el("span",{text:"Smoothing"}),smoothingValue),smooth,
           ctl("Log scale",log),ctl("Clip outliers",clip),
+          ctl("Snap to epochs",snapOn),
           el("div",{class:"lg-settings-note",text:"Display only. Training data and saved checkpoints are not changed."})),
         el("div",{class:"lg-settings-footer"},el("span",{text:"Escape to close"}))));
     dismissSettings=e=>{
@@ -8448,7 +8460,11 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
       const t = mk("title", {}); t.textContent = "Early stop at step " + data.stop.step; mark.append(t); svg.append(mark);
     }
     const cursor = mk("line", {y1: T, y2: H - B, class: "lg-cursor", style: "display:none"});
-    svg.append(cursor); host.replaceChildren(svg);
+    const epochLabel = mk("g", {style:"display:none;pointer-events:none", "aria-hidden":"true"});
+    const epochBg = mk("rect", {rx:5, height:22, fill:"var(--bg-raised)", stroke:"var(--border)"});
+    const epochText = mk("text", {y:15, fill:"var(--text-primary)", "font-size":11, "font-weight":600});
+    epochLabel.append(epochBg,epochText);
+    svg.append(cursor,epochLabel); host.replaceChildren(svg);
     host._categoryKey = title;
     if (host._trainingReveal) trainingLossRevealPaint(host,performance.now());
     if (onlyTitle || dashboard.seen.has(title) || options.modeChange) host._trainingEntered = true;
@@ -8464,11 +8480,24 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
     svg.addEventListener("pointermove", ev => {
       const r = svg.getBoundingClientRect();
       if (!r.width) return;
-      const step = x0 + (x1 - x0) * Math.max(0, Math.min(1, ((ev.clientX-r.left)/r.width*W-L)/(W-L-R)));
-      cursor.setAttribute("x1", X(step)); cursor.setAttribute("x2", X(step)); cursor.style.display = "";
+      const pointerX = (ev.clientX-r.left)/r.width*W;
+      const rawStep = x0 + (x1 - x0) * Math.max(0, Math.min(1, (pointerX-L)/(W-L-R)));
+      const {step,epoch} = trainingEpochHover(ends,rawStep,settings.snapEpochs!==false);
+      const cx = X(step);
+      cursor.setAttribute("x1", cx); cursor.setAttribute("x2", cx); cursor.style.display = "";
+      epochLabel.style.display = epoch == null ? "none" : "";
+      if (epoch != null) {
+        epochText.textContent = "Epoch " + epoch;
+        epochText.setAttribute("x",8);
+        const width = Math.ceil(epochText.getComputedTextLength())+16;
+        epochBg.setAttribute("width",width);
+        const px = Math.max(L,Math.min(W-R-width,cx+9+width<=W-R ? cx+9 : cx-width-9));
+        const py = Math.max(T,Math.min(H-B-22,(ev.clientY-r.top)/(r.height||H)*H-28));
+        epochLabel.setAttribute("transform","translate("+px+" "+py+")");
+      }
       read.textContent = entries.map(([s, a]) => { const p = nearest(a, step); return s.name + " " + fmt(p[1], options.rate) + " (step " + p[0] + ")"; }).join(" · ");
     });
-    svg.addEventListener("pointerleave", () => { cursor.style.display = "none"; base(); });
+    svg.addEventListener("pointerleave", () => { cursor.style.display = "none"; epochLabel.style.display = "none"; base(); });
     base();
     };
     const observer=new ResizeObserver(()=>{if(host.isConnected)draw();});
