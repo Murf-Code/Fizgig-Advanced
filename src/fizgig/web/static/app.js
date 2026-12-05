@@ -393,8 +393,9 @@ async function boot() {
   podLocalInit();                                             // in the app window on a pod: this computer's folders
   welcomeShow(pr);
   sysmemTipShow(pr);
-  pollRun(); pollStats(); followLog();
-  setInterval(pollRun, 2000); setInterval(pollStats, 2000);
+  const runTick = nonOverlappingPoll(pollRun), statsTick = nonOverlappingPoll(pollStats);
+  runTick(); statsTick(); followLog();
+  setInterval(runTick, 2000); setInterval(statsTick, 2000);
   // Sample thumbnails are expensive to fetch and rebuild; refresh only while the Samples view is open.
   setInterval(() => { if (activeTab() === "samples" && !document.hidden) galleryRefresh(); }, 15000);
   // F5 / Ctrl+R reload the page in the app window as in a browser (the window has no reload of its own)
@@ -4818,8 +4819,37 @@ function trainingLiveIndicator() {
     const node=$(id); if(node) node.hidden=!live;
   }
 }
+// Scheduled ticks may be skipped while the previous tick is pending.
+// Explicit refreshes after user actions still request fresh data immediately.
+function nonOverlappingPoll(fn) {
+  let pending = false;
+  return async () => {
+    if (pending) return;
+    pending = true;
+    try { await fn(); } finally { pending = false; }
+  };
+}
+
+// Reject late responses only after a newer successful response has been applied.
+function responseOrder() {
+  let issued = 0, applied = 0;
+  return () => {
+    const id = ++issued;
+    return () => {
+      if (id < applied) return false;
+      applied = id;
+      return true;
+    };
+  };
+}
+const runResponse = responseOrder(), statsResponse = responseOrder();
+
 async function pollRun() {
-  try { S.run = await api("/api/run"); } catch (e) { return; }
+  const accept = runResponse();
+  let result;
+  try { result = await api("/api/run"); } catch (e) { return; }
+  if (!accept()) return;
+  S.run = result;
   trainingLiveIndicator();
   startupOffer();
   resumeMarks();
@@ -5300,8 +5330,10 @@ function showSharedGpuRam(s) {
 }
 
 async function pollStats() {
+  const accept = statsResponse();
   let s;
   try { s = await api("/api/stats"); } catch (e) { return; }     // the server restarts
+  if (!accept()) return;
   S.stats = s;
   const gb = (b) => (b / 2 ** 30).toFixed(1);
   const meter = (label, value, frac, warn) => el("div", {class: "meter" + (warn ? " warn" : "")},
@@ -5657,16 +5689,21 @@ function previewGrid(items, prompts, eager) {
 // the 15 s refresh: a refresh that fails says so under the previews (and in the console) instead of leaving the
 // gallery silently frozen at its last good draw - an app-window gallery once stopped at epoch 36 with no clue why
 async function galleryRefresh() {
+  const request = loadGallery();
+  const requestId = S._galleryRequestId;
   try {
-    await loadGallery();
+    await request;
+    if (requestId !== S._galleryRequestId) return;
     $("galleryError").textContent = "";
   } catch (e) {
+    if (requestId !== S._galleryRequestId) return;
     console.error("[gallery] refresh failed", e);
     $("galleryError").textContent = `Previews couldn't refresh: ${e && e.message || e}. Press F5 to reload the page.`;
   }
 }
 
 async function loadGallery() {
+  const requestId = S._galleryRequestId = (S._galleryRequestId || 0) + 1;
   // a job loaded into the form (Edit on a queued run, Start again) is the one shown, until Back to the run training
   // now or a run starts; otherwise the run training now (or the last one)
   // a loaded job that is the run training now (Continue loads it too) is simply the run now
@@ -5684,9 +5721,11 @@ async function loadGallery() {
   const get = (run) => api(`/api/samples?dir=${encodeURIComponent(dir)}&run=${encodeURIComponent(run)}`)
     .catch(() => ({items: [], runs: [], prompts: []}));
   let g = await get(want);
+  if (requestId !== S._galleryRequestId) return;
   let run = want;
   // a loaded job with no previews yet shows none, not another run's
   if (!vj && !g.items.length && g.runs.length && !g.runs.includes(want)) { run = g.runs[0]; g = await get(run); }
+  if (requestId !== S._galleryRequestId) return;
   // the shown run's own training folder (its record), for its likeness photos and Style score; a run Fizgig has no
   // record of falls back to the training folder set now, as before
   S.galDataset = g.dataset || (run === currentRunName() ? S.imageFolder || "" : "");
@@ -6756,10 +6795,12 @@ const ckptName = (it) => el("span", {class: "checkpoint-name" + (it.starred ? " 
   title: it.starred ? "You starred this epoch's preview" : ""}, it.starred ? el("span", {class: "ckpt-star", text: " ★",
   "aria-label": "starred"}) : null);
 async function loadCheckpoints() {
+  const requestId = S._checkpointRequestId = (S._checkpointRequestId || 0) + 1;
   const out = S.run.output_dir || S.values.LORA_OUTPUT_DIR;
   const host = $("checkpoints");
   if (!out) { host.innerHTML = ""; return; }
   const r = await api("/api/checkpoints?dir=" + encodeURIComponent(out)).catch(() => ({items: []}));
+  if (requestId !== S._checkpointRequestId || out !== (S.run.output_dir || S.values.LORA_OUTPUT_DIR)) return;
   host.innerHTML = "";
   const size = (b) => b >= 2 ** 30 ? (b / 2 ** 30).toFixed(1) + " GB" : (b / 2 ** 20).toFixed(0) + " MB";
   const run = currentRunName();
@@ -6920,8 +6961,13 @@ const RESULT_LABEL = {running: "Running", finished: "Finished", failed: "Failed"
                       unknown: "Ended"};
 
 async function loadRuns() {
+  const requestId = S._runsRequestId = (S._runsRequestId || 0) + 1;
   let r;
-  try { r = await api("/api/runs"); } catch (e) { S.runsToCurrent = false; return; }
+  try { r = await api("/api/runs"); } catch (e) {
+    if (requestId === S._runsRequestId) S.runsToCurrent = false;
+    return;
+  }
+  if (requestId !== S._runsRequestId) return;
   const toCurrent = S.runsToCurrent;      // read after the fetch: the tab's click sets it just after showTab
   S.runsToCurrent = false;
   const host = $("runsList");
@@ -9545,9 +9591,14 @@ async function runFiles(run) {
 
 // ---- Download your outputs tab ------------------------------------------------------------------------------
 async function loadOutputs() {
+  const requestId = S._outputsRequestId = (S._outputsRequestId || 0) + 1;
   const all = !$("outFizgigOnly").checked;
   let r;
-  try { r = await api("/api/outputs" + (all ? "?all=1" : "")); } catch (e) { $("outSummary").textContent = e.message; return; }
+  try { r = await api("/api/outputs" + (all ? "?all=1" : "")); } catch (e) {
+    if (requestId === S._outputsRequestId) $("outSummary").textContent = e.message;
+    return;
+  }
+  if (requestId !== S._outputsRequestId || all !== !$("outFizgigOnly").checked) return;
   S.outputs = r;
   renderOutputs();
 }
