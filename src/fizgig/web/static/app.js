@@ -5638,6 +5638,18 @@ function runSummary() {
   const dur = (sec) => { sec = Math.max(0, Math.round(sec)); const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60);
     return h ? `${h}h ${m}m` : `${m}m ${sec % 60}s`; };
   const end = live ? Date.now() / 1000 : (r.ended_at && r.ended_at > r.started_at ? r.ended_at : null);
+  const trainingTime=r.training_at && end ? dur(end-r.training_at) : "";
+  const totalTime=r.started_at && end ? dur(end-r.started_at) : "";
+  const fam=(S.schema.families.find(f=>f.key===r.family)||{}).display_name||r.family;
+  // Use the rendered time strings, not the continuously changing wall clock.
+  // Fold/spec changes and every input used by the existing summary invalidate it.
+  const signature=JSON.stringify([r.lora,r.family,fam,r.image_folder,live,trainingTime,totalTime,v,p,
+    live?s.vram_peak:null,S.likeSummary,S.rsShut,!!S.rsSpec]);
+  if(box._summarySignature===signature && box.firstElementChild){
+    box.style.display="";
+    trainingMotionWatch(box,"card");
+    return;
+  }
   const cell = (k, val) => el("div", {class: "rs-cell"}, el("span", {class: "rs-key", text: k}),
     el("span", {class: "rs-val", text: val == null || val === "" ? "-" : String(val)}));
   const sec = (title, cells, extra) => {
@@ -5649,8 +5661,8 @@ function runSummary() {
   };
   const gb = (b) => b ? `${(b / 2 ** 30).toFixed(1)} GB` : "";
   const time = sec("Time", [
-    cell("Training", r.training_at && end ? dur(end - r.training_at) : ""),
-    cell("Total", r.started_at && end ? dur(end - r.started_at) : ""),
+    cell("Training", trainingTime),
+    cell("Total", totalTime),
     cell("Speed", p.speed), cell("Epoch", p.epoch ? `${p.epoch} of ${p.total_epochs}` : ""),
     live && epochStepsLeft(p) ? cell("Steps left in epoch", epochStepsLeft(p)) : null,
     cell("Peak VRAM", live ? gb(s.vram_peak) : ""), cell(live ? "Time left" : "Steps",
@@ -5666,7 +5678,6 @@ function runSummary() {
     lk ? cell("Likeness", `${Math.round(lk.now * 100)}% (epoch ${lk.epoch})` +
       (lk.bestEpoch !== lk.epoch ? ` · best ${Math.round(lk.best * 100)}% at ${lk.bestEpoch}` : "")) : null,
   ]);
-  const fam = (S.schema.families.find((f) => f.key === r.family) || {}).display_name || r.family;
   const yes = (k) => v[k] === true || v[k] === "1" || v[k] === "true";
   const first = (x) => String(x == null ? "" : x).split(" (")[0];
   // Upstream #417: LoKR uses a factor, not a rank; sliders always train LoRA.
@@ -5696,6 +5707,7 @@ function runSummary() {
     .map((k) => `${k} = ${typeof v[k] === "object" ? JSON.stringify(v[k]) : v[k]}`).join("\n")}) : null;
   box.replaceChildren(el("div", {class: "card-title"}, el("span", {text: `Run summary: ${r.lora}`})),
     el("div", {class: "card-content rs-body"}, time, learning, setup, ...(full ? [full] : [])));
+  box._summarySignature=signature;
   box.style.display = "";
   trainingMotionWatch(box,"card");
 }
@@ -21715,6 +21727,23 @@ function tabRunScroll(name) {
   if (spot) requestAnimationFrame(() => spot.scrollIntoView({block: "start", behavior: "smooth"}));
   return !!spot;
 }
+function restoreTabScroll(name,pane,py,wy) {
+  const revision=S._tabScrollRevision=(S._tabScrollRevision||0)+1;
+  const put=()=>{if(pane)pane.scrollTop=py;window.scrollTo(0,wy);};
+  // A delayed retry belongs only to this visit. Leaving and returning to the
+  // same tab cannot reactivate a timer from a previous visit.
+  const now=()=>[pane?pane.scrollTop:0,window.scrollY];
+  put();let at=now();
+  const again=left=>setTimeout(()=>{
+    if(revision!==S._tabScrollRevision)return;
+    const [p,w]=now();
+    if(p!==at[0]||w!==at[1]||!$("tab-"+name).classList.contains("active"))return;
+    if(Math.abs(p-py)<2&&Math.abs(w-wy)<2)return;
+    put();at=now();
+    if(left>1)again(left-1);
+  },250);
+  again(10);
+}
 function showTab(name) {
   if(name!==activeTab())closeChoicePicker({immediate:true});
   if(name!=="prep"&&meDialogVisible()){
@@ -21749,20 +21778,7 @@ function showTab(name) {
   document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === "tab-" + name));
   if (!was || was.id !== "tab-" + name) {
     const [py, wy] = name === "prefs" ? [0, 0] : S.tabScroll["tab-" + name] || [0, 0];   // Preferences: always its top
-    const put = () => { if (pane) pane.scrollTop = py; window.scrollTo(0, wy); };
-    // a tab that fills in as it opens (the gallery, the charts) may be too short for the place at first: tried again as
-    // it grows, for up to ~2.5 s, until it's there - and never once you've scrolled, or left the tab
-    const now = () => [pane ? pane.scrollTop : 0, window.scrollY];
-    put();
-    let at = now();
-    const again = (left) => setTimeout(() => {
-      const [p, w] = now();
-      if (p !== at[0] || w !== at[1] || !$("tab-" + name).classList.contains("active")) return;
-      if (Math.abs(p - py) < 2 && Math.abs(w - wy) < 2) return;
-      put(); at = now();
-      if (left > 1) again(left - 1);
-    }, 250);
-    again(10);
+    restoreTabScroll(name,pane,py,wy);
   }
   if (name === "captions") loadCaptions();
   if (name === "prep") loadPrep();

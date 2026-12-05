@@ -87,3 +87,32 @@ console.log("Form retry coalescing, earlier deadline and stale generation passed
   assert.equal(drawn.length,6);assert.ok(drawn.slice(3).every(x=>x[1]==="new"));
   console.log("Shared workbench render-choice refresh uses one request per model and ignores superseded responses.");
 })().catch(e=>{console.error(e);process.exitCode=1;});
+
+(()=>{
+  const S={run:{lora:"test",family:"krea2",state:"completed",started_at:1,training_at:2,ended_at:10,
+      values:{OPTIMIZER_TYPE:"muon",NETWORK_DIM:32},progress:{epoch:1,total_epochs:1,loss:0.2}},schema:{families:[{key:"krea2",display_name:"Krea 2"}]},stats:{}};
+  let now=20000;
+  const box=node("div"),empty=node("div");
+  const render=new Function("S","$","el","Date","epochStepsLeft","trainingMotionWatch",cut("function runSummary()","// the sidebar run card's loss line")+"return runSummary;")(
+    S,id=>id==="runSummary"?box:empty,node,{now:()=>now},()=>"",()=>{});
+  render();const first=box.firstElementChild;
+  for(let i=0;i<10;i++){now+=2000;render();}
+  assert.equal(box.rebuilds,1);assert.equal(box.firstElementChild,first);
+  S.rsSpec=true;render();assert.equal(box.rebuilds,2);
+  S.rsShut={Time:true};render();assert.equal(box.rebuilds,3);
+  S.run.progress.loss=.1;render();assert.equal(box.rebuilds,4);
+  S.run.state="running";S.run.running=true;render();assert.equal(box.rebuilds,5);
+  now+=2000;render();assert.equal(box.rebuilds,6);
+  console.log("Run summary skips unchanged completed snapshots; spec, fold, loss and elapsed changes redraw.");
+})();
+(()=>{
+  const S={},timers=[],pane={scrollTop:0};let max=0,positions=[];
+  const window={scrollY:0,scrollTo:(x,y)=>{positions.push(y);window.scrollY=Math.min(y,max);}};
+  const restore=new Function("S","window","$","setTimeout",cut("function restoreTabScroll(","function showTab(name)")+"return restoreTabScroll;")(
+    S,window,()=>({classList:{contains:()=>true}}),cb=>timers.push(cb));
+  restore("training",pane,0,100);const old=timers.shift();
+  restore("samples",pane,0,0);restore("training",pane,0,200);max=500;
+  old();assert.deepEqual(positions,[100,0,200]); // old visit cannot scroll the new visit
+  timers[1]();assert.deepEqual(positions,[100,0,200,200]);
+  console.log("Rapid tab revisit cannot reactivate an earlier scroll restoration.");
+})();
