@@ -2541,6 +2541,11 @@ def _save_stop_check(r):
     r.update(save_stop=False, save_stop_note=_run["save_stop_note"])
 
 
+def _stop_pending(run):
+    """A claimed Stop is not yet fully acknowledged by the stage watcher."""
+    return run.get("state") == "stopped" and run.get("proc") is not None
+
+
 def _stop():
     with _lock:
         proc = _run["proc"]
@@ -4305,6 +4310,10 @@ class Handler(BaseHTTPRequestHandler):
             with _lock:
                 r = {k: v for k, v in _run.items() if k != "proc"}
                 r["running"] = _run["proc"] is not None and _run["proc"].poll() is None
+                # Stop claims the run before taskkill/termination returns.
+                # Keep the UI in its pending state until the stage watcher
+                # acknowledges the process, even if poll() already says exited.
+                r["stopping"] = _stop_pending(_run)
             r["resume"] = r.get("resume") if r["state"] == "paused" else ""
             if r["running"]:
                 _save_stop_check(r)

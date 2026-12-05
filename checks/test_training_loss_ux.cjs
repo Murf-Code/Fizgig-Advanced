@@ -147,3 +147,39 @@ assert.ok(css.includes("animation-duration:23.20s"));
 }
 assert.ok(!css.includes(".fg-wait-content::before"));
 assert.ok(!css.includes(".fg-wait-content::after"));
+
+
+// Confirmed Stop must preserve the current view and dashboard while termination is outstanding.
+(async()=>{
+  const a=app.indexOf("const STOP_CONFIRM ="),b=app.indexOf("const RUN_LABELS =",a);
+  const p=app.indexOf("async function pollRun()"),q=app.indexOf("  trainingLiveIndicator();",p);
+  const S={run:{state:"running",lora:"mine"},editQueue:{id:"q"},viewJob:{lora:"another"}};
+  const nodes=new Map(),requests=[],applied=[];
+  const $=id=>{if(!nodes.has(id))nodes.set(id,{dataset:{},textContent:"",disabled:false});return nodes.get(id);};
+  const api=path=>new Promise(resolve=>requests.push({path,resolve}));
+  const f=new Function("S","$","api","clearTimeout","applied",app.slice(a,b)+app.slice(p,q)+"applied.push(S.run);}\nreturn {stopRun,pollRun};")(S,$,api,()=>{},applied);
+  const stale=f.pollRun();
+  const stopping=f.stopRun();
+  assert.equal($("btnStop").textContent,"Stopping…");
+  assert.equal($("btnStop").disabled,true);
+  assert.equal($("btnStart").disabled,true);
+  assert.equal(S.run.state,"running");
+  assert.deepEqual(S.editQueue,{id:"q"});
+  assert.deepEqual(S.viewJob,{lora:"another"});
+  requests[0].resolve({state:"idle"});await stale;
+  assert.equal(applied.length,0,"A pre-Stop status response must not replace the dashboard");
+  const during=f.pollRun();requests[2].resolve({state:"stopped",stopping:true});await during;
+  assert.equal(S.run.state,"running");
+  assert.equal(applied.length,0);
+  requests[1].resolve({ok:true});
+  await Promise.resolve();
+  requests[3].resolve({state:"stopped",stopping:true});await stopping;
+  assert.equal(S.stopPending,true);
+  const final=f.pollRun();requests[4].resolve({state:"stopped",stopping:false});await final;
+  assert.equal(S.stopPending,false);
+  assert.equal(S.run.state,"stopped");
+  assert.equal(applied.length,1);
+  assert.deepEqual(S.editQueue,{id:"q"});
+  assert.deepEqual(S.viewJob,{lora:"another"});
+  console.log("Stop pending: retained context, ignored stale poll, deferred dashboard refresh until acknowledgement.");
+})().catch(e=>{console.error(e);process.exitCode=1;});

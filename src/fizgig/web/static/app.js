@@ -4775,7 +4775,7 @@ function showWarnings(list, body) {
 }
 
 async function start(path, body) {
-  if (S.starting) return;                  // checking a run takes the server a few seconds: one press is one run
+  if (S.starting || S.stopPending) return; // one run action at a time
   S.starting = true;
   const btn = path === "/api/start" ? $("btnStart") : null;
   if (btn) { btn.disabled = true; btn.dataset.label = btn.dataset.label || btn.textContent; btn.textContent = "Starting…"; }
@@ -4855,6 +4855,39 @@ function stopConfirmReset() {
   const b = $("btnStop");
   if (b) { b.textContent = b.dataset.idle || "Stop"; b.title = ""; }
 }
+// Stop is not Start: keep the existing DOM, context and charts until the
+// process has exited and the server's stage watcher has acknowledged it.
+function showStoppingRun() {
+  S.stopPending = true;
+  const b = $("btnStop");
+  if(b){b.textContent="Stopping…";b.disabled=true;b.title="Waiting for the trainer to exit.";}
+  for(const id of ["btnStart","btnPause","btnResume","btnSampleNow","btnSaveNow","btnReclaimNow","btnMove"]){
+    const node=$(id);if(node)node.disabled=true;
+  }
+  for(const id of ["runBadge","runCardBadge"]){
+    const node=$(id);if(node){node.textContent="Stopping";node.dataset.state="running";}
+  }
+  $("runStatus").textContent="Stopping…";
+}
+async function stopRun() {
+  if(S.stopPending || S.starting)return;
+  stopConfirmReset();
+  const request={};
+  S.stopRequest=request;
+  // Discard any status request issued before the confirmed stop.
+  S.runPollApplied=S.runPollSeq||0;
+  showStoppingRun();
+  let error="";
+  try {
+    const result=await api("/api/stop",{});
+    if(!result.ok)error=result.error||"No active or paused run to stop.";
+  } catch(e){error=e.message||String(e);}
+  finally {
+    if(S.stopRequest===request)S.stopRequest=null;
+    await pollRun();
+    if(error)$("runStatus").textContent=error;
+  }
+}
 const RUN_LABELS = {idle: "Idle", starting: "Starting", running: "Running", pausing: "Pausing", paused: "Paused",
                     completed: "Finished", failed: "Failed", stopped: "Stopped", moved: "Moved"};
 
@@ -4865,7 +4898,21 @@ function trainingLiveIndicator() {
   }
 }
 async function pollRun() {
-  try { S.run = await api("/api/run"); } catch (e) { return; }
+  const seq=S.runPollSeq=(S.runPollSeq||0)+1;
+  let next;
+  try { next=await api("/api/run"); } catch (e) { return; }
+  if(!next || typeof next.state!=="string" || seq<=(S.runPollApplied||0))return;
+  S.runPollApplied=seq;
+  // While Stop is outstanding, or its process is still being reaped, do
+  // not tear down the dashboard or change the viewed job/queue selection.
+  if(S.stopRequest || next.stopping){showStoppingRun();return;}
+  if(S.stopPending){
+    S.stopPending=false;
+    for(const id of ["btnResume","btnSampleNow","btnSaveNow","btnReclaimNow","btnMove"]){
+      const node=$(id);if(node)node.disabled=false;
+    }
+  }
+  S.run=next;
   trainingLiveIndicator();
   startupOffer();
   resumeMarks();
@@ -22301,6 +22348,7 @@ function wire() {
   $("btnPause").addEventListener("click", () => start("/api/pause"));
   // Stop asks twice, like Pause's second press: the first turns it into "Confirm stop" for 30 s
   $("btnStop").addEventListener("click", () => {
+    if (S.stopPending || S.starting) return;
     if (!STOP_CONFIRM.timer) {
       const b = $("btnStop");
       const held = b.dataset.idle === "Stop paused run";
@@ -22311,8 +22359,7 @@ function wire() {
       STOP_CONFIRM.timer = setTimeout(stopConfirmReset, 30000);
       return;
     }
-    stopConfirmReset();
-    start("/api/stop");
+    stopRun();
   });
   $("btnResume").addEventListener("click", resumeClick);
   $("btnMove").addEventListener("click", () => { if (S.moveOpen) { S.moveOpen = false; pollRun(); } else moveOpen(); });

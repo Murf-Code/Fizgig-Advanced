@@ -77,3 +77,11 @@ def test_stop_at_final_pause_transition_does_not_leave_restart_marker(monkeypatc
     assert ended == ["stopped", "queue:stopped"]
     assert not (tmp_path / server.PAUSED_FILE).exists()
     assert run["resume"] == "" and run["resume_mode"] == ""
+
+
+
+def test_stop_pending_until_watcher_acknowledges_process():
+    assert not server._stop_pending({"state": "running", "proc": Exited()})
+    assert server._stop_pending({"state": "stopped", "proc": Exited()})
+    assert not server._stop_pending({"state": "stopped", "proc": None})
+    assert not server._stop_pending({"state": "paused", "proc": None})
