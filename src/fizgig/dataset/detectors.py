@@ -580,12 +580,18 @@ def _model_finds(b, arr, ids):
     return found
 
 
+class WatermarkInferenceError(RuntimeError):
+    """A detector could not evaluate a picture; not equivalent to finding no watermark."""
+
+
 def watermark_boxes(arr, models):
     h, w = arr.shape[:2]
     out = []
     for b in models:
         try:
             ids = sorted((b.all_classes() or {}).keys())
+            if not ids:
+                raise ValueError("No usable detector classes")
             for x1, y1, x2, y2, s in _model_finds(b, arr, ids):
                 if x2 <= x1 or y2 <= y1:                       # wholly in the letterbox's padding
                     continue
@@ -594,8 +600,9 @@ def watermark_boxes(arr, models):
                            min(w, int(np.ceil(x2)) + WM_PAD), min(h, int(np.ceil(y2)) + WM_PAD))
                     if box not in out:
                         out.append(box)
-        except Exception:
-            continue
+        except Exception as exc:
+            label = getattr(b, "label", type(b).__name__)
+            raise WatermarkInferenceError(f"Watermark inference failed for {label} ({type(exc).__name__}).") from exc
     return out
 
 
@@ -668,6 +675,8 @@ def watermarks_only_folder(folder, models, overwrite=False, log=print, tracer=No
                     base = np.asarray(o.convert("L").resize((arr.shape[1], arr.shape[0]))).copy()
             cover = watermark_cover(arr, boxes, tracer) if boxes else None
             m = watermarks_only(arr.shape, boxes, base, cover)
+        except WatermarkInferenceError as e:
+            raise WatermarkInferenceError(f"{name}: {e} Existing mask preserved; masking stopped.") from e
         except Exception as e:
             log(f"  {name}: not checked ({e})\n")
             c["skipped"] += 1
@@ -720,6 +729,8 @@ def watermark_folder(folder, models, log=print, tracer=None):
                 share = watermark_mask(p, img, models, tracer)
             finally:
                 img.close()
+        except WatermarkInferenceError as e:
+            raise WatermarkInferenceError(f"{os.path.basename(p)}: {e} Existing mask preserved; masking stopped.") from e
         except Exception as e:
             log(f"  {os.path.basename(p)}: watermarks not checked ({e})\n")
             continue
