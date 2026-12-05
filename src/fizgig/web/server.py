@@ -1413,17 +1413,21 @@ def _metadata_revision(st):
 @lru_cache(maxsize=4096)
 def _read_safetensors_meta(path, signature) -> dict:
     """Cache only successfully parsed headers, keyed by file identity and revision."""
+    # Windows path and descriptor stat fields can legitimately differ.
+    # Compare each kind against its own snapshot, as archive verification does.
+    if _metadata_revision(os.stat(path)) != signature:
+        raise ValueError("Checkpoint changed before header read")
     with open(path, "rb") as f:
-        if _metadata_revision(os.fstat(f.fileno())) != signature:
-            raise ValueError("Checkpoint changed before header read")
+        opened = _metadata_revision(os.fstat(f.fileno()))
         n = int.from_bytes(f.read(8), "little")
-        if not 0 < n < (64 << 20) or n > signature[2] - 8:
+        if not 0 < n < (64 << 20) or n > opened[2] - 8:
             raise ValueError("Invalid safetensors header length")
         raw = f.read(n)
         if len(raw) != n:
             raise ValueError("Incomplete safetensors header")
         header = json.loads(raw)
-        if _metadata_revision(os.fstat(f.fileno())) != signature:
+        if (_metadata_revision(os.fstat(f.fileno())) != opened
+                or _metadata_revision(os.stat(path)) != signature):
             raise ValueError("Checkpoint changed during header read")
     if not isinstance(header, dict):
         raise ValueError("Invalid safetensors header")
