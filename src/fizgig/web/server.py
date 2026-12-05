@@ -1406,10 +1406,16 @@ def _safe(name):
     return re.sub(r"[^A-Za-z0-9_.-]+", "_", name)[:80] or "run"
 
 
+def _metadata_revision(st):
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
 @lru_cache(maxsize=4096)
 def _read_safetensors_meta(path, signature) -> dict:
     """Cache only successfully parsed headers, keyed by file identity and revision."""
     with open(path, "rb") as f:
+        if _metadata_revision(os.fstat(f.fileno())) != signature:
+            raise ValueError("Checkpoint changed before header read")
         n = int.from_bytes(f.read(8), "little")
         if not 0 < n < (64 << 20) or n > signature[2] - 8:
             raise ValueError("Invalid safetensors header length")
@@ -1417,6 +1423,8 @@ def _read_safetensors_meta(path, signature) -> dict:
         if len(raw) != n:
             raise ValueError("Incomplete safetensors header")
         header = json.loads(raw)
+        if _metadata_revision(os.fstat(f.fileno())) != signature:
+            raise ValueError("Checkpoint changed during header read")
     if not isinstance(header, dict):
         raise ValueError("Invalid safetensors header")
     meta = header.get("__metadata__") or {}
@@ -1429,7 +1437,7 @@ def _safetensors_meta(path, st=None) -> dict:
     """Shared, bounded header cache for output listings and checkpoint polling."""
     try:
         st = st if st is not None else os.stat(path)
-        signature = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+        signature = _metadata_revision(st)
         return _read_safetensors_meta(os.fspath(path), signature)
     except (OSError, ValueError):
         return {}
@@ -5111,12 +5119,15 @@ class Handler(BaseHTTPRequestHandler):
                 if desc.batch_training and "BATCH_SIZE" not in st["disabled"]:   # what the batch needs on this card
                     from fizgig.web import batch_plan
                     with _lock:
-                        busy = _run["proc"] is not None and _run["proc"].poll() is None
+                        busy = (_run["proc"] is not None and _run["proc"].poll() is None
+                                or _run["state"] in ("starting", "running"))
+                        cache_epoch = _run.get("started_at")
                     bn, bpend = batch_plan.line(desc, {**vals, "vram_reclaim": {
                         k: prefs.get(k, d) for k, d in launch.RECLAIM_PREF_DEFAULTS.items()}},
                         gpu_env(dict(os.environ, PYTHONPATH=os.path.join(
                         BASE_DIR, "src")), prefs), busy=busy,
-                        files=batch_plan.models(desc, lambda k: pref_path(prefs, k)), margin_gb=prefs.get("vram_margin_gb"))
+                        files=batch_plan.models(desc, lambda k: pref_path(prefs, k)), margin_gb=prefs.get("vram_margin_gb"),
+                        cache_epoch=cache_epoch)
                     if bn:
                         st["notes"]["BATCH_SIZE"] = bn
                     st["pending"] = st.get("pending") or bpend
