@@ -31,7 +31,7 @@ const el = (tag, attrs = {}, ...kids) => {
 };
 
 // Motion is optional and never gates interaction or data rendering.
-const fgMotion = () => !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+const fgMotion = () => typeof window.matchMedia !== "function" || !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 const fgSeenSections = new WeakSet();
 let fgSectionObserver = null;
 function fgRevealSections(root) {
@@ -58,8 +58,8 @@ function fgExpand(body) {
   const h = body.getBoundingClientRect().height;
   if (!h) return;
   // Animation affects presentation only; final geometry remains the normal layout.
-  body.animate([{opacity: .25, clipPath: "inset(0 0 100% 0)"}, {opacity: 1, clipPath: "inset(0)"}],
-    {duration: 210, easing: "cubic-bezier(.2,.7,.25,1)"});
+  body.animate([{opacity:.25,maxHeight:"0px",overflow:"hidden"},{opacity:1,maxHeight:h+"px",overflow:"hidden"}],
+    {duration:210,easing:"cubic-bezier(.2,.7,.25,1)"});
 }
 
 const S = {
@@ -7152,7 +7152,7 @@ function lossGraph(data, dashboard = null) {
     details.open = !!dashboard.settingsOpen;
     details.addEventListener("toggle", () => { dashboard.settingsOpen = details.open; });
     box.append(el("div", {class: "fg-card-heading"}, el("span", {text: "Combined loss graph"}),
-      details, fgExpandButton(box, "Combined loss graph")));
+      details, fgExpandButton(box, "Combined loss graph", dashboard)));
   } else box.append(controls);
   box.append(svgHost, legend, read);
   let firstDraw = true;
@@ -7371,7 +7371,7 @@ function lossGraph(data, dashboard = null) {
     });
     svg.addEventListener("pointerleave", () => { cursor.style.display = "none"; base(); });
     svgHost.replaceChildren(svg);
-    if (dashboard && firstDraw) fgGraphMotion(svg, svgHost, dashboard, "combined", W, H, x0, x1);
+    if (dashboard && firstDraw) fgGraphMotion(svg, svgHost, dashboard, "combined", W, H, x0, x1, L, R);
     else if (dashboard && reason === "mode") fgGraphMode(svg);
     firstDraw = false;
     base();
@@ -7381,7 +7381,11 @@ function lossGraph(data, dashboard = null) {
   const observer = new ResizeObserver(() => {
     if (!box.isConnected) return;
     const w = svgHost.clientWidth;
-    if (w && Math.abs(w - lastW) > 8) { lastW = w; if (w !== Math.round(svgHost.clientWidth) || firstDraw || !svgHost.firstChild || Number(svgHost.firstChild.getAttribute("viewBox").split(" ")[2]) !== Math.max(300, Math.round(w))) draw(); }
+    if (w && Math.abs(w - lastW) > 8) {
+      lastW = w;
+      const previous = svgHost.firstChild;
+      if (firstDraw || !previous || Number(previous.getAttribute("viewBox").split(" ")[2]) !== Math.max(300, Math.round(w))) draw();
+    }
   });
   observer.observe(svgHost);
   box._dispose = () => observer.disconnect();
@@ -7392,7 +7396,7 @@ function lossGraph(data, dashboard = null) {
 function fgGraphMode(svg) {
   if (fgMotion() && svg.animate) svg.animate([{opacity:.48},{opacity:1}], {duration:180,easing:"ease-out"});
 }
-function fgGraphMotion(svg, host, state, key, w, h, x0, x1) {
+function fgGraphMotion(svg, host, state, key, w, h, x0, x1, left = 0, right = 0) {
   if (!state || !fgMotion()) return;
   const play = () => {
     if (!svg.isConnected || !host.isConnected || !fgMotion()) return;
@@ -7411,7 +7415,7 @@ function fgGraphMotion(svg, host, state, key, w, h, x0, x1) {
     cp.setAttribute("id",id);
     rect.setAttribute("x","0"); rect.setAttribute("y","0");
     rect.setAttribute("width",String(w)); rect.setAttribute("height",String(h));
-    rect.style.setProperty("--fg-draw-start",String(from));
+    rect.style.setProperty("--fg-draw-start",String(initial ? 0 : (left + from*(w-left-right))/w));
     rect.classList.add("fg-draw-rect");
     cp.append(rect); svg.append(cp);
     const g = document.createElementNS(ns,"g");
@@ -7427,14 +7431,16 @@ function fgGraphMotion(svg, host, state, key, w, h, x0, x1) {
   state.observers.add(observer);
   observer.observe(host);
 }
-function fgExpandButton(card, title) {
+function fgExpandButton(card, title, state = null) {
   const btn = el("button",{type:"button",class:"btn btn-sm fg-graph-expand",text:"↗",title:"Expand "+title,"aria-label":"Expand "+title,"aria-pressed":"false"});
   const set = expanded => {
+    if (state) { state.expanded = state.expanded || new Set(); if (expanded) state.expanded.add(title); else state.expanded.delete(title); }
     card.classList.toggle("fg-chart-expanded",expanded);
     btn.textContent = expanded ? "↙" : "↗";
     btn.title = (expanded ? "Restore " : "Expand ") + title;
     btn.setAttribute("aria-label",btn.title); btn.setAttribute("aria-pressed",String(expanded));
   };
+  if (state && state.expanded && state.expanded.has(title)) set(true);
   btn.addEventListener("click",()=>set(!card.classList.contains("fg-chart-expanded")));
   return btn;
 }
@@ -7490,7 +7496,7 @@ function splitTrainingGraphs(data, dashboard = null) {
     const legend = el("div", {class: "lg-legend"});
     const read = el("div", {class: "field-hint loss-graph-read"});
     const host = el("div", {class: "loss-graph-plot"});
-    panel.append(el("div", {class:"fg-card-heading"}, el("span",{text:title}), fgExpandButton(options.expandTarget || panel,title)), host, legend, read);
+    panel.append(el("div", {class:"fg-card-heading"}, el("span",{text:title}), fgExpandButton(options.expandTarget || panel,title,dashboard)), host, legend, read);
     target.append(panel);
     if (!lines.some(s => s.parts.some(p => p.length))) {
       host.append(el("div", {class: "field-hint", text: options.empty || "Waiting for data."}));
@@ -7558,7 +7564,7 @@ function splitTrainingGraphs(data, dashboard = null) {
     const cursor = mk("line", {y1: T, y2: H - B, class: "lg-cursor", style: "display:none"});
     svg.append(cursor); host.append(svg);
     if (options.modeChange) fgGraphMode(svg);
-    else fgGraphMotion(svg,host,dashboard,title,W,H,x0,x1);
+    else fgGraphMotion(svg,host,dashboard,title,W,H,x0,x1,L,R);
     const base = () => { read.textContent = entries.map(([s, a]) => s.name + " " + fmt(a[a.length - 1][1], options.rate)).join(" · "); };
     const nearest = (a, step) => {
       let l = 0, h = a.length - 1;
@@ -7648,18 +7654,25 @@ async function runLossTick(training) {
   const host = $("runLoss");
   if (!host) return;
   // Do not replace controls while the user is working with the graph settings.
-  if (host.contains(document.activeElement) && document.activeElement.matches("input,button,summary")) {
+  if (host.querySelector(".fg-graph-settings[open]") && host.contains(document.activeElement)) {
     S.lossDone = false; return;
   }
+  if (!d) { S.lossDone = false; return; } // transient fetch failure: retain the last valid graphs
   const old = host.firstElementChild;
   if (old && old._dispose) old._dispose();
-  if (!d || !d.points || d.points.length < 2) { host.replaceChildren(); return; }
+  if (!d.points || d.points.length < 2) { host.replaceChildren(); return; }
   const runKey = String(S.run.lora || "") + ":" + String(S.run.started_at || "");
   if (!host._fgState || host._fgState.runKey !== runKey || (host._fgState.step || 0) > d.points[d.points.length-1][0]) {
     host._fgState = {runKey,drawn:new Map(),observers:new Set()};
   }
   host._fgState.step = d.points[d.points.length-1][0];
+  const focused = host.contains(document.activeElement) ? document.activeElement : null;
+  const focusLabel = focused && (focused.getAttribute("aria-label") || focused.textContent);
   host.replaceChildren(trainingGraph(d,host._fgState));
+  if (focusLabel) {
+    const replacement = Array.from(host.querySelectorAll("button,summary")).find(n => (n.getAttribute("aria-label") || n.textContent) === focusLabel);
+    if (replacement) replacement.focus({preventScroll:true});
+  }
 }
 
 // a form value as the tab shows it: the row's default while it's never been set
