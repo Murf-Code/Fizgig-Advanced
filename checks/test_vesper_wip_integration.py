@@ -88,3 +88,24 @@ def test_vesper_mid_epoch_save_stop_does_not_create_request(tmp_path):
                                {"OPTIMIZER_TYPE": "lora_tsd", "OPTIMIZER_ARGS": vesper.COMPACT_ARGS}, False)
     assert "epoch boundary" in result["error"]
     assert not (tmp_path / ".savestop_now").exists()
+
+
+def test_actual_dual_selector_zero_gradient_probe():
+    import torch
+    from fizgig.training.selective_effective_shadow import ProbeAudit
+    from fizgig.training.selective_effective_score import block_score
+    a = torch.tensor([[1., 0., 0., 0.], [0., 2., 0., 0.]])
+    b = a.T.contiguous()
+    args = (a, b, a * .9, b * .9, torch.zeros_like(a), torch.zeros_like(b), 1.)
+    audit = ProbeAudit(8)
+    for block in range(28):
+        terms = [audit.pair(args) for _ in range(8)]
+        audit.block(block, block_score([x[0] for x in terms]), [x[1] for x in terms])
+    old = [None]*28
+    report, _ = audit.finish(old, old, .5, sum(audit.seconds))
+    assert report["pairs"] == 224 and report["valid_reference_blocks"] == 0
+    assert not report["invalid_pairs"] and not report["pair_mismatches"]
+    snapshot = {"same_state_fast_gate": True, "speed_shadow": report, "cosines": {},
+                "same_state_prior_ema": old, "same_state_decay": .5}
+    assert vesper.validate_fast_probe(snapshot, 8, prior=old, allow_unscored=True)["candidate_active"] == list(range(28))
+    assert not vesper.shadow_gate([{"selective_probe": snapshot}], (8,))["passed"]

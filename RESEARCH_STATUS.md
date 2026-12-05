@@ -892,3 +892,6 @@ Added separate Windows shared-memory sampling using WDDM GPU Adapter Memory coun
 
 ## 2026-12-04 — Matrix optimizer menu integration (UI test branch)
 User explicitly requests Vesper-ME, Lion-ME, AdEMAMix-ME, AdamW-ME and AdamW8bit-ME entries. See [optimizer integration](docs/OPTIMIZER_ME_UI.md). Preserve Matrix research recipes, baseline controls, and distinction between native alias and distinct bounded implementation. Vesper uses existing WIP compact recipe with canonical identity; new bounded choices remain opt-in experimental on UI branch only. No further optimizer math research or production promotion. WIP merge requires review of the actual integration and remaining tests.
+
+### 2026-12-05 — Vesper-ME WIP integration correctness
+Independent audit at 58cb4158: 208 targeted Python tests and component-level six-update checkpoint continuation passed, but actual trainer resume referenced accumulation before initialization. Fix 11b5cd78 addresses four audit findings; see docs/OPTIMIZER_ME_UI.md. Retain historical compact optimizer hashes and research qualification; runtime accepts complete matched no-score probes only, and does not count them as qualification. WIP dual selector timing is not a speedup result. Full CUDA training/resume verification outstanding.

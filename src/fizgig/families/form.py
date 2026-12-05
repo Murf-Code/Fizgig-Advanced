@@ -1656,6 +1656,12 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
             puresoap_kwargs(raw_args)
         except ValueError as exc:
             notes["OPTIMIZER_ARGS"] = str(exc) + ". " + notes["OPTIMIZER_ARGS"]
+    from fizgig.training.vesper import is_candidate as _is_vesper
+    if _is_vesper(opt, raw_args):
+        notes["OPTIMIZER_TYPE"] = ("Vesper-ME uses the fixed compact Round 13 recipe: LR 0.005, EMA 0.98, "
+                                   "Selective Global Replay, no adaptive LR. Pause at an epoch boundary.")
+        notes["ADAPTIVE_LR"] = "Vesper-ME requires Adaptive LR off."
+        notes["LEARNING_RATE"] = "Vesper-ME requires 0.005, unchanged on resume."
     if opt not in ("prodigy", "muon", "muon_me", "puresoap") and cleaned_args != raw_args:
         force["OPTIMIZER_ARGS"] = cleaned_args
     if opt != "prodigy":
