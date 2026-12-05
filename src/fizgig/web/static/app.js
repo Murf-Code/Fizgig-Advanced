@@ -2241,7 +2241,7 @@ function blockSwapMemorySummary(plan) {
   if (plan.conditional_preview) warn("Global replay preview only — current settings incompatible","danger");
   if (plan.optimizer_unqualified) warn("Optimizer memory model not supported for Refined INT4","danger");
   if (!plan.exact_targets) warn("Target map unverified");
-  if (plan.auto_no_fit) warn("Auto found no fitting configuration","danger");
+  if (plan.auto_no_fit) warn("Auto: no fitting configuration within the launch budget");
   if (launchOver !== null && launchOver > 1e-8)
     warn("Launch safety budget: "+fmt(launchOver)+" GiB short"+(plan.manual_vram_advisory?" · manual launch allowed":""));
   else if (plan.fits === false && !warnings.length) warn("Launch requirements not met");
@@ -2658,11 +2658,15 @@ function renderTotalVram(host, plan) {
     // and host requirements for a resolved, non-optimizer-only plan.
     if (!pending && plan && !plan.unavailable && !plan.optimizer_only) {
       const info = blockSwapMemorySummary(plan);
-      for (const warning of info.warnings) notice.append(el("div",{class:"block-memory-warning block-memory-"+warning.tone,text:warning.text}));
+      for (const warning of info.warnings) {
+        if (plan.auto_no_fit && warning.text === "Auto: no fitting configuration within the launch budget") continue;
+        notice.append(el("div",{class:"block-memory-warning block-memory-"+warning.tone,text:warning.text}));
+      }
       const detail = el("details",{class:"total-vram-detail"},el("summary",{text:"Launch & memory details"}));
       detail.open = !!S._vramDetailsOpen;
       detail.addEventListener("toggle",()=>{S._vramDetailsOpen=detail.open;});
       detail.append(memoryPlannerDetails(plan,info,{consolidated:true}));
+      if (plan.auto_no_fit) detail.append(el("div",{class:"optimizer-vram-sub",text:"Auto: no fitting configuration within the launch budget."}));
       lower.append(detail); lower.hidden=false;
     }
     return;
@@ -2670,7 +2674,7 @@ function renderTotalVram(host, plan) {
   const launchWarning = vramLaunchWarning(plan,c);
   const plannerSummary = blockSwapMemorySummary(plan);
   notice.hidden = !(plan.conditional_preview || plan.optimizer_unqualified || plan.eligibility_reason ||
-    plan.host_fit === false || plan.auto_no_fit || plan.gpu_storage_fit === false || (plan.fits === false && !plannerSummary.warnings.length));
+    plan.host_fit === false || plan.gpu_storage_fit === false || (plan.fits === false && !plannerSummary.warnings.length));
   notice.replaceChildren();
   if (plan.conditional_preview) {
     notice.append(el("div",{text:"Preview with Global replay — current training method is incompatible."}));
@@ -2681,7 +2685,6 @@ function renderTotalVram(host, plan) {
   if (plan.eligibility_reason) notice.append(el("div",{class:"total-vram-over",text:plan.eligibility_reason}));
   else if (plan.optimizer_unqualified) notice.append(el("div",{class:"total-vram-over",text:"Optimizer estimate only — Refined INT4 optimizer has no supported LoRA memory model to train."}));
   if (plan.host_fit === false) notice.append(el("div",{class:"total-vram-over",text:"Insufficient system RAM"}));
-  if (plan.auto_no_fit) notice.append(el("div",{class:"total-vram-over",text:"Auto found no fitting configuration"}));
   if (plan.gpu_storage_fit === false) notice.append(el("div",{class:"total-vram-over",text:"Model weights exceed free VRAM"}));
   if (plan.fits === false && plannerSummary.warnings.some(w=>w.text==="Launch requirements not met")) {
     notice.hidden=false;

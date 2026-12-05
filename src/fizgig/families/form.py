@@ -233,10 +233,32 @@ def _recaption_key(label, default):
 VALIDATION_N_DEFAULT = 500          # How often to check > Every N steps: the box's first value
 
 
+# UI labels only: preserve the optimizer keys used by presets, queues and resumes.
+OPTIMIZER_CHOICE_LABELS = {
+    "adamw8bit": "AdamW8bit", "adamw": "AdamW",
+    "muon_me": "Muon-ME", "muon": "Muon",
+    "polaris_me": "Polaris-ME", "polora": POLORA_CHOICE_LABEL,
+    "lora_tsd": "LoRA-TSD", "puresoap": "PureSOAP",
+    "adafactor": "Adafactor", "pagedadamw8bit": "Paged AdamW8bit",
+    "ademamix8bit": "AdEMAMix8bit", "pagedademamix8bit": "Paged AdEMAMix8bit",
+    "lion8bit": "Lion8bit", "prodigy": "Prodigy",
+    "automagic4": "Automagic v4", "automagic3": "Automagic v3",
+    "adamw_me": "AdamW-ME (experimental)",
+    "adamw8bit_me": "AdamW8bit-ME (native alias)",
+    "lion_me": "Lion-ME (experimental)", "ademamix_me": "AdEMAMix-ME (experimental)",
+    "soap": "SOAP (legacy run)",
+}
+
+# Common choices first, related implementations adjacent, experimental variants last.
+_OPTIMIZER_UI_ORDER = tuple(OPTIMIZER_CHOICE_LABELS)
+
+
 def _optimizers():
     from fizgig.training.optimizers import available_optimizers
     try:
-        return [name for name in available_optimizers(probe=False) if name != "soap"]
+        names = [name for name in available_optimizers(probe=False) if name != "soap"]
+        order = {name: i for i, name in enumerate(_OPTIMIZER_UI_ORDER)}
+        return sorted(names, key=lambda name: order.get(name, len(order)))
     except Exception:
         return ["adamw8bit", "adamw"]
 
@@ -840,9 +862,7 @@ def form(desc):
     ])
     add("optimizer", "Optimizer", "training", [
         _row("OPTIMIZER_TYPE", "Optimizer Type", "choice", tip=OPTIMIZER_TYPE_TIP, choices=[o for o in _optimizers() if desc.key == "krea2" or o not in ("adamw_me", "lion_me", "ademamix_me")],
-             choice_labels={"polora": POLORA_CHOICE_LABEL, "muon_me": "Muon-ME", "polaris_me": "Polaris-ME", "puresoap": "PureSOAP", "soap": "SOAP (legacy run)",
-                            "adamw_me": "AdamW-ME (experimental)", "adamw8bit_me": "AdamW8bit-ME (native alias)",
-                            "lion_me": "Lion-ME (experimental)", "ademamix_me": "AdEMAMix-ME (experimental)"}, choice_tips=OPTIMIZER_TYPE_TIPS),
+             choice_labels=OPTIMIZER_CHOICE_LABELS, choice_tips=OPTIMIZER_TYPE_TIPS),
         _row("OPTIMIZER_ARGS", "Optimizer Args", tip=OPTIMIZER_ARGS_TIP),
         _row("PURESOAP_BOUND", "Preconditioning cap", "combo", choices=("256", "512", "1024", "1536", "2048", "3072"),
              hint="512 recommended. Larger caps can sharply increase VRAM and training time.",
