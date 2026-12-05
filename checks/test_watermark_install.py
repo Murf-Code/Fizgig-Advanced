@@ -193,3 +193,14 @@ def test_image_prep_workspace_keeps_original_controls():
         assert 'data-prep-jump="' + target + '"' in prep
     assert '$("prepNav").hidden = !!r.audio_only' in js
     assert '$("prepOutputDetails").open = true' in js
+
+
+def test_image_prep_audit_regressions():
+    root = Path(__file__).resolve().parents[1]
+    js = (root / "src/fizgig/web/static/app.js").read_text(encoding="utf-8")
+    show = js.split("function maskShow(r) {", 1)[1].split("// Make masks' Stop", 1)[0]
+    assert show.index("wmBox.disabled = wm") < show.index("maskSamShow(r)")
+    assert 'if (target.id === "maskEdit") void meDialogShow();' in js
+    assert "request !== S.prep.summaryRequest || folder !== S.imageFolder" in js
+    assert "Subject preview only; extra exclusions are applied when making masks." in js
+    assert "finally {\n    S.prep.previewBusy = false;" in js

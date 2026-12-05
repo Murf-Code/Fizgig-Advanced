@@ -9595,6 +9595,7 @@ async function maskInfo() {
       api("/api/state", {prep: S.prepSaved}).catch(() => {}); maskShow(S.prep.maskOpts || r);
     }));
     $("maskWatermarks").addEventListener("change", () => maskShow(S.prep.maskOpts || r));
+    $("maskSubject").addEventListener("change", () => maskShow(S.prep.maskOpts || r));
     const wmPick = (on) => { $("maskWmOnly").checked = on;
       if (on) document.querySelectorAll('input[name="maskKind"]').forEach((i) => { i.checked = false; });
       else if (!document.querySelector('input[name="maskKind"]:checked')) {
@@ -9713,7 +9714,7 @@ function maskSamShow(r) {
   }
   maskCharShow(r);
   maskRmbgShow(r);
-  $("maskSamPreview").disabled = !!maskBlocked(r) || S.prep.running || (rb && !wm && $("maskRmbgRefinish").checked);
+  $("maskSamPreview").disabled = !!maskBlocked(r) || S.prep.running || !!S.prep.previewBusy || (rb && !wm && $("maskRmbgRefinish").checked);
 }
 // the character finder's file (drawn and furry pictures): downloaded from here, like SAM 3.1
 function maskCharShow(r) {
@@ -9901,7 +9902,14 @@ function maskBlocked(r) {
   return "";
 }
 async function maskSamPreview() {
+  if (S.prep.previewBusy || S.prep.running || !S.imageFolder) return;
+  S.prep.previewBusy = true;
+  const folder = S.imageFolder;
   const wm = $("maskWmOnly").checked, sam = $("maskSam").checked && !wm, rb = $("maskRmbg").checked && !wm;
+  const combined = !wm && $("maskWatermarks").checked;
+  const subjectOnly = !wm && $("maskSubject").checked;
+  const previewScope = combined || subjectOnly ? " Subject preview only; extra exclusions are applied when making masks." : "";
+  $("maskRun").disabled = true;
   $("maskSamPrevState").textContent = wm ? "Finding watermarks …" : rb ? "Making two mattes (it loads the text " +
     "encoder, then RMBG-3.0: a minute or two) …" : sam ? "Finding them (the first time loads SAM 3.1, a few seconds) …" :
     "Finding them …";
@@ -9915,15 +9923,23 @@ async function maskSamPreview() {
       exclude: $("maskSamExclude").value, drawn: $("maskSamDrawn").checked, shown: S.prep.samShown}) :
       await api("/api/masks/quick_preview", {folder: S.imageFolder, kind, who: maskWho(), shown: S.prep.samShown,
         wm_only: wm, overwrite: $("maskReplace").checked, wm_trace: wmTrace(), wm_score: Number($("maskWmScore").value)});
+    if (folder !== S.imageFolder || wm !== $("maskWmOnly").checked ||
+        (!wm && (sam !== $("maskSam").checked || rb !== $("maskRmbg").checked))) {
+      $("maskSamPrevState").textContent = "Settings changed. Preview again.";
+      return;
+    }
     S.prep.samShown = r.fresh ? r.fresh : [...S.prep.samShown, ...r.pictures.map((p) => p.name)];
     const by = (p) => !sam && !wm && maskWho() === "auto" ? (p.by === "photo" ? " · photo" : " · character") : "";
     $("maskSamPreviews").replaceChildren(...r.pictures.map((p) => el("figure", {class: "mask-sam-shot"},
       el("img", {src: p.src, alt: p.name}),
       el("figcaption", {text: maskShotCaption(p, wm) + by(p)}))));
     $("maskSamPrevState").textContent = "Blue is what the LoRA learns; nothing is saved yet. Press again for two " +
-      `more (${Math.min(S.prep.samShown.length, r.of)} of ${r.of} seen).`;
+      `more (${Math.min(S.prep.samShown.length, r.of)} of ${r.of} seen).` + previewScope;
   } catch (e) { $("maskSamPrevState").textContent = e.message; }
-  $("maskSamPreview").disabled = false;
+  finally {
+    S.prep.previewBusy = false;
+    if (S.prep.maskOpts) maskShow(S.prep.maskOpts);
+  }
 }
 // a preview's caption: p.cover is the share the LoRA learns (blue). Watermarks: the share left out, or just the note
 // when none was found (never "100% masked" for a picture with no mask).
@@ -9965,7 +9981,6 @@ function maskShow(r) {
   if (!$("maskSam").checked) maskKindsShow(r);
   if (wm) document.querySelectorAll('input[name="maskKind"]').forEach((i) => { i.checked = false; });
   const kind = (document.querySelector('input[name="maskKind"]:checked') || {}).value || "person";
-  maskSamShow(r);
   const sam = $("maskSam").checked, who = maskWho(), rb = $("maskRmbg").checked;
   $("maskInfo").textContent = !r.available && !sam && !rb && !wm && who !== "drawn" ? "Making masks needs an update: run update_fizgig to add its one new " +
     "package (ai-edge-litert)." : r.pictures ? `${r.with_mask} of ${r.pictures} pictures have a mask.` : "";
@@ -9973,13 +9988,14 @@ function maskShow(r) {
   subj.disabled = wm || rb || !r.baselines || !r.faces || (!sam && (kind === "not_faces" || kind === "background"));
   if (subj.disabled) subj.checked = false;
   const chars = (sam ? $("maskSamDrawn").checked : who !== "photo") ? " For characters, also set the face finder and " +
-    "look match to Anime/furry/drawn (under 1 · What to do, Anime/furry/drawn characters)." : "";
+    "look match to Anime/furry/drawn under Detection settings." : "";
   const wmBox = $("maskWatermarks"), wmHint = $("maskWmHint");
   wmHint.dataset.text = wmHint.dataset.text || wmHint.textContent;
   // Just hide the watermarks ticks it and locks it on; any other choice gives back what it was before
   if (wm && wmBox.dataset.before == null) { wmBox.dataset.before = wmBox.checked ? "1" : ""; wmBox.checked = true; }
   else if (!wm && wmBox.dataset.before != null) { wmBox.checked = wmBox.dataset.before === "1"; delete wmBox.dataset.before; }
   wmBox.disabled = wm;
+  maskSamShow(r);
   wmHint.textContent = wm ? "On, as part of Just hide the watermarks." : wmHint.dataset.text;
   wmBox.closest("label").style.display = wm ? "none" : "";
   wmHint.style.display = wm ? "none" : "";
@@ -10010,8 +10026,9 @@ function maskShow(r) {
     "Needs the Look Filter's 3 baselines: choose them and scan the folder (the last card on this tab), then come back.") +
     (r.faces && r.baselines && !subj.disabled ? chars : "");
   const blocked=maskBlocked(r);
-  $("maskRun").disabled = !!blocked || S.prep.running;
-  $("maskSamPreview").disabled=!!blocked||S.prep.running||(!wm&&rb&&$("maskRmbgRefinish").checked);
+  $("maskRun").disabled = !!blocked || S.prep.running || !!S.prep.previewBusy;
+  $("maskSamPreview").disabled=!!blocked||S.prep.running||!!S.prep.previewBusy||(!wm&&rb&&$("maskRmbgRefinish").checked);
+  $("maskSamPreview").textContent = !wm && ($("maskWatermarks").checked || subj.checked) ? "Preview subject masks" : "Preview masks";
   $("maskRun").title=blocked;
   $("maskSamPreview").title=blocked;
 }
@@ -10034,6 +10051,7 @@ function maskStopClick() {
   $("maskState").textContent = "Stopping after this picture…";
 }
 async function maskRun() {
+  if (S.prep.previewBusy || S.prep.running) return;
   if (!S.imageFolder) { $("maskState").textContent = "Choose the training folder on the Start tab first."; return; }
   const kind = (document.querySelector('input[name="maskKind"]:checked') || {}).value || "person";
   try {
@@ -11576,6 +11594,8 @@ function prepTaggerShow() {
 }
 
 async function prepSummary() {
+  const request = S.prep.summaryRequest = (S.prep.summaryRequest || 0) + 1;
+  const folder = S.imageFolder;
   const p = prepSettings(), faceOn = ["Auto Prep (Face Crops)", "Face Crop Only"].includes(p.mode);
   document.querySelectorAll(".prep-face select, .prep-face input").forEach((i) => {
     i.disabled = !faceOn || (!S.prep.opts.face_tools && !(i.id === "prepFind" || (i.id === "prepFace" && prepOther()))); });
@@ -11594,11 +11614,17 @@ async function prepSummary() {
   else $("prepNoFaces").style.display = S.prep.opts.face_tools ? "none" : "";
   $("prepMpHint").textContent = crops ? "MP" : "MP (larger images shrink to fit; smaller are left alone)";
   $("prepRunTitle").textContent = crops ? "Run detail crops" : "Run preparation";
-  if (!S.imageFolder) { $("prepSummary").textContent = ""; return; }
-  const r = await api(`/api/prep/summary?folder=${encodeURIComponent(S.imageFolder)}&mode=${encodeURIComponent(p.mode)}` +
+  if (!folder) {
+    $("prepSummary").textContent = "Choose a training folder to see the preparation summary.";
+    $("prepMain").style.display = "";
+    $("prepAudioOnly").style.display = "none";
+    $("prepNav").hidden = false;
+    return;
+  }
+  const r = await api(`/api/prep/summary?folder=${encodeURIComponent(folder)}&mode=${encodeURIComponent(p.mode)}` +
     `&face=${encodeURIComponent(p.face)}&find=${encodeURIComponent(p.find)}` +
     `&mp=${p.mp}&replace=${p.replace ? 1 : 0}&crops_only=${p.crops_only ? 1 : 0}&min_face=${encodeURIComponent(p.min_face)}&train_mp=${encodeURIComponent(S.values.DATASET_MEGAPIXELS || "")}`).catch(() => null);
-  if (!r) return;
+  if (!r || request !== S.prep.summaryRequest || folder !== S.imageFolder) return;
   $("prepAudioOnly").style.display = r.audio_only ? "" : "none";
   $("prepMain").style.display = r.audio_only ? "none" : "";
   $("prepNav").hidden = !!r.audio_only;
@@ -11622,13 +11648,19 @@ async function pollPrep() {
     if (!S.prep.masking && ((!was && S.prep.running) || r.state === "failed")) $("prepOutputDetails").open = true;
     $("prepRun").disabled = S.prep.running || !!prepBlocked();
     $("prepRun").title = S.prep.running ? "" : prepBlocked();
-    if (S.prep.running) $("prepRun").textContent = "Preparing…";
+    if (S.prep.maskOpts) {
+      const blocked = !!maskBlocked(S.prep.maskOpts);
+      $("maskRun").disabled = blocked || S.prep.running || !!S.prep.previewBusy;
+      $("maskSamPreview").disabled = blocked || S.prep.running || !!S.prep.previewBusy ||
+        (!$("maskWmOnly").checked && $("maskRmbg").checked && $("maskRmbgRefinish").checked);
+    }
+    if (S.prep.running) $("prepRun").textContent = S.prep.masking ? "Masking…" : "Preparing…";
     $("prepState").textContent = S.prep.running ? "Working on the Fizgig computer: you can leave this page." :
       r.state === "done" ? "Done." : r.state === "failed" ? "It stopped with an error: see the log." : "";
     if (S.prep.masking) {
       $("maskState").textContent = S.prep.running ? "Making masks on the Fizgig computer: you can leave this page." :
         r.state === "done" ? "Done." : r.state === "failed" ? "It stopped with an error: see below." : "";
-      $("maskRun").disabled = S.prep.running;
+      $("maskRun").disabled = S.prep.running || !!S.prep.previewBusy || !!(S.prep.maskOpts && maskBlocked(S.prep.maskOpts));
       $("maskStop").style.display = S.prep.running ? "" : "none";
       if (!S.prep.running) maskStopReset();
     }
@@ -11638,6 +11670,7 @@ async function pollPrep() {
 }
 
 async function prepRun() {
+  if (S.prep.previewBusy || S.prep.running) return;
   if (!S.imageFolder) { $("prepState").textContent = "Choose the training folder on the Start tab first."; return; }
   const p = prepSettings(), block = prepBlocked();
   if (block) { $("prepState").textContent = block; return; }
@@ -12067,10 +12100,7 @@ function wirePrep() {
     if (!target) return;
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     target.scrollIntoView({block: "start", behavior: reduced ? "instant" : "smooth"});
-    if (target.id === "maskEdit") {
-      const summary = target.querySelector("summary");
-      if (summary) summary.focus({preventScroll: true});
-    }
+    if (target.id === "maskEdit") void meDialogShow();
   }));
   document.querySelectorAll('input[name="prepMode"], input[name="prepReplace"]').forEach((r) =>
     r.addEventListener("change", () => { prepSummary(); savePrepSoon(); }));
