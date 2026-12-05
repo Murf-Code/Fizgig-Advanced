@@ -133,3 +133,15 @@ console.log("Training & model popup placement, search routing and lock checks pa
   assert.ok(!html.includes('class="training-settings-footer"'));
   assert.ok(!html.includes("Live progress, diagnostics and saved outputs."));
 }
+
+// Memory visualization is independent of optimizer schema rows and optional folders.
+{
+ const source=app.slice(app.indexOf("function buildTrainingBento("),app.indexOf("/* TRAINING_BENTO_END"));
+ assert.ok(source.includes('if(def.id==="memory"){'));
+ assert.ok(source.includes('body.append(buildVramVisualizer())'));
+ assert.equal((app.match(/body\.append\(buildVramVisualizer\(\)\)/g)||[]).length,1);
+ assert.ok(!app.includes('if (sec.id === "optimizer" && r && r.key === "OPTIMIZER_ARGS")'));
+ assert.ok(app.includes('document.querySelector("#trainingMemoryVisualizer")'));
+ assert.ok(css.includes('#sec-core-memory .optimizer-vram { grid-column:2; grid-row:1/span 2; }'));
+ assert.ok(css.includes('#sec-core-memory .optimizer-vram { order:1; grid-column:1/-1; }'));
+}

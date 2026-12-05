@@ -676,8 +676,13 @@ function buildTrainingBento(host,strip,links) {
     const card=el("div",{class:"section-card training-core-card",id:"sec-core-"+def.id,"data-training-core":def.id},
       el("div",{class:"card-title",text:def.title}),body);
     for(const key of def.keys)trainingCoreSlot(host,key,body);
-    if(def.id==="memory" && body.querySelector('[data-training-key="BLOCKS_SWAP"]'))
-      body.append(el("div",{class:"training-block-estimate",id:"trainingBlockMemoryEstimate",hidden:true}));
+    if(def.id==="memory"){
+      if(body.querySelector('[data-training-key="BLOCKS_SWAP"]'))
+        body.append(el("div",{class:"training-block-estimate",id:"trainingBlockMemoryEstimate",hidden:true}));
+      // Always mount the real visualizer in the core card. Optimizer Args may
+      // be hidden, folded, grouped or absent for the selected model.
+      body.append(buildVramVisualizer());
+    }
     if(def.id==="learning"){
       card.querySelector(".card-title").append(el("button",{type:"button",id:"trainingModelOpen",
         class:"btn btn-sm training-model-open",text:"Training & model",hidden:true,
@@ -688,8 +693,6 @@ function buildTrainingBento(host,strip,links) {
     if(after)after.after(card);else host.prepend(card);
     after=card;
   }
-  const graph=host.querySelector(".optimizer-vram"),memory=host.querySelector("#sec-core-memory > .card-content");
-  if(graph&&memory)memory.append(graph);
   for(const group of host.querySelectorAll(".section-card[data-section] .form-group")){
     if(!group.querySelector(".form-row[data-key]"))group.remove();
   }
@@ -808,9 +811,6 @@ function renderSections(tab, host) {
       }
       if (!r || !r.group) {
         body.append(row);
-        if (sec.id === "optimizer" && r && r.key === "OPTIMIZER_ARGS") {
-          body.append(buildVramVisualizer());
-        }
         continue;
       }
       let g = groups[r.group];
@@ -841,10 +841,6 @@ function renderSections(tab, host) {
     host.append(card);
   }
   if (tab === "training") {
-    // Keep the real planner's original view and math; give it a home next to precision and block swap.
-    const graph = host.querySelector(".optimizer-vram");
-    const memory = host.querySelector("#sec-memory > .card-content");
-    if (graph && memory) memory.append(graph);
     buildTrainingBento(host,identity,links);
     // Preserve the original field and its handlers; only its UI home changes.
     S.outputDirectoryRow=host.querySelector('.form-row[data-key="LORA_OUTPUT_DIR"]');
@@ -2068,7 +2064,7 @@ function vramCapacityBreakdown(plan) {
 // VRAM_CAPACITY_MATH_END
 
 function buildVramVisualizer() {
-  const panel = el("section",{class:"optimizer-vram","aria-label":"VRAM estimates"});
+  const panel = el("section",{class:"optimizer-vram",id:"trainingMemoryVisualizer","aria-label":"Memory visualizer"});
   const total = el("div",{class:"total-vram-content"});
   const optimizer = el("div",{class:"optimizer-vram-content"});
   const ram = el("div",{class:"system-ram-content"});
@@ -2563,7 +2559,7 @@ function renderSystemRam(host, plan) {
 }
 
 function renderOptimizerVram(plan, kind) {
-  const panel = document.querySelector(".optimizer-vram");
+  const panel = document.querySelector("#trainingMemoryVisualizer");
   if (!panel) return;
   panel.hidden = kind === "finetune";
   const views = panel._memoryViews;
@@ -2741,10 +2737,6 @@ async function refreshState() {
   document.querySelectorAll(".section-card[data-section]").forEach((c) => {
     c.style.display = hidden.has(c.dataset.section) ? "none" : "";
   });
-  const trainingMemory = $("sec-memory"), trainingOptimizer = $("sec-optimizer");
-  const planner = $("trainingForm").querySelector(".optimizer-vram");
-  const plannerHome = $("sec-core-memory") || (trainingMemory && trainingMemory.style.display !== "none" ? trainingMemory : trainingOptimizer);
-  if (planner && plannerHome && !plannerHome.contains(planner)) plannerHome.querySelector(":scope > .card-content")?.append(planner);
   trainingCoreSync();
   trainingSettingsLinks();
   if (!$("trainingSearchResults").contains(document.activeElement)) trainingSearch();
