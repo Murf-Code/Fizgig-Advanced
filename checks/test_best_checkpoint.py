@@ -191,3 +191,15 @@ def test_default_window_and_explicit_override():
         assert custom.training(0.25, step) is None
     assert custom.training(0.25, 64) == 0.25
     assert RollingBest("validation").validation(0.25, 1) == 0.25
+
+
+def test_restore_rejects_non_object_metadata_without_mutating_state(tmp_path):
+    path = tmp_path / "best.json"
+    for mode in ("train", "validation"):
+        tracker = RollingBest(mode)
+        tracker.saved(.25, 100, 2, seg=3)
+        before = tracker.snapshot()
+        for malformed in (None, [], [1], 42, True, "not an object"):
+            path.write_text(json.dumps(malformed), encoding="utf-8")
+            assert not tracker.restore(str(path), checkpoint_exists=True)
+            assert tracker.snapshot() == before

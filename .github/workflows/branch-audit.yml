@@ -14,7 +14,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Compile all Python sources (report pre-existing failures)
+      - name: Compile all Python sources
+        id: compile
+        continue-on-error: true
         shell: bash
         run: |
           set +e
@@ -22,21 +24,28 @@ jobs:
           result=$?
           cat /tmp/branch-pycompile.log
           echo "Whole-source compile exit: $result"
-          exit 0
+          exit "$result"
       - name: Parse all Javascript sources
+        id: javascript
+        continue-on-error: true
+        shell: bash
         run: |
           for f in $(find src -type f -name '*.js'); do node --check "$f"; done
-      - name: Audit undefined Python names across all sources (report only)
+      - name: Audit undefined Python names across all sources
+        id: undefined_names
+        continue-on-error: true
         shell: bash
         run: |
           set +e
-          python -m pip install -q ruff
+          python -m pip install -q ruff || exit $?
           ruff check --select F821,F822,F823 --output-format concise src > /tmp/branch-ruff.log 2>&1
           result=$?
           head -n 180 /tmp/branch-ruff.log
           echo "Undefined-name audit exit: $result"
-          exit 0
+          exit "$result"
       - name: Audit UI ID references against the HTML
+        id: ui_ids
+        continue-on-error: true
         run: |
           python - <<'PY'
           from pathlib import Path
@@ -50,6 +59,8 @@ jobs:
           print("Potential dynamically-created IDs or typos:", absent[:120])
           PY
       - name: Find duplicate HTML IDs
+        id: duplicate_ids
+        continue-on-error: true
         run: |
           python - <<'PY'
           from collections import Counter
@@ -65,6 +76,22 @@ jobs:
                   raise SystemExit(1)
           PY
 
+      - name: Enforce static audit results
+        if: ${{ always() }}
+        env:
+          COMPILE: ${{ steps.compile.outcome }}
+          JAVASCRIPT: ${{ steps.javascript.outcome }}
+          NAMES: ${{ steps.undefined_names.outcome }}
+          UI_IDS: ${{ steps.ui_ids.outcome }}
+          DUPLICATE_IDS: ${{ steps.duplicate_ids.outcome }}
+        run: |
+          for result in "$COMPILE" "$JAVASCRIPT" "$NAMES" "$UI_IDS" "$DUPLICATE_IDS"; do
+            if [ "$result" != success ]; then
+              echo "::error::Static audit did not pass ($result); see individual steps."
+              exit 1
+            fi
+          done
+
   full-checks:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -79,6 +106,8 @@ jobs:
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -r checks/requirements.txt
       - name: Discover complete test suite
+        id: collection
+        continue-on-error: true
         shell: bash
         run: |
           set +e
@@ -86,8 +115,10 @@ jobs:
           result=$?
           tail -n 150 /tmp/branch-collection.log
           echo "Full test discovery exit: $result"
-          exit 0
+          exit "$result"
       - name: Run broad tests excluding known upstream syntax blocker
+        id: broad
+        continue-on-error: true
         shell: bash
         run: |
           set +e
@@ -95,4 +126,16 @@ jobs:
           result=$?
           tail -n 220 /tmp/branch-tests.log
           echo "Full test suite exit: $result"
-          exit 0
+          exit "$result"
+      - name: Enforce test audit results
+        if: ${{ always() }}
+        env:
+          COLLECTION: ${{ steps.collection.outcome }}
+          BROAD: ${{ steps.broad.outcome }}
+        run: |
+          for result in "$COLLECTION" "$BROAD"; do
+            if [ "$result" != success ]; then
+              echo "::error::Test audit failed or did not complete ($result); see individual steps."
+              exit 1
+            fi
+          done

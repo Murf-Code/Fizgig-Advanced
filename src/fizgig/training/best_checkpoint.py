@@ -91,7 +91,7 @@ class RollingBest:
         try:
             with open(path, encoding="utf-8") as f:
                 d = json.load(f)
-            if d.get("version") != 1 or d.get("mode") != self.mode:
+            if not isinstance(d, dict) or d.get("version") != 1 or d.get("mode") != self.mode:
                 return False
             if (self.mode == "train" and
                     (int(d.get("window")) != self.window or int(d.get("cooldown")) != self.cooldown)):

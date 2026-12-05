@@ -7,6 +7,7 @@ step ran out of VRAM and the driver moved part of it into shared GPU memory (sys
 12 GB RTX 4070 Ti, Krea 2 at 0.25 MP, Nov 2026: 1.07 s a validation pass, 3.9 s a step at swap 20, 22-66 s at swap
 17. One plain warning per run, never a stop.
 """
+from collections import deque
 from statistics import median
 
 BACKWARD_FACTOR = 3.0      # a training step against one forward pass, when it fits
@@ -21,7 +22,7 @@ class SlowStepWatch:
         self.swap = int(blocks_to_swap or 0)
         self.max_swap = int(max_swap or 0)
         self.seen = 0
-        self.dts = []
+        self.dts = deque(maxlen=WINDOW)
         self.told = False
 
     def set_pass(self, seconds, passes):
@@ -37,7 +38,7 @@ class SlowStepWatch:
         self.dts.append(float(step_s))
         if len(self.dts) < WINDOW:
             return None
-        now = median(self.dts[-WINDOW:])
+        now = median(self.dts)
         expected = self.pass_s * BACKWARD_FACTOR
         if now <= SLOW_FACTOR * expected:
             return None
