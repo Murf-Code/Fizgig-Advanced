@@ -26,7 +26,11 @@ const node=(name)=>({name,isConnected:true,dataset:{},children:[],textContent:""
   getClientRects:()=>[1],getBoundingClientRect:()=>({top:10,bottom:200,left:10,right:300}),
   animate(frames,options){calls.push({name,frames,options});return{cancel(){}}},querySelector:()=>null,querySelectorAll:()=>[]});
 const start=app.indexOf("/* TRAINING_MOTION_BEGIN"),end=app.indexOf("/* TRAINING_MOTION_END");
-const api=new Function("$","document","window","IntersectionObserver",app.slice(start,end)+"\nreturn {trainingMotionEntrance,trainingAnimate,trainingValue,trainingKeyedTiles,trainingMotionReset};")(()=>active,document,window,undefined);
+let clock=0, frameId=0; const frames=new Map();
+const raf=fn=>{frames.set(++frameId,fn);return frameId;};
+const caf=id=>frames.delete(id);
+const clip=svg=>svg._fgRevealRect;
+const api=new Function("$","document","window","IntersectionObserver","performance","requestAnimationFrame","cancelAnimationFrame","trainingLossClip",app.slice(start,end)+"\nreturn {trainingMotionEntrance,trainingAnimate,trainingValue,trainingKeyedTiles,trainingMotionReset};")(()=>active,document,window,undefined,{now:()=>clock},raf,caf,clip);
 const plot=node("plot"),bars=[node("bar0"),node("bar1"),node("bar2")];
 plot.querySelector=()=>bars[0];plot.querySelectorAll=()=>bars;
 leaf.inert=true;
@@ -50,10 +54,15 @@ assert.equal(calls.length,6);
 // A previously drawn SVG reuses its original clip and restarts its CSS animation.
 const clipEvents=[];
 const classes={add(c){clipEvents.push("+"+c)},remove(c){clipEvents.push("-"+c)}};
-const svg={_fgRevealRect:{classList:classes},classList:classes,getBoundingClientRect(){clipEvents.push("layout")}};
+let clipWidth;
+const svg={_fgRevealRect:{setAttribute(k,v){assert.equal(k,"width");clipWidth=v;}},viewBox:{baseVal:{width:420}},classList:classes,getBoundingClientRect(){clipEvents.push("layout")}};
 const chart=node("chart");chart.querySelector=()=>svg;
 assert.equal(api.trainingMotionEntrance(chart,"loss"),true);
-assert.deepEqual(clipEvents,["-fg-series-reveal","-fg-series-clip","layout","+fg-series-reveal","+fg-series-clip"]);
+assert.deepEqual(clipEvents,["-fg-series-reveal","layout","+fg-series-reveal"]);
+assert.equal(clipWidth,0);
+const advance=ms=>{clock=ms;const pending=[...frames.values()];frames.clear();pending.forEach(f=>f(clock));};
+advance(285);assert.ok(clipWidth>0&&clipWidth<420);
+advance(525);assert.equal(clipWidth,420);assert.equal(chart._trainingReveal,null);
 assert.equal(api.trainingMotionEntrance(chart,"loss"),false);
 const memory=node("memory");memory._valid=false;
 assert.equal(api.trainingMotionEntrance(memory,"memory"),false);

@@ -45,7 +45,7 @@ assert.ok(css.includes('#sec-output:not(:has(.form-row[data-key]))'));
 
 // Responsive bento uses the same real setting nodes and planner, with a distinct estimate area.
 assert.ok(!src.includes('id:"trainingBlockMemoryEstimate"'));
-assert.ok(app.includes('const target = separate || note;'));
+assert.ok(app.includes('const target = note;'));
 assert.ok(app.includes('target.append(live);'));
 assert.ok(css.includes('@container training-leaf (min-width:1150px)'));
 assert.ok(css.includes('grid-template-columns:minmax(0,1.15fr) minmax(0,1fr) minmax(0,1fr)'));

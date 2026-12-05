@@ -139,6 +139,7 @@ function choicePickerSignature(s) {
   return JSON.stringify([s.selectedIndex,s.disabled,choicePickerOptions(s)]);
 }
 function closeChoicePicker({restore=false,immediate=false}={}) {
+  if(immediate&&closingChoicePanel){closingChoicePanel.remove();closingChoicePanel=null;}
   const p=choicePicker;if(!p)return;choicePicker=null;
   p.select.classList.remove("fg-choice-open");
   for(const [key,value] of p.savedAttrs) {
@@ -147,7 +148,10 @@ function closeChoicePicker({restore=false,immediate=false}={}) {
   p.observer?.disconnect();
   if(restore&&p.select.isConnected&&!p.select.disabled&&!p.select.closest("[inert]"))p.select.focus({preventScroll:true});
   p.panel.setAttribute("aria-hidden","true");p.panel.inert=true;
-  function remove(){if(p.panel.matches(":popover-open"))p.panel.hidePopover();p.panel.remove();if(closingChoicePanel===p.panel)closingChoicePanel=null;}
+  function remove(){
+    if(p.topLayer&&p.panel.isConnected){try{p.panel.hidePopover();}catch{/* already dismissed */}}
+    p.panel.remove();if(closingChoicePanel===p.panel)closingChoicePanel=null;
+  }
   if(immediate||matchMedia("(prefers-reduced-motion: reduce)").matches){remove();return;}
   closingChoicePanel=p.panel;p.panel.classList.add("fg-choice-closing");setTimeout(remove,105);
 }
@@ -242,7 +246,7 @@ function openChoicePicker(s,{keyboard=false,initial=""}={}) {
   // a modal. Older webviews fall back to a fixed overlay in the owning dialog.
   const owner=s.closest("dialog[open]")||document.body;
   owner.append(panel);
-  if(typeof panel.showPopover==="function"){panel.setAttribute("popover","manual");try{panel.showPopover();}catch{panel.removeAttribute("popover");}}
+  if(typeof panel.showPopover==="function"){panel.setAttribute("popover","manual");try{panel.showPopover();p.topLayer=true;}catch{panel.removeAttribute("popover");}}
   choicePicker=p;s.classList.add("fg-choice-open");s.setAttribute("aria-expanded","true");s.setAttribute("aria-controls",list.id);s.setAttribute("aria-haspopup","listbox");
   choicePickerRender(p,p.search?initial:"");
   if(p.search){p.search.focus({preventScroll:true});s.setAttribute("tabindex","-1");s.setAttribute("aria-hidden","true");s.removeAttribute("aria-activedescendant");}
@@ -1456,6 +1460,11 @@ function buildTimestepMap(spec) {
     if (data && !data.error) status.textContent = "Explore the chart or select a zone to learn what it tends to affect.";
   };
   const binAt = e => {
+    const matrix=svg.getScreenCTM?.();
+    if(matrix&&typeof svg.createSVGPoint==="function"){
+      const point=svg.createSVGPoint();point.x=e.clientX;point.y=e.clientY;
+      return Math.floor((point.matrixTransform(matrix.inverse()).x-x)/bw);
+    }
     const r = svg.getBoundingClientRect();
     return Math.floor(((e.clientX-r.left)/Math.max(1,r.width)*420-x)/bw);
   };
