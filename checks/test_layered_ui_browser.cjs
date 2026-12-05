@@ -164,6 +164,32 @@ const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default
   assert.equal(await page.locator("#runLoss .fg-wait-pigeon").count(),0);
   await page.evaluate(()=>window.testStartup({state:"idle"}));
   assert.equal(await shells.count(),5);
+  // The console's default uses the same responsive size as the main plot,
+  // reserving room for the log tabs, toolbar and panel padding. An existing
+  // manually resized or restored inline height wins at every viewport.
+  await page.evaluate(()=>{
+    const tab=document.getElementById("tab-training");
+    const card=document.createElement("div");
+    card.className="training-log-card";
+    card.innerHTML='<pre class="console-terminal" id="console">Training output</pre>';
+    tab.prepend(card);
+  });
+  for(const height of [1000,800,600]){
+    await page.setViewportSize({width:1000,height});
+    const sizes=await page.evaluate(()=>{
+      const log=document.getElementById("console"),plot=document.querySelector("#runLoss .training-loss-compact > .loss-graph-plot");
+      return {log:log.getBoundingClientRect().height,plot:plot.getBoundingClientRect().height,inline:log.style.height};
+    });
+    assert.ok(Math.abs(sizes.plot-Math.min(240,Math.max(145,height*.26)))<1,JSON.stringify(sizes));
+    assert.ok(Math.abs(sizes.log-Math.max(130,sizes.plot-72))<1,JSON.stringify(sizes));
+    assert.equal(sizes.inline,"");
+  }
+  await page.locator("#console").evaluate(n=>n.style.height="220px");
+  for(const height of [800,1000]){
+    await page.setViewportSize({width:1000,height});
+    assert.ok(Math.abs((await page.locator("#console").boundingBox()).height-220)<1);
+  }
+  await page.locator("#console").evaluate(n=>{n.style.height="";n.parentElement.remove();});
   assert.deepEqual(errors,[]);
   console.log("Chromium: picker mouse/keyboard, filter aliases, Escape, native exclusions, restored values, three-zone graph and computed colors passed.");
  }finally{await browser.close();}

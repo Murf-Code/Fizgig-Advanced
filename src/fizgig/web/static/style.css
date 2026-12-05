@@ -6744,7 +6744,7 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training .training-live-actions { margin:6px 0; gap:6px; }
 #tab-training .training-monitor-grid { gap:8px; }
 #tab-training .training-monitor-grid .run-card > .card-content { padding-top:2px; }
-#tab-training .training-loss-compact .loss-graph-svg { max-height:clamp(145px,26vh,240px); }
+#tab-training .training-loss-compact .loss-graph-svg { max-height:var(--training-main-plot-height,clamp(145px,26vh,240px)); }
 #tab-training .training-core-card .total-vram-summary { align-items:center; }
 #tab-training .training-core-card .vram-view-switch { margin:0; }
 #tab-training .training-core-card .vram-view-switch button { padding:4px 7px; }
@@ -7391,7 +7391,13 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training .fg-training-placeholder { margin:8px 0; }
 #tab-training .fg-startup-heading small { color:var(--text-secondary); font-size:11px; font-weight:400; }
 #tab-training .fg-startup-heading { justify-content:space-between; }
-#tab-training .training-loss-compact > .loss-graph-plot { box-sizing:border-box; height:clamp(145px,26vh,240px); position:relative; }
+/* Share the main plot's responsive height with the default console.
+   The log's tabs, toolbar and padding consume more space than the graph's
+   legend, so subtract their approximate difference. The existing inline
+   height (native resize / saved preference) always takes precedence. */
+#tab-training { --training-main-plot-height:clamp(145px,26vh,240px); }
+#tab-training .training-log-card #console { height:max(130px,calc(var(--training-main-plot-height) - 72px)); }
+#tab-training .training-loss-compact > .loss-graph-plot { box-sizing:border-box; height:var(--training-main-plot-height); position:relative; }
 #tab-training .training-loss-compact > .loss-graph-plot > .loss-graph-svg { position:absolute; inset:0; width:100%; height:100%; max-height:none; }
 #tab-training .fg-wait-plot { position:relative; display:grid; place-items:center; overflow:hidden;
   background:repeating-linear-gradient(to bottom,transparent 0,transparent calc(25% - 1px),color-mix(in srgb,var(--border) 65%,transparent) calc(25% - 1px),color-mix(in srgb,var(--border) 65%,transparent) 25%),var(--bg-deep); }
