@@ -1205,6 +1205,12 @@ const COMPACT_SETTING_FALLBACKS = {
   MAX_TRAIN_EPOCHS:"Maximum number of complete passes through the training dataset.",
   LEARNING_RATE:"Starting learning rate for the optimizer. With Adaptive LR enabled, the rate can adjust during training."
 };
+// Do not show a previously fetched PoLoRA-specific note for a different optimizer.
+function optimizerScopedNote(key, note, optimizer) {
+  if (key === "ADAPTIVE_LR" && note.startsWith("PoLoRA / Polaris-ME adapts its real learning rate") &&
+      !["polora","polaris_me"].includes(String(optimizer || "").trim().toLowerCase())) return "";
+  return note;
+}
 function compactSettingReferenceNote(key, note) {
   // Only known informational notes move into help; unknown optimizer messages stay visible.
   if (key === "FAMILY_KIND" || key === "TIMESTEP_SPREAD") return true;
@@ -2954,7 +2960,7 @@ async function refreshState() {
                         : el("div", {text: line});
         }));
       } else {
-        const note = S.state.notes[k] || "";
+        const note = optimizerScopedNote(k,S.state.notes[k] || "",S.values.OPTIMIZER_TYPE);
         n.textContent = row._compactHelp && compactSettingReferenceNote(k, note) && !(S.state.actions || {})[k] ? "" : note;
       }
       if (k === "BLOCKS_SWAP") showVramPlan(n, S.state.vram_plan);
@@ -3136,6 +3142,10 @@ function setFolderOpt(rel, key, val) {
 
 const refreshFormDebounced = debounce(refreshState, 85);
 function refreshStateSoon() {
+  // Clear stale optimizer-specific guidance immediately, while the next form response is pending.
+  const adaptiveNote = $("note_ADAPTIVE_LR");
+  if(adaptiveNote && !optimizerScopedNote("ADAPTIVE_LR",adaptiveNote.textContent,S.values.OPTIMIZER_TYPE))
+    adaptiveNote.textContent="";
   // Invalidate any older form/estimate immediately, even during debounce.
   S._formRequestId = (S._formRequestId || 0) + 1;
   refreshFormDebounced();
