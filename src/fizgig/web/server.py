@@ -409,7 +409,7 @@ def _log_where():
 # ---- prefs and the web UI's own state ---------------------------------------------------------------------------
 def _read_json(path) -> dict:
     if path in (PREFS_FILE, STATE_FILE, LAST_USED_FILE):
-        return user_data.read_json(path, dict, {}) 
+        return user_data.read_json(path, dict, {})
     try:
         with open(path, encoding="utf-8") as f:
             d = json.load(f)
@@ -5566,14 +5566,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json({"ok": True})
             if path == "/api/state":
                 one = b.get("model_values")
-                if isinstance(one, dict) and one.get("family") and isinstance(one.get("values"), dict):
-                    with _lock:                         # one model's settings, merged into the saved ones
+                changes = {k: v for k, v in b.items() if k in ("family", "image_folder", "tab", "captions", "prep")}
+                model_change = isinstance(one, dict) and one.get("family") and isinstance(one.get("values"), dict)
+                if model_change or changes:
+                    # Commit the entire autosave together: no partial state or
+                    # extra backup rotation between model settings and its folder.
+                    with _lock:
                         st = load_state()
-                        vals = st.get("values") if isinstance(st.get("values"), dict) else {}
-                        vals[str(one["family"])] = _draft_values(one["values"])
-                        st["values"] = vals
+                        if model_change:
+                            vals = st.get("values") if isinstance(st.get("values"), dict) else {}
+                            vals[str(one["family"])] = _draft_values(one["values"])
+                            st["values"] = vals
+                        st.update(changes)
                         _write_json(STATE_FILE, st)
-                save_state({k: v for k, v in b.items() if k in ("family", "image_folder", "tab", "captions", "prep")})
                 if isinstance(b.get("image_folder"), str) and b["image_folder"].strip():
                     update_last_used({"image_folder": b["image_folder"].strip()})     # the desktop shows it too
                     remember_folder(b["image_folder"])
