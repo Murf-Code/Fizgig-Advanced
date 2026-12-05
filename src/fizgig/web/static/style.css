@@ -6301,8 +6301,8 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 .optimizer-vram-name { display:inline-flex; gap:5px; align-items:baseline; }
 .total-vram-reduction { color:var(--text-secondary); }
 .total-vram-over { color:#ef4444; font-size:11px; font-weight:600; }
-.vram-color-base,.vram-color-model { background:#6489ce; }
-.vram-color-runtime { background:#898399; }
+.vram-color-base,.vram-color-model { background:#5b85e3; }
+.vram-color-runtime { background:#d88d52; }
 .vram-color-adapter,.vram-color-state { background:#a78bfa; }
 .vram-color-weights { background:#2cb8a3; }
 .vram-color-gradients { background:#60a5fa; }
@@ -6311,8 +6311,8 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 .vram-color-ema { background:#59b96c; }
 .vram-color-reserve { background:#c2a45a; }
 .vram-color-other { background:#4db9c6; }
-.vram-color-margin { background:#8490a2; }
-.vram-color-existing { background:#71717a; }
+.vram-color-margin { background:#92a4d5; }
+.vram-color-existing { background:#c77591; }
 .vram-color-headroom { background:#000; }
 
 /* Keep the capacity readout concise at the same width as optimizer estimates. */
