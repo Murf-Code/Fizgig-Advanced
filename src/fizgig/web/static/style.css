@@ -6973,3 +6973,17 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 
 /* Resume labels stay intact beneath the field title, even in compact training cards. */
 #tab-training .form-row.row-resume .field-label::after { display:block; width:max-content; margin:3px 0 0; white-space:nowrap; line-height:1.4; }
+
+/* Learning rate: the value comes first, with the resume status centered beneath it. */
+#tab-training .form-row.row-resume[data-key="LEARNING_RATE"] > .field-row {
+  display:grid; grid-template-columns:minmax(0,1fr); gap:3px;
+}
+#tab-training .form-row.row-resume[data-key="LEARNING_RATE"] > .field-row > .field-label::after { content:none; }
+#tab-training .form-row.row-resume[data-key="LEARNING_RATE"] > .field-row > input {
+  width:100%!important; min-width:0; box-sizing:border-box;
+}
+#tab-training .form-row.row-resume[data-key="LEARNING_RATE"] > .field-row::after {
+  content:"Applies on Resume"; justify-self:center; max-width:100%; box-sizing:border-box;
+  padding:1px 6px; border-radius:999px; text-align:center; line-height:1.4;
+  font-size:7pt; font-weight:600; letter-spacing:.02em; color:var(--text-on-color); background:var(--accent);
+}
