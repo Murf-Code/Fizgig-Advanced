@@ -1,6 +1,6 @@
 # Samples refresh / comparison gallery
 
-Status: planned, isolated feature branch from WIP (2026-12-03). User requested a separate sample refresh/update branch inspired by the LittleBit comparison HTML. Do not divert the current compression release into this feature.
+Status: planned (2026-12-03); plan preserved in canonical WIP on 2026-12-05. The documentation-only `test/sample-refresh` branch was retired after preservation; no feature code was merged. User requested a separate sample refresh/update branch inspired by the LittleBit comparison HTML. Create a fresh feature branch when implementation is authorized. Do not divert the current compression release into this feature.
 
 ## Intended workflow
 - Preserve existing Fizgig native family preview generation, sampling defaults, Turbo handling, low-memory safeguards and queue ownership; avoid a separate sampler.

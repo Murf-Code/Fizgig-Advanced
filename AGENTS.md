@@ -6,7 +6,7 @@ These are standing project instructions for coding agents and contributors. Pres
 
 - Prioritize training quality, numerical stability, performance and usability.
 - Prefer intelligent automation over additional user settings.
-- Remove unnecessary controls rather than introducing more complexity.
+- Prefer simpler controls and avoid introducing unnecessary complexity. Intentional UI simplification or feature changes remain valid in separately scoped design work; bug testing and behavior-preserving optimization must not remove existing capabilities or controls incidentally.
 - Preserve proven functionality when introducing experimental features.
 - Never assume lower training loss alone means better learning.
 - Challenge assumptions using measured evidence.
@@ -152,7 +152,7 @@ For particularly complex research, follow an iterative cycle of implementation, 
 
 ## 8. Testing and reporting
 
-- In conservative maintenance audits, preserve existing features, UI behavior, supported configurations, saved settings, checkpoints and runs. Investigate history before changing apparently redundant or unusual code.
+- During bug testing, conservative maintenance and optimization, preserve existing features, UI behavior, supported configurations, saved settings, checkpoints and runs. Investigate history before changing apparently redundant or unusual code. This is a maintenance scope constraint, not a blanket prohibition on intentional, separately requested or user-approved UI/design changes.
 - Fix root causes, demonstrate equivalent behavior for efficiency/cleanup changes, and add regressions for confirmed defects and uncommon interactions. Re-read the resulting changes adversarially. Seek user approval separately for risky redesigns or reversals of settled research/design decisions.
 - Test changes before declaring them complete whenever the required environment is available.
 - Add regression tests for discovered bugs.
@@ -163,7 +163,7 @@ For particularly complex research, follow an iterative cycle of implementation, 
 
 ## 9. Project continuity
 
-- Read [RESEARCH_STATUS.md](RESEARCH_STATUS.md), the [consolidated memory bank](docs/memory-bank/README.md), and the linked experiment records before proposing, repeating or changing research. Check the canonical WIP ledger for newer entries when working on a research branch.
+- Read [RESEARCH_STATUS.md](RESEARCH_STATUS.md), the [consolidated memory bank](docs/memory-bank/README.md), its [current maintenance status](docs/memory-bank/MAINTENANCE_STATUS.md), and the linked experiment records before proposing, repeating or changing research. Check the canonical WIP ledger for newer entries when working on a research branch.
 - Update the canonical WIP research ledger after substantive findings, including negative results, evidence provenance, remaining gates and branch ownership. Synchronize active branch copies without merging unrelated code. Do not silently reopen closed research.
 
 - Consult existing research reports before repeating experiments.
