@@ -4826,7 +4826,12 @@ function nonOverlappingPoll(fn) {
   return async () => {
     if (pending) return;
     pending = true;
-    try { await fn(); } finally { pending = false; }
+    const controller = new AbortController();
+    const deadline = setTimeout(() => controller.abort(), 30000);
+    try { await fn(controller.signal); } finally {
+      clearTimeout(deadline);
+      pending = false;
+    }
   };
 }
 
@@ -4844,10 +4849,10 @@ function responseOrder() {
 }
 const runResponse = responseOrder(), statsResponse = responseOrder();
 
-async function pollRun() {
+async function pollRun(signal) {
   const accept = runResponse();
   let result;
-  try { result = await api("/api/run"); } catch (e) { return; }
+  try { result = await api("/api/run", undefined, signal); } catch (e) { return; }
   if (!accept()) return;
   S.run = result;
   trainingLiveIndicator();
@@ -5329,10 +5334,10 @@ function showSharedGpuRam(s) {
     s.shared_gpu_bytes >= 512 * 2**20;
 }
 
-async function pollStats() {
+async function pollStats(signal) {
   const accept = statsResponse();
   let s;
-  try { s = await api("/api/stats"); } catch (e) { return; }     // the server restarts
+  try { s = await api("/api/stats", undefined, signal); } catch (e) { return; }     // the server restarts
   if (!accept()) return;
   S.stats = s;
   const gb = (b) => (b / 2 ** 30).toFixed(1);
@@ -5745,10 +5750,10 @@ async function loadGallery() {
   // redrawn only when something changed (a new preview, another run or view), and never under a clip or song that
   // is playing - the 15 s refresh used to rebuild the gallery and stop it
   // (with each picture's prompt and the epochs' records: one written after its pictures appear still redraws)
-  const sig = [run, view, training(), ...g.items.map((it) => it.name + "@" + it.time + "@" + (it.prompt || "")),
-    JSON.stringify(g.epoch_prompts || {})].join("|");
+  const sig = JSON.stringify([dir, run, view, training(), S.fam && S.fam.key,
+    g.items, g.prompts || [], g.epoch_prompts || {}, g.loras || {}, g.preview_labels || {}]);
   const playing = [...host.querySelectorAll("video, audio")].some((m) => !m.paused);
-  if (S.gal && S.gal.sig === sig || (playing && S.gal && S.gal.run === run)) {
+  if (S.gal && S.gal.sig === sig || (playing && S.gal && S.gal.run === run && S.gal.dir === dir)) {
     likenessShow(dir, g.items, run, view); styleShow(dir, g.items, run); return; }
   host.innerHTML = "";
   host.classList.toggle("gallery-as-grid", view === "grid");
@@ -5759,7 +5764,7 @@ async function loadGallery() {
   if (view === "grid" && g.items.length) host.append(previewGrid(g.items, g.prompts || [], eager));
   else for (const it of g.items.slice(0, 120))
     host.append(previewFigure(withLora(it, g.loras, S.fam && S.fam.key), g.prompts || [], eager, g.epoch_prompts));
-  S.gal = {items: g.items, run, sig};
+  S.gal = {items: g.items, run, dir, sig};
   likenessShow(dir, g.items, run, view);
   styleShow(dir, g.items, run);
   const others = g.runs.filter((r) => r !== run).length;
@@ -6798,12 +6803,14 @@ async function loadCheckpoints() {
   const requestId = S._checkpointRequestId = (S._checkpointRequestId || 0) + 1;
   const out = S.run.output_dir || S.values.LORA_OUTPUT_DIR;
   const host = $("checkpoints");
-  if (!out) { host.innerHTML = ""; return; }
+  if (!out) { host.innerHTML = ""; delete host._checkpointSignature; return; }
   const r = await api("/api/checkpoints?dir=" + encodeURIComponent(out)).catch(() => ({items: []}));
   if (requestId !== S._checkpointRequestId || out !== (S.run.output_dir || S.values.LORA_OUTPUT_DIR)) return;
+  const run = currentRunName();
+  const signature = JSON.stringify([out, run, !!S.ckptAll, S.fam && S.fam.key, training(), r.items]);
+  if (host._checkpointSignature === signature) return;
   host.innerHTML = "";
   const size = (b) => b >= 2 ** 30 ? (b / 2 ** 30).toFixed(1) + " GB" : (b / 2 ** 20).toFixed(0) + " MB";
-  const run = currentRunName();
   const mine = r.items.filter((it) => it.run === run);
   const shown = S.ckptAll ? r.items : mine;
   for (const it of shown) {
@@ -6823,6 +6830,7 @@ async function loadCheckpoints() {
     others ? el("a", {href: "#", class: "inline-link", text: S.ckptAll ? `Only ${run}'s` :
       `Show the ${others} from other runs in this folder`,
       onclick: (e) => { e.preventDefault(); S.ckptAll = !S.ckptAll; loadCheckpoints(); }}) : document.createTextNode(""));
+  host._checkpointSignature = signature;
 }
 
 // the Previews so far card: what this run's previews render with (recorded by the trainer when the run started)
