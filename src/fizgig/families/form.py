@@ -87,7 +87,7 @@ OPTIMIZER_TYPE_TIPS = {
     "adamw8bit": "AdamW with 8-bit optimizer state. Fizgig's default and the usual recipe.",
     "adamw": "AdamW with full-precision state. Uses more VRAM than the 8-bit version.",
     "adamw_me": "Experimental Matrix recipe: 32 MiB bounded foreach groups. Rank64 isolated workspace 907.72 to 32 MiB versus unbounded foreach; fused AdamW measured zero warm extra allocation.",
-    "adamw8bit_me": "Native AdamW8bit alias, not a separate algorithm. Rank64 isolated state 454.48 MiB; zero measured warm extra PyTorch allocation.",
+    "adamw8bit_me": "Legacy selection: uses native AdamW8bit. No separate ME implementation.",
     "lion_me": "Experimental FP32 Lion bounded dispatch, 128 MiB gradient staging; starting LR 0.000025. Faster than the native FP32 control in the isolated rank64 benchmark, not necessarily less resident memory.",
     "ademamix_me": "Experimental FP32 AdEMAMix bounded dispatch, 32 MiB gradient staging; starting LR 0.00025. Additional moment packing and FP32 state are charged in the planner.",
     "adafactor": "Factored state, much smaller than AdamW's. The default for full fine-tunes. Uses the Learning Rate box.",
@@ -244,7 +244,7 @@ OPTIMIZER_CHOICE_LABELS = {
     "lion8bit": "Lion8bit", "prodigy": "Prodigy",
     "automagic4": "Automagic v4", "automagic3": "Automagic v3",
     "adamw_me": "AdamW-ME (experimental)",
-    "adamw8bit_me": "AdamW8bit-ME (native alias)",
+    "adamw8bit_me": "AdamW8bit (legacy selection)",
     "lion_me": "Lion-ME (experimental)", "ademamix_me": "AdEMAMix-ME (experimental)",
     "soap": "SOAP (legacy run)",
 }
