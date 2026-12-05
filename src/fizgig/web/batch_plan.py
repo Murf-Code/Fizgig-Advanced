@@ -21,6 +21,40 @@ _preview_running = False          # at most one live estimate subprocess at once
 _preview_changed = threading.Condition(_lock)
 _preview_requests = {}           # bounded opaque polling tokens; no repeated form construction
 _PREVIEW_REQUEST_LIMIT = 64
+_CACHE_LIMIT = 256
+
+
+def _file_revision(path):
+    """Cheap file identity; a missing optional input is a distinct cache revision."""
+    if not path:
+        return None
+    try:
+        st = os.stat(path)
+        return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    except OSError:
+        return None
+
+
+def _cache_key(prefix, desc, req, run, env, cache_epoch):
+    gpu = tuple((k, env.get(k, "")) for k in (
+        "CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "FIZGIG_SIM_VRAM_GB"))
+    revisions = tuple(_file_revision(run.get(k)) for k in (
+        "dit_path", "refined_archive", "training_adapter", "context_lora_path"))
+    return (prefix, desc.key, *req, json.dumps(run, sort_keys=True), revisions, gpu, cache_epoch)
+
+
+def _prune_cache():
+    """Called under _lock. Never evict an active subprocess entry."""
+    now = time.time()
+    for key, (at, result) in list(_cache.items()):
+        if result != "running" and now - at > KEEP_S:
+            _cache.pop(key, None)
+    excess = len(_cache) - _CACHE_LIMIT
+    if excess > 0:
+        finished = sorted(((at, key) for key, (at, result) in _cache.items() if result != "running"),
+                          key=lambda pair: pair[0])
+        for _, key in finished[:excess]:
+            _cache.pop(key, None)
 
 
 def request(desc, values, *, preview=False):
@@ -42,8 +76,14 @@ def request(desc, values, *, preview=False):
         return None
     if not math.isfinite(mp) or mp <= 0:
         return None
-    side = launch.train_side(mp)
-    return precision, swap, side * side / 1e6, batch
+    try:
+        side = launch.train_side(mp)
+        area = side * side / 1e6
+    except (OverflowError, ValueError):
+        return None
+    if side <= 0 or not math.isfinite(area):
+        return None
+    return precision, swap, area, batch
 
 
 def models(desc, lookup):
@@ -70,9 +110,11 @@ def run_for(desc, values, files, *, margin_gb=None):
     try:
         rank = int(values.get("NETWORK_DIM", 16) if values.get("NETWORK_DIM") not in (None, "") else 16)
         factor = int(values.get("LOKR_FACTOR", 8) if values.get("LOKR_FACTOR") not in (None, "") else 8)
-        if rank <= 0 or factor <= 0:
+        if rank <= 0 or factor <= 0 or any(
+                isinstance(values.get(k), (float, bool)) and (isinstance(values[k], bool) or values[k] != n)
+                for k, n in (("NETWORK_DIM", rank), ("LOKR_FACTOR", factor))):
             return None
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
         return None  # a partially typed number is not a valid run
     # Mirror the launcher's training block selection.
     blocks = []
@@ -167,20 +209,22 @@ def _run(key, family, req, env, run=None, preview=False):
             print(f"[memory planner] {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
     with _preview_changed:
         _cache[key] = (time.time(), got)
+        _prune_cache()
         if preview:
             _preview_running = False
             _preview_changed.notify_all()
 
 
-def line(desc, values, env, busy=False, files=None, margin_gb=None):
+def line(desc, values, env, busy=False, files=None, margin_gb=None, cache_epoch=None):
     """(note or "", pending) for the Batch size row. busy: a run is training on this card now, so its free memory
     says nothing about an empty card's - no note. files: models(desc, ...), for an own_plan family."""
     req = None if busy else request(desc, values)
     run = run_for(desc, values, files, margin_gb=margin_gb) if req else None
     if req is None or run is None:
         return "", False
-    key = (desc.key,) + req + ((json.dumps(run, sort_keys=True),) if run else ())
+    key = _cache_key("batch", desc, req, run, env, cache_epoch)
     with _lock:
+        _prune_cache()
         at, got = _cache.get(key, (0, "new"))
         if got == "new" or (got != "running" and time.time() - at > KEEP_S):
             _cache[key] = (time.time(), "running")
@@ -277,14 +321,12 @@ def preview(desc, values, env, busy=False, files=None, margin_gb=None, cache_epo
     if run["network_type"] != "lora":
         return {"unavailable": True, "reason": "This memory estimate is available for standard LoRA, not LoKR."}, False
     # A changed GPU selection or replaced model invalidates cached results.
-    try:
-        stat = os.stat(run["dit_path"])
-    except OSError:
+    key = _cache_key("preview", desc, req, run, env, cache_epoch)
+    if key[-3][0] is None:
         return {"unavailable": True, "reason": "The planner cannot access the training model file. Check Preferences."}, False
-    gpu_key = tuple((k, env.get(k, "")) for k in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "FIZGIG_SIM_VRAM_GB"))
-    key = ("preview", desc.key) + req + (json.dumps(run, sort_keys=True), stat.st_mtime_ns, stat.st_size, gpu_key, cache_epoch)
     token = hashlib.sha256(repr(key).encode()).hexdigest()
     with _lock:
+        _prune_cache()
         _preview_requests.pop(token, None)
         _preview_requests[token] = (key, desc, req, env, run, auto_batch, issue, conditional)
         while len(_preview_requests) > _PREVIEW_REQUEST_LIMIT:
