@@ -5750,9 +5750,10 @@ function runSummary() {
       catch (_) { label.textContent="Copy failed"; }
       setTimeout(()=>{label.textContent="Copy";},1800);
     });
-    const bar=el("div",{},copy);
-    bar.style.cssText="display:flex;justify-content:flex-end;margin-bottom:4px";
-    view.full=el("div",{},bar,pre);
+    copy.style.cssText += ";position:absolute;top:8px;right:18px;z-index:1;background:var(--bg-raised)";
+    pre.style.paddingTop = "36px";
+    view.full=el("div",{},pre,copy);
+    view.full.style.position="relative";
     view.fullText=fullText;
     view.body.append(view.full);
   }
