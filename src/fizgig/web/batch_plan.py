@@ -6,6 +6,7 @@ plan_pictures with the run's model file and adapter settings). The planner impor
 kept a minute per setup, and line() says "working it out" until one is in."""
 import hashlib
 import json
+import math
 import os
 import subprocess
 import sys
@@ -39,7 +40,7 @@ def request(desc, values, *, preview=False):
         mp = float(str(values.get("DATASET_MEGAPIXELS") or "").split()[0])
     except (ValueError, IndexError):
         return None
-    if mp <= 0:
+    if not math.isfinite(mp) or mp <= 0:
         return None
     side = launch.train_side(mp)
     return precision, swap, side * side / 1e6, batch
@@ -67,8 +68,8 @@ def run_for(desc, values, files, *, margin_gb=None):
             and not launch.slider_on(desc, values))
     adapter = desc.training_adapter and values.get("FAMILY_TRAINING_ADAPTER", True)
     try:
-        rank = int(values.get("NETWORK_DIM") or 16)
-        factor = int(values.get("LOKR_FACTOR") or 8)
+        rank = int(values.get("NETWORK_DIM", 16) if values.get("NETWORK_DIM") not in (None, "") else 16)
+        factor = int(values.get("LOKR_FACTOR", 8) if values.get("LOKR_FACTOR") not in (None, "") else 8)
         if rank <= 0 or factor <= 0:
             return None
     except (ValueError, TypeError):
@@ -243,7 +244,7 @@ def refined_preview_issue(desc, values, req, run):
     return None
 
 
-def preview(desc, values, env, busy=False, files=None, margin_gb=None):
+def preview(desc, values, env, busy=False, files=None, margin_gb=None, cache_epoch=None):
     """Cached shared-planner estimate, also for batch one and manual swap."""
     global _preview_running
     if busy:
@@ -281,7 +282,7 @@ def preview(desc, values, env, busy=False, files=None, margin_gb=None):
     except OSError:
         return {"unavailable": True, "reason": "The planner cannot access the training model file. Check Preferences."}, False
     gpu_key = tuple((k, env.get(k, "")) for k in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "FIZGIG_SIM_VRAM_GB"))
-    key = ("preview", desc.key) + req + (json.dumps(run, sort_keys=True), stat.st_mtime_ns, stat.st_size, gpu_key)
+    key = ("preview", desc.key) + req + (json.dumps(run, sort_keys=True), stat.st_mtime_ns, stat.st_size, gpu_key, cache_epoch)
     token = hashlib.sha256(repr(key).encode()).hexdigest()
     with _lock:
         _preview_requests.pop(token, None)
@@ -312,6 +313,7 @@ def _preview_result(token, *, wait=False):
                     _preview_running = True
                     _cache[key] = (time.time(), "running")
                     threading.Thread(target=_run, args=(key, desc.key, req, env, run, True), daemon=True).start()
+                # Never return an expired estimate just because a different job owns the worker.
                 got = "running"
             if got != "running":
                 break
@@ -425,7 +427,13 @@ if __name__ == "__main__":        # the subprocess: [family, precision, blocks_t
         print(json.dumps(optimizer_preview(desc, driver, run)))
         raise SystemExit
     if not torch.cuda.is_available():
-        print(json.dumps({"unavailable": True, "reason": "No CUDA GPU is visible to the memory planner. Check the GPU selection and PyTorch installation."}) if previewing else "null")
+        if previewing:
+            result = {"unavailable": True, "reason": "No CUDA GPU is visible to the memory planner. Check the GPU selection and PyTorch installation."}
+            if run and run.get("network_type") == "lora":
+                result.update(optimizer_preview(desc, driver, run))
+            print(json.dumps(result))
+        else:
+            print("null")
         raise SystemExit
     free = quant.free_vram_gb()
 
