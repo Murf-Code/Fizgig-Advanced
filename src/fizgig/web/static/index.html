@@ -84,7 +84,7 @@
         <div class="side-brand"><img src="/icon.png" alt="" onerror="this.style.display='none'">
           <span>Fizgig Advanced<small>LoRA &amp; Fine-tune Studio</small></span></div>
         <button class="tabs-toggle" id="tabsToggle" aria-expanded="false" aria-controls="tabs"
-          title="The tabs"><span class="tabs-toggle-icon">☰</span><span id="tabsToggleName">1. Start</span>
+          title="The tabs"><span class="tabs-toggle-icon">☰</span><span id="tabsToggleName">1. Setup</span><span id="trainingMobileLive" class="fg-tab-live" hidden><span class="fg-live-dot" aria-hidden="true"></span>Live</span>
           <span class="tabs-toggle-caret">▾</span></button>
         <nav class="tab-bar-scroller" id="tabs">
           <details class="side-section" data-side-section="train" open>
@@ -93,11 +93,11 @@
             </summary>
             <div class="side-section-items">
 
-          <button class="tab-item active" data-tab="start"><i></i><span>1. Start</span></button>
+          <button class="tab-item active" data-tab="start"><i></i><span>1. Setup</span></button>
           <button class="tab-item" data-tab="prep"><i></i><span>2. Image Prep</span></button>
           <button class="tab-item" data-tab="captions"><i></i><span>3. Captions</span></button>
           <button class="tab-item" data-tab="samples"><i></i><span>4. Samples</span></button>
-          <button class="tab-item" data-tab="training"><i></i><span>5. Training</span></button>
+          <button class="tab-item" data-tab="training"><i></i><span>5. Training</span><span id="trainingTabLive" class="fg-tab-live" hidden><span class="fg-live-dot" aria-hidden="true"></span>Live</span></button>
             </div>
           </details>
           <details class="side-section" data-side-section="after" open>
