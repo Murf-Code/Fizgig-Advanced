@@ -7337,6 +7337,175 @@ function lossGraph(data) {
   return box;
 }
 
+// Training info: separate metric scales by default; the original combined graph remains available.
+const TRAIN_GRAPH_LAYOUT = "fizgig_training_graph_layout";
+function trainingGraph(data) {
+  const box = el("div", {class: "loss-graph"});
+  let mode = "split";
+  try { if (localStorage.getItem(TRAIN_GRAPH_LAYOUT) === "combined") mode = "combined"; } catch (_) {}
+  const body = el("div", {});
+  const split = el("button", {class: "btn btn-sm", type: "button", text: "Split"});
+  const combined = el("button", {class: "btn btn-sm", type: "button", text: "Combined"});
+  const toolbar = el("div", {class: "field-row loss-graph-ctl"},
+    el("span", {class: "field-label", text: "Graph view"}), split, combined);
+  function show(next) {
+    mode = next;
+    try { localStorage.setItem(TRAIN_GRAPH_LAYOUT, mode); } catch (_) {}
+    for (const [button, value] of [[split, "split"], [combined, "combined"]]) {
+      button.setAttribute("aria-pressed", String(mode === value));
+      button.style.fontWeight = mode === value ? "700" : "";
+      button.style.borderColor = mode === value ? "var(--accent)" : "";
+    }
+    body.replaceChildren(mode === "combined" ? lossGraph(data) : splitTrainingGraphs(data));
+  }
+  split.addEventListener("click", () => { if (mode !== "split") show("split"); });
+  combined.addEventListener("click", () => { if (mode !== "combined") show("combined"); });
+  box.append(toolbar, body);
+  show(mode);
+  return box;
+}
+
+function splitTrainingGraphs(data) {
+  const grid = el("div", {});
+  Object.assign(grid.style, {display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 340px), 1fr))", gap: "12px"});
+  const valid = (v) => v != null && Number.isFinite(Number(v));
+  const rows = (a, i) => (a || []).filter(p => valid(p[0]) && valid(p[i]));
+  const pts = rows(data.points, 2), em = rows(data.epoch_mean, 2), ra = rows(data.running_avg, 1);
+  const val = rows(data.val, 2), lr = rows(pts, 3), pf = rows(data.polora, 1);
+  if (pts.length < 2) return el("div", {class: "field-hint", text: "The graphs fill in as the run trains."});
+  const settings = lgSet();
+  const x0 = Math.min(pts[0][0], val.length ? val[0][0] : pts[0][0]);
+  const x1 = Math.max(pts[pts.length - 1][0], val.length ? val[val.length - 1][0] : x0);
+  const starts = data.epochs || [], emAt = new Map(em.map(p => [p[1], p[0]]));
+  const ends = starts.map((p, i) => [p[0], emAt.get(p[0]) ?? (i + 1 < starts.length ? starts[i + 1][1] - 1 : null)])
+    .filter(p => p[1] != null && p[1] >= x0 && p[1] <= x1);
+  const series = (name, cls, source, yi, dots = false, parts = null) => ({
+    name, cls, dots, parts: (parts || [source]).map(part => part.map(p => [Number(p[0]), Number(p[yi])]))
+  });
+  const lowest = (a) => a.reduce((best, p) => !best || p[2] < best[2] ? p : best, null);
+  const ns = "http://www.w3.org/2000/svg";
+  const mk = (tag, attrs) => {
+    const node = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+    return node;
+  };
+  const fmt = (v, rate) => rate ? Number(v).toExponential(2) : Number(v).toPrecision(4);
+  function chart(title, lines, options = {}) {
+    const panel = el("div", {});
+    panel.style.minWidth = "0";
+    const legend = el("div", {class: "lg-legend"});
+    const read = el("div", {class: "field-hint loss-graph-read"});
+    const host = el("div", {class: "loss-graph-plot"});
+    panel.append(el("div", {class: "field-label", text: title}), host, legend, read);
+    grid.append(panel);
+    if (!lines.some(s => s.parts.some(p => p.length))) {
+      host.append(el("div", {class: "field-hint", text: options.empty || "Waiting for data."}));
+      host.style.padding = "12px";
+      return;
+    }
+    const W = 620, H = 210, L = 62, R = 14, T = 12, B = 27;
+    const log = !!options.log;
+    const tf = v => log ? Math.log10(Math.max(v, 1e-8)) : v;
+    const values = lines.flatMap(s => s.parts.flatMap(p => p.map(q => q[1])));
+    let range = options.range || trendRange(options.fit || values, log, options.minFrac || 0.05);
+    if (!range) range = [0, 1];
+    const [lo, hi] = range;
+    const X = x => L + (W - L - R) * (x1 === x0 ? .5 : (x - x0) / (x1 - x0));
+    const Y = v => T + (H - T - B) * (1 - (tf(v) - lo) / (hi - lo));
+    const svg = mk("svg", {viewBox: "0 0 620 210", class: "loss-graph-svg", role: "img", "aria-label": title});
+    const addText = (x, y, label, anchor = "end") => {
+      const n = mk("text", {x, y, class: "lg-axis", "text-anchor": anchor});
+      n.textContent = label; svg.append(n);
+    };
+    for (const f of [0, .5, 1]) {
+      const v = lo + (hi - lo) * f, y = T + (H - T - B) * (1 - f);
+      svg.append(mk("line", {x1: L, x2: W - R, y1: y, y2: y, class: "lg-grid"}));
+      addText(L - 6, y + 4, fmt(log ? 10 ** v : v, options.rate));
+    }
+    const every = Math.max(1, Math.ceil(ends.length / 8));
+    ends.forEach(([ep, step], i) => {
+      svg.append(mk("line", {x1: X(step), x2: X(step), y1: T, y2: H - B, class: "lg-epoch"}));
+      if (i % every === 0) addText(X(step) - 2, H - 8, "e" + ep);
+    });
+    if (!ends.length) { addText(L, H - 8, String(x0), "start"); addText(W - R, H - 8, String(x1)); }
+    const id = "lg-clip-" + (++lgClipN), cp = mk("clipPath", {id});
+    cp.append(mk("rect", {x: L, y: T, width: W - L - R, height: H - T - B}));
+    svg.append(cp);
+    const plot = mk("g", {"clip-path": "url(#" + id + ")"}); svg.append(plot);
+    const entries = [];
+    for (const s of lines) {
+      const all = s.parts.flat();
+      if (!all.length) continue;
+      legend.append(el("span", {class: "lg-key"}, s.group != null ? vgSwatch(s.group) :
+        el("i", {class: "lg-sw lg-sw-" + s.cls.replace("lg-", "")}), s.name));
+      entries.push([s, all]);
+      for (const part of s.parts) {
+        if (part.length > 1) plot.append(mk("polyline", {class: s.cls,
+          points: part.map(p => X(p[0]).toFixed(1) + "," + Y(p[1]).toFixed(1)).join(" ")}));
+        if (s.dots || part.length === 1) for (const p of part) {
+          const dot = s.group != null ? vgMark(mk, s.group, X(p[0]), Y(p[1]), "lg-vg-dot lg-vg-dot-" + (s.group + 1)) :
+            mk("circle", {cx: X(p[0]), cy: Y(p[1]), r: 3, class: s.cls + "-dot", fill: "var(--accent)"});
+          const t = mk("title", {}); t.textContent = s.name + " · step " + p[0] + ": " + fmt(p[1], options.rate);
+          dot.append(t); plot.append(dot);
+        }
+      }
+    }
+    if (options.best) {
+      const p = options.best;
+      const dot = mk("circle", {cx: X(p[0]), cy: Y(p[2]), r: 5, class: "lg-best"});
+      const t = mk("title", {}); t.textContent = "Best · step " + p[0] + ": " + fmt(p[2]);
+      dot.append(t); plot.append(dot);
+    }
+    if (data.stop && data.stop.step >= x0 && data.stop.step <= x1) {
+      const x = X(data.stop.step);
+      const mark = mk("line", {x1: x, x2: x, y1: T, y2: H - B, class: "lg-stop"});
+      const t = mk("title", {}); t.textContent = "Early stop at step " + data.stop.step; mark.append(t); svg.append(mark);
+    }
+    const cursor = mk("line", {y1: T, y2: H - B, class: "lg-cursor", style: "display:none"});
+    svg.append(cursor); host.append(svg);
+    const base = () => { read.textContent = entries.map(([s, a]) => s.name + " " + fmt(a[a.length - 1][1], options.rate)).join(" · "); };
+    const nearest = (a, step) => {
+      let l = 0, h = a.length - 1;
+      while (l < h) { const m = Math.floor((l + h) / 2); if (a[m][0] < step) l = m + 1; else h = m; }
+      return l > 0 && Math.abs(a[l-1][0] - step) <= Math.abs(a[l][0] - step) ? a[l-1] : a[l];
+    };
+    svg.addEventListener("pointermove", ev => {
+      const r = svg.getBoundingClientRect();
+      if (!r.width) return;
+      const step = x0 + (x1 - x0) * Math.max(0, Math.min(1, ((ev.clientX-r.left)/r.width*W-L)/(W-L-R)));
+      cursor.setAttribute("x1", X(step)); cursor.setAttribute("x2", X(step)); cursor.style.display = "";
+      read.textContent = entries.map(([s, a]) => { const p = nearest(a, step); return s.name + " " + fmt(p[1], options.rate) + " (step " + p[0] + ")"; }).join(" · ");
+    });
+    svg.addEventListener("pointerleave", () => { cursor.style.display = "none"; base(); });
+    base();
+  }
+  let avg = null;
+  const smooth = pts.map(p => [p[0], avg = avg == null ? Number(p[2]) : settings.smooth * avg + (1 - settings.smooth) * Number(p[2])]);
+  let fit = pts.map(p => Number(p[2])).concat(smooth.map(p => p[1]));
+  if (settings.clip && pts.length > 20) {
+    const sorted = pts.map(p => Number(p[2])).sort((a,b) => a-b);
+    fit = [sorted[Math.floor(sorted.length*.01)], sorted[Math.ceil(sorted.length*.99)-1]].concat(smooth.map(p => p[1]));
+  }
+  chart("Training loss", [series("Step loss", "lg-raw", pts, 2), series("Smoothed", "lg-smooth", smooth, 1)], {fit, log: settings.log});
+  chart("Epoch & running averages", [series("Epoch average", "lg-emean", em, 2, true), series("Running average", "lg-ravg", ra, 1)],
+    {fit: em.map(p => p[2]).concat(raFit(ra, starts).map(p => p[1])), log: settings.log, best: lowest(em), empty: "Waiting for epoch averages."});
+  // Validation's actual loss, never connected across changes to the validation configuration.
+  const sections = valSections(val);
+  chart("Validation loss", [series("Validation", "lg-val", val, 2, true, sections)],
+    {log: settings.log, minFrac: .01, best: lowest(sections[sections.length - 1] || []), empty: "No validation checks recorded yet."});
+  if (lr.length) chart("Learning rate", [series("Learning rate", "lg-lr", lr, 3)], {range: [0, lrAxis(lr.map(p => p[3])).top], rate: true});
+  const vgRows = (data.val_groups || []).filter(g => Array.isArray(g[2]));
+  const nGroups = vgRows.reduce((m,g) => Math.max(m,g[2].length),0);
+  if (nGroups > 1 && val.length) {
+    const groups = Array.from({length: nGroups}, (_,gi) => ({
+      ...series("Group " + (gi+1), "lg-vg lg-vg-" + (gi+1), [], 2, true, valGroupParts(val,vgRows,gi)), group: gi
+    }));
+    chart("Validation groups · actual loss", groups, {log: settings.log, minFrac: .01});
+  }
+  if (pf.length) chart("PoLoRA factor size", [series("Factor size", "lg-pf", pf, 1)], {range: [0, Math.max(...pf.map(p => p[1])) * 1.1 || 1]});
+  return grid;
+}
+
 // the run card's graph: the run training now (here or in the desktop app), every 10 s while it trains
 async function runLossTick(training) {
   const now = Date.now();
@@ -7348,7 +7517,7 @@ async function runLossTick(training) {
   if (activeTab() !== "training" || document.hidden) return;
   const host = $("runLoss");
   if (!d || !d.points || d.points.length < 2) { host.replaceChildren(); return; }
-  host.replaceChildren(lossGraph(d));
+  host.replaceChildren(trainingGraph(d));
 }
 
 // a form value as the tab shows it: the row's default while it's never been set
