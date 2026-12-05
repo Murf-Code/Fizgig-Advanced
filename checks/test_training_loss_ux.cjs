@@ -50,3 +50,10 @@ assert.ok(app.includes('old._fgResizeObserver?.disconnect()'));
 assert.ok(app.includes('externalHeading:!onlyTitle'));
 assert.ok(app.includes('fg-card-heading fg-validation-heading'));
 assert.ok(css.includes('@container training-leaf (max-width:560px) { #tab-training .fg-category-grid { grid-template-columns:minmax(0,1fr); } }'));
+
+// Remove idle instructional chrome without removing the live step inspector.
+assert.ok(!app.includes("Move across the graph to inspect a step. Validation markers show their exact values."));
+assert.ok(app.includes('read.replaceChildren(...fields.map'));
+assert.ok(css.includes('.training-loss-compact .loss-graph-read:empty { display:none; }'));
+assert.ok(app.includes('class:"lg-summary-row"},groupMetrics,metadata'));
+assert.ok(css.includes('.lg-summary-row { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap;'));

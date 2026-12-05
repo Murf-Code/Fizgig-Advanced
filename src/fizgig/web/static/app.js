@@ -7803,7 +7803,7 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
     groupMetrics=el("div",{class:"lg-group-metrics"});
     metadata=el("div",{class:"lg-metadata"});
     box.append(el("div",{class:"lg-compact-header"},el("h3",{text:"Training loss",title:"Click a series to show or hide it"}),settingsPanel),
-      legend,svgHost,read,metrics,groupMetrics,metadata);
+      legend,svgHost,read,metrics,el("div",{class:"lg-summary-row"},groupMetrics,metadata));
   } else box.append(el("div", {class: "field-row loss-graph-ctl"},
     el("span", {class: "field-label", text: "Smoothing:"}), smooth, ctl("Log scale", log), ctl("Clip outliers", clip),
     hasLr ? ctl("Learning rate", lrOn) : null, hasPf ? tip(ctl("PoLoRA factor size", pfOn), "PoLoRA's factor size, on the graph and in the log (its " +
@@ -8032,7 +8032,7 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
     };
     const base = () => {
       if(trainingMotion){
-        read.textContent="Move across the graph to inspect a step. Validation markers show their exact values.";
+        read.replaceChildren();
         return;
       }
       read.textContent = `${data.steps} steps` +

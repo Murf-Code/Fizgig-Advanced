@@ -54,3 +54,5 @@ Category graphs now use equal-width, equal-height 2-column tracks with a shared 
 The Training run header is compact: name and status share a line, the original flat progress bar has a percentage at its right, empty stage notes collapse, and the loss header has no separate instructional subtitle. The original run-bar status colors and width transitions remain; per-visit progress entrance now animates the flat fill without modifying its real width. Sidebar and historical chart layouts are unchanged.
 
 The compact run header now places the name, flat progress bar, percentage, and run status on the same horizontal line; very narrow Training leaves place the progress bar on a second line for readability.
+
+The combined training graph no longer displays idle instructional text; its step inspector appears only while inspecting data. Validation group values and sampling metadata share one wrapping horizontal summary row.

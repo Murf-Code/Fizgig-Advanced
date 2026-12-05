@@ -6916,3 +6916,8 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training .training-model-dialog .training-more-folder { grid-template-columns:minmax(0,1fr); animation:none; }
 @media(max-width:580px) { #tab-training .training-model-dialog { border-radius:10px; } #tab-training .training-model-dialog-body { padding:4px; } }
 @media(prefers-reduced-motion:reduce) { #tab-training .training-model-dialog[open] { animation:none; } }
+
+/* Only show the step inspector while it has data. Keep the validation and sampling details together. */
+#tab-training .training-loss-compact .loss-graph-read:empty { display:none; }
+#tab-training .lg-summary-row { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:4px 12px; min-width:0; }
+#tab-training .lg-summary-row .lg-metadata { margin-left:auto; justify-content:flex-end; }
