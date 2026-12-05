@@ -970,3 +970,36 @@ def test_memory_preview_preserves_subprocess_failure_reason(monkeypatch):
     monkeypatch.setattr(bp, "_preview_requests", {"token": (key, SimpleNamespace(key="test"),
         ("auto", -1, .25, 1), {}, {}, False, None, None)})
     assert bp.poll_preview("token") == problem
+
+
+def test_memory_preview_rejects_nonfinite_resolution(monkeypatch):
+    from types import SimpleNamespace
+    from fizgig.web import batch_plan as bp
+    from fizgig.families import launch
+    monkeypatch.setattr(launch, "batch_size", lambda *a: 1)
+    monkeypatch.setattr(launch, "ft_on", lambda *a: False)
+    monkeypatch.setattr(launch, "swap_blocks", lambda *a: 0)
+    desc = SimpleNamespace(train_memory=True, own_plan=False, precisions=("bf16",))
+    for mp in ("NaN", "inf", "-inf", "0", "-1", "invalid", ""):
+        assert bp.request(desc, {"DATASET_MEGAPIXELS": mp}, preview=True) is None
+
+
+def test_memory_preview_cache_isolated_by_training_lifecycle(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from fizgig.web import batch_plan as bp
+    from fizgig.families import launch
+    raw = tmp_path / "model.safetensors"
+    raw.touch()
+    desc = SimpleNamespace(key="test", own_plan=False)
+    monkeypatch.setattr(bp, "_preview_requests", {})
+    monkeypatch.setattr(bp, "request", lambda *a, **k: ("int8", 0, 1., 1))
+    monkeypatch.setattr(bp, "run_for", lambda *a, **k: {"dit_path": str(raw), "network_type": "lora"})
+    monkeypatch.setattr(bp, "refined_preview_issue", lambda *a, **k: None)
+    monkeypatch.setattr(launch, "batch_auto", lambda *a: False)
+    monkeypatch.setattr(bp, "_preview_result", lambda token: ({"preview_token": token}, True))
+    first, _ = bp.preview(desc, {}, {}, cache_epoch=None)
+    same, _ = bp.preview(desc, {}, {}, cache_epoch=None)
+    later, _ = bp.preview(desc, {}, {}, cache_epoch=123.0)
+    assert first == same
+    assert first != later
+    assert len(bp._preview_requests) == 2
