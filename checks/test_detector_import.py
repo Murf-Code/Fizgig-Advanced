@@ -154,3 +154,15 @@ def test_conversion_status_keeps_stage_history(monkeypatch):
         assert snapshot["history"] == ["Preparing", "Exporting", "Registered"]
         snapshot["history"].clear()
         assert module.status()["history"] == ["Preparing", "Exporting", "Registered"]
+
+
+def test_custom_detector_upload_uses_captured_destination():
+    js = (Path(__file__).resolve().parents[1]/"src/fizgig/web/static/app.js").read_text(encoding="utf-8")
+    custom = js.split("const captureCustom = ", 1)[1].split("async function faceSettingsSave", 1)[0]
+    assert "const kind=destination.kind;" in custom
+    assert "const label=destination.label" in custom
+    assert "captureDestination:captureCustom" in custom
+    assert "addModel(p,undefined,destination)" in custom
+    upload = js.split("function uploadButton(", 1)[1].split("let wired = false", 1)[0]
+    assert upload.index("const destination = r.captureDestination?.()") < upload.index("await uploadResumable(")
+    assert "await set(res.data.path,original,destination)" in upload
