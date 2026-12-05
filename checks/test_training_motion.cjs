@@ -46,3 +46,9 @@ reduced=true;
 api.trainingValue(value,"0.0888"); assert.equal(value.textContent,"0.0888"); assert.equal(calls.length,before);
 assert.equal(api.trainingMotionEntrance(node("reduced"),"card"),false);
 console.log("Training motion: visible-only entrances, stagger, once-only guard, real values, progress and reduced-motion checks passed.");
+
+assert.ok(css.includes(".tab-panel.active { animation:fg-page-enter 150ms ease-out; }"));
+assert.ok(css.includes("--leaf-motion: 220ms"));
+assert.ok(css.includes("animation:fg-leaf-enter 200ms"));
+assert.ok(css.includes(".training-monitor-detail:not([hidden]) { animation:fg-detail-enter 150ms"));
+assert.match(css,/prefers-reduced-motion:reduce\)\s*\{\s*\.tab-panel\.active,[\s\S]*?animation:none;/);

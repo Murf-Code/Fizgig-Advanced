@@ -6343,7 +6343,7 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 .vram-color-batch { background:#df925d; }
 
 /* Layered Training workspace — only the existing Training tab is affected. */
-#tab-training { --leaf-peek: 64px; --leaf-gap: 10px; --leaf-motion: 560ms cubic-bezier(.22,.75,.22,1); container:training-workspace / inline-size; }
+#tab-training { --leaf-peek: 64px; --leaf-gap: 10px; --leaf-motion: 220ms cubic-bezier(.22,.75,.22,1); container:training-workspace / inline-size; }
 #tab-training .training-workspace-header {
   position:sticky; top:0; z-index:8; display:flex; align-items:center; flex-wrap:wrap; gap:10px 24px;
   padding:16px 24px 12px; background:var(--bg-deep); border-bottom:1px solid var(--border);
@@ -6840,4 +6840,24 @@ body:has(.caption-removal-backdrop){overflow:hidden}
   #tab-training #trainingForm > .training-core-card > .card-content:not(.collapsed) { grid-template-columns:minmax(0,1fr); }
   #tab-training #trainingForm > .training-model-preset { grid-template-columns:minmax(0,1fr); }
   #tab-training #trainingForm > .training-model-preset .preset-row { grid-template-columns:minmax(0,1fr); }
+}
+
+/* Quick navigation feedback. No delayed activation, scroll movement, or replay on data refresh. */
+.tab-panel.active { animation:fg-page-enter 150ms ease-out; }
+@keyframes fg-page-enter { from { opacity:.72; } to { opacity:1; } }
+/* The leaf already has its own positioning transform; translate is independent of it. */
+#tab-training .training-leaves[data-leaf=settings] .training-settings-leaf,
+#tab-training .training-leaves[data-leaf=training] .training-monitor-leaf {
+  animation:fg-leaf-enter 200ms cubic-bezier(.22,.75,.22,1);
+}
+@keyframes fg-leaf-enter { from { opacity:.85; translate:var(--fg-leaf-entry,6px) 0; } to { opacity:1; translate:0 0; } }
+#tab-training .training-settings-leaf { --fg-leaf-entry:-6px; }
+#tab-training .training-monitor-leaf { --fg-leaf-entry:6px; }
+#tab-training .training-monitor-detail:not([hidden]) { animation:fg-detail-enter 150ms ease-out; }
+@keyframes fg-detail-enter { from { opacity:.75; } to { opacity:1; } }
+@media(prefers-reduced-motion:reduce) {
+  .tab-panel.active,
+  #tab-training .training-leaves[data-leaf=settings] .training-settings-leaf,
+  #tab-training .training-leaves[data-leaf=training] .training-monitor-leaf,
+  #tab-training .training-monitor-detail:not([hidden]) { animation:none; }
 }
