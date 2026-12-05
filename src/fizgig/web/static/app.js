@@ -481,6 +481,8 @@ function wireTrainingWorkspace() {
   $("trainingSettingsTab").addEventListener("click",()=>trainingLeaf("settings"));
   $("trainingMonitorTab").addEventListener("click",()=>trainingLeaf("training"));
   $("trainingLeafEdge").addEventListener("click",()=>trainingLeaf($("trainingLeaves").dataset.leaf==="settings"?"training":"settings",{focus:true}));
+  for(const detail of $("trainingMonitorLeaf").querySelectorAll(".training-monitor-detail"))
+    detail.addEventListener("toggle",()=>{if(detail.open)requestAnimationFrame(trainingMotionScan);});
   const input = $("trainingSettingSearch");
   input.addEventListener("input",trainingSearch);
   input.addEventListener("keydown",e=>{
@@ -2117,13 +2119,15 @@ function renderTotalVram(host, plan) {
   lower.replaceChildren();
   const budget = c.card !== null ? "/ "+fmt(c.card) : "capacity unknown";
   const spill = vramSpillStatus(plan,c);
+  const compact=!!host.closest(".training-core-card"), secondary=[];
+  const diagnostic=node=>{if(compact)secondary.push(node);else summary.append(node);};
   summary.append(el("div",{class:"total-vram-summary"},
     el("b",{text:fmt(c.combined)}),el("span",{text:budget})));
-  summary.append(el("div",{class:"optimizer-vram-sub",text:"Training: "+fmt(c.total)+
+  diagnostic(el("div",{class:"optimizer-vram-sub",text:"Training: "+fmt(c.total)+
     (c.occupied===null?" · existing GPU use unknown":" · existing use: "+fmt(c.occupied))}));
   summary.append(el("div",{class:"vram-spill-status vram-spill-"+spill.tone,text:spill.text}));
   if (c.launchFree !== null) {
-    summary.append(el("div",{class:"total-vram-status"},
+    (c.freeHeadroom<0?node=>summary.append(node):diagnostic)(el("div",{class:"total-vram-status"},
       el("span",{text:fmt(c.launchFree)+" currently free"}),
       el("b",{text:fmt(Math.abs(c.freeHeadroom))+(c.freeHeadroom>=0?" headroom":" short")})));
   }
@@ -2134,12 +2138,12 @@ function renderTotalVram(host, plan) {
     (plan.auto_no_fit?" · candidate only":"")}));
   if (Number.isInteger(plan.pictures) && plan.pictures >= 1) {
     const batch = plan.batch_auto ? "Auto ("+plan.pictures+")" : String(plan.pictures);
-    summary.append(el("div",{class:"optimizer-vram-sub",text:"Batch size: "+batch+
+    (plan.pictures>1&&plan.batch_memory_calibrated===false?node=>summary.append(node):diagnostic)(el("div",{class:"optimizer-vram-sub",text:"Batch size: "+batch+
       (plan.pictures > 1 && plan.batch_memory_calibrated === false ? " · batch memory not calibrated" : "")}));
   }
   const adapter = plan.optimizer_components;
   if (adapter && !c.partitioned && Number.isFinite(adapter.weights_gib) && adapter.weights_gib >= 0) {
-    summary.append(el("div",{class:"total-vram-status",title:"Absolute LoRA weights, already included in the training estimate; not an additional charge."},
+    diagnostic(el("div",{class:"total-vram-status",title:"Absolute LoRA weights, already included in the training estimate; not an additional charge."},
       el("span",{class:"optimizer-vram-name"},el("span",{class:"total-vram-swatch vram-color-weights","aria-hidden":"true"}),
         el("span",{text:"Rank "+adapter.rank+" · LoRA weights"+(adapter.exact_targets ? "" : " (approx.)")})),
       el("b",{text:fmt(adapter.weights_gib)})));
@@ -2166,6 +2170,7 @@ function renderTotalVram(host, plan) {
   lower.append(legend);
   const detail = el("details",{class:"total-vram-detail"},el("summary",{text:"Launch & memory details"}));
   detail.open = wasOpen;
+  detail.append(...secondary);
   if (c.launchFree !== null) {
     detail.append(el("div",{class:"optimizer-vram-sub",text:"Launch budget: "+fmt(c.launchRequired)+" required / "+fmt(c.launchFree)+" free."}));
     detail.append(el("div",{class:"optimizer-vram-sub",text:"Configured safety margin: "+fmt(plan.margin_gb || 0)+
@@ -4169,7 +4174,12 @@ async function pollStats() {
 // ---- the Training tab's Run summary: time, learning and the run's own setup (its values, not the form's)
 function runSummary() {
   const box = $("runSummary"), r = S.run || {};
-  if (!r.lora || !r.values || r.stage === undefined && !r.started_at) { box.style.display = "none"; return; }
+  if (!r.lora || !r.values || r.stage === undefined && !r.started_at) {
+    box.style.display = "none";
+    if($("trainingSummaryDetail"))$("trainingSummaryDetail").hidden=true;
+    return;
+  }
+  if($("trainingSummaryDetail"))$("trainingSummaryDetail").hidden=false;
   const v = r.values, p = r.progress || {}, s = S.stats || {};
   const live = r.running || ["starting", "running", "pausing"].includes(r.state);
   const dur = (sec) => { sec = Math.max(0, Math.round(sec)); const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60);

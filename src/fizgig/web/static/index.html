@@ -1092,9 +1092,7 @@
               <div class="field-hint" id="runPodNote" style="display:none">This run trains on the pod: close this
                 window or switch off your computer and it keeps going. Open the pod again to see it. Stopping the pod
                 itself mid-run loses what it trained since its last save: press Pause first.</div>
-              <div id="runLoss"></div>
-              <div class="il-box" id="runImageLoss" style="display:none"></div>
-              <div class="tm-box" id="runTrainMaps" style="display:none"></div>
+              
               <div class="field-row training-live-actions">
                 <button class="btn btn-warning" id="btnPause">Pause</button>
                 <button class="btn" id="btnSampleNow" style="display:none" title="Make the previews now, after the current training step, without waiting for the epoch to end">Sample now</button>
@@ -1109,6 +1107,9 @@
               <div class="field-row resume-choice" id="resumeChoice" style="display:none"></div>
               <div class="run-move" id="runMove" style="display:none"></div>
               <div class="field-hint" id="runNowSay"></div>
+              <div id="runLoss"></div>
+              <div class="il-box" id="runImageLoss" style="display:none"></div>
+              <div class="tm-box" id="runTrainMaps" style="display:none"></div>
               <div class="slider-live" id="sliderLive" style="display:none">
                 <div class="slider-live-head"><b>Slider prompts</b><span class="field-hint">Steer the slider while it
                   trains: new prompts take over at the next epoch, from where it has got to.</span></div>
@@ -1127,18 +1128,20 @@
               <div class="run-upnext" id="runUpNext" style="display:none"></div>
             </div>
           </div>
-          <div class="section-card training-log-card"><div class="card-title">Training log</div><div class="card-content"><pre class="console-terminal" id="console"></pre></div></div>
-          <div class="section-card run-summary" id="runSummary" style="display:none"></div>
-          <div class="section-card">
+          <div class="training-monitor-secondary">
+            <details class="training-monitor-detail" id="trainingLogDetail" name="training-monitor-details"><summary>Training log</summary><div class="training-monitor-detail-body"><div class="section-card training-log-card"><div class="card-title">Training log</div><div class="card-content"><pre class="console-terminal" id="console"></pre></div></div></div></details>
+            <details class="training-monitor-detail" id="trainingSummaryDetail" name="training-monitor-details"><summary>Run summary</summary><div class="training-monitor-detail-body"><div class="section-card run-summary" id="runSummary" style="display:none"></div></div></details>
+            <details class="training-monitor-detail" id="trainingCheckpointsDetail" name="training-monitor-details"><summary>Checkpoints</summary><div class="training-monitor-detail-body"><div class="section-card">
             <div class="card-title">Checkpoints</div>
             <div class="card-desc" id="checkpointsInfo">The LoRAs and checkpoints this run has saved, newest first.
               Download any of them to this computer.</div>
             <div class="card-content"><div id="checkpoints" class="checkpoint-list"></div></div>
-          </div>
-          <div class="section-card">
+          </div></div></details>
+            <details class="training-monitor-detail" id="trainingPreviewsDetail" name="training-monitor-details"><summary>Previews</summary><div class="training-monitor-detail-body"><div class="section-card">
             <div class="card-title">Previews</div>
             <div class="card-desc">The previews this run makes, epoch by epoch, are on the Samples tab.</div>
             <div class="card-content"><button class="btn btn-primary" id="btnViewPreviews">View the previews →</button></div>
+          </div></div></details>
           </div>
               </div>
             </div>

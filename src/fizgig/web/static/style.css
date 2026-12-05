@@ -6652,3 +6652,25 @@ body:has(.caption-removal-backdrop){overflow:hidden}
  #tab-training .training-leaf { width:100%; }
 }
 @media(prefers-reduced-motion:reduce) { #tab-training .training-search-hit { animation:none; } #tab-training .training-edge-track > span { transition:none; } }
+
+/* Keep secondary monitoring views accessible without stacking them under the plot. */
+#tab-training .training-monitor-secondary { grid-column:1/-1; display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:7px; align-items:start; }
+#tab-training .training-monitor-detail { min-width:0; border:1px solid var(--border); border-radius:10px; background:var(--bg-raised); }
+#tab-training .training-monitor-detail[hidden] { display:none; }
+#tab-training .training-monitor-detail > summary { display:flex; align-items:center; gap:7px; padding:9px 10px; list-style:none; cursor:pointer; font-size:12px; font-weight:600; }
+#tab-training .training-monitor-detail > summary::-webkit-details-marker { display:none; }
+#tab-training .training-monitor-detail > summary::before { content:"›"; font-size:17px; line-height:1; color:var(--accent-text); }
+#tab-training .training-monitor-detail[open] { grid-column:1/-1; }
+#tab-training .training-monitor-detail[open] > summary::before { transform:rotate(90deg); }
+#tab-training .training-monitor-detail-body { padding:0 8px 8px; min-width:0; }
+#tab-training .training-monitor-detail-body > .section-card { border:0; padding:0; background:transparent; }
+#tab-training .training-monitor-detail-body > .section-card > .card-title:not(:has(.rs-fold)) { display:none; }
+#tab-training .training-monitor-detail-body .console-terminal { max-height:280px; }
+#tab-training .training-live-actions { margin:6px 0; gap:6px; }
+#tab-training .training-monitor-grid { gap:8px; }
+#tab-training .training-monitor-grid .run-card > .card-content { padding-top:6px; }
+#tab-training .training-loss-compact .loss-graph-svg { max-height:clamp(145px,26vh,240px); }
+#tab-training .training-core-card .total-vram-summary { align-items:center; }
+#tab-training .training-core-card .vram-view-switch { margin:0; }
+#tab-training .training-core-card .vram-view-switch button { padding:4px 7px; }
+@container training-leaf (max-width:560px) { #tab-training .training-monitor-secondary { grid-template-columns:repeat(2,minmax(0,1fr)); } }
