@@ -1087,7 +1087,7 @@ function trainingStartupPlaceholder(info,signalStyles=trainingSignalStyles()) {
   root.append(el("div",{class:"loss-graph training-loss-compact fg-startup-combined"},
     el("div",{class:"lg-compact-header"},legend,settings),plot,
     el("div",{class:"lg-metrics"},...trainingMetricSlots()),
-    el("div",{class:"lg-summary-row"})));
+    el("div",{class:"lg-summary-row",hidden:true})));
   const grid=el("div",{class:"fg-category-grid"});
   const waiting=title=>trainingWaitingPlot("Awaiting data",false,info.live,signalStyles[title]);
   const expand=()=>el("button",{class:"btn btn-sm fg-graph-expand",type:"button",disabled:true,text:"↗","aria-label":"Expand graph (waiting for data)"});
@@ -9059,17 +9059,24 @@ function trainingLossLegendButton(label,swatch,description,input,redraw) {
   button.addEventListener("click",()=>{input.checked=!input.checked;redraw();});
   return button;
 }
+function trainingStepDetail(data,latestStep) {
+  return String(data.steps??latestStep)+" steps"+(data.stride>1?" · every "+data.stride+"th step drawn":"");
+}
+function trainingValidationGroupValues(val,vgRows,nGroups) {
+  const v=val[val.length-1];
+  const group=v&&nGroups>1?vgRows.find(g=>(g[3]||0)===(v[4]||0)&&g[0]===v[0]):null;
+  return group?group[2].map((x,i)=>["Group "+(i+1),x==null?"—":Number(x).toFixed(4)]):[];
+}
 function trainingLossStats(data,pts,sm,em,val,vgRows,nGroups) {
   const latest=pts[pts.length-1], best=em.reduce((a,b)=>!a||b[2]<a[2]?b:a,null);
   const v=val[val.length-1], vb=val.reduce((a,b)=>!a||b[2]<a[2]?b:a,null);
-  const group=v&&nGroups>1?vgRows.find(g=>(g[3]||0)===(v[4]||0)&&g[0]===v[0]):null;
   const rows=[["Latest step loss",latest[2].toFixed(4),"Step "+latest[0],"raw"],
     ["Smoothed loss",sm[sm.length-1].toFixed(4),"Step "+latest[0],"smooth"]];
   if(best)rows.push(["Best epoch mean",best[2].toFixed(4),"Epoch "+best[1],"best"]);
   if(v)rows.push(["Validation loss",v[2].toFixed(4),"Epoch "+v[1]+" · best "+vb[2].toFixed(4),"val"]);
   if(latest[3]!=null&&Number.isFinite(Number(latest[3])))rows.push(["Learning rate",Number(latest[3]).toExponential(2),"Step "+latest[0],"lr"]);
-  return {rows,groups:group?group[2].map((x,i)=>["Group "+(i+1),x==null?"—":Number(x).toFixed(4)]):[],
-    detail:String(data.steps??latest[0])+" steps"+(data.stride>1?" · every "+data.stride+"th step drawn":""),
+  return {rows,groups:trainingValidationGroupValues(val,vgRows,nGroups),
+    detail:trainingStepDetail(data,latest[0]),
     stopped:data.stop?"Stopped early at step "+data.stop.step+" · final LoRA: step "+data.stop.best_step+" (epoch "+data.stop.best_epoch+")":""};
 }
 // Epoch axis entries are [epoch, end step], not equally spaced screen indices.
@@ -9134,7 +9141,7 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
   // what each line and mark is
   const key = (cls, text) => el("span", {class: "lg-key"}, el("i", {class: "lg-sw " + cls}), text);
   const legend = el("div", {class: "lg-legend"});
-  let seriesButtons=[], settingsPanel=null, dismissSettings=null, metrics=null, groupMetrics=null, metadata=null;
+  let seriesButtons=[], settingsPanel=null, dismissSettings=null, metrics=null, metadata=null;
   const legendFill = () => {
     if(trainingMotion) {
       seriesButtons.forEach(b=>b._sync());
@@ -9204,13 +9211,12 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
       if(e.key==="Escape"&&settingsPanel.open){e.preventDefault();e.stopPropagation();settingsPanel.open=false;settingsPanel.querySelector("summary").focus();}
     });
     metrics=el("div",{class:"lg-metrics"});
-    groupMetrics=el("div",{class:"lg-group-metrics"});
     metadata=el("div",{class:"lg-metadata"});
     read.classList.add("lg-header-inspector");
     legend.setAttribute("role","group");
     legend.setAttribute("aria-label","Training loss series");
     box.append(el("div",{class:"lg-compact-header"},legend,read,settingsPanel),
-      svgHost,metrics,el("div",{class:"lg-summary-row"},groupMetrics,metadata));
+      svgHost,metrics,el("div",{class:"lg-summary-row"},metadata));
   } else box.append(el("div", {class: "field-row loss-graph-ctl"},
     el("span", {class: "field-label", text: "Smoothing:"}), smooth, ctl("Log scale", log), ctl("Clip outliers", clip),
     hasLr ? ctl("Learning rate", lrOn) : null, hasPf ? tip(ctl("PoLoRA factor size", pfOn), "PoLoRA's factor size, on the graph and in the log (its " +
@@ -9452,10 +9458,8 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
     if(trainingMotion){
       const stats=trainingLossStats(data,pts,sm,em,val,vgRows,nGroups);
       metrics.replaceChildren(...trainingMetricSlots(stats.rows));
-      groupMetrics.hidden=!stats.groups.length;
-      groupMetrics.replaceChildren(...(stats.groups.length?[el("span",{class:"lg-group-label",text:"Latest validation groups"}),...stats.groups.map(([label,value],i)=>
-        el("span",{class:"lg-group-value"},vgSwatch(i),el("span",{text:label}),el("b",{text:value})))]:[]));
-      metadata.replaceChildren(el("span",{text:stats.detail}),...(stats.stopped?[el("span",{class:"lg-stop-note",text:stats.stopped})]:[]));
+      metadata.parentElement.hidden=!stats.stopped;
+      metadata.replaceChildren(...(stats.stopped?[el("span",{class:"lg-stop-note",text:stats.stopped})]:[]));
     }
     svg.addEventListener("pointermove", (ev) => {
       const r = svg.getBoundingClientRect(), x = x0 + (x1 - x0) * Math.min(1, Math.max(0, ((ev.clientX - r.left) / r.width * W - L) / (W - L - R)));
@@ -9586,6 +9590,7 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
       dashboard.signalStyles ||= trainingSignalStyles();
       host.append(trainingWaitingContent(options.empty || "Awaiting data",false,!!S.run?.running,dashboard.signalStyles[title] || "signal-field"));
       legend.append(...lines.map(s=>trainingShellKey(s.name,"lg-sw-"+s.cls.replace("lg-",""))));
+      if(options.stepDetail)legend.append(el("span",{class:"lg-step-detail",text:options.stepDetail}));
       host.classList.add("fg-category-empty","fg-wait-plot");
       return;
     }
@@ -9632,8 +9637,10 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
     for (const s of lines) {
       const all = s.parts.flat().sort((a,b)=>a[0]-b[0]);
       if (!all.length) continue;
+      const groupValue=s.group!=null?options.groupValues?.[s.group]?.[1]:null;
       legend.append(el("span", {class: "lg-key"}, s.group != null ? vgSwatch(s.group) :
-        el("i", {class: "lg-sw lg-sw-" + s.cls.replace("lg-", "")}), s.name));
+        el("i", {class: "lg-sw lg-sw-" + s.cls.replace("lg-", "")}), s.name,
+        groupValue!=null?el("b",{class:"lg-group-latest",text:groupValue,title:"Latest validation check"}):null));
       entries.push([s, all]);
       for (const part of s.parts) {
         if (part.length > 1) plot.append(mk("polyline", {class: s.cls,
@@ -9646,6 +9653,7 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
         }
       }
     }
+    if(options.stepDetail)legend.append(el("span",{class:"lg-step-detail",text:options.stepDetail}));
     if (options.best) {
       const p = options.best;
       const dot = mk("circle", {cx: X(p[0]), cy: Y(p[2]), r: 5, class: "lg-best"});
@@ -9755,6 +9763,7 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
     validationBody.replaceChildren();
     chart("Validation loss", lines, {log: settings.log, minFrac: .01,
       best: next === "groups" ? null : lowest(sections[sections.length - 1] || []),
+      groupValues:trainingValidationGroupValues(val,vgRows,nGroups),
       empty: "No validation checks recorded yet.", modeChange:persist, externalHeading:!onlyTitle}, validationBody);
     if(onlyTitle && persist) dashboard.refreshCategories?.();
   }
@@ -9766,7 +9775,7 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
     showValidation(mode);
   }
   chart("Epoch & running averages", [series("Epoch average", "lg-emean", em, 2, true), series("Running average", "lg-ravg", ra, 1)],
-    {fit: em.map(p => p[2]).concat(raFit(ra, starts).map(p => p[1])), log: settings.log, best: lowest(em), empty: "Waiting for epoch averages."});
+    {fit: em.map(p => p[2]).concat(raFit(ra, starts).map(p => p[1])), log: settings.log, best: lowest(em), empty: "Waiting for epoch averages.", stepDetail:trainingStepDetail(data,pts[pts.length-1][0])});
   chart("Training loss", [series("Step loss", "lg-raw", pts, 2), series("Smoothed", "lg-smooth", smooth, 1)], {fit, log: settings.log});
   chart("Learning rate", [series("Learning rate", "lg-lr", lr, 3)], {range: [0, lrAxis(lr.map(p => p[3])).top], rate: true});
   if (pf.length) chart("PoLoRA factor size", [series("Factor size", "lg-pf", pf, 1)], {range: [0, Math.max(...pf.map(p => p[1])) * 1.1 || 1]});

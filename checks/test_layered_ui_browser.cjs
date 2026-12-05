@@ -213,6 +213,29 @@ const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default
   }
   await page.locator("#trainingLogDetail").evaluate(n=>n.hidden=true);
   assert.equal(await page.locator("#runLoss").evaluate(n=>getComputedStyle(n).marginTop),"0px");
+  // Actual category renderer: only plotted groups have colored legend values;
+  // the step total is attached to the right-hand epoch legend, not above it.
+  await page.addScriptTag({content:"(()=>{"+slice("const LG_KEY =","// PoLoRA's factor size lines")+slice("/* TRAINING_LOSS_UX_BEGIN */","/* TRAINING_LOSS_UX_END */")+slice("const TRAIN_VALIDATION_MODE =","// Category charts are supplementary")+"\nlet lgClipN=0;const S={run:{}};const trainingMotionObserver=null;const trainingLossRevealStop=()=>{};const trainingAnimate=()=>{};const trainingMotionWatch=()=>{};const fgExpandButton=()=>document.createElement('button');window.mountCategories=data=>{localStorage.removeItem(TRAIN_VALIDATION_MODE);document.querySelector('#runLoss').append(splitTrainingGraphs(data,{seen:new Set(['Validation loss','Epoch & running averages','Training loss','Learning rate'])}));};})();"});
+  await page.locator("#tab-training").evaluate(n=>n.style.width="1000px");
+  await page.evaluate(()=>window.mountCategories({steps:3030,stride:2,points:[[1,1,.1,.001],[3030,2,.09,.001]],epochs:[[1,1],[2,1515]],epoch_mean:[[1514,1,.1],[3030,2,.09]],running_avg:[[1,.1],[3030,.09]],val:[[1514,1,.125],[3030,2,.1236]],val_groups:[[1514,1,[.127,.12,.128]],[3030,2,[.126,.1171,.1276]]]}));
+  const categories=page.locator("#runLoss > .fg-category-grid");
+  const validation=categories.locator(".fg-validation-card");
+  await validation.locator(".loss-graph-svg").waitFor();
+  const values=()=>validation.locator(".lg-group-latest").allTextContents();
+  assert.deepEqual(await values(),["0.1260","0.1171","0.1276"]);
+  await validation.getByRole("button",{name:"Avg. validation"}).click();
+  await validation.locator(".loss-graph-svg").waitFor();
+  assert.deepEqual(await values(),[]);
+  assert.deepEqual(await validation.locator(".lg-key").allTextContents(),["Average"]);
+  await validation.getByRole("button",{name:"Groups",exact:true}).click();
+  await validation.locator(".loss-graph-svg").waitFor();
+  assert.deepEqual(await values(),["0.1260","0.1171","0.1276"]);
+  assert.equal(await validation.locator(".lg-key").count(),3);
+  const stepDetail=categories.locator(".lg-step-detail");
+  assert.equal(await stepDetail.count(),1);
+  assert.equal(await stepDetail.textContent(),"3030 steps · every 2th step drawn");
+  assert.ok(await stepDetail.evaluate(n=>Math.abs(n.getBoundingClientRect().right-n.parentElement.getBoundingClientRect().right)<1));
+  await categories.evaluate(n=>{n._disposeExpanded();n.remove();});
   assert.deepEqual(errors,[]);
   console.log("Chromium: picker mouse/keyboard, filter aliases, Escape, native exclusions, restored values, three-zone graph and computed colors passed.");
  }finally{await browser.close();}

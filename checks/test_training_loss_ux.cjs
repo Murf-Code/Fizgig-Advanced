@@ -16,7 +16,7 @@ assert.deepEqual(stats.groups,[["Group 1","0.1254"],["Group 2","0.1166"],["Group
 assert.ok(stats.detail.includes("every 2th step"));
 assert.ok(stats.stopped.includes("final LoRA: step 100"));
 assert.equal(api.trainingLossStats({},[[1,1,.1]],[.1],[],[],[],0).rows.length,2);
-for(const anchor of ['rawOn.checked','smoothOn.checked','settingsPanel.open=false','document.removeEventListener("pointerdown",dismissSettings,true)','graph?.querySelector(".lg-settings[open]")','vgSwatch(i)','else box.append(el("div", {class: "field-row loss-graph-ctl"}'])assert.ok(app.includes(anchor),anchor);
+for(const anchor of ['rawOn.checked','smoothOn.checked','settingsPanel.open=false','document.removeEventListener("pointerdown",dismissSettings,true)','graph?.querySelector(".lg-settings[open]")','vgSwatch(s.group)','else box.append(el("div", {class: "field-row loss-graph-ctl"}'])assert.ok(app.includes(anchor),anchor);
 assert.ok(css.includes("backdrop-filter:blur(14px)"));assert.ok(css.includes("prefers-reduced-motion:reduce"));
 console.log("Loss graph UX: legend toggles, accurate metric values, validation group segment matching, optional series, settings cleanup and legacy layout checks passed.");
 
@@ -55,7 +55,12 @@ assert.ok(css.includes('@container training-leaf (max-width:560px) { #tab-traini
 assert.ok(!app.includes("Move across the graph to inspect a step. Validation markers show their exact values."));
 assert.ok(app.includes('read.replaceChildren(...fields.map'));
 assert.ok(css.includes('.training-loss-compact .loss-graph-read:empty { display:none; }'));
-assert.ok(app.includes('class:"lg-summary-row"},groupMetrics,metadata'));
+assert.ok(app.includes('class:"lg-summary-row"},metadata'));
+assert.ok(app.includes('metadata.parentElement.hidden=!stats.stopped'));
+assert.ok(app.includes('stepDetail:trainingStepDetail(data,pts[pts.length-1][0])'));
+assert.ok(app.includes('groupValues:trainingValidationGroupValues(val,vgRows,nGroups)'));
+assert.ok(css.includes('.lg-step-detail { margin-left:auto;'));
+assert.ok(!app.includes('text:"Latest validation groups"'));
 assert.ok(css.includes('.lg-summary-row { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap;'));
 
 // Category graphs snap to actual completed epoch ends, even when epoch sizes differ.

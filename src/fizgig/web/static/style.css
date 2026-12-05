@@ -7038,6 +7038,9 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training .training-loss-compact .loss-graph-read:empty { display:none; }
 #tab-training .lg-summary-row { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:4px 12px; min-width:0; }
 #tab-training .lg-summary-row .lg-metadata { margin-left:auto; justify-content:flex-end; }
+#tab-training .lg-summary-row[hidden] { display:none; }
+.fg-category-card .lg-step-detail { margin-left:auto; text-align:right; overflow-wrap:anywhere; }
+.fg-category-card .lg-group-latest { color:var(--text-primary); font-variant-numeric:tabular-nums; }
 
 /* Compact queue: one outer surface, clear selected view, no repeated paused status. */
 .side-queue { gap:7px; padding:9px 10px; }
