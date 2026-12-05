@@ -872,6 +872,13 @@ input[type="range"] {
   line-height: 1.4;
 }
 
+/* Training log: prefer whole words and numeric fields. Only exceptionally
+   long unbroken tokens may wrap within a word, so narrow windows stay usable. */
+#console {
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+
 /* Block Grid Matrix */
 .blocks-matrix {
   display: grid;

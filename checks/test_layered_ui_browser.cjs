@@ -37,6 +37,23 @@ const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default
   await page.locator("#statsFixture .side-job").click();assert.equal(await page.evaluate(()=>window.statusTab),"prep");
   await page.evaluate(()=>{document.getElementById("statsFixture").remove();delete document.documentElement.dataset.theme;});
   await page.setViewportSize({width:900,height:800});
+  // Real CSS: normal words and numeric tokens wrap as units, even at narrow
+  // widths; oversized unbroken paths can still wrap rather than overflow.
+  await page.evaluate(()=>{
+    const log=document.createElement("pre");log.id="console";log.className="console-terminal";
+    log.style.cssText="width:16ch;box-sizing:content-box";
+    log.textContent="12345678901234 avg\nxxxxxxxxxx 2.19258907\n"+"x".repeat(100);
+    document.body.append(log);
+  });
+  const logWrap=await page.locator("#console").evaluate(n=>{
+    const text=n.firstChild,range=document.createRange(),str=text.nodeValue;
+    const rects=word=>{const i=str.indexOf(word);range.setStart(text,i);range.setEnd(text,i+word.length);return range.getClientRects().length;};
+    return {word:rects("avg"),number:rects("2.19258907"),long:rects("x".repeat(100)),
+      wordBreak:getComputedStyle(n).wordBreak,overflowWrap:getComputedStyle(n).overflowWrap};
+  });
+  assert.equal(logWrap.word,1);assert.equal(logWrap.number,1);assert.ok(logWrap.long>1);
+  assert.equal(logWrap.wordBreak,"normal");assert.equal(logWrap.overflowWrap,"anywhere");
+  await page.locator("#console").evaluate(n=>n.remove());
   const panel=page.locator(".fg-choice-panel");
   const closed=()=>page.waitForFunction(()=>!document.querySelector(".fg-choice-panel"));
   const value=id=>page.locator(id).inputValue();

@@ -5506,7 +5506,11 @@ function followLog() {
       const piece = line.split("\r").pop();
       if (line.includes("\r") && !line.endsWith("\n")) tail = piece;   // keep only the bar's latest state
       else {
-        const text = tail + piece, cut = text.lastIndexOf("\n") + 1;
+        // tqdm and Python logging share stderr. When a complete progress
+        // bar is immediately followed by a standard logger prefix, display
+        // them as separate lines without changing the saved or parsed log.
+        const text = (tail + piece).replace(/^([ \t]*(?:[^:\r\n]*:[ \t]*)?\d{1,3}%\|[^\r\n]*?\])([ \t]*)(?=(?:DEBUG|INFO|WARNING|ERROR|CRITICAL):[\w.-]+:)/gm, "$1$2\n");
+        const cut = text.lastIndexOf("\n") + 1;
         if (cut) { done += text.slice(0, cut); tail = text.slice(cut); }
         else tail = text;
       }
