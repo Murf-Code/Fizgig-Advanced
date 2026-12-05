@@ -243,15 +243,53 @@ def test_sol_history_continue_backup(tmp_path):
     assert Path(_continue_point(rec)["path"]) == backup
 
 
-@pytest.mark.parametrize("class_name", ["AdamW8bit", "PagedAdamW8bit", "AdEMAMix8bit",
-                                       "PagedAdEMAMix8bit", "Lion8bit"])
-def test_sol_native_bnb_serialization_roundtrip(tmp_path, class_name):
+@pytest.fixture
+def isolated_bnb_manager(monkeypatch):
     bnb = pytest.importorskip("bitsandbytes")
     assert bnb.__version__ == "0.50.2"
+    # 0.50.2 retains integer parameter IDs and group/index overrides in a
+    # process-wide manager. A freed tensor's ID can be reused in another
+    # parametrized case. Swap the singleton for this test only; pytest
+    # restores the previous instance (including its configuration) on exit.
+    manager_type = bnb.optim.GlobalOptimManager
+    monkeypatch.setattr(manager_type, "_instance", None)
+    return bnb
+
+
+def test_sol_bnb_manager_isolation_restores_previous_instance(monkeypatch):
+    bnb = pytest.importorskip("bitsandbytes")
+    assert bnb.__version__ == "0.50.2"
+    manager_type = bnb.optim.GlobalOptimManager
+    monkeypatch.setattr(manager_type, "_instance", None)
+    previous = manager_type.get_instance()
+    p = torch.nn.Parameter(torch.zeros(2, 4))
+    previous.override_config(p, "min_8bit_size", 0)
+    previous.register_parameters([p])
+    assert previous.pid2config[id(p)]["min_8bit_size"] == 0
+    assert previous.index2config[(0, 0)]["min_8bit_size"] == 0
+    with monkeypatch.context() as isolated:
+        isolated.setattr(manager_type, "_instance", None)
+        fresh = manager_type.get_instance()
+        assert fresh is not previous
+        assert fresh.pid2config == {} and fresh.index2config == {}
+        opt = bnb.optim.AdamW8bit([p])
+        assert opt.mng is fresh
+        opt.init_state(opt.param_groups[0], p, 0, 0)
+        assert opt.state[p]["state1"].dtype == torch.float32
+    assert manager_type.get_instance() is previous
+    assert previous.pid2config[id(p)]["min_8bit_size"] == 0
+    assert previous.index2config[(0, 0)]["min_8bit_size"] == 0
+
+
+@pytest.mark.parametrize("class_name", ["AdamW8bit", "PagedAdamW8bit", "AdEMAMix8bit",
+                                       "PagedAdEMAMix8bit", "Lion8bit"])
+def test_sol_native_bnb_serialization_roundtrip(tmp_path, class_name, isolated_bnb_manager):
+    bnb = isolated_bnb_manager
     net = adapter()
     params = net.parameters()
     cls = getattr(bnb.optim, class_name)
     opt = cls(params)
+    assert opt.mng.pid2config == {} and opt.mng.index2config == {}
     opt.mng.override_config(params[1], "min_8bit_size", 0)
     opt.check_overrides()
     for i, p in enumerate(params):
