@@ -5044,7 +5044,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/form/vram":
                 from fizgig.web import batch_plan
                 with _lock:
-                    busy = _run["proc"] is not None and _run["proc"].poll() is None
+                    busy = (_run["proc"] is not None and _run["proc"].poll() is None
+                            or _run["state"] in ("starting", "running"))
                 if busy:
                     return self.json({"unavailable": True, "busy": True, "reason": "Memory estimate paused during training. It will refresh when the run ends."})
                 return self.json(batch_plan.poll_preview(str(b.get("token") or "")))
@@ -5088,13 +5089,15 @@ class Handler(BaseHTTPRequestHandler):
                 if st["kind"] != "finetune" and desc.train_memory and not desc.own_plan:
                     from fizgig.web import batch_plan
                     with _lock:
-                        busy = _run["proc"] is not None and _run["proc"].poll() is None
+                        busy = (_run["proc"] is not None and _run["proc"].poll() is None
+                            or _run["state"] in ("starting", "running"))
+                        cache_epoch = _run.get("started_at")
                     st["vram_plan"], vpending = batch_plan.preview(
                         desc, {**vals, **st.get("force", {}), "image_folder": b.get("image_folder") or "",
                                "vram_reclaim": {k: prefs.get(k, d) for k, d in launch.RECLAIM_PREF_DEFAULTS.items()}},
                         gpu_env(dict(os.environ, PYTHONPATH=os.path.join(BASE_DIR, "src")), prefs),
                         busy=busy, files=batch_plan.models(desc, lambda k: pref_path(prefs, k)),
-                        margin_gb=prefs.get("vram_margin_gb"))
+                        margin_gb=prefs.get("vram_margin_gb"), cache_epoch=cache_epoch)
                     # The memory panel has a dedicated, fast result channel.
                     st["vram_pending"] = vpending
                 if desc.batch_training and "BATCH_SIZE" not in st["disabled"]:   # what the batch needs on this card

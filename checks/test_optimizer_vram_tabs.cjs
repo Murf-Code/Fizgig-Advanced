@@ -122,5 +122,50 @@ const ramBudget=vm.runInNewContext(extract("// SYSTEM_RAM_BUDGET_BEGIN","// SYST
 }
 console.log("System RAM budget, unknown telemetry, disabled preview, and over-budget arithmetic passed.");
 
-assert.ok(app.includes("if (S.fam) refreshStateSoon();"),"Refresh estimate across run lifecycle transitions");
-assert.ok(app.includes("Could not refresh training settings:"),"Expose form refresh failure instead of an unexplained blank graph");
+assert.ok(source.includes("if (S.fam) refreshStateSoon();"),"Refresh estimate across run lifecycle transitions");
+assert.ok(source.includes("Could not refresh training settings:"),"Expose form refresh failure instead of an unexplained blank graph");
+
+ // Exercise the real capacity calculation for invalid telemetry, missing
+ // component lists, over-budget cards and both packed/native precision.
+ const capacity = vm.runInNewContext(extract("// VRAM_CAPACITY_MATH_BEGIN","// VRAM_CAPACITY_MATH_END")+"\nvramCapacityBreakdown");
+ let matrixCount=0;
+ for(const card of [8,12,16,24,48,null])
+ for(const free of [0,4,8,12,16,24,48,null])
+ for(const peak of [0,.1,4,8,12,24,64])
+ for(const breakdown of [undefined,[["Base",peak]],[["Base",peak+1],["Rank adjustment",-1]],[["Base",peak+1]]]){
+   const c=capacity({card_gb:card,free_gb:free,total_gb:peak+2,margin_gb:2,
+     display_peak_gb:peak,display_breakdown:breakdown});
+   approx(c.total,peak);
+   assert.ok(c.rows.every(r=>Number.isFinite(r.value)&&r.value>=0));
+   approx(c.rows.reduce((a,b)=>a+b.value,0),Math.max(card||0,c.combined));
+   if(card&&free>card){assert.equal(c.launchFree,null);assert.equal(c.freeHeadroom,null);}
+   matrixCount++;
+ }
+ console.log(matrixCount+" capacity arithmetic cases passed.");
+ // Synthetic payloads test rendering, not optimizer memory formula accuracy.
+ const opts=["adamw","adamw8bit","pagedadamw8bit","muon","muon_me","polora","polaris_me",
+   "puresoap","soap","lora_tsd","adafactor","prodigy","automagic3","automagic4",
+   "ademamix8bit","pagedademamix8bit","lion8bit","custom.Optimizer"];
+ let renderCount=0;
+ for(const opt of opts)for(const rank of [4,16,32,64,128])for(const mode of ["normal","pending","unavailable","optimizer_only"]){
+   panel=buildVramVisualizer();
+   const c={optimizer:opt,rank,exact_targets:true,weights_gib:rank/100,gradients_gib:rank/100,
+     state_gib:rank/50,workspace_gib:rank/200,compile_gib:opt==="polora"?.5:0,resident_gib:rank/25,
+     ...(opt==="lora_tsd"?{optimizer_variant:"Vesper-ME"}:{})};
+   renderOptimizerVram({optimizer_components:c},"standard");
+   const v=panel._memoryViews.optimizer._view;
+   assert.ok(v.valid);
+   assert.match(v.subtitle.textContent,new RegExp("Rank "+rank+" "));
+   if(opt==="lora_tsd")assert.match(v.subtitle.textContent,/Vesper-ME/);
+   for(const item of Object.values(v.items))assert.ok(parseFloat(item.fill.style.width)>=0&&parseFloat(item.fill.style.width)<=100);
+   if(mode==="pending"){
+     renderOptimizerVram({pending:true},"standard");assert.equal(v.rows.hidden,false);assert.equal(v.notice.hidden,false);
+   }else if(mode==="unavailable"){
+     renderOptimizerVram({unavailable:true,reason:"No GPU",optimizer_components:c},"standard");
+     assert.equal(v.rows.hidden,false);assert.match(v.footer.textContent,/estimate only/);
+   }else if(mode==="optimizer_only"){
+     renderOptimizerVram({optimizer_only:true,optimizer_components:c},"standard");assert.equal(v.rows.hidden,false);
+   }
+   renderCount++;
+ }
+ console.log(renderCount+" synthetic optimizer render scenarios passed.");

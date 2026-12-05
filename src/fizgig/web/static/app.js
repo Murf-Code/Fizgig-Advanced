@@ -2743,8 +2743,10 @@ function memoryPlannerDetails(plan, summary, {consolidated=false}={}) {
 function vramCapacityBreakdown(plan) {
   if (!plan || plan.pending || plan.unavailable || plan.optimizer_only || !Number.isFinite(plan.total_gb) || plan.total_gb < 0) return null;
   const budget = plan.total_gb;
-  const free = Number.isFinite(plan.free_gb) && plan.free_gb >= 0 ? plan.free_gb : null;
   const card = Number.isFinite(plan.card_gb) && plan.card_gb > 0 ? plan.card_gb : null;
+  // Contradictory telemetry is unknown, not extra physical capacity.
+  const free = Number.isFinite(plan.free_gb) && plan.free_gb >= 0 &&
+    (card === null || plan.free_gb <= card) ? plan.free_gb : null;
   // Physical capacity is independent of free VRAM and launch-only reserves.
   const excluded = label => /^(?:Safety margin|\d+ GB card reserve)$/i.test(label);
   const category = label => {
@@ -2757,7 +2759,7 @@ function vramCapacityBreakdown(plan) {
     if (/floor|learned upward/i.test(label)) return "reserve";
     return "other";
   };
-  const modeled = Number.isFinite(plan.display_peak_gb) && plan.display_peak_gb >= 0 && Array.isArray(plan.display_breakdown);
+  const modeled = Number.isFinite(plan.display_peak_gb) && plan.display_peak_gb >= 0;
   const b = modeled ? plan.display_breakdown : plan.breakdown;
   const displayBudget = modeled ? plan.display_peak_gb : budget;
   let rows = [], reductions = [], adjusted = false, aggregate = true;
@@ -2765,7 +2767,7 @@ function vramCapacityBreakdown(plan) {
     Math.abs(b.reduce((sum, r) => sum + r[1], 0) - displayBudget) < 1e-6 && b[0][1] >= 0 && !excluded(b[0][0]);
   const margin = Number.isFinite(plan.margin_gb) && plan.margin_gb >= 0 && plan.margin_gb <= budget ? plan.margin_gb : 0;
   const terms = valid ? b.filter(r => !excluded(r[0])) : [];
-  const total = valid ? Math.max(0, terms.reduce((sum,r)=>sum+r[1],0)) : Math.max(0,budget-margin);
+  const total = valid ? Math.max(0, terms.reduce((sum,r)=>sum+r[1],0)) : modeled ? displayBudget : Math.max(0,budget-margin);
   if (valid) {
     reductions = terms.slice(1).filter(r => r[1] < 0);
     const netBase = terms[0][1] + reductions.reduce((sum, r) => sum + r[1], 0);
@@ -3089,6 +3091,8 @@ function renderTotalVram(host, plan) {
     summary.hidden = barFrame.hidden = lower.hidden = !previous;
     if (!previous) residency.hidden = true;
     host.classList.toggle("vram-updating",previous);
+    // A retained graph is an earlier configuration; its action buttons are stale.
+    if (previous) lower.querySelectorAll("button").forEach(button=>button.disabled=true);
     if (!previous) { summary.replaceChildren(); lower.replaceChildren(); if (!pending) bar._valid = false; }
     // Even without a calibrated GPU capacity bar, retain any known launch
     // and host requirements for a resolved, non-optimizer-only plan.
@@ -3438,7 +3442,17 @@ async function pollMemoryEstimate(token, requestId, snapshot) {
   while (current()) {
     let plan;
     try { plan = await api("/api/form/vram",{token}); }
-    catch (_) { if (current()) setTimeout(refreshStateSoon,500); return; }
+    catch (err) {
+      if (current()) {
+        const failure = {unavailable:true,reason:"Could not refresh memory estimate: "+err.message};
+        S.state.vram_plan = failure;
+        const note = $("note_BLOCKS_SWAP");
+        if (note) showVramPlan(note,failure);
+        renderOptimizerVram(failure,S.state.kind);
+        setTimeout(refreshStateSoon,500);
+      }
+      return;
+    }
     if (!current()) return;
     if (plan.expired) { refreshStateSoon(); return; }
     if (plan.pending) continue;
