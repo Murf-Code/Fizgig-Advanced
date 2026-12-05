@@ -676,6 +676,14 @@ def default_output_dir() -> str:
     return pref_path(load_prefs(), "lora_output_dir") or OUTPUT_DEFAULT
 
 
+def _draft_values(values):
+    """Editable forms never own a queued/history launch identity."""
+    from fizgig.krea2.refined_int4_archive import PIN_KEY
+    out = dict(values or {})
+    out.pop(PIN_KEY, None)
+    return out
+
+
 def load_state() -> dict:
     return _read_json(STATE_FILE)
 
@@ -1946,7 +1954,7 @@ def _run_form(rec, values=None):
     if rec.get("source") == "desktop":       # the desktop's settings, as a preset applies them, with the
         mk = {o.key for o in desc.options if o.tab == "model"}   # Base Model card's options beside them
         vals = {**form.apply_preset(desc, {}, vals, whole=True), **{k: v for k, v in vals.items() if k in mk}}
-    return {"family": desc.key, "values": vals, "image_folder": rec.get("image_folder") or ""}
+    return {"family": desc.key, "values": _draft_values(vals), "image_folder": rec.get("image_folder") or ""}
 
 
 def _continue_run(run_id, more="", queue_ok=True, values=None):
@@ -3842,7 +3850,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/state":
             st = load_state()
             for fam_key, vals in (st.get("values") or {}).items():   # an older save's "Default" -> "Model default"
+                vals = _draft_values(vals)
                 form.migrate_values(get_family(fam_key), vals)
+                st["values"][fam_key] = vals
             shared = load_last_used().get("image_folder")
             if shared:                               # the desktop's choice, if it made one since
                 st["image_folder"] = shared
@@ -5289,8 +5299,9 @@ class Handler(BaseHTTPRequestHandler):
                 r = _run_form(history.get(str(b.get("id") or "")))
                 return self.json(r, 400 if r.get("error") else 200)
             if path == "/api/plan":
-                desc, inputs, plan = _plan(b.get("family", ""), b.get("values") or {}, b.get("image_folder") or "")
-                taken = name_taken(b.get("values") or {}, inputs) if desc is not None and not plan.problems else ""
+                vals = _draft_values(b.get("values"))
+                desc, inputs, plan = _plan(b.get("family", ""), vals, b.get("image_folder") or "")
+                taken = name_taken(vals, inputs) if desc is not None and not plan.problems else ""
                 if taken:
                     plan.problems.append(taken)
                 warn = []
@@ -5307,7 +5318,10 @@ class Handler(BaseHTTPRequestHandler):
                                                                          for s in plan.stages],
                                   "dataset_toml": plan.dataset_toml})
             if path == "/api/start":
-                fam, vals, folder = b.get("family", ""), b.get("values") or {}, b.get("image_folder") or ""
+                # Start is always a fresh launch, even when copying an old run.
+                # _start_one pins the newly validated selection; internal queue
+                # and resume calls retain their original server-owned pins.
+                fam, vals, folder = b.get("family", ""), _draft_values(b.get("values")), b.get("image_folder") or ""
                 _d0, _in0, _p0 = _plan(fam, vals, folder)
                 taken = name_taken(vals, _in0) if _d0 is not None else ""
                 if taken:                        # a name already used in that output folder: never a second run of it
@@ -5537,7 +5551,7 @@ class Handler(BaseHTTPRequestHandler):
                     with _lock:                         # one model's settings, merged into the saved ones
                         st = load_state()
                         vals = st.get("values") if isinstance(st.get("values"), dict) else {}
-                        vals[str(one["family"])] = one["values"]
+                        vals[str(one["family"])] = _draft_values(one["values"])
                         st["values"] = vals
                         _write_json(STATE_FILE, st)
                 save_state({k: v for k, v in b.items() if k in ("family", "image_folder", "tab", "captions", "prep")})

@@ -278,3 +278,72 @@ def test_refined_all_catalog_optimizer_launches(setup):
         for selective in (False,True):
             st=inputs(OPTIMIZER_TYPE=opt,KREA2_SELECTIVE_BLOCK_CHECK=selective)
             assert not launch.precision_problems(desc,st), (opt,selective)
+
+
+@pytest.mark.parametrize("precision", ["Refined INT4", launch.PRECISION_LABELS["auto"]])
+def test_fresh_web_start_and_preview_ignore_stale_history_pin(tmp_path, monkeypatch, precision):
+    """Start again / live settings may retain an old pin in a cached browser."""
+    from types import SimpleNamespace
+    from fizgig.web import server, helpers
+
+    old_models = {"krea2_raw_dit": str(tmp_path / "old-raw"),
+                  "krea2_refined_int4": str(tmp_path / "old-packed")}
+    new_models = {"krea2_raw_dit": str(tmp_path / "new-raw"),
+                  "krea2_refined_int4": str(tmp_path / "new-packed")}
+    original = archive.pin_launch({"FAMILY_PRECISION": "Refined INT4",
+                                   "BLOCKS_SWAP": "26"}, old_models)
+    edited = {**original, "FAMILY_PRECISION": precision, "BLOCKS_SWAP": "9",
+              "LORA_NAME": "fresh"}
+    assert archive.PIN_KEY in edited
+    with pytest.raises(ValueError, match="differs from the pinned base"):
+        archive.pinned_models("krea2", edited)
+
+    seen = []
+    def plan(family, vals, folder):
+        assert family == "krea2"
+        assert archive.PIN_KEY not in vals
+        assert vals["BLOCKS_SWAP"] == "9"
+        assert vals["FAMILY_PRECISION"] == precision
+        seen.append("plan")
+        return get("krea2"), {}, SimpleNamespace(problems=[], stages=[], dataset_toml="")
+    def start(family, vals, folder):
+        assert archive.PIN_KEY not in vals
+        pinned = archive.pin_launch(vals, new_models)
+        assert pinned[archive.PIN_KEY]["swap"] == 9
+        assert archive.pinned_models(family, pinned)["krea2_raw_dit"] == new_models["krea2_raw_dit"]
+        seen.append("start")
+        return {"ok": True}
+    monkeypatch.setattr(server, "_plan", plan)
+    monkeypatch.setattr(server, "_start", start)
+    monkeypatch.setattr(server, "name_taken", lambda *a: "")
+    monkeypatch.setattr(launch, "start_checks", lambda *a: [])
+    monkeypatch.setattr(launch, "stale_likeness_picks", lambda *a: "")
+    monkeypatch.setattr(helpers, "move_busy", lambda: "")
+    handler = object.__new__(server.Handler)
+    handler._host_ok = lambda: True
+    handler._api_ok = lambda *a, **kw: True
+    handler.headers = {"X-Fizgig-Token": server.TOKEN}
+    handler.json = lambda data, code=200, **kw: (data, code)
+    handler._body = lambda: {"family": "krea2", "values": edited,
+                             "image_folder": str(tmp_path), "anyway": True}
+    handler.path = "/api/plan"
+    data, status = handler._post()
+    assert status == 200 and not data["problems"], data
+    handler.path = "/api/start"
+    data, status = handler._post()
+    assert status == 200 and data["ok"], data
+    assert seen == ["plan", "plan", "start"]
+    assert original[archive.PIN_KEY]["swap"] == 26
+    assert edited[archive.PIN_KEY] == original[archive.PIN_KEY]
+
+
+def test_history_form_drops_pin_without_mutating_saved_run(tmp_path):
+    from fizgig.web import server
+    models = {"krea2_raw_dit": str(tmp_path / "raw"),
+              "krea2_refined_int4": str(tmp_path / "packed")}
+    saved = archive.pin_launch({"FAMILY_PRECISION": "Refined INT4",
+                                "BLOCKS_SWAP": "26", "__preset": "custom"}, models)
+    result = server._run_form({"family": "krea2", "values": saved})
+    assert result["values"] == {k: v for k, v in saved.items() if k != archive.PIN_KEY}
+    assert archive.pinned_models("krea2", saved) == models
+    assert archive.PIN_KEY not in server._draft_values(saved)
