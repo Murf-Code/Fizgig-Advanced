@@ -233,8 +233,15 @@ assert.ok(app.includes('text: name || label, title: name || label'));
 {
   const body=app.slice(app.indexOf("function lossGraph("),app.indexOf("function fgExpandButton("));
   assert.ok(body.includes('read.classList.add("lg-header-inspector")'));
-  assert.ok(body.includes('title:"Click a series to show or hide it"}),read,settingsPanel)'));
-  assert.ok(body.includes("legend,svgHost,metrics,"));
+  assert.ok(body.includes('class:"lg-compact-header"},legend,read,settingsPanel)'));
+  assert.ok(body.includes('legend.setAttribute("aria-label","Training loss series")'));
+  assert.ok(!body.includes('el("h3",{text:"Training loss"'));
+  assert.ok(body.includes("svgHost,metrics,"));
+  assert.ok(css.includes(".lg-compact-header > .lg-legend {"));
+  assert.ok(css.includes("flex:0 1 auto; min-width:0; flex-wrap:nowrap; overflow-x:auto; overflow-y:hidden;"));
+  assert.ok(css.includes(".lg-compact-header > .lg-legend > * { flex:none; white-space:nowrap; }"));
+  assert.ok(!css.includes(".lg-compact-header h3"));
+  assert.ok(!css.includes(".lg-compact-header > .lg-header-inspector { grid-column:"));
   assert.ok(body.includes("read.replaceChildren(...fields.map"));
   assert.ok(css.includes(".lg-compact-header > .lg-settings { margin-left:auto; flex:none; }"));
 }
