@@ -100,12 +100,9 @@ async function boot() {
   }
   await chooseFamily(st.family && S.schema.order.includes(st.family) ? st.family : S.schema.order[0]);
   showTab("start");                // Fizgig always opens on Start (its News card), never the last tab used
-  // the forms are there: the page is usable. The cover stays at least 3.5 s from the page opening, so its tip can be
-  // read - once a window: switching it between this computer and a pod (window.name stays across the switch, whatever
-  // the address) shows the cover only while the page loads
-  const switched = window.name === "fizgig-window";
+  // The forms are ready; the startup animation never adds an artificial wait.
   window.name = "fizgig-window";
-  setTimeout(() => $("bootCover").classList.add("done"), switched ? 0 : Math.max(0, 3500 - performance.now()));
+  $("bootCover").classList.add("done");
   newsCard();
   wire();
   $("podsTabBtn").style.display = S.onPod ? "none" : "";      // on a pod there's nothing to connect to
@@ -21422,4 +21419,6 @@ boot().catch((e) => {             // a start that fails says so, rather than sit
   $("bootCoverText").textContent = "Fizgig didn't finish starting: " + (e && e.message || e) +
     ". Reload the page; if it happens again, the console window says why.";
   document.querySelector("#bootCover .boot-spin").style.display = "none";
+  const pigeon = document.querySelector("#bootCover .boot-pigeon");
+  if (pigeon) pigeon.style.display = "none";
 });
