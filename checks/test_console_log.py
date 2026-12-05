@@ -38,6 +38,7 @@ const document = { createTextNode: (v) => new Text(v), addEventListener: (t, f) 
 const window = { getSelection: () => picked && { isCollapsed: false, rangeCount: 1,
   containsNode: (n) => n === out ? picked.parent === out : n === picked } };
 const $ = () => out; const S = { logSince: 0 }; const TOKEN = ""; const polFactorHidden = () => false;
+const trainingLogVisible = () => true; const trainingLogStatus = () => {};
 let src; class EventSource { constructor() { src = this; } close() {} }
 const send = (l) => src.onmessage({ data: JSON.stringify(l), lastEventId: "" });
 let timers = []; const setTimeout = (f) => { timers.push(f); }; const tick = () => { while (timers.length) timers.shift()(); };
@@ -60,6 +61,13 @@ r.trimmed = out.textContent.length;
 send("\u0000clear\n"); for (let i = 0; i < 5000; i++) send(i %% 2 ? "line " + i + "\n" : "\rbar " + i);
 r.queued = timers.length; tick();                          // a new tab's backlog: one draw, not one per line
 r.backlog = [out.kids.length, out.textContent.endsWith("line 4999\n")];
+send("\u0000clear\n"); send("steps: 36%%|###| 2999/8370 [3:22<17:17, 11.59s/it, lr=0.00313]INFO:fizgig.lora_tsd:step 3000\n"); tick();
+r.joined = out.textContent;
+send("\rsteps: 37%%|###| 3000/8370 [3:23<17:17]"); tick();
+send("WARNING:__main__:message\n"); tick();
+r.separate = out.textContent;
+send("INFO:example: literal ]INFO:example: not a progress bar\n"); tick();
+r.literal = out.textContent;
 console.log(JSON.stringify(r));
 """
 
@@ -75,6 +83,10 @@ def test_console_keeps_selection():
     assert 199000 <= r["trimmed"] <= 200000
     assert r["queued"] == 1
     assert r["backlog"] == [2, True]
+    assert r["joined"] == ("steps: 36%|###| 2999/8370 [3:22<17:17, 11.59s/it, lr=0.00313]\n"
+                           "INFO:fizgig.lora_tsd:step 3000\n")
+    assert r["separate"] == r["joined"] + "steps: 37%|###| 3000/8370 [3:23<17:17]\nWARNING:__main__:message\n"
+    assert r["literal"] == r["separate"] + "INFO:example: literal ]INFO:example: not a progress bar\n"
 
 
 def test_app_window_ignores_minimized_coordinates(tmp_path, monkeypatch):

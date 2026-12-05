@@ -68,14 +68,17 @@ async function main(){
 
   const g=fixture();
   const gallery=new Function("S","$","api","el","document","training","currentRunName","previewMode","likenessShow","styleShow","jobPillShow",
-    extract("async function loadGallery()","// ---- the job the tabs show")+"\nreturn loadGallery;")(
+    extract("function clearPreviewGallery(host)","// the 15 s refresh")+extract("async function loadGallery()","// ---- the job the tabs show")+"\nreturn loadGallery;")(
       g.S,g.$,g.api,g.el,g.doc,()=>false,()=>g.S.run.lora,()=>{},()=>{},()=>{},()=>{});
   const g1=gallery();g.S.run.output_dir="B";const g2=gallery();
   const data={items:[],runs:["same"],prompts:[]};
   g.calls[1].resolve(data);await g2;assert.equal(g.S.gal.dir,"B/sample");
   g.calls[0].resolve(data);await g1;assert.equal(g.S.gal.dir,"B/sample");
   g.S.run.output_dir="C";g.$("gallery").querySelectorAll=()=>[{paused:false}];
-  const g3=gallery();g.calls[2].resolve(data);await g3;assert.equal(g.S.gal.dir,"C/sample");
+  let disposed=0;g.$("gallery").children.push({_disposePreviewGrid:()=>disposed++});
+  const g3=gallery();g.calls[2].resolve(data);await g3;assert.equal(g.S.gal.dir,"C/sample");assert.equal(disposed,1);
+  g.$("gallery").children.push({_disposePreviewGrid:()=>disposed++});g.S.run.output_dir="";await gallery();
+  assert.equal(disposed,2);assert.equal(g.S.gal,null);assert.equal(g.$("gallery").children.length,0);
   console.log("Poll cancellation/recovery, response ordering, output filters, checkpoint identity and gallery folder identity passed.");
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

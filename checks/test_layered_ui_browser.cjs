@@ -18,6 +18,42 @@ const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default
   await page.setContent('<style>'+css+'</style><style>body{display:block!important;padding:24px;overflow:auto!important;height:auto!important} #fixture{display:block!important;width:340px} #fixture select{width:300px;height:34px;display:block;margin:8px 0} #graph{width:340px} #tab-captions{display:block!important}</style><main id="fixture"><label for="method">Training method</label><select id="method"><option value="standard">Standard</option><option value="replay">Global replay</option><option value="off" disabled>Disabled</option></select><label for="f_OPTIMIZER_TYPE">Optimizer</label><select id="f_OPTIMIZER_TYPE"><option value="adamw8bit">AdamW8bit</option><option value="muon">Muon</option><option value="muon_me">Muon-ME</option><option value="vesper_me">Vesper-ME</option></select><button id="next">Next</button><select id="multiple" multiple><option>One</option><option>Two</option></select><section id="tab-captions"><select id="captionChoice"><option>Original</option><option>Other</option></select></section><div id="graph"></div></main>');
   await page.addScriptTag({content:picker+'\nconst S={values:{TIMESTEP_SPREAD:"default"}};\n'+graph+'\nwindow.mountGraph=(spec)=>document.getElementById("graph").append(buildTimestepMap(spec));window.syncPicker=syncChoicePicker;window.testEligibility=choicePickerEligible;'});
   await page.evaluate(()=>{window.changes=[];document.querySelectorAll("select").forEach(s=>s.addEventListener("change",()=>window.changes.push([s.id,s.value])));});
+  // Actual sidebar rendering with stable meter identities, all existing themes and narrow/desktop widths.
+  await page.addScriptTag({content:slice("function showSharedGpuRam(","async function pollStats(")+slice("function statusRows(","// ---- the Training tab's Run summary")+'\nwindow.fxSync=()=>{};window.showTab=t=>window.statusTab=t;window.renderStats=s=>renderStatusRows(document.getElementById("statsFixture"),statusRows(s,false));'});
+  await page.evaluate(()=>{const h=document.createElement("aside");h.id="statsFixture";h.style.width="220px";document.body.append(h);});
+  const stats={device_name:"RTX test",util:50,temp:70,vram:[11*2**30,12*2**30],ram:[32*2**30,64*2**30],shared_gpu_bytes:2**30,disk:{total:100*2**30,used:30*2**30,free:70*2**30,path:"test"},jobs:[{tab:"prep",what:"Masking",done:1,total:10}]};
+  await page.evaluate(s=>{window.renderStats(s);window.oldMeter=document.querySelector("#statsFixture .meter");},stats);
+  for(const theme of ["","light-orange","seventies","synthwave","cosmic-pigeon","deep-space","graphite","colour-safe","high-contrast","dim"]){
+    await page.evaluate(t=>{if(t)document.documentElement.dataset.theme=t;else delete document.documentElement.dataset.theme;},theme);
+    for(const width of [340,900]){
+      await page.setViewportSize({width,height:800});
+      await page.evaluate(s=>window.renderStats({...s,util:51,temp:86,jobs:[{...s.jobs[0],done:5}]}),stats);
+      assert.equal(await page.evaluate(()=>window.oldMeter===document.querySelector("#statsFixture .meter")),true);
+      assert.equal(await page.locator("#statsFixture .meter-head").first().textContent(),"GPU51% · 86°C");
+      assert.equal(await page.locator("#statsFixture .meter").first().evaluate(n=>n.classList.contains("warn")),true);
+      assert.equal(await page.locator("#statsFixture .side-job .meter-head").textContent(),"Masking5 of 10");
+    }
+  }
+  await page.locator("#statsFixture .side-job").click();assert.equal(await page.evaluate(()=>window.statusTab),"prep");
+  await page.evaluate(()=>{document.getElementById("statsFixture").remove();delete document.documentElement.dataset.theme;});
+  await page.setViewportSize({width:900,height:800});
+  // Real CSS: normal words and numeric tokens wrap as units, even at narrow
+  // widths; oversized unbroken paths can still wrap rather than overflow.
+  await page.evaluate(()=>{
+    const log=document.createElement("pre");log.id="console";log.className="console-terminal";
+    log.style.cssText="width:16ch;box-sizing:content-box";
+    log.textContent="12345678901234 avg\nxxxxxxxxxx 2.19258907\n"+"x".repeat(100);
+    document.body.append(log);
+  });
+  const logWrap=await page.locator("#console").evaluate(n=>{
+    const text=n.firstChild,range=document.createRange(),str=text.nodeValue;
+    const rects=word=>{const i=str.indexOf(word);range.setStart(text,i);range.setEnd(text,i+word.length);return range.getClientRects().length;};
+    return {word:rects("avg"),number:rects("2.19258907"),long:rects("x".repeat(100)),
+      wordBreak:getComputedStyle(n).wordBreak,overflowWrap:getComputedStyle(n).overflowWrap};
+  });
+  assert.equal(logWrap.word,1);assert.equal(logWrap.number,1);assert.ok(logWrap.long>1);
+  assert.equal(logWrap.wordBreak,"normal");assert.equal(logWrap.overflowWrap,"anywhere");
+  await page.locator("#console").evaluate(n=>n.remove());
   const panel=page.locator(".fg-choice-panel");
   const closed=()=>page.waitForFunction(()=>!document.querySelector(".fg-choice-panel"));
   const value=id=>page.locator(id).inputValue();
@@ -128,6 +164,115 @@ const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default
   assert.equal(await page.locator("#runLoss .fg-wait-pigeon").count(),0);
   await page.evaluate(()=>window.testStartup({state:"idle"}));
   assert.equal(await shells.count(),5);
+  // The console's default uses the same responsive size as the main plot,
+  // reserving room for the log tabs, toolbar and panel padding. An existing
+  // manually resized or restored inline height wins at every viewport.
+  await page.evaluate(()=>{
+    const tab=document.getElementById("tab-training");
+    const card=document.createElement("div");
+    card.className="training-log-card";
+    card.innerHTML='<pre class="console-terminal" id="console">Training output</pre>';
+    tab.prepend(card);
+  });
+  for(const height of [1000,800,600]){
+    await page.setViewportSize({width:1000,height});
+    const sizes=await page.evaluate(()=>{
+      const log=document.getElementById("console"),plot=document.querySelector("#runLoss .training-loss-compact > .loss-graph-plot");
+      return {log:log.getBoundingClientRect().height,plot:plot.getBoundingClientRect().height,inline:log.style.height};
+    });
+    assert.ok(Math.abs(sizes.plot-Math.min(240,Math.max(145,height*.26)))<1,JSON.stringify(sizes));
+    assert.ok(Math.abs(sizes.log-Math.max(130,sizes.plot-72))<1,JSON.stringify(sizes));
+    assert.equal(sizes.inline,"");
+  }
+  await page.locator("#console").evaluate(n=>n.style.height="220px");
+  for(const height of [800,1000]){
+    await page.setViewportSize({width:1000,height});
+    assert.ok(Math.abs((await page.locator("#console").boundingBox()).height-220)<1);
+  }
+  await page.locator("#console").evaluate(n=>{n.style.height="";n.parentElement.remove();});
+  // Measure the two actual vertical gaps with the monitor grid, open log,
+  // and real combined graph shell at both desktop and compact widths.
+  await page.evaluate(()=>{
+    const host=document.getElementById("runLoss");
+    const grid=document.createElement("div");grid.className="training-monitor-grid";
+    host.before(grid);
+    const secondary=document.createElement("div");secondary.id="trainingMonitorSecondary";secondary.className="training-monitor-secondary";
+    secondary.innerHTML='<div class="training-monitor-tabs"><button class="training-monitor-tab">Training log</button></div><div class="training-monitor-panel"><div id="trainingLogDetail" class="training-monitor-detail">Training output</div></div>';
+    grid.append(secondary,host);
+  });
+  for(const width of [800,420]){
+    await page.locator("#tab-training").evaluate((n,w)=>n.style.width=w+"px",width);
+    const gaps=await page.evaluate(()=>{
+      const log=document.getElementById("trainingMonitorSecondary").getBoundingClientRect();
+      const header=document.querySelector("#runLoss .lg-compact-header").getBoundingClientRect();
+      const plot=document.querySelector("#runLoss .training-loss-compact > .loss-graph-plot").getBoundingClientRect();
+      return {above:header.top-log.bottom,below:plot.top-header.bottom};
+    });
+    assert.ok(Math.abs(gaps.above-gaps.below)<1,JSON.stringify(gaps));
+    assert.ok(gaps.below>=3,JSON.stringify(gaps));
+  }
+  await page.locator("#trainingLogDetail").evaluate(n=>n.hidden=true);
+  assert.equal(await page.locator("#runLoss").evaluate(n=>getComputedStyle(n).marginTop),"0px");
+  // Actual category renderer: only plotted groups have colored legend values;
+  // the step total is attached to the right-hand epoch legend, not above it.
+  await page.addScriptTag({content:"(()=>{"+slice("const LG_KEY =","// PoLoRA's factor size lines")+slice("/* TRAINING_LOSS_UX_BEGIN */","/* TRAINING_LOSS_UX_END */")+slice("const TRAIN_VALIDATION_MODE =","// Category charts are supplementary")+"\nlet lgClipN=0;const S={run:{}};const trainingMotionObserver=null;const trainingLossRevealStop=()=>{};const trainingAnimate=()=>{};const trainingMotionWatch=()=>{};const fgExpandButton=()=>document.createElement('button');window.testHoverFields=trainingHoverFields;window.testCheckpointMarker=trainingSavedCheckpointMarker;window.mountCategories=data=>{try{localStorage.removeItem(TRAIN_VALIDATION_MODE);}catch(_){};document.querySelector('#runLoss').append(splitTrainingGraphs(data,{seen:new Set(['Validation loss','Epoch & running averages','Training loss','Learning rate'])}));};})();"});
+  await page.locator("#tab-training").evaluate(n=>n.style.width="1000px");
+  await page.evaluate(()=>window.mountCategories({steps:3030,stride:2,points:[[1,1,.1,.001],[3030,2,.09,.001]],epochs:[[1,1],[2,1515]],epoch_mean:[[1514,1,.1],[3030,2,.09]],running_avg:[[1,.1],[3030,.09]],val:[[1514,1,.125],[3030,2,.1236]],val_groups:[[1514,1,[.127,.12,.128]],[3030,2,[.126,.1171,.1276]]]}));
+  const categories=page.locator("#runLoss > .fg-category-grid");
+  const validation=categories.locator(".fg-validation-card");
+  await validation.locator(".loss-graph-svg").waitFor();
+  const values=()=>validation.locator(".lg-group-latest").allTextContents();
+  assert.deepEqual(await values(),["0.1260","0.1171","0.1276"]);
+  await validation.getByRole("button",{name:"Avg. validation"}).click();
+  await validation.locator(".loss-graph-svg").waitFor();
+  assert.deepEqual(await values(),[]);
+  assert.deepEqual(await validation.locator(".lg-key").allTextContents(),["Average"]);
+  await validation.getByRole("button",{name:"Groups",exact:true}).click();
+  await validation.locator(".loss-graph-svg").waitFor();
+  assert.deepEqual(await values(),["0.1260","0.1171","0.1276"]);
+  assert.equal(await validation.locator(".lg-key").count(),3);
+  const stepDetail=categories.locator(".lg-step-detail");
+  assert.equal(await stepDetail.count(),1);
+  assert.equal(await stepDetail.textContent(),"3030 steps · every 2th step drawn");
+  assert.ok(await stepDetail.evaluate(n=>Math.abs(n.getBoundingClientRect().right-n.parentElement.getBoundingClientRect().right)<1));
+  await categories.evaluate(n=>{n._disposeExpanded();n.remove();});
+  // The real placeholder uses the same compact toolbar as the live graph.
+  // Populate its reserved hover slot with the actual main-graph field helper.
+  for(const width of [1600,1000,700,420]){
+    await page.setViewportSize({width:Math.max(width+60,900),height:800});
+    await page.locator("#tab-training").evaluate((n,w)=>n.style.width=w+"px",width);
+    const measure=()=>page.evaluate(()=>{
+      const box=document.querySelector("#runLoss .training-loss-compact");
+      return [".lg-compact-header",".lg-settings",".loss-graph-plot"].map(sel=>{
+        const r=box.querySelector(sel).getBoundingClientRect();return [r.x,r.y,r.width,r.height];
+      });
+    });
+    const before=await measure();
+    await page.evaluate(()=>{
+      const read=document.querySelector("#runLoss .lg-header-inspector");
+      for(const [k,v] of window.testHoverFields([2511,9,.1347,.00313])){
+        const span=document.createElement("span");span.className="lg-inspector-value";
+        const label=document.createElement("span");label.textContent=k;
+        const b=document.createElement("b");b.textContent=v;span.append(label,b);read.append(span);
+      }
+    });
+    assert.deepEqual(await page.locator("#runLoss .lg-inspector-value").allTextContents(),["Step2511","Epoch9","Loss0.1347"]);
+    assert.deepEqual(await measure(),before,"Hover must not move the graph or settings at width "+width);
+    await page.locator("#runLoss .lg-header-inspector").evaluate(n=>n.replaceChildren());
+    assert.deepEqual(await measure(),before,"Clearing hover must not move the graph");
+  }
+  await page.evaluate(()=>{
+    const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");svg.setAttribute("class","loss-graph-svg");svg.setAttribute("id","checkpointMarkerFixture");svg.setAttribute("viewBox","0 0 300 120");
+    const mk=(tag,attrs)=>{const n=document.createElementNS("http://www.w3.org/2000/svg",tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);return n;};
+    svg.append(window.testCheckpointMarker({mode:"train",step:250,epoch:2,score:.09},0,300,s=>s,s=>100-s*100,s=>s,true,100,mk));
+    document.body.append(svg);
+  });
+  const star=page.locator("#checkpointMarkerFixture .lg-best-checkpoint");
+  assert.equal(await star.count(),1);
+  const markerStyle=await star.evaluate(n=>({fill:getComputedStyle(n).fill,stroke:getComputedStyle(n).stroke,animation:getComputedStyle(n).animationName}));
+  assert.deepEqual(markerStyle,{fill:"rgb(232, 232, 232)",stroke:"rgb(48, 48, 56)",animation:"none"});
+  assert.ok((await star.locator("title").textContent()).includes("Step 250 · Epoch 2"));
+  await page.locator("#checkpointMarkerFixture").evaluate(n=>n.remove());
   assert.deepEqual(errors,[]);
   console.log("Chromium: picker mouse/keyboard, filter aliases, Escape, native exclusions, restored values, three-zone graph and computed colors passed.");
  }finally{await browser.close();}

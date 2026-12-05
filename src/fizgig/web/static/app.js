@@ -443,16 +443,43 @@ async function chooseFamily(key, fresh = false) {
 
 // the trigger word is the training folder's (both apps keep one per folder): the Captions tab's box and the
 // Training tab's auto-recaption box show it; typing in either keeps it for this folder
+let triggerReadRevision=0;
+const triggerEdits=new Map();
 async function loadTrigger() {
-  const r = await api("/api/trigger?folder=" + encodeURIComponent(S.imageFolder || "")).catch(() => ({word: ""}));
-  showTrigger(r.word || "");
+  const folder=S.imageFolder||"", revision=++triggerReadRevision;
+  const pending=triggerEdits.get(folder);
+  if(pending){showTrigger(pending.word);return;}
+  const r=await api("/api/trigger?folder="+encodeURIComponent(folder)).catch(()=>({word:""}));
+  if(revision===triggerReadRevision && (S.imageFolder||"")===folder)showTrigger(r.word||"");
 }
 function showTrigger(word) {
   S.trigger = word.replace(/,+$/, "").trim();
   $("capTrigger").value = word;
   if (S.values) { S.values.CAPTION_TRIGGER_WORD = S.trigger; syncInputs(["CAPTION_TRIGGER_WORD"]); }
 }
-const saveTriggerSoon = debounce((word) => api("/api/trigger", {folder: S.imageFolder || "", word}).catch(() => {}), 500);
+// Bind an edit to its original folder; a later folder switch must not send
+// the old word to the new dataset. Serialize writes within a folder, keeping
+// the existing debounce and independent edits to other folders.
+async function flushTriggerEdit(folder,entry) {
+  if(entry.sending || entry.timer!==null)return;
+  const word=entry.word, revision=entry.revision;
+  entry.sending=true;
+  try{await api("/api/trigger",{folder,word});}catch(e){/* preserve existing silent save-error policy */}
+  finally{
+    entry.sending=false;
+    if(entry.revision===revision && entry.timer===null)triggerEdits.delete(folder);
+    else if(entry.timer===null)void flushTriggerEdit(folder,entry);
+  }
+}
+function saveTriggerSoon(word) {
+  const folder=S.imageFolder||"";
+  triggerReadRevision++;
+  let entry=triggerEdits.get(folder);
+  if(!entry){entry={word,revision:0,timer:null,sending:false};triggerEdits.set(folder,entry);}
+  entry.word=word;entry.revision++;
+  if(entry.timer!==null)clearTimeout(entry.timer);
+  entry.timer=setTimeout(()=>{entry.timer=null;void flushTriggerEdit(folder,entry);},500);
+}
 
 function defaults() {
   const v = {};
@@ -1058,9 +1085,9 @@ function trainingStartupPlaceholder(info,signalStyles=trainingSignalStyles()) {
     el("span",{class:"lg-settings-symbol","aria-hidden":"true",text:"≡"}),"Graph settings"));
   const plot=trainingWaitingPlot(info.live?"Waiting for training data":info.title,info.live,info.live);
   root.append(el("div",{class:"loss-graph training-loss-compact fg-startup-combined"},
-    el("div",{class:"lg-compact-header"},legend,settings),plot,
+    el("div",{class:"lg-compact-header"},legend,el("div",{class:"field-hint loss-graph-read lg-header-inspector"}),settings),plot,
     el("div",{class:"lg-metrics"},...trainingMetricSlots()),
-    el("div",{class:"lg-summary-row"})));
+    el("div",{class:"lg-summary-row",hidden:true})));
   const grid=el("div",{class:"fg-category-grid"});
   const waiting=title=>trainingWaitingPlot("Awaiting data",false,info.live,signalStyles[title]);
   const expand=()=>el("button",{class:"btn btn-sm fg-graph-expand",type:"button",disabled:true,text:"↗","aria-label":"Expand graph (waiting for data)"});
@@ -3558,7 +3585,7 @@ async function pollMemoryEstimate(token, requestId, snapshot) {
         const note = $("note_BLOCKS_SWAP");
         if (note) showVramPlan(note,failure);
         renderOptimizerVram(failure,S.state.kind);
-        setTimeout(refreshStateSoon,500);
+        scheduleFormRefresh(requestId,500);
       }
       return;
     }
@@ -3573,7 +3600,28 @@ async function pollMemoryEstimate(token, requestId, snapshot) {
   }
 }
 
+// One generation-scoped automatic refresh, even when download and planner notes
+// both ask for another poll. Explicit edits still refresh through the same debounce.
+let formRefreshTimer = null;
+function cancelFormRefresh() {
+  if (formRefreshTimer) clearTimeout(formRefreshTimer.id);
+  formRefreshTimer = null;
+}
+function scheduleFormRefresh(requestId, delay) {
+  if (requestId !== S._formRequestId) return;
+  const due = Date.now() + delay;
+  if (formRefreshTimer?.requestId === requestId && formRefreshTimer.due <= due) return;
+  cancelFormRefresh();
+  const entry = {requestId, due, id:null};
+  entry.id = setTimeout(() => {
+    if (formRefreshTimer !== entry) return;
+    formRefreshTimer = null;
+    if (requestId === S._formRequestId) refreshStateSoon();
+  }, delay);
+  formRefreshTimer = entry;
+}
 async function refreshState() {
+  cancelFormRefresh();
   const requestId = S._formRequestId = (S._formRequestId || 0) + 1;
   const snapshot = JSON.stringify({family:S.family,values:S.values,image_folder:S.imageFolder});
   let next;
@@ -3586,7 +3634,7 @@ async function refreshState() {
   }
   if (requestId !== S._formRequestId || snapshot !== JSON.stringify({family:S.family,values:S.values,image_folder:S.imageFolder})) return;
   S.state = next;
-  if (S.state.poll) setTimeout(refreshStateSoon, 2000);     // a download under way: its note moves on
+  if (S.state.poll) scheduleFormRefresh(requestId, 2000);     // a download under way: its note moves on
   const force = Object.keys(S.state.force || {});      // what a setting turns off (automagic3: Adaptive LR...)
   if (force.length) { Object.assign(S.values, S.state.force); syncInputs(force); saveStateSoon(); }
   const hidden = new Set(S.state.hidden), disabled = new Set(S.state.disabled);
@@ -3702,7 +3750,7 @@ async function refreshState() {
   const token = S.state.vram_plan?.preview_token;
   if (token) pollMemoryEstimate(token,requestId,
     JSON.stringify({family:S.family,values:S.values,image_folder:S.imageFolder}));
-  if (S.state.pending) setTimeout(refreshStateSoon, 2500);   // other notes (e.g. fine-tune)
+  if (S.state.pending) scheduleFormRefresh(requestId, 2500);   // other notes (e.g. fine-tune)
 }
 
 // Steps and CFG follow the Turbo LoRA, as the desktop's Samples tab: its own (Qwen: 8 steps, CFG 1) while it renders -
@@ -3839,6 +3887,7 @@ function setFolderOpt(rel, key, val) {
 
 const refreshFormDebounced = debounce(refreshState, 85);
 function refreshStateSoon() {
+  cancelFormRefresh();
   // Clear stale optimizer-specific guidance immediately, while the next form response is pending.
   const adaptiveNote = $("note_ADAPTIVE_LR");
   if(adaptiveNote && !optimizerScopedNote("ADAPTIVE_LR",adaptiveNote.textContent,S.values.OPTIMIZER_TYPE))
@@ -5088,7 +5137,8 @@ async function pollRun(signal) {
   // Training maps: the run going now made them (its Training tab tick)
   const tmOn = live && r.history_id && [true, "true", "True", "1", 1].includes((r.values || {}).TRAINING_MAPS);
   $("btnTrainMaps").style.display = tmOn ? "" : "none";
-  if (!tmOn) $("runTrainMaps").style.display = "none";
+  const tmHost=$("runTrainMaps");
+  if (!tmOn || (tmHost._tmRunId && tmHost._tmRunId!==r.history_id)) closeTrainMaps(tmHost);
   // Sample now / Save now: while a LoRA trains (a fine-tune saves and previews at whole rotations)
   const runDesc = S.schema.families.find((f) => f.key === r.family);
   const ftRun = r.values && r.values.FAMILY_KIND && /fine-tune/i.test(String(r.values.FAMILY_KIND));
@@ -5131,10 +5181,16 @@ function renderChoiceDraw(id, L) {
 
 // every tab's box (and Studio's note) after a change, or a tab's model changing
 async function renderChoiceRefresh() {
+  const revision=S._renderChoiceRevision=(S._renderChoiceRevision||0)+1;
+  const requests=new Map(); // reuse only within this refresh, never across preference changes
   for (const [id, sel] of [["stRender", "stFamily"], ["ryRenderChoice", "ryFamily"], ["pfRenderChoice", "pfFamily"]]) {
-    if (!$(id) || !$(sel) || !$(sel).value) continue;
-    const r = await api("/api/studio/render_choice?family=" + encodeURIComponent($(sel).value)).catch(() => null);
-    if (!r) continue;
+    if(revision!==S._renderChoiceRevision)return;
+    const family=$(sel)?.value;
+    if(!$(id)||!family)continue;
+    if(!requests.has(family))requests.set(family,api("/api/studio/render_choice?family="+encodeURIComponent(family)).catch(()=>null));
+    const r=await requests.get(family);
+    if(revision!==S._renderChoiceRevision)return;
+    if(!r || $(sel)?.value!==family || !$(id))continue;
     renderChoiceDraw(id, r);
     if (id === "stRender" && S.st.layout && S.st.layout.key === r.key) {
       Object.assign(S.st.layout, r);
@@ -5450,7 +5506,11 @@ function followLog() {
       const piece = line.split("\r").pop();
       if (line.includes("\r") && !line.endsWith("\n")) tail = piece;   // keep only the bar's latest state
       else {
-        const text = tail + piece, cut = text.lastIndexOf("\n") + 1;
+        // tqdm and Python logging share stderr. When a complete progress
+        // bar is immediately followed by a standard logger prefix, display
+        // them as separate lines without changing the saved or parsed log.
+        const text = (tail + piece).replace(/^([ \t]*(?:[^:\r\n]*:[ \t]*)?\d{1,3}%\|[^\r\n]*?\])([ \t]*)(?=(?:DEBUG|INFO|WARNING|ERROR|CRITICAL):[\w.-]+:)/gm, "$1$2\n");
+        const cut = text.lastIndexOf("\n") + 1;
         if (cut) { done += text.slice(0, cut); tail = text.slice(cut); }
         else tail = text;
       }
@@ -5489,50 +5549,83 @@ async function pollStats(signal) {
   try { s = await api("/api/stats", undefined, signal); } catch (e) { return; }     // the server restarts
   if (signal?.aborted || !accept()) return;
   S.stats = s;
+  renderStatusRows($("statusBar"), statusRows(s, S.onPod));
+}
+
+// The same labels, rounding, thresholds, and click destinations as the original
+// sidebar. Keep the data separate from the DOM so a telemetry tick need not
+// destroy the meters, progress animations or clickable background jobs.
+function statusRows(s, onPod) {
+  const rows = [];
   const gb = (b) => (b / 2 ** 30).toFixed(1);
-  const meter = (label, value, frac, warn) => el("div", {class: "meter" + (warn ? " warn" : "")},
-    el("div", {class: "meter-head"}, el("span", {text: label}), el("span", {text: value})),
-    el("div", {class: "meter-bar"}, el("span", {style: `width:${Math.max(0, Math.min(100, frac * 100)).toFixed(1)}%`})));
-  const host = $("statusBar");
-  host.innerHTML = "";
-  host.append(el("div", {class: "gpu-name", text: s.device_name}));
-  if (s.util !== undefined && s.util !== null) host.append(meter("GPU", `${Math.round(s.util)}%` +
-    (s.temp ? ` · ${Math.round(s.temp)}°C` : ""), s.util / 100, s.temp >= 85));
-  host.append(meter("VRAM", `${gb(s.vram[0])} / ${gb(s.vram[1])} GB`, s.vram[1] ? s.vram[0] / s.vram[1] : 0,
-    s.vram[1] && s.vram[0] / s.vram[1] > 0.95));
-  if (showSharedGpuRam(s)) {
-    const title = "Windows shared GPU memory (all adapters). High dedicated VRAM use plus shared allocations may indicate memory pressure, but pinned staging and other programs can also contribute.";
-    host.append(el("div",{class:"meter warn",title},
-      el("div",{class:"meter-head"},el("span",{text:"Shared GPU RAM"}),el("span",{text:gb(s.shared_gpu_bytes)+" GB"}))));
-  }
-  host.append(meter("RAM", `${gb(s.ram[0])} / ${gb(s.ram[1])} GB`, s.ram[1] ? s.ram[0] / s.ram[1] : 0,
-    s.ram[1] && s.ram[0] / s.ram[1] > 0.95));
-  // the drive LoRAs go to: checkpoints and saved states fill it fast (red under 5% or 20 GB free)
+  const meter = (label, value, frac, warn, extra={}) => rows.push({
+    kind:"meter", label, value, width:Math.max(0, Math.min(100, frac * 100)).toFixed(1)+"%",
+    className:"meter" + (warn ? " warn" : ""), ...extra});
+  rows.push({kind:"device",value:s.device_name});
+  if (s.util !== undefined && s.util !== null) meter("GPU", `${Math.round(s.util)}%` +
+    (s.temp ? ` · ${Math.round(s.temp)}°C` : ""), s.util / 100, s.temp >= 85);
+  meter("VRAM", `${gb(s.vram[0])} / ${gb(s.vram[1])} GB`, s.vram[1] ? s.vram[0] / s.vram[1] : 0,
+    s.vram[1] && s.vram[0] / s.vram[1] > 0.95);
+  if (showSharedGpuRam(s)) rows.push({kind:"shared",label:"Shared GPU RAM",value:gb(s.shared_gpu_bytes)+" GB",
+    title:"Windows shared GPU memory (all adapters). High dedicated VRAM use plus shared allocations may indicate memory pressure, but pinned staging and other programs can also contribute."});
+  meter("RAM", `${gb(s.ram[0])} / ${gb(s.ram[1])} GB`, s.ram[1] ? s.ram[0] / s.ram[1] : 0,
+    s.ram[1] && s.ram[0] / s.ram[1] > 0.95);
   const d = s.disk;
   if (d && d.total) {
     const free = d.free >= 2 ** 40 ? `${(d.free / 2 ** 40).toFixed(1)} TB free` : `${gb(d.free)} GB free`;
-    const m = meter("Disk" + (d.where && d.where !== "/" ? ` ${d.where}` : ""), free,
-      d.used / d.total, d.free < Math.max(20 * 2 ** 30, d.total * 0.05));
-    if (d.path) m.title = `LoRAs save to ${d.path}` + (S.onPod ? ". On a pod this is what the drive reports: a " +
+    meter("Disk" + (d.where && d.where !== "/" ? ` ${d.where}` : ""), free,
+      d.used / d.total, d.free < Math.max(20 * 2 ** 30, d.total * 0.05),
+      {title:d.path ? `LoRAs save to ${d.path}` + (onPod ? ". On a pod this is what the drive reports: a " +
       "network volume reports the whole shared storage, so the free space shown may be far more than your " +
-      "volume's own size" : "");
-    host.append(m);
+      "volume's own size" : "") : ""});
   }
-  // what's loaded on the GPU now, each a click to its tab
-  for (const m of s.loaded || []) host.append(el("div", {class: "side-loaded", title: `Open the ${m.tab} tab`,
-    onclick: () => showTab(m.tab)}, el("span", {class: "side-loaded-dot"}),
-    el("span", {class: "side-loaded-text", text: m.what + (m.name ? `: ${m.name}` : "")})));
-  // jobs going in the background, wherever you are
+  for (const m of s.loaded || []) rows.push({kind:"loaded",tab:m.tab,title:`Open the ${m.tab} tab`,
+    value:m.what + (m.name ? `: ${m.name}` : "")});
   for (const j of s.jobs || []) {
     const frac = j.total ? j.done / j.total : 0;
     const count = !j.total ? "" : j.total > 2 ** 20 ? `${Math.round(100 * frac)}%` : `${j.done} of ${j.total}`;
-    const m = meter(j.what, count, frac, false);
-    m.classList.add("side-job");
-    if (!j.total) m.classList.add("indeterminate");
-    m.title = `Open the ${j.tab} tab`;
-    m.addEventListener("click", () => showTab(j.tab));
-    host.append(m);
+    meter(j.what, count, frac, false, {className:"meter side-job"+(!j.total?" indeterminate":""),
+      tab:j.tab,title:`Open the ${j.tab} tab`});
   }
+  return rows;
+}
+
+function renderStatusRows(host, rows) {
+  const layout = JSON.stringify(rows.map(r=>[r.kind,r.label,r.tab]));
+  let view = host._statusView;
+  if (!view || view.layout !== layout) {
+    view = {layout,items:rows.map(row=>{
+      if(row.kind==="device") { const node=el("div",{class:"gpu-name"}); return {node,value:node}; }
+      if(row.kind==="loaded") {
+        const value=el("span",{class:"side-loaded-text"});
+        const node=el("div",{class:"side-loaded",onclick:()=>showTab(row.tab)},
+          el("span",{class:"side-loaded-dot"}),value);
+        return {node,value};
+      }
+      const label=el("span"),value=el("span");
+      const head=el("div",{class:"meter-head"},label,value);
+      const fill=row.kind==="meter"?el("span"):null;
+      const node=el("div",{},head,...(fill?[el("div",{class:"meter-bar"},fill)]:[]));
+      if(row.tab!==undefined)node.addEventListener("click",()=>showTab(row.tab));
+      return {node,label,value,fill};
+    })};
+    host.replaceChildren(...view.items.map(it=>it.node));
+    host._statusView=view;
+  }
+  const setText=(node,value)=>{const text=String(value??"");if(node.textContent!==text)node.textContent=text;};
+  rows.forEach((row,i)=>{
+    const it=view.items[i];
+    const cls=row.kind==="device"?"gpu-name":row.kind==="loaded"?"side-loaded":row.kind==="shared"?"meter warn":row.className;
+    if(it.node.className!==cls){
+      const wasWarn=it.node.classList.contains("warn");
+      it.node.className=cls;
+      if(wasWarn && !it.node.classList.contains("warn") && it.fill)fxSync(it.fill);
+    }
+    if(it.node.title!==(row.title||""))it.node.title=row.title||"";
+    if(it.label)setText(it.label,row.label);
+    setText(it.value,row.value);
+    if(it.fill && it.width!==row.width){it.fill.style.width=row.width;it.width=row.width;}
+  });
 }
 
 // ---- the Training tab's Run summary: time, learning and the run's own setup (its values, not the form's)
@@ -5549,6 +5642,18 @@ function runSummary() {
   const dur = (sec) => { sec = Math.max(0, Math.round(sec)); const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60);
     return h ? `${h}h ${m}m` : `${m}m ${sec % 60}s`; };
   const end = live ? Date.now() / 1000 : (r.ended_at && r.ended_at > r.started_at ? r.ended_at : null);
+  const trainingTime=r.training_at && end ? dur(end-r.training_at) : "";
+  const totalTime=r.started_at && end ? dur(end-r.started_at) : "";
+  const fam=(S.schema.families.find(f=>f.key===r.family)||{}).display_name||r.family;
+  // Use the rendered time strings, not the continuously changing wall clock.
+  // Fold/spec changes and every input used by the existing summary invalidate it.
+  const signature=JSON.stringify([r.lora,r.family,fam,r.image_folder,live,trainingTime,totalTime,v,p,
+    live?s.vram_peak:null,S.likeSummary,S.rsShut,!!S.rsSpec]);
+  if(box._summarySignature===signature && box.firstElementChild){
+    box.style.display="";
+    trainingMotionWatch(box,"card");
+    return;
+  }
   const cell = (k, val) => el("div", {class: "rs-cell"}, el("span", {class: "rs-key", text: k}),
     el("span", {class: "rs-val", text: val == null || val === "" ? "-" : String(val)}));
   const sec = (title, cells, extra) => {
@@ -5560,8 +5665,8 @@ function runSummary() {
   };
   const gb = (b) => b ? `${(b / 2 ** 30).toFixed(1)} GB` : "";
   const time = sec("Time", [
-    cell("Training", r.training_at && end ? dur(end - r.training_at) : ""),
-    cell("Total", r.started_at && end ? dur(end - r.started_at) : ""),
+    cell("Training", trainingTime),
+    cell("Total", totalTime),
     cell("Speed", p.speed), cell("Epoch", p.epoch ? `${p.epoch} of ${p.total_epochs}` : ""),
     live && epochStepsLeft(p) ? cell("Steps left in epoch", epochStepsLeft(p)) : null,
     cell("Peak VRAM", live ? gb(s.vram_peak) : ""), cell(live ? "Time left" : "Steps",
@@ -5577,7 +5682,6 @@ function runSummary() {
     lk ? cell("Likeness", `${Math.round(lk.now * 100)}% (epoch ${lk.epoch})` +
       (lk.bestEpoch !== lk.epoch ? ` · best ${Math.round(lk.best * 100)}% at ${lk.bestEpoch}` : "")) : null,
   ]);
-  const fam = (S.schema.families.find((f) => f.key === r.family) || {}).display_name || r.family;
   const yes = (k) => v[k] === true || v[k] === "1" || v[k] === "true";
   const first = (x) => String(x == null ? "" : x).split(" (")[0];
   // Upstream #417: LoKR uses a factor, not a rank; sliders always train LoRA.
@@ -5607,6 +5711,7 @@ function runSummary() {
     .map((k) => `${k} = ${typeof v[k] === "object" ? JSON.stringify(v[k]) : v[k]}`).join("\n")}) : null;
   box.replaceChildren(el("div", {class: "card-title"}, el("span", {text: `Run summary: ${r.lora}`})),
     el("div", {class: "card-content rs-body"}, time, learning, setup, ...(full ? [full] : [])));
+  box._summarySignature=signature;
   box.style.display = "";
   trainingMotionWatch(box,"card");
 }
@@ -5833,11 +5938,21 @@ function previewGrid(items, prompts, eager) {
   const follow = (from, to) => from.addEventListener("scroll", () => {    // the echo finds them level and stops
     if (to.scrollLeft !== from.scrollLeft) to.scrollLeft = from.scrollLeft; });
   follow(top, wrap); follow(wrap, top);
-  new ResizeObserver(() => {
-    spacer.style.width = table.scrollWidth + "px";
-    top.hidden = table.scrollWidth <= wrap.clientWidth;
-  }).observe(table);
-  return el("div", {}, top, wrap);
+  const grid=el("div", {}, top, wrap);
+  const observer=new ResizeObserver(() => {
+    if (!grid.isConnected) return;
+    const width=table.scrollWidth+"px", hidden=table.scrollWidth<=wrap.clientWidth;
+    if(spacer.style.width!==width)spacer.style.width=width;
+    if(top.hidden!==hidden)top.hidden=hidden;
+  });
+  observer.observe(table);
+  grid._disposePreviewGrid=()=>observer.disconnect();
+  return grid;
+}
+
+function clearPreviewGallery(host) {
+  for(const child of host.children)child._disposePreviewGrid?.();
+  host.replaceChildren();
 }
 
 // the 15 s refresh: a refresh that fails says so under the previews (and in the console) instead of leaving the
@@ -5865,7 +5980,7 @@ async function loadGallery() {
   const vj = S.viewJob;
   const out = (vj && vj.output_dir) || S.run.output_dir || S.values.LORA_OUTPUT_DIR || S.outputDefault;   // empty = default
   const host = $("gallery");
-  if (!out) { host.innerHTML = ""; S.gal = null; $("galleryControls").style.display = "none"; return; }
+  if (!out) { clearPreviewGallery(host); S.gal = null; $("galleryControls").style.display = "none"; return; }
   const sep = out.includes("\\") ? "\\" : "/";
   const dir = out + sep + "sample";
   // the run picked here stays picked until another run starts (or another job is loaded)
@@ -5904,7 +6019,7 @@ async function loadGallery() {
   const playing = [...host.querySelectorAll("video, audio")].some((m) => !m.paused);
   if (S.gal && S.gal.sig === sig || (playing && S.gal && S.gal.run === run && S.gal.dir === dir)) {
     likenessShow(dir, g.items, run, view); styleShow(dir, g.items, run); return; }
-  host.innerHTML = "";
+  clearPreviewGallery(host);
   host.classList.toggle("gallery-as-grid", view === "grid");
   // the newest epoch's clips download at once (the ones you'll play); the rest when the pointer comes to them
   const epochs = g.items.map((it) => it.epoch).filter((e) => e != null);
@@ -7016,8 +7131,13 @@ function newsCard() {
 }
 
 // ---- Start tab: your training data (the folders in the training data folder) ---------------------------------
+const datasetResponse=responseOrder();
 async function loadDatasets() {
-  try { S.datasets = await api("/api/datasets"); } catch (e) { return; }
+  const accept=datasetResponse();
+  let next;
+  try { next=await api("/api/datasets"); } catch (e) { return; }
+  if(!accept())return;
+  S.datasets=next;
   $("datasetsDesc").textContent = `A shortcut: the folders in ${S.datasets.root}, and the ones you've picked from ` +
     "anywhere else (outlined). Click one to make it the training folder above. For a folder that isn't listed " +
     "(another drive, or a subfolder), press Choose… above; to add a new one, upload it below.";
@@ -7132,6 +7252,25 @@ async function loadRunDetails(runs, apply, current, request=api) {
       if(!current())return;
       for(const id of ids)apply(id,null);
     }
+  }
+}
+function closeHistoryLoss(box) {
+  box._lossRequest=null;
+  box.firstElementChild?._disposeLoss?.();
+  if(box.firstChild)box.replaceChildren();
+  box.style.display="none";
+}
+async function openHistoryLoss(box,id) {
+  closeHistoryLoss(box);
+  const request={};
+  box._lossRequest=request;
+  box.style.display="";box.textContent="Loading…";
+  const current=()=>box.isConnected && box._lossRequest===request;
+  try {
+    const data=await api("/api/runs/loss?id="+encodeURIComponent(id));
+    if(current())box.replaceChildren(lossGraph(data));
+  } catch(e) {
+    if(current())box.replaceChildren(el("div",{class:"problems",text:e.message}));
   }
 }
 async function loadRuns() {
@@ -7280,14 +7419,12 @@ async function loadRuns() {
         }
         notesBox.style.display = "";
       }});
-    const lgBox = el("div", {style: "display:none"});
+    const lgBox = el("div", {class:"history-loss-host",style: "display:none"});
     const makeLgBtn = () => run.loss_graph ? el("button", {class: "btn btn-sm", text: "Loss graph",
       title: "The run's loss at every step: smoothing, log scale, the learning rate",
       onclick: async () => {
-        if (lgBox.style.display !== "none") { lgBox.style.display = "none"; return; }
-        lgBox.style.display = ""; lgBox.textContent = "Loading…";
-        try { lgBox.replaceChildren(lossGraph(await api("/api/runs/loss?id=" + encodeURIComponent(run.id)))); }
-        catch (e) { lgBox.replaceChildren(el("div", {class: "problems", text: e.message})); }
+        if (lgBox.style.display !== "none") { closeHistoryLoss(lgBox); return; }
+        await openHistoryLoss(lgBox,run.id);
       }}) : null;
     // per-image loss (a family with the loss watch, when the run kept its log)
     const ilBox = el("div", {class: "il-box", style: "display:none"});
@@ -7306,10 +7443,8 @@ async function loadRuns() {
     const tmBox = el("div", {class: "tm-box", style: "display:none"});
     const makeTmBtn = () => run.train_maps ? el("button", {class: "btn btn-sm btn-lilac", text: "Training maps", title: TM_TIP,
       onclick: async () => {
-        if (tmBox.style.display !== "none") { tmBox.style.display = "none"; return; }
-        tmBox.style.display = ""; tmBox.textContent = "Loading…";
-        try { const load = trainMapsLoad(run.id); trainMapsPanel(tmBox, await load(), run, load); }
-        catch (e) { tmBox.replaceChildren(el("div", {class: "problems", text: e.message})); }
+        if (tmBox.style.display !== "none") { closeTrainMaps(tmBox); return; }
+        await openTrainMaps(tmBox,run,trainMapsLoad(run.id));
       }}) : null;
     const continueActions=el("span",{style:"display:contents"});
     const logActions=el("span",{style:"display:contents"});
@@ -7343,6 +7478,8 @@ async function loadRuns() {
   }
   if (!r.runs.length) fragment.append(el("div", {class: "field-hint", text: "No runs yet. Every run you start is listed here " +
     "with its results."}));
+  for(const box of host.querySelectorAll(".tm-box"))closeTrainMaps(box);
+  for(const box of host.querySelectorAll(".history-loss-host"))closeHistoryLoss(box);
   host.replaceChildren(fragment);
   if (toCurrent) runsScrollToCurrent(host);
   // Do not delay the first paint or basic actions for any checkpoint scan.
@@ -7469,7 +7606,30 @@ const trainMapsLoad = (id) => (key, t) => api("/api/runs/train_maps?id=" + encod
 const tmPref = (k, dflt) => { try { return localStorage.getItem("fizgig.tm." + k) || dflt; } catch (e) { return dflt; } };
 const tmSetPref = (k, v) => { try { localStorage.setItem("fizgig.tm." + k, v); } catch (e) { /* private window */ } };
 
+function closeTrainMaps(box) {
+  box._tmRequest=null;
+  box._tmDispose?.();
+  box._tmDispose=null;
+  box._tmRunId=null;
+  if(box.firstChild)box.replaceChildren();
+  box.style.display="none";
+}
+async function openTrainMaps(box, run, load) {
+  closeTrainMaps(box);
+  const request={};
+  box._tmRequest=request;
+  box._tmRunId=run.id;
+  box.style.display="";box.textContent="Loading…";
+  const current=()=>box.isConnected && box._tmRequest===request;
+  try {
+    const meta=await load();
+    if(current())trainMapsPanel(box,meta,run,load);
+  } catch(e) {
+    if(current())box.replaceChildren(el("div",{class:"problems",text:e.message}));
+  }
+}
 function trainMapsPanel(box, meta, run, load) {
+  let disposed=false,fetchRevision=0,imageRevision=0;
   const st = {key: meta.keys[0], t: "all", kind: "learned", trig: "",
               i: Math.max(0, meta.epochs.length - 1), timer: null, img: null,
               bands: tmPref("scale", "bands") === "bands", grey: tmPref("picture", "grey") === "grey",
@@ -7480,12 +7640,17 @@ function trainMapsPanel(box, meta, run, load) {
               opacity: Math.max(0, Math.min(1.5, Number(tmPref("opacity", "1")) || 0))};
   const d = {...meta, epochs: []};
   const fetchOne = async () => {          // this picture + level's epochs (All levels: each level's, merged by epoch)
-    const ts = st.t === "all" ? d.timesteps.map(String) : [st.t];
-    const rs = await Promise.all(ts.map((t) => load(st.key, t)));
+    const revision=++fetchRevision, key=st.key, level=st.t;
+    const current=()=>!disposed && stage.isConnected && revision===fetchRevision && key===st.key && level===st.t;
+    const ts = level === "all" ? d.timesteps.map(String) : [level];
+    let rs;
+    try { rs=await Promise.all(ts.map((t)=>load(key,t))); }
+    catch(e) { if(current())throw e; return; }
+    if(!current())return;
     const by = new Map();
     for (const r of rs) for (const e of r.epochs) {
-      const row = by.get(e.epoch) || {epoch: e.epoch, maps: {[st.key]: {}}};
-      Object.assign(row.maps[st.key], (e.maps || {})[st.key] || {});
+      const row = by.get(e.epoch) || {epoch: e.epoch, maps: {[key]: {}}};
+      Object.assign(row.maps[key], (e.maps || {})[key] || {});
       by.set(e.epoch, row);
     }
     const atEnd = st.i >= d.epochs.length - 1;
@@ -7657,11 +7822,12 @@ function trainMapsPanel(box, meta, run, load) {
     legendHi.textContent = g.signed ? (g.share && st.learnedAs === "fixed" ? "20% better" : "better") : "more";
   };
   const showPic = () => {
-    const p = (d.images || {})[st.key];
+    const revision=++imageRevision, key=st.key;
+    const p = (d.images || {})[key];
     st.img = null;
     if (!p) { say.textContent = "The picture isn't in the training folder any more."; return; }
     const im = new Image();
-    im.onload = () => { st.img = im; draw(); };
+    im.onload = () => { if(!disposed && stage.isConnected && revision===imageRevision && st.key===key){st.img=im;draw();} };
     im.src = `/api/media?path=${encodeURIComponent(p)}&t=${encodeURIComponent(TOKEN)}`;
   };
   const chips = (items, cur, set) => el("span", {class: "tm-row"}, ...items.map(([v, label, tip]) =>
@@ -7701,7 +7867,7 @@ function trainMapsPanel(box, meta, run, load) {
   const step = (n) => { if (!d.epochs.length) return;
     st.i = Math.max(0, Math.min(d.epochs.length - 1, st.i + n)); scrub.value = String(st.i); draw(); };
   const onKey = (e) => {
-    if (!box.isConnected) { setBig(false); return; }
+    if (disposed || !stage.isConnected) { document.removeEventListener("keydown",onKey); return; }
     if (e.key === "Escape") { e.preventDefault(); setBig(false); }
     else if (e.key === "ArrowLeft") { e.preventDefault(); step(-1); }
     else if (e.key === "ArrowRight") { e.preventDefault(); step(1); }
@@ -7719,7 +7885,7 @@ function trainMapsPanel(box, meta, run, load) {
     play.textContent = "❚❚ Pause";
     if (st.i >= d.epochs.length - 1) st.i = 0;
     st.timer = setInterval(() => {
-      if (!box.isConnected) { clearInterval(st.timer); st.timer = null; return; }
+      if (disposed || !stage.isConnected) { clearInterval(st.timer); st.timer = null; return; }
       st.i = (st.i + 1) % Math.max(1, d.epochs.length); scrub.value = String(st.i); draw();
     }, 700);
   }});
@@ -7730,19 +7896,32 @@ function trainMapsPanel(box, meta, run, load) {
   const auto = el("input", {type: "checkbox"});
   auto.checked = tmPref("auto", "1") === "1";
   const autoLab = el("label", {class: "tm-auto", title: "Fetch each new epoch's maps as it lands"}, auto, " Auto-refresh");
-  let poll = null;
-  const stopPoll = () => { if (poll) { clearInterval(poll); poll = null; } };
+  let poll = null, pollRevision=0, pollBusy=false;
+  const stopPoll = () => { pollRevision++; if (poll) { clearInterval(poll); poll = null; } };
   const arm = () => {
     stopPoll();
-    if (!auto.checked || !d.live) return;
+    if (disposed || !stage.isConnected || !auto.checked || !d.live) return;
+    const revision=pollRevision;
+    const current=()=>!disposed && stage.isConnected && revision===pollRevision;
     poll = setInterval(async () => {
-      if (!box.isConnected) { stopPoll(); return; }
+      if (!current()) { if(revision===pollRevision)stopPoll(); return; }
+      if(pollBusy)return;
+      pollBusy=true;
       try {
         const m = await load();
+        if(!current())return;
         if ((m.epochs || []).length > d.epochs.length) await fetchOne();
-        if (!m.live) { stopPoll(); d.live = false; refresh.style.display = autoLab.style.display = "none"; }
+        if(current() && !m.live) { stopPoll(); d.live = false; refresh.style.display = autoLab.style.display = "none"; }
       } catch (e) { /* a missed poll: the next one tries again */ }
+      finally {pollBusy=false;}
     }, 10000);
+  };
+  box._tmDispose=()=>{
+    disposed=true;fetchRevision++;imageRevision++;
+    stopPoll();
+    if(st.timer){clearInterval(st.timer);st.timer=null;}
+    document.removeEventListener("keydown",onKey);
+    st.big=false;stage.classList.remove("tm-big");
   };
   auto.addEventListener("change", () => { tmSetPref("auto", auto.checked ? "1" : "0"); arm(); });
   box.replaceChildren(
@@ -8880,17 +9059,50 @@ function trainingLossLegendButton(label,swatch,description,input,redraw) {
   button.addEventListener("click",()=>{input.checked=!input.checked;redraw();});
   return button;
 }
+// The category graphs own detailed validation and learning-rate inspection.
+function trainingHoverFields(p) {
+  return [["Step",String(p[0])],["Epoch",String(p[1])],["Loss",p[2].toFixed(4)]];
+}
+// Plot the saved rolling score itself, not the graph's independently smoothed loss.
+function trainingSavedCheckpointMarker(saved, x0, x1, X, Y, VY, valVisible, bottom, mk) {
+  if(!saved || !["train","validation"].includes(saved.mode) ||
+      !Number.isSafeInteger(saved.step) || saved.step<x0 || saved.step>x1 ||
+      !Number.isSafeInteger(saved.epoch) || saved.epoch<0 ||
+      !Number.isFinite(saved.score) || saved.score<0)return null;
+  const x=X(saved.step), isVal=saved.mode==="validation";
+  // If the validation axis is hidden, retain the exact step on the bottom
+  // of the plot rather than mapping a validation score onto a loss axis.
+  const y=isVal?(valVisible?VY(saved.score):bottom):Y(saved.score);
+  if(!Number.isFinite(x)||!Number.isFinite(y))return null;
+  const points=Array.from({length:10},(_,i)=>{
+    const a=-Math.PI/2+i*Math.PI/5,r=i%2?2.1:4.8;
+    return (x+Math.cos(a)*r).toFixed(2)+","+(y+Math.sin(a)*r).toFixed(2);
+  }).join(" ");
+  const label="Automatic best checkpoint saved · "+(isVal?"Fixed validation loss":"Rolling training loss")+
+    " "+saved.score.toFixed(6)+" · Step "+saved.step+" · Epoch "+saved.epoch+
+    (isVal&&!valVisible?" · Validation series hidden":"")+(saved.filename?" · "+saved.filename:"");
+  const star=mk("polygon",{points,class:"lg-best-checkpoint",role:"img","aria-label":label});
+  const title=mk("title",{});title.textContent=label;star.append(title);
+  return star;
+}
+function trainingStepDetail(data,latestStep) {
+  return String(data.steps??latestStep)+" steps"+(data.stride>1?" · every "+data.stride+"th step drawn":"");
+}
+function trainingValidationGroupValues(val,vgRows,nGroups) {
+  const v=val[val.length-1];
+  const group=v&&nGroups>1?vgRows.find(g=>(g[3]||0)===(v[4]||0)&&g[0]===v[0]):null;
+  return group?group[2].map((x,i)=>["Group "+(i+1),x==null?"—":Number(x).toFixed(4)]):[];
+}
 function trainingLossStats(data,pts,sm,em,val,vgRows,nGroups) {
   const latest=pts[pts.length-1], best=em.reduce((a,b)=>!a||b[2]<a[2]?b:a,null);
   const v=val[val.length-1], vb=val.reduce((a,b)=>!a||b[2]<a[2]?b:a,null);
-  const group=v&&nGroups>1?vgRows.find(g=>(g[3]||0)===(v[4]||0)&&g[0]===v[0]):null;
   const rows=[["Latest step loss",latest[2].toFixed(4),"Step "+latest[0],"raw"],
     ["Smoothed loss",sm[sm.length-1].toFixed(4),"Step "+latest[0],"smooth"]];
   if(best)rows.push(["Best epoch mean",best[2].toFixed(4),"Epoch "+best[1],"best"]);
   if(v)rows.push(["Validation loss",v[2].toFixed(4),"Epoch "+v[1]+" · best "+vb[2].toFixed(4),"val"]);
   if(latest[3]!=null&&Number.isFinite(Number(latest[3])))rows.push(["Learning rate",Number(latest[3]).toExponential(2),"Step "+latest[0],"lr"]);
-  return {rows,groups:group?group[2].map((x,i)=>["Group "+(i+1),x==null?"—":Number(x).toFixed(4)]):[],
-    detail:String(data.steps??latest[0])+" steps"+(data.stride>1?" · every "+data.stride+"th step drawn":""),
+  return {rows,groups:trainingValidationGroupValues(val,vgRows,nGroups),
+    detail:trainingStepDetail(data,latest[0]),
     stopped:data.stop?"Stopped early at step "+data.stop.step+" · final LoRA: step "+data.stop.best_step+" (epoch "+data.stop.best_epoch+")":""};
 }
 // Epoch axis entries are [epoch, end step], not equally spaced screen indices.
@@ -8955,7 +9167,7 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
   // what each line and mark is
   const key = (cls, text) => el("span", {class: "lg-key"}, el("i", {class: "lg-sw " + cls}), text);
   const legend = el("div", {class: "lg-legend"});
-  let seriesButtons=[], settingsPanel=null, dismissSettings=null, metrics=null, groupMetrics=null, metadata=null;
+  let seriesButtons=[], settingsPanel=null, dismissSettings=null, metrics=null, metadata=null;
   const legendFill = () => {
     if(trainingMotion) {
       seriesButtons.forEach(b=>b._sync());
@@ -9025,13 +9237,12 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
       if(e.key==="Escape"&&settingsPanel.open){e.preventDefault();e.stopPropagation();settingsPanel.open=false;settingsPanel.querySelector("summary").focus();}
     });
     metrics=el("div",{class:"lg-metrics"});
-    groupMetrics=el("div",{class:"lg-group-metrics"});
     metadata=el("div",{class:"lg-metadata"});
     read.classList.add("lg-header-inspector");
     legend.setAttribute("role","group");
     legend.setAttribute("aria-label","Training loss series");
     box.append(el("div",{class:"lg-compact-header"},legend,read,settingsPanel),
-      svgHost,metrics,el("div",{class:"lg-summary-row"},groupMetrics,metadata));
+      svgHost,metrics,el("div",{class:"lg-summary-row"},metadata));
   } else box.append(el("div", {class: "field-row loss-graph-ctl"},
     el("span", {class: "field-label", text: "Smoothing:"}), smooth, ctl("Log scale", log), ctl("Clip outliers", clip),
     hasLr ? ctl("Learning rate", lrOn) : null, hasPf ? tip(ctl("PoLoRA factor size", pfOn), "PoLoRA's factor size, on the graph and in the log (its " +
@@ -9244,14 +9455,13 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
     if (hasLr && set.lr && lrPts.length > 1) axisT(W - 4, "LR", "lg-axis-title lg-lr-axis", "end");
     const cursor = mk("line", {y1: T, y2: H - B, class: "lg-cursor", style: "display:none"});
     svg.append(cursor);
+    if(trainingMotion){
+      const saved=trainingSavedCheckpointMarker(data.best_checkpoint,x0,x1,X,Y,VY,set.val&&hasVal,H-B,mk);
+      if(saved)svg.append(saved);
+    }
     const say = (i) => {
       if(trainingMotion){
-        const p=pts[i], v=val.find(v=>v[0]===p[0]&&v[1]===p[1]);
-        const g=v?gAt.get(`${v[4]||0}:${v[0]}`):null;
-        const fields=[["Step",String(p[0])],["Epoch",String(p[1])],["Loss",p[2].toFixed(4)]];
-        if(p[3]!=null)fields.push(["LR",Number(p[3]).toExponential(2)]);
-        if(v)fields.push(["Validation",v[2].toFixed(4)]);
-        if(g)g.forEach((x,j)=>fields.push(["Group "+(j+1),x==null?"—":Number(x).toFixed(4)]));
+        const fields=trainingHoverFields(pts[i]);
         read.replaceChildren(...fields.map(([k,v])=>el("span",{class:"lg-inspector-value"},el("span",{text:k}),el("b",{text:v}))));
         return;
       }
@@ -9273,10 +9483,8 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
     if(trainingMotion){
       const stats=trainingLossStats(data,pts,sm,em,val,vgRows,nGroups);
       metrics.replaceChildren(...trainingMetricSlots(stats.rows));
-      groupMetrics.hidden=!stats.groups.length;
-      groupMetrics.replaceChildren(...(stats.groups.length?[el("span",{class:"lg-group-label",text:"Latest validation groups"}),...stats.groups.map(([label,value],i)=>
-        el("span",{class:"lg-group-value"},vgSwatch(i),el("span",{text:label}),el("b",{text:value})))]:[]));
-      metadata.replaceChildren(el("span",{text:stats.detail}),...(stats.stopped?[el("span",{class:"lg-stop-note",text:stats.stopped})]:[]));
+      metadata.parentElement.hidden=!stats.stopped;
+      metadata.replaceChildren(...(stats.stopped?[el("span",{class:"lg-stop-note",text:stats.stopped})]:[]));
     }
     svg.addEventListener("pointermove", (ev) => {
       const r = svg.getBoundingClientRect(), x = x0 + (x1 - x0) * Math.min(1, Math.max(0, ((ev.clientX - r.left) / r.width * W - L) / (W - L - R)));
@@ -9407,6 +9615,7 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
       dashboard.signalStyles ||= trainingSignalStyles();
       host.append(trainingWaitingContent(options.empty || "Awaiting data",false,!!S.run?.running,dashboard.signalStyles[title] || "signal-field"));
       legend.append(...lines.map(s=>trainingShellKey(s.name,"lg-sw-"+s.cls.replace("lg-",""))));
+      if(options.stepDetail)legend.append(el("span",{class:"lg-step-detail",text:options.stepDetail}));
       host.classList.add("fg-category-empty","fg-wait-plot");
       return;
     }
@@ -9453,8 +9662,10 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
     for (const s of lines) {
       const all = s.parts.flat().sort((a,b)=>a[0]-b[0]);
       if (!all.length) continue;
+      const groupValue=s.group!=null?options.groupValues?.[s.group]?.[1]:null;
       legend.append(el("span", {class: "lg-key"}, s.group != null ? vgSwatch(s.group) :
-        el("i", {class: "lg-sw lg-sw-" + s.cls.replace("lg-", "")}), s.name));
+        el("i", {class: "lg-sw lg-sw-" + s.cls.replace("lg-", "")}), s.name,
+        groupValue!=null?el("b",{class:"lg-group-latest",text:groupValue,title:"Latest validation check"}):null));
       entries.push([s, all]);
       for (const part of s.parts) {
         if (part.length > 1) plot.append(mk("polyline", {class: s.cls,
@@ -9467,6 +9678,7 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
         }
       }
     }
+    if(options.stepDetail)legend.append(el("span",{class:"lg-step-detail",text:options.stepDetail}));
     if (options.best) {
       const p = options.best;
       const dot = mk("circle", {cx: X(p[0]), cy: Y(p[2]), r: 5, class: "lg-best"});
@@ -9576,6 +9788,7 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
     validationBody.replaceChildren();
     chart("Validation loss", lines, {log: settings.log, minFrac: .01,
       best: next === "groups" ? null : lowest(sections[sections.length - 1] || []),
+      groupValues:trainingValidationGroupValues(val,vgRows,nGroups),
       empty: "No validation checks recorded yet.", modeChange:persist, externalHeading:!onlyTitle}, validationBody);
     if(onlyTitle && persist) dashboard.refreshCategories?.();
   }
@@ -9587,7 +9800,7 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
     showValidation(mode);
   }
   chart("Epoch & running averages", [series("Epoch average", "lg-emean", em, 2, true), series("Running average", "lg-ravg", ra, 1)],
-    {fit: em.map(p => p[2]).concat(raFit(ra, starts).map(p => p[1])), log: settings.log, best: lowest(em), empty: "Waiting for epoch averages."});
+    {fit: em.map(p => p[2]).concat(raFit(ra, starts).map(p => p[1])), log: settings.log, best: lowest(em), empty: "Waiting for epoch averages.", stepDetail:trainingStepDetail(data,pts[pts.length-1][0])});
   chart("Training loss", [series("Step loss", "lg-raw", pts, 2), series("Smoothed", "lg-smooth", smooth, 1)], {fit, log: settings.log});
   chart("Learning rate", [series("Learning rate", "lg-lr", lr, 3)], {range: [0, lrAxis(lr.map(p => p[3])).top], rate: true});
   if (pf.length) chart("PoLoRA factor size", [series("Factor size", "lg-pf", pf, 1)], {range: [0, Math.max(...pf.map(p => p[1])) * 1.1 || 1]});
@@ -9996,13 +10209,14 @@ function downloadFailedText(err) {
 }
 
 async function maskInfo() {
-  if (!S.imageFolder) { $("maskInfo").textContent = ""; return; }
+  const revision=S.prep.maskInfoRevision=(S.prep.maskInfoRevision||0)+1, folder=S.imageFolder;
+  if (!folder) { $("maskInfo").textContent = ""; return; }
   // the editor follows the folder, and the masks a run just made
   if ($("maskEdit").open && S.me && !S.me.dirty && (S.me.folder !== (S.me.studioFolder||S.imageFolder) || S.me.wantList)) {
     S.me.wantList = false; meOpen();
   }
-  const r = await api("/api/masks/info?folder=" + encodeURIComponent(S.imageFolder)).catch(() => null);
-  if (!r) return;
+  const r = await api("/api/masks/info?folder=" + encodeURIComponent(folder)).catch(() => null);
+  if (!r || revision!==S.prep.maskInfoRevision || folder!==S.imageFolder) return;
   if (!$("maskKinds").childElementCount) {
     const sv = S.prepSaved || {};
     $("maskSam").checked = !!sv.maskSam;
@@ -12104,7 +12318,11 @@ function prepJobProgress(r) {
 }
 async function pollPrep() {
   clearTimeout(S.prep.timer);
+  const revision=S.prep.pollRevision=(S.prep.pollRevision||0)+1;
   const r = await api("/api/prep/status?since=" + S.prep.logSize).catch(() => null);
+  // Explicit start/stop and tab refreshes supersede older offset reads.
+  // Only the current response may append log text or arm the next timer.
+  if(revision!==S.prep.pollRevision)return;
   if (r) {
     if (r.started && S.prep.logStarted !== r.started) {
       const oldOffset = S.prep.logSize;
@@ -12495,9 +12713,14 @@ async function lookScan() {
 
 async function lookPoll() {
   clearTimeout(S.prep.lookTimer);
+  const revision=S.prep.lookPollRevision=(S.prep.lookPollRevision||0)+1;
   if (S.prep.intro == null) S.prep.intro = $("lookStatus").textContent;    // the card's own words, for a new folder
   const r = await api("/api/look/status").catch(() => null);
-  if (!r) return;
+  if (revision!==S.prep.lookPollRevision) return;
+  if (!r) {
+    if(S.prep.lookRunning)S.prep.lookTimer=setTimeout(lookPoll,1000);
+    return;
+  }
   S.prep.look = r;
   // a scan that just finished saved the 3 baselines: the masks card's Only my subject can be ticked now (#242)
   const wasRunning = S.prep.lookRunning;
@@ -21567,6 +21790,23 @@ function tabRunScroll(name) {
   if (spot) requestAnimationFrame(() => spot.scrollIntoView({block: "start", behavior: "smooth"}));
   return !!spot;
 }
+function restoreTabScroll(name,pane,py,wy) {
+  const revision=S._tabScrollRevision=(S._tabScrollRevision||0)+1;
+  const put=()=>{if(pane)pane.scrollTop=py;window.scrollTo(0,wy);};
+  // A delayed retry belongs only to this visit. Leaving and returning to the
+  // same tab cannot reactivate a timer from a previous visit.
+  const now=()=>[pane?pane.scrollTop:0,window.scrollY];
+  put();let at=now();
+  const again=left=>setTimeout(()=>{
+    if(revision!==S._tabScrollRevision)return;
+    const [p,w]=now();
+    if(p!==at[0]||w!==at[1]||!$("tab-"+name).classList.contains("active"))return;
+    if(Math.abs(p-py)<2&&Math.abs(w-wy)<2)return;
+    put();at=now();
+    if(left>1)again(left-1);
+  },250);
+  again(10);
+}
 function showTab(name) {
   if(name!==activeTab())closeChoicePicker({immediate:true});
   if(name!=="prep"&&meDialogVisible()){
@@ -21601,20 +21841,7 @@ function showTab(name) {
   document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === "tab-" + name));
   if (!was || was.id !== "tab-" + name) {
     const [py, wy] = name === "prefs" ? [0, 0] : S.tabScroll["tab-" + name] || [0, 0];   // Preferences: always its top
-    const put = () => { if (pane) pane.scrollTop = py; window.scrollTo(0, wy); };
-    // a tab that fills in as it opens (the gallery, the charts) may be too short for the place at first: tried again as
-    // it grows, for up to ~2.5 s, until it's there - and never once you've scrolled, or left the tab
-    const now = () => [pane ? pane.scrollTop : 0, window.scrollY];
-    put();
-    let at = now();
-    const again = (left) => setTimeout(() => {
-      const [p, w] = now();
-      if (p !== at[0] || w !== at[1] || !$("tab-" + name).classList.contains("active")) return;
-      if (Math.abs(p - py) < 2 && Math.abs(w - wy) < 2) return;
-      put(); at = now();
-      if (left > 1) again(left - 1);
-    }, 250);
-    again(10);
+    restoreTabScroll(name,pane,py,wy);
   }
   if (name === "captions") loadCaptions();
   if (name === "prep") loadPrep();
@@ -22219,13 +22446,11 @@ function wire() {
     const wasSetup = $("trainingLeaves").dataset.leaf === "settings";
     if(wasSetup) trainingLeaf("training",{restore:false});
     if (box.style.display !== "none") {
-      if(!wasSetup) box.style.display = "none";
+      if(!wasSetup) closeTrainMaps(box);
       else box.scrollIntoView({block:"nearest"});
       return;
     }
-    box.style.display = ""; box.textContent = "Loading…";
-    try { const load = trainMapsLoad(id); trainMapsPanel(box, await load(), {...S.run, id}, load); }
-    catch (e) { box.replaceChildren(el("div", {class: "problems", text: e.message})); }
+    await openTrainMaps(box,{...S.run,id},trainMapsLoad(id));
   });
   $("btnImageLoss").addEventListener("click", async () => {      // the same view as Runs & outputs, for the run going now
     const box = $("runImageLoss"), id = S.run && S.run.history_id;

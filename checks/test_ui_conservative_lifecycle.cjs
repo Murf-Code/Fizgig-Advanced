@@ -1,0 +1,164 @@
+// Conservative UI polling and detached-view lifecycle regressions; run with Node.
+const assert=require("node:assert/strict"),fs=require("node:fs");
+const src=fs.readFileSync("src/fizgig/web/static/app.js","utf8");
+const cut=(a,b)=>{const i=src.indexOf(a),j=src.indexOf(b,i+a.length);assert.ok(i>=0&&j>i,a);return src.slice(i,j);};
+function node(tag,attrs={},...children){
+  const n={tag,children,className:attrs.class||"",title:attrs.title||"",textContent:attrs.text||"",style:{},isConnected:true,onclick:attrs.onclick,
+    addEventListener(name,cb){this["on"+name]=cb;},replaceChildren(...c){this.children=c;this.rebuilds=(this.rebuilds||0)+1;},
+    get firstElementChild(){return this.children[0];},get firstChild(){return this.children[0];},get classList(){return {contains:x=>this.className.split(" ").includes(x)};}};
+  return n;
+}
+const taps=[];
+const stats=new Function("el","showTab","showSharedGpuRam","fxSync",cut("function statusRows(","// ---- the Training tab's Run summary")+"return {statusRows,renderStatusRows};")(node,x=>taps.push(x),s=>!!s.shared_gpu_bytes,()=>{});
+const host=node("div");
+const base={device_name:"GPU",util:10,temp:60,vram:[1,2],ram:[2,4],disk:{total:100*2**30,used:30*2**30,free:70*2**30,path:"disk"},loaded:[{tab:"studio",what:"Studio"}],jobs:[{tab:"prep",what:"Masking",done:1,total:8}]};
+stats.renderStatusRows(host,stats.statusRows(base,false));
+const original=[...host.children];
+for(let i=0;i<100;i++)stats.renderStatusRows(host,stats.statusRows({...base,util:i,jobs:[{...base.jobs[0],done:i%8}]},false));
+assert.equal(host.rebuilds,1);assert.deepEqual(host.children,original);
+assert.equal(host.children[1].children[0].children[1].textContent,"99% · 60°C");
+assert.equal(host.children[1].children[1].children[0].style.width,"99.0%");
+host.children.at(-1).onclick();assert.deepEqual(taps,["prep"]);
+stats.renderStatusRows(host,stats.statusRows({...base,shared_gpu_bytes:2**30},false));assert.equal(host.rebuilds,2);
+assert.equal(host.children[3].children[0].children[1].textContent,"1.0 GB");
+stats.renderStatusRows(host,stats.statusRows({...base,loaded:[{tab:"royale",what:"Royale"}]},false));host.children.at(-2).onclick();assert.deepEqual(taps,["prep","royale"]);
+console.log("Telemetry row identity, changing values, structure and click routes passed.");
+let now=0, next=0, tasks=new Map(), calls=0;
+const S={_formRequestId:1};
+const timers=new Function("S","Date","setTimeout","clearTimeout","refreshStateSoon",cut("let formRefreshTimer = null;","async function refreshState()")+"return {scheduleFormRefresh,cancelFormRefresh};")(S,{now:()=>now},(cb,delay)=>{const id=++next;tasks.set(id,{cb,delay});return id;},id=>tasks.delete(id),()=>calls++);
+timers.scheduleFormRefresh(1,2000);timers.scheduleFormRefresh(1,2500);assert.equal(tasks.size,1);
+timers.scheduleFormRefresh(1,500);assert.equal(tasks.size,1);assert.equal([...tasks.values()][0].delay,500);
+const stale=[...tasks.values()][0].cb;S._formRequestId=2;timers.scheduleFormRefresh(2,2000);stale();assert.equal(calls,0);assert.equal(tasks.size,1);
+[...tasks.values()][0].cb();assert.equal(calls,1);
+timers.cancelFormRefresh();timers.scheduleFormRefresh(1,500);assert.equal(calls,1);
+console.log("Form retry coalescing, earlier deadline and stale generation passed.");
+(async()=>{
+  let pending=[], disposed=0, rendered=[];
+  const view=new Function("el","api","lossGraph","trainMapsPanel",cut("function closeHistoryLoss(","async function loadRuns()")+cut("function closeTrainMaps(","function trainMapsPanel(")+"return {openHistoryLoss,closeHistoryLoss,openTrainMaps,closeTrainMaps};")(node,()=>new Promise(r=>pending.push(r)),data=>({_disposeLoss:()=>disposed++,data}),(box,meta)=>{rendered.push(meta);box._tmDispose=()=>disposed++;});
+  const box=node("div");let a=view.openHistoryLoss(box,"a");view.closeHistoryLoss(box);let b=view.openHistoryLoss(box,"b");
+  pending[1]("new");await b;pending[0]("old");await a;assert.equal(box.firstElementChild.data,"new");view.closeHistoryLoss(box);assert.equal(disposed,1);
+  const map=node("div"), load=()=>new Promise(r=>pending.push(r));
+  a=view.openTrainMaps(map,{id:"a"},load);view.closeTrainMaps(map);b=view.openTrainMaps(map,{id:"b"},load);
+  pending[3]("new");await b;pending[2]("old");await a;assert.deepEqual(rendered,["new"]);view.closeTrainMaps(map);assert.equal(disposed,2);
+  console.log("Closed and superseded history/map viewer responses cannot recreate content; disposal passed.");
+})().catch(e=>{console.error(e);process.exitCode=1;});
+
+(async()=>{
+  const st={key:"a",t:"all",i:0},d={timesteps:[.25,.5],epochs:[]},stage={isConnected:true};
+  const scrub={},scales=new Map(),floors=new Map(),requests=[];let draws=0;
+  const f=new Function("st","d","stage","scrub","scales","floors","load","draw",
+    "let disposed=false,fetchRevision=0;"+cut("  const fetchOne = async () => {","  const tKey = (t) =>")+"return {fetchOne,dispose:()=>{disposed=true}};");
+  const panel=f(st,d,stage,scrub,scales,floors,(key,t)=>new Promise((resolve,reject)=>requests.push({key,t,resolve,reject})),()=>draws++);
+  const response=(key,t,n)=>({epochs:[{epoch:n,maps:{[key]:{[t]:{v:[n]}}}}],live:true});
+  const a=panel.fetchOne();st.key="b";st.t="0.5";const b=panel.fetchOne();
+  requests[2].resolve(response("b","0.5",2));await b;
+  requests[0].resolve(response("a","0.25",1));requests[1].resolve(response("a","0.5",1));await a;
+  assert.equal(draws,1);assert.equal(d.epochs[0].epoch,2);assert.ok(d.epochs[0].maps.b["0.5"]);
+  const c=panel.fetchOne();panel.dispose();requests[3].resolve(response("b","0.5",3));await c;assert.equal(draws,1);
+  console.log("Actual map data merge rejects stale picture/level and disposed-view responses.");
+})().catch(e=>{console.error(e);process.exitCode=1;});
+
+(async()=>{
+  // Exercise the actual folder-trigger read/write code with out-of-order reads,
+  // independent folder timers and serialized writes to the same folder.
+  const S={imageFolder:"A",values:{}},requests=[],tasks=new Map(),shown={value:""};let timer=0;
+  const f=new Function("S","api","$","syncInputs","setTimeout","clearTimeout",
+    cut("let triggerReadRevision=0;","function defaults()")+"return {loadTrigger,saveTriggerSoon};");
+  const p=f(S,(path,body)=>new Promise(resolve=>requests.push({path,body,resolve})),()=>shown,()=>{},
+    (cb)=>{const id=++timer;tasks.set(id,cb);return id;},id=>tasks.delete(id));
+  const tick=()=>{const [id,cb]=tasks.entries().next().value;tasks.delete(id);cb();};
+  const a=p.loadTrigger();S.imageFolder="B";const b=p.loadTrigger();
+  requests[1].resolve({word:"B"});await b;requests[0].resolve({word:"A"});await a;assert.equal(shown.value,"B");
+  const read=p.loadTrigger();p.saveTriggerSoon("B-new");requests[2].resolve({word:"stale"});await read;assert.equal(shown.value,"B");
+  S.imageFolder="A";p.saveTriggerSoon("A-new");assert.equal(tasks.size,2);
+  tick();tick();assert.deepEqual(requests[3].body,{folder:"B",word:"B-new"});assert.deepEqual(requests[4].body,{folder:"A",word:"A-new"});
+  p.saveTriggerSoon("A-latest");tick();assert.equal(requests.length,5);
+  requests[4].resolve({ok:true});await Promise.resolve();assert.deepEqual(requests[5].body,{folder:"A",word:"A-latest"});
+  await p.loadTrigger();assert.equal(shown.value,"A-latest");requests[3].resolve({ok:true});requests[5].resolve({ok:true});
+  console.log("Trigger reads, folder-bound debounce and same-folder write ordering passed.");
+})().catch(e=>{console.error(e);process.exitCode=1;});
+(async()=>{
+  const S={st:{}},nodes=Object.fromEntries(["stRender","stFamily","ryRenderChoice","ryFamily","pfRenderChoice","pfFamily"].map(k=>[k,{value:"krea2"}]));
+  const requests=[],drawn=[];
+  const refresh=new Function("S","$","api","renderChoiceDraw",cut("async function renderChoiceRefresh()","// ---- moving a run")+"return renderChoiceRefresh;")(
+    S,k=>nodes[k],path=>new Promise(resolve=>requests.push({path,resolve})),(id,r)=>drawn.push([id,r.render_choice]));
+  let a=refresh();requests[0].resolve({key:"krea2",render_choice:"one"});await a;assert.equal(requests.length,1);assert.equal(drawn.length,3);
+  a=refresh();const b=refresh();requests[2].resolve({key:"krea2",render_choice:"new"});await b;requests[1].resolve({key:"krea2",render_choice:"stale"});await a;
+  assert.equal(drawn.length,6);assert.ok(drawn.slice(3).every(x=>x[1]==="new"));
+  console.log("Shared workbench render-choice refresh uses one request per model and ignores superseded responses.");
+})().catch(e=>{console.error(e);process.exitCode=1;});
+
+(()=>{
+  const S={run:{lora:"test",family:"krea2",state:"completed",started_at:1,training_at:2,ended_at:10,
+      values:{OPTIMIZER_TYPE:"muon",NETWORK_DIM:32},progress:{epoch:1,total_epochs:1,loss:0.2}},schema:{families:[{key:"krea2",display_name:"Krea 2"}]},stats:{}};
+  let now=20000;
+  const box=node("div"),empty=node("div");
+  const render=new Function("S","$","el","Date","epochStepsLeft","trainingMotionWatch",cut("function runSummary()","// the sidebar run card's loss line")+"return runSummary;")(
+    S,id=>id==="runSummary"?box:empty,node,{now:()=>now},()=>"",()=>{});
+  render();const first=box.firstElementChild;
+  for(let i=0;i<10;i++){now+=2000;render();}
+  assert.equal(box.rebuilds,1);assert.equal(box.firstElementChild,first);
+  S.rsSpec=true;render();assert.equal(box.rebuilds,2);
+  S.rsShut={Time:true};render();assert.equal(box.rebuilds,3);
+  S.run.progress.loss=.1;render();assert.equal(box.rebuilds,4);
+  S.run.state="running";S.run.running=true;render();assert.equal(box.rebuilds,5);
+  now+=2000;render();assert.equal(box.rebuilds,6);
+  console.log("Run summary skips unchanged completed snapshots; spec, fold, loss and elapsed changes redraw.");
+})();
+(()=>{
+  const S={},timers=[],pane={scrollTop:0};let max=0,positions=[];
+  const window={scrollY:0,scrollTo:(x,y)=>{positions.push(y);window.scrollY=Math.min(y,max);}};
+  const restore=new Function("S","window","$","setTimeout",cut("function restoreTabScroll(","function showTab(name)")+"return restoreTabScroll;")(
+    S,window,()=>({classList:{contains:()=>true}}),cb=>timers.push(cb));
+  restore("training",pane,0,100);const old=timers.shift();
+  restore("samples",pane,0,0);restore("training",pane,0,200);max=500;
+  old();assert.deepEqual(positions,[100,0,200]); // old visit cannot scroll the new visit
+  timers[1]();assert.deepEqual(positions,[100,0,200,200]);
+  console.log("Rapid tab revisit cannot reactivate an earlier scroll restoration.");
+})();
+
+
+(async()=>{
+  const S={prep:{logSize:0},imageFolder:"A"},requests=[],nodes={},timers=[];
+  const get=id=>nodes[id]??={textContent:"",style:{}};
+  const api=path=>new Promise(resolve=>requests.push({path,resolve}));
+  const make=new Function("S","$","api","renderDatasets","clearTimeout","setTimeout",
+    cut("function responseOrder()","const runResponse =")+cut("const datasetResponse=responseOrder();","// a dataset's pictures")+
+    cut("async function maskInfo()","// Who's in your pictures")+
+    cut("async function pollPrep()","async function prepRun()")+
+    cut("async function lookPoll()","const LOOK_PAGE =")+"return {loadDatasets,maskInfo,pollPrep,lookPoll};");
+  let draws=0;
+  const f=make(S,get,api,()=>draws++,()=>{},(cb,delay)=>timers.push({cb,delay}));
+  let a=f.loadDatasets(),b=f.loadDatasets();
+  requests[1].resolve({root:"new",total:1});await b;
+  requests[0].resolve({root:"old",total:10});await a;
+  assert.equal(S.datasets.root,"new");assert.equal(draws,1);
+  a=f.maskInfo();S.imageFolder="";await f.maskInfo();
+  requests[2].resolve({kinds:{}});await a;
+  assert.equal(S.prep.maskOpts,undefined);
+  a=f.pollPrep();b=f.pollPrep();
+  requests[4].resolve(null);await b;requests[3].resolve({log:"stale",size:7,state:"running"});await a;
+  assert.equal(S.prep.logSize,0);assert.equal(get("prepLog").textContent,"");assert.equal(timers.length,0);
+  a=f.lookPoll();b=f.lookPoll();
+  requests[6].resolve(null);await b;requests[5].resolve({state:"running"});await a;
+  assert.equal(S.prep.look,undefined);assert.equal(timers.length,0);
+  S.prep.lookRunning=true;const c=f.lookPoll();requests[7].resolve(null);await c;
+  assert.equal(timers.length,1);assert.equal(timers[0].delay,1000);
+  console.log("Dataset, mask, preparation log and look polling reject superseded responses; running look poll retries.");
+})().catch(e=>{console.error(e);process.exitCode=1;});
+(()=>{
+  let observer,disconnected=0;
+  class ResizeObserver {
+    constructor(cb){this.cb=cb;observer=this;}
+    observe(node){this.target=node;}
+    disconnect(){disconnected++;}
+  }
+  const makeNode=(...args)=>{const n=node(...args);n.append=(...c)=>n.children.push(...c);return n;};
+  const f=new Function("el","ResizeObserver",cut("function previewGrid(","// the 15 s refresh")+"return {previewGrid,clearPreviewGallery};")(makeNode,ResizeObserver);
+  const grid=f.previewGrid([],[],new Set()),host=node("div",{},grid);
+  observer.target.scrollWidth=300;grid.children[1].clientWidth=200;observer.cb();
+  assert.equal(grid.children[0].children[0].style.width,"300px");assert.equal(grid.children[0].hidden,false);
+  grid.children[1].clientWidth=400;observer.cb();assert.equal(grid.children[0].hidden,true);
+  f.clearPreviewGallery(host);assert.equal(disconnected,1);assert.equal(host.children.length,0);
+  console.log("Preview grid scrollbar stays responsive and observer disconnects before replacement.");
+})();

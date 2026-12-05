@@ -4,7 +4,7 @@ const css=fs.readFileSync(path.resolve(__dirname,"../src/fizgig/web/static/style
 new Function(app);
 const start=app.indexOf("/* TRAINING_LOSS_UX_BEGIN"),end=app.indexOf("/* TRAINING_LOSS_UX_END");
 function el(tag,props={},...children){return {tag,props,children,attrs:{...props},setAttribute(k,v){this.attrs[k]=v},addEventListener(k,fn){this[k]=fn}}}
-const api=new Function("el",app.slice(start,end)+"\nreturn {trainingLossLegendButton,trainingLossStats,trainingEpochHover};")(el);
+const api=new Function("el",app.slice(start,end)+"\nreturn {trainingLossLegendButton,trainingLossStats,trainingEpochHover,trainingHoverFields,trainingSavedCheckpointMarker};")(el);
 const input={checked:true}; let redraws=0;
 const button=api.trainingLossLegendButton("Validation",{},"Fixed validation loss",input,()=>{redraws++;button._sync()});
 assert.equal(button.attrs["aria-pressed"],"true");
@@ -16,7 +16,11 @@ assert.deepEqual(stats.groups,[["Group 1","0.1254"],["Group 2","0.1166"],["Group
 assert.ok(stats.detail.includes("every 2th step"));
 assert.ok(stats.stopped.includes("final LoRA: step 100"));
 assert.equal(api.trainingLossStats({},[[1,1,.1]],[.1],[],[],[],0).rows.length,2);
-for(const anchor of ['rawOn.checked','smoothOn.checked','settingsPanel.open=false','document.removeEventListener("pointerdown",dismissSettings,true)','graph?.querySelector(".lg-settings[open]")','vgSwatch(i)','else box.append(el("div", {class: "field-row loss-graph-ctl"}'])assert.ok(app.includes(anchor),anchor);
+assert.deepEqual(api.trainingHoverFields([2511,9,.1347,.00313]),[["Step","2511"],["Epoch","9"],["Loss","0.1347"]]);
+assert.ok(app.includes("const fields=trainingHoverFields(pts[i]);"));
+assert.ok(css.includes("flex:1 1 0; min-width:0; max-width:100%; min-height:0; height:1.4em"));
+
+for(const anchor of ['rawOn.checked','smoothOn.checked','settingsPanel.open=false','document.removeEventListener("pointerdown",dismissSettings,true)','graph?.querySelector(".lg-settings[open]")','vgSwatch(s.group)','else box.append(el("div", {class: "field-row loss-graph-ctl"}'])assert.ok(app.includes(anchor),anchor);
 assert.ok(css.includes("backdrop-filter:blur(14px)"));assert.ok(css.includes("prefers-reduced-motion:reduce"));
 console.log("Loss graph UX: legend toggles, accurate metric values, validation group segment matching, optional series, settings cleanup and legacy layout checks passed.");
 
@@ -55,7 +59,12 @@ assert.ok(css.includes('@container training-leaf (max-width:560px) { #tab-traini
 assert.ok(!app.includes("Move across the graph to inspect a step. Validation markers show their exact values."));
 assert.ok(app.includes('read.replaceChildren(...fields.map'));
 assert.ok(css.includes('.training-loss-compact .loss-graph-read:empty { display:none; }'));
-assert.ok(app.includes('class:"lg-summary-row"},groupMetrics,metadata'));
+assert.ok(app.includes('class:"lg-summary-row"},metadata'));
+assert.ok(app.includes('metadata.parentElement.hidden=!stats.stopped'));
+assert.ok(app.includes('stepDetail:trainingStepDetail(data,pts[pts.length-1][0])'));
+assert.ok(app.includes('groupValues:trainingValidationGroupValues(val,vgRows,nGroups)'));
+assert.ok(css.includes('.lg-step-detail { margin-left:auto;'));
+assert.ok(!app.includes('text:"Latest validation groups"'));
 assert.ok(css.includes('.lg-summary-row { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap;'));
 
 // Category graphs snap to actual completed epoch ends, even when epoch sizes differ.
@@ -204,3 +213,29 @@ assert.ok(!css.includes(".fg-wait-content::after"));
   assert.ok(app.includes("host.replaceChildren(fragment)"));
   console.log("Run history detail batches and superseded requests passed.");
 })().catch(e=>{console.error(e);process.exitCode=1;});
+
+{
+  const mk=(tag,attrs)=>({tag,attrs,children:[],append(n){this.children.push(n)}});
+  const saved={mode:"train",step:2511,epoch:9,score:.092134,filename:"run-best-train-step0002511.safetensors"};
+  const X=s=>s/10,Y=s=>100-s*100,VY=s=>200-s*100;
+  const marker=s=>api.trainingSavedCheckpointMarker(s,0,3030,X,Y,VY,true,240,mk);
+  assert.equal(marker(null),null);
+  assert.equal(marker({...saved,step:4000}),null);
+  assert.equal(marker({...saved,score:NaN}),null);
+  const star=marker(saved);
+  assert.equal(star.tag,"polygon");
+  assert.equal(star.attrs.class,"lg-best-checkpoint");
+  assert.equal(star.attrs.points.split(" ").length,10);
+  assert.equal(star.attrs.points.split(" ")[0],"251.10,85.99");
+  assert.ok(star.children[0].textContent.includes("0.092134 · Step 2511 · Epoch 9"));
+  assert.ok(star.children[0].textContent.includes(saved.filename));
+  assert.notEqual(marker({...saved,step:2600}).attrs.points,star.attrs.points);
+  const val=marker({...saved,mode:"validation",score:.1234});
+  assert.equal(val.attrs.points.split(" ")[0],"251.10,182.86");
+  const hidden=api.trainingSavedCheckpointMarker({...saved,mode:"validation"},0,3030,X,Y,VY,false,240,mk);
+  assert.equal(hidden.attrs.points.split(" ")[0],"251.10,235.20");
+  assert.ok(hidden.children[0].textContent.includes("Validation series hidden"));
+  assert.ok(app.includes("trainingSavedCheckpointMarker(data.best_checkpoint,x0,x1,X,Y,VY,set.val&&hasVal,H-B,mk)"));
+  assert.ok(css.includes(".lg-best-checkpoint { fill:#E8E8E8; stroke:#303038;"));
+  console.log("Retained checkpoint star: precise step, saved score, validation axis, hidden series and missing metadata.");
+}

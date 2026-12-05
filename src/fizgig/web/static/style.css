@@ -872,6 +872,13 @@ input[type="range"] {
   line-height: 1.4;
 }
 
+/* Training log: prefer whole words and numeric fields. Only exceptionally
+   long unbroken tokens may wrap within a word, so narrow windows stay usable. */
+#console {
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+
 /* Block Grid Matrix */
 .blocks-matrix {
   display: grid;
@@ -2580,6 +2587,8 @@ a.pick-pill-vast:hover { border-color: var(--success); }
 .loss-graph-svg .lg-val-axis { fill: var(--data-teal); }
 .loss-graph-svg .lg-lr-now { fill: var(--special); stroke: var(--bg-deep); stroke-width: 1.5; }
 .loss-graph-svg .lg-best { fill: var(--success); stroke: var(--bg-surface); stroke-width: 1.5; }
+/* A retained automatic checkpoint is distinct from the best epoch dot. */
+.loss-graph-svg .lg-best-checkpoint { fill:#E8E8E8; stroke:#303038; stroke-width:1; stroke-linejoin:round; vector-effect:non-scaling-stroke; }
 .loss-graph-svg .lg-steps-fit .lg-raw { opacity: 0.18; }
 .loss-graph-svg .lg-steps-fit .lg-smooth { opacity: 0.35; }
 .loss-graph-svg .lg-cursor { stroke: var(--text-secondary); stroke-width: 1; vector-effect: non-scaling-stroke; }
@@ -6737,7 +6746,7 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training .training-live-actions { margin:6px 0; gap:6px; }
 #tab-training .training-monitor-grid { gap:8px; }
 #tab-training .training-monitor-grid .run-card > .card-content { padding-top:2px; }
-#tab-training .training-loss-compact .loss-graph-svg { max-height:clamp(145px,26vh,240px); }
+#tab-training .training-loss-compact .loss-graph-svg { max-height:var(--training-main-plot-height,clamp(145px,26vh,240px)); }
 #tab-training .training-core-card .total-vram-summary { align-items:center; }
 #tab-training .training-core-card .vram-view-switch { margin:0; }
 #tab-training .training-core-card .vram-view-switch button { padding:4px 7px; }
@@ -7031,6 +7040,9 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training .training-loss-compact .loss-graph-read:empty { display:none; }
 #tab-training .lg-summary-row { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:4px 12px; min-width:0; }
 #tab-training .lg-summary-row .lg-metadata { margin-left:auto; justify-content:flex-end; }
+#tab-training .lg-summary-row[hidden] { display:none; }
+.fg-category-card .lg-step-detail { margin-left:auto; text-align:right; overflow-wrap:anywhere; }
+.fg-category-card .lg-group-latest { color:var(--text-primary); font-variant-numeric:tabular-nums; }
 
 /* Compact queue: one outer surface, clear selected view, no repeated paused status. */
 .side-queue { gap:7px; padding:9px 10px; }
@@ -7211,11 +7223,17 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training .training-loss-compact .lg-compact-header > .lg-legend > * { flex:none; white-space:nowrap; }
 #tab-training .training-loss-compact .lg-compact-header > .lg-settings { margin-left:auto; flex:none; }
 #tab-training .training-loss-compact .lg-settings-trigger { white-space:nowrap; }
+/* Reserve a stable, one-line slot between the series and settings. On
+   narrow layouts only the complete fields that fit on the first line show. */
 #tab-training .training-loss-compact .lg-compact-header > .lg-header-inspector {
-  display:flex; flex:0 1 auto; min-width:0; max-width:100%; min-height:0; flex-wrap:wrap; overflow:visible;
+  display:flex; flex:1 1 0; min-width:0; max-width:100%; min-height:0; height:1.4em; line-height:1.4; flex-wrap:wrap;
+  align-content:flex-start; overflow:hidden; container:lg-hover / inline-size;
   gap:5px 10px; margin:0; font-variant-numeric:tabular-nums;
 }
-#tab-training .training-loss-compact .lg-header-inspector:empty { display:none; }
+#tab-training .training-loss-compact .lg-header-inspector:empty { display:flex; visibility:hidden; }
+@container lg-hover (max-width:90px) {
+  #tab-training .training-loss-compact .lg-header-inspector > .lg-inspector-value { visibility:hidden; }
+}
 #tab-training .training-loss-compact .lg-header-inspector > .lg-inspector-value { flex:none; white-space:nowrap; }
 
 #tab-training .total-vram-detail > .block-memory-detail-body { padding:8px 0; border-top:1px solid var(--border); }
@@ -7384,7 +7402,13 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training .fg-training-placeholder { margin:8px 0; }
 #tab-training .fg-startup-heading small { color:var(--text-secondary); font-size:11px; font-weight:400; }
 #tab-training .fg-startup-heading { justify-content:space-between; }
-#tab-training .training-loss-compact > .loss-graph-plot { box-sizing:border-box; height:clamp(145px,26vh,240px); position:relative; }
+/* Share the main plot's responsive height with the default console.
+   The log's tabs, toolbar and padding consume more space than the graph's
+   legend, so subtract their approximate difference. The existing inline
+   height (native resize / saved preference) always takes precedence. */
+#tab-training { --training-main-plot-height:clamp(145px,26vh,240px); }
+#tab-training .training-log-card #console { height:max(130px,calc(var(--training-main-plot-height) - 72px)); }
+#tab-training .training-loss-compact > .loss-graph-plot { box-sizing:border-box; height:var(--training-main-plot-height); position:relative; }
 #tab-training .training-loss-compact > .loss-graph-plot > .loss-graph-svg { position:absolute; inset:0; width:100%; height:100%; max-height:none; }
 #tab-training .fg-wait-plot { position:relative; display:grid; place-items:center; overflow:hidden;
   background:repeating-linear-gradient(to bottom,transparent 0,transparent calc(25% - 1px),color-mix(in srgb,var(--border) 65%,transparent) calc(25% - 1px),color-mix(in srgb,var(--border) 65%,transparent) 25%),var(--bg-deep); }
@@ -7423,6 +7447,12 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 /* Run details precede graphs so the live console never moves on first data. */
 #tab-training .training-loss-region { grid-column:1/-1; min-width:0; }
 #tab-training .training-loss-region:empty { display:none; }
+/* Center the legend between the open Training log and the main plot.
+   The monitor grid has an 8px gap; the compact chart uses 4px internally.
+   Remove only the intervening top margins and offset the extra 4px. */
+#tab-training #trainingMonitorSecondary:has(#trainingLogDetail:not([hidden])) + #runLoss { margin-top:-4px; }
+#tab-training #trainingMonitorSecondary:has(#trainingLogDetail:not([hidden])) + #runLoss > .fg-training-dashboard,
+#tab-training #trainingMonitorSecondary:has(#trainingLogDetail:not([hidden])) + #runLoss .training-loss-compact { margin-top:0; }
 
 /* Matching graph geometry and an ambient ASCII signal field, at 30% preview speed. */
 #tab-training .fg-wait-plot { background:var(--bg-deep); }
