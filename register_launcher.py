@@ -12,12 +12,8 @@ def main():
         exe = ROOT / "Fizgig.exe"
         if not exe.is_file():
             return
-        from PIL import Image
-        icon = ROOT / "user_data" / "fizgig-launcher.ico"
-        icon.parent.mkdir(exist_ok=True)
-        with Image.open(ROOT / "src/fizgig/web/static/icon.png") as im:
-            im.convert("RGBA").save(icon, sizes=[(16,16),(32,32),(48,48),(64,64),(128,128)])
-        env = dict(os.environ, FIZGIG_LAUNCH_EXE=str(exe), FIZGIG_LAUNCH_ICON=str(icon), FIZGIG_LAUNCH_DIR=str(ROOT))
+        # Use the icon embedded in the launcher, just as Explorer and taskbar pins do.
+        env = dict(os.environ, FIZGIG_LAUNCH_EXE=str(exe), FIZGIG_LAUNCH_ICON=str(exe) + ",0", FIZGIG_LAUNCH_DIR=str(ROOT))
         script = "$s=New-Object -ComObject WScript.Shell; $p=Join-Path ([Environment]::GetFolderPath('Programs')) 'Fizgig Advanced.lnk'; $l=$s.CreateShortcut($p); $l.TargetPath=$env:FIZGIG_LAUNCH_EXE; $l.IconLocation=$env:FIZGIG_LAUNCH_ICON; $l.WorkingDirectory=$env:FIZGIG_LAUNCH_DIR; $l.Save()"
         subprocess.run(["powershell.exe","-NoProfile","-NonInteractive","-Command",script], env=env, check=True)
     elif sys.platform.startswith("linux"):
