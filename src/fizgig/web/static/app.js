@@ -1080,6 +1080,33 @@ function advancedInto(body, ownerKey, row) {
   return true;
 }
 
+// Compact help for the three primary learning settings. Keep schema text and live choice descriptions.
+const COMPACT_LEARNING_HELP_KEYS = new Set(["ADAPTIVE_LR", "FAMILY_EMA", "KREA2_TRAINING_METHOD"]);
+function compactLearningHelpText(r, value) {
+  const choice = r.choice_notes?.[String(value ?? r.default)] || r.hint || "";
+  const labelDetail = r.key === "ADAPTIVE_LR" ? r.label.match(/\((.*)\)/)?.[1] : "";
+  return [...new Set([labelDetail ? labelDetail.charAt(0).toUpperCase() + labelDetail.slice(1) + "." : "", choice, r.tip, r.explain].filter(Boolean))].join("\n\n");
+}
+function compactLearningHelp(r) {
+  const label = r.key === "ADAPTIVE_LR" ? "Adaptive LR" : r.label;
+  const box = el("div", {class:"row-explain compact-setting-help-box", id:"help_" + r.key, hidden:true});
+  const btn = el("button", {type:"button", class:"explain-btn compact-setting-help", "aria-label":"Help: " + label,
+    "aria-controls":box.id, "aria-expanded":"false"}, el("i", {"aria-hidden":"true"}));
+  const refresh = () => {
+    const description = compactLearningHelpText(r, S.values[r.key]);
+    btn.title = description;
+    if (box.textContent !== description) box.textContent = description;
+  };
+  btn.addEventListener("pointerenter", refresh);
+  btn.addEventListener("focus", refresh);
+  btn.addEventListener("click", () => {
+    refresh(); box.hidden = !box.hidden;
+    btn.setAttribute("aria-expanded", String(!box.hidden));
+  });
+  refresh();
+  return {label, btn, box, refresh};
+}
+
 function renderRow(r) {
   // its kind sets its layout (style.css): boxes in the grid, switches as tiles, a choice of pills, files and notes
   // across the card - from the schema's row kind, so every model's form lays out the same way
@@ -1126,16 +1153,19 @@ function renderRow(r) {
   if (r.kind === "split") return splitRow(r, wrap);
   if (r.kind === "valpick") return valPickRow(r, wrap);
   if (r.kind === "valevery") return valEveryRow(r, wrap);
-  const explain = r.explain ? explainParts(r.explain) : null;
+  const compactHelp = COMPACT_LEARNING_HELP_KEYS.has(r.key) ? compactLearningHelp(r) : null;
+  if (compactHelp) wrap._compactHelp = compactHelp;
+  const explain = !compactHelp && r.explain ? explainParts(r.explain) : null;
   if (r.kind === "check") {
     input = el("input", {type: "checkbox", id: "f_" + r.key, onchange: (e) => set(e.target.checked)});
     input.checked = !!v;
-    const lab = el("label", {class: "checkbox-label"}, input, " " + r.label);
-    if (r.tip) {                  // its explanation on hover (the ⓘ shows there is one), not a line under it
+    const lab = el("label", {class: "checkbox-label"}, input, " " + (compactHelp?.label || r.label));
+    if (r.tip && !compactHelp) {                  // its explanation on hover (the ⓘ shows there is one), not a line under it
       lab.title = r.tip;
       lab.append(el("span", {class: "tip-mark", text: " ⓘ", "aria-label": r.tip}));
     }
-    wrap.append(explain ? el("div", {class: "explain-line"}, lab, explain.btn) : lab);
+    const helpButton = compactHelp?.btn || explain?.btn;
+    wrap.append(helpButton ? el("div", {class: "explain-line"}, lab, helpButton) : lab);
   } else if (r.kind === "radio") {
     const box = el("div", {class: "radio-row"});
     for (const c of r.choices) {
@@ -1151,6 +1181,7 @@ function renderRow(r) {
         set(e.target.value);
         // a per-choice description replaces the hint while that choice is picked
         if (r.choice_notes) { const h = wrap.querySelector(".row-hint, .choice-note"); if (h) h.textContent = r.choice_notes[e.target.value] || r.hint || ""; }
+        compactHelp?.refresh();
       }});
       // a choice since renamed (FamilyOption.choice_renamed): the saved value reads as its new label
       const cv = r.renamed && v != null && r.renamed[v] ? r.renamed[v] : v;
@@ -1188,8 +1219,13 @@ function renderRow(r) {
       input = el("input", {type: "text", id: "f_" + r.key, oninput: (e) => set(e.target.value)});
       input.value = v ?? "";
     }
-    const lab = el("span", {class: "field-label", text: r.label + ":"});
-    if (r.tip) {                  // its explanation on hover (the ⓘ shows there is one), as with a tick
+    const lab = el("span", {class: "field-label", text: compactHelp ? null : r.label + ":"});
+    if (compactHelp) {
+      lab.classList.add("compact-setting-label");
+      lab.append(el("span", {class:"compact-setting-label-text", text:compactHelp.label + ":"}), compactHelp.btn);
+      input.setAttribute("aria-label", compactHelp.label);
+    }
+    if (r.tip && !compactHelp) {                  // its explanation on hover (the ⓘ shows there is one), as with a tick
       lab.title = r.tip;
       lab.append(el("span", {class: "tip-mark", text: " ⓘ", "aria-label": r.tip}));
     }
@@ -1234,7 +1270,7 @@ function renderRow(r) {
   wrap.append(el("div", {class: "field-hint row-note", id: "note_" + r.key}));
   const link = r.link ? el("a", {class: "inline-link", target: "_blank", rel: "noopener", href: r.link.href,
     text: r.link.text + " →"}) : null;      // a row's guide on GitHub, under its hint
-  if (r.hint && r.hint_labels) {                  // one spaced line per choice, "Name: what it does" with the name bold
+  if (!compactHelp && r.hint && r.hint_labels) {                  // one spaced line per choice, "Name: what it does" with the name bold
     const h = el("div", {class: "field-hint hint-lines"});
     for (const line of r.hint.split("\n")) {
       const at = line.indexOf(": ");
@@ -1242,7 +1278,7 @@ function renderRow(r) {
                       : el("div", {text: line}));
     }
     wrap.append(h);
-  } else if (r.hint) {                            // a hint of several lines keeps its line breaks
+  } else if (!compactHelp && r.hint) {             // a hint of several lines keeps its line breaks
     // a row with a hover tip already has the longer explanation there, so the short line under it
     // is shown in full (no two-line clamp, no click to expand)
     const clamp = !r.tip;
@@ -1256,6 +1292,7 @@ function renderRow(r) {
   if (link) wrap.append(el("div", {class: "field-hint"}, link));
   if (r.warn) wrap.append(el("div", {class: "field-hint tc-warn"}, r.warn, r.warn_link ? el("a", {class: "inline-link",
     target: "_blank", rel: "noopener", href: r.warn_link, text: " Best values: the Reddit discussion →"}) : ""));
+  if (compactHelp) wrap.append(compactHelp.box);
   if (explain) wrap.append(explain.box);
   return wrap;
 }
@@ -2681,9 +2718,14 @@ async function refreshState() {
     // its own label (not one of the advanced rows inside it)
     const lab = row.querySelector(":scope > .field-row > .field-label"), rowDef = (S.fam.form.sections.flatMap((s) => s.rows)
       .find((r) => r && r.key === k));
-    if (lab && rowDef) lab.textContent = ((S.state.labels || {})[k] || rowDef.label) + ":";
+    if (lab && rowDef) {
+      const target = lab.querySelector(".compact-setting-label-text") || lab;
+      target.textContent = ((S.state.labels || {})[k] || rowDef.label) + ":";
+    }
     // a control of several values greys and hides each of its parts by its own key
-    row.querySelectorAll("input,select,textarea,button").forEach((i) => { i.disabled = disabled.has(i.dataset.field || k); });
+    row.querySelectorAll("input,select,textarea,button").forEach((i) => {
+      if (!i.classList.contains("compact-setting-help")) i.disabled = disabled.has(i.dataset.field || k);
+    });
     row.title = (S.state.tips || {})[k] || "";      // a greyed row's why, on hover (Batch Size above 1)
     row.querySelectorAll("[data-part]").forEach((p) => { p.style.display = hidden.has(p.dataset.part) ? "none" : ""; });
     // single choices greyed in a row of pills (Fizgig LoRA Isolation with one subject)
@@ -2702,6 +2744,7 @@ async function refreshState() {
       box.dataset.shown = "1";
     }
     else if (box && box.dataset.shown) { delete box.dataset.shown; syncInputs([k]); }
+    row._compactHelp?.refresh();
     const n = $("note_" + k);
     if (n && k === "__SAMPLE_LIVE") {          // its note follows the run (liveNote), not the form's state
       S._liveNoteFor = undefined;

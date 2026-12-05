@@ -102,3 +102,20 @@ assert.ok(html.includes('<span>Manage queue</span>'));
 assert.ok(css.includes('.job-pill-name { display:block; font-weight:600; line-height:1.35; min-width:0; max-width:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }'));
 assert.ok(css.includes('.side-queue :is(.job-pill-row-v,.job-pill-row-k,.job-pill-state) { min-width:0; max-width:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }'));
 assert.ok(app.includes('text: name || label, title: name || label'));
+
+// Primary learning settings retain schema help, including current training-method choice notes.
+{
+  const begin=app.indexOf("function compactLearningHelpText("),end=app.indexOf("function compactLearningHelp(",begin);
+  const help=new Function(app.slice(begin,end)+"\nreturn compactLearningHelpText;")();
+  const adaptive=help({key:"ADAPTIVE_LR",label:"Adaptive LR (auto-adjust based on loss)",hint:"Starts at your Learning Rate."},true);
+  assert.ok(adaptive.includes("Auto-adjust based on loss."));
+  assert.ok(adaptive.includes("Starts at your Learning Rate."));
+  const method={key:"KREA2_TRAINING_METHOD",label:"Training method",default:"Standard",hint:"Normal",choice_notes:{Standard:"Normal","Global replay":"Replay blocks"}};
+  assert.equal(help(method,"Standard"),"Normal");
+  assert.equal(help(method,"Global replay"),"Replay blocks");
+  assert.equal(help({key:"FAMILY_EMA",label:"Weight averaging (EMA)",hint:"Running average"}),"Running average");
+  assert.ok(app.includes('lab.querySelector(".compact-setting-label-text") || lab'));
+  assert.ok(app.includes('if (!i.classList.contains("compact-setting-help"))'));
+  assert.ok(app.includes('if (compactHelp) wrap.append(compactHelp.box)'));
+  assert.ok(css.includes('#tab-training .compact-setting-help-box[hidden] { display:none; }'));
+}

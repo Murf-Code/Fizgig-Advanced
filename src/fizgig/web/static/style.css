@@ -6987,3 +6987,15 @@ body:has(.caption-removal-backdrop){overflow:hidden}
   padding:1px 6px; border-radius:999px; text-align:center; line-height:1.4;
   font-size:7pt; font-weight:600; letter-spacing:.02em; color:var(--text-on-color); background:var(--accent);
 }
+
+/* Compact learning controls: quiet inline help, full descriptions on hover or disclosure. */
+#tab-training .compact-setting-label { display:flex; align-items:center; gap:4px; min-width:0; }
+#tab-training .compact-setting-label-text { min-width:0; }
+#tab-training .compact-setting-help { width:24px; height:24px; color:var(--text-secondary); }
+#tab-training .compact-setting-help i { width:15px; height:15px; flex-basis:15px; }
+#tab-training .compact-setting-help:hover, #tab-training .compact-setting-help[aria-expanded="true"] { color:var(--accent); }
+#tab-training .compact-setting-help:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+#tab-training .form-row[data-key="ADAPTIVE_LR"] > .explain-line { gap:4px; min-height:24px; }
+#tab-training .form-row[data-key="ADAPTIVE_LR"] > .explain-line > .checkbox-label { align-items:center; font-size:13px; font-weight:500; }
+#tab-training .compact-setting-help-box { white-space:pre-line; overflow-wrap:anywhere; margin-top:5px; padding:6px 9px; font-size:11.5px; }
+#tab-training .compact-setting-help-box[hidden] { display:none; }
