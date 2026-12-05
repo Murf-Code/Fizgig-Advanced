@@ -54,7 +54,10 @@
     </div>
   </header>
   <!-- over the page until its forms are built: a slow start looks like a start, not a broken page (#249) -->
-  <div class="boot-cover" id="bootCover"><span class="me-spin boot-spin"></span>
+  <div class="boot-cover" id="bootCover"><span class="me-spin boot-spin" aria-hidden="true"></span>
+    <img class="boot-pigeon" src="/startup-pigeon.gif" alt="" hidden
+      onload="this.hidden=false;this.parentElement.classList.add('has-pigeon');this.previousElementSibling.hidden=true"
+      onerror="this.hidden=true;this.parentElement.classList.remove('has-pigeon');this.previousElementSibling.hidden=false">
     <span id="bootCoverText">Starting Fizgig…</span>
     <p class="boot-tip"><b>Tip</b><span id="bootTip"></span></p></div>
   <script>
