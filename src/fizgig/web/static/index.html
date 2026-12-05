@@ -463,10 +463,8 @@
                   <details class="tc-box det-box" id="prepDetectorsBox">
                     <summary class="field-label">YOLO detectors (body parts and watermarks)</summary>
                     <div class="field-hint">Other… tries these in order (after your YOLO face model), SAM 3.1 last;
-                      a missing one is skipped. Civitai's .pt files need converting once:
-                      tools/convert_detector_to_onnx.py (docs/FACE_BACKENDS.md).</div>
-                    <div class="field-hint">Switch a model off to leave it out. Add model puts your own YOLO or
-                      ADetailer .onnx in the list; Remove only takes it off the list (your file stays put).</div>
+                      a missing one is skipped. Choose or upload .onnx or .pt detectors. Local .pt files are converted automatically.</div>
+                    <div class="field-hint">Switch a model off to leave it out. Choose the detector type and optional name before adding a custom YOLO or ADetailer model; Remove only takes it off the list (your file stays put).</div>
                     <div id="prepDetectors"></div>
                   </details>
                 </details>

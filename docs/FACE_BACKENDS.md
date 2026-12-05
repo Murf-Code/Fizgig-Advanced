@@ -320,6 +320,10 @@ Choose… / Upload… under Anime/furry/drawn characters → Body-part and water
 
 Image Prep → Masks → Just hide the watermarks (or Mask watermarks too) offers Download watermark detectors when needed. Review the linked versions and their terms, acknowledge the `.pt` conversion risk, and supply a Civitai API key only if required (one-time, not saved). The installer checks Civitai metadata, scan results and SHA256, downloads the exact version, converts in a temporary environment, checks the ONNX and enables each successful detector. A temporary venv is not a security sandbox. Existing installed detectors are kept. If Civitai blocks the download, use the manual conversion below or Manage YOLO detectors to select a trusted ONNX. Preview and Make masks require at least one installed, enabled detector.
 
+### Importing your own detector
+
+In Image Prep, Choose or Upload a local `.pt` file in the built-in detector or YOLO face-model row. For a custom model, select Body parts or Watermarks and an optional name first. The local UI automatically converts and registers the model, without an extra acknowledgement. Existing ONNX inputs still work directly. The original file remains unchanged, and the converted model is stored in `user_data/models/detectors/imported/`. Remote browser clients use ONNX files. The converter runs in a temporary environment, not a security sandbox.
+
 ### Converting a Civitai .pt once
 
 Download the .pt from the model page in your browser, then from the Fizgig folder:

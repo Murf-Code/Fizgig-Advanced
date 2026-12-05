@@ -1,0 +1,71 @@
+"""Offline conversion and registration regression checks."""
+from pathlib import Path
+
+import pytest
+from fizgig.dataset import detector_import as d
+
+
+def test_targets():
+    assert d.settings_for({"type":"face"}, "a.onnx") == {"yolo_model":"a.onnx"}
+    assert d.settings_for({"type":"builtin","key":"watermark"}, "a.onnx") == {
+        "detectors":{"watermark":"a.onnx"}, "detector_on":{"watermark":True}}
+    assert d.settings_for({"type":"custom","kind":"watermark"}, "a.onnx", "signature") == {
+        "detector_add":{"path":"a.onnx","label":"signature","kind":"watermark"}}
+    with pytest.raises(ValueError):
+        d.settings_for({"type":"builtin","key":"arbitrary"}, "a.onnx")
+
+
+def test_preserves_original_and_registers_only_valid_output(monkeypatch,tmp_path):
+    source=tmp_path/"signature.pt"
+    source.write_bytes(b"original")
+    adjacent=source.with_suffix(".onnx")
+    adjacent.write_bytes(b"previous")
+    monkeypatch.setattr(d.detectors,"models_dir",lambda: str(tmp_path/"models"))
+    def fake_convert(key,pt,out,tmp):
+        assert key=="custom" and pt != source and pt.read_bytes()==b"original"
+        out.write_bytes(b"converted")
+    monkeypatch.setattr(d.watermark_install,"_convert",fake_convert)
+    registered=[]
+    target={"type":"builtin","key":"watermark"}
+    p=d.convert(source,target,registered.append)
+    assert p.read_bytes()==b"converted"
+    assert registered==[d.settings_for(target,p)]
+    assert source.read_bytes()==b"original" and adjacent.read_bytes()==b"previous"
+    def reject(*args):
+        raise ValueError("registration failure")
+    with pytest.raises(ValueError):
+        d.convert(source,target,reject)
+    assert list(p.parent.glob("*.onnx"))==[p]
+    assert not list(p.parent.glob(".detector-convert-*"))
+
+
+def test_failed_conversion_never_registers(monkeypatch,tmp_path):
+    p=tmp_path/"bad.pt"
+    p.write_bytes(b"bad")
+    monkeypatch.setattr(d.detectors,"models_dir",lambda: str(tmp_path/"models"))
+    def fail(*args):
+        raise d.watermark_install.InstallError("bad detector")
+    monkeypatch.setattr(d.watermark_install,"_convert",fail)
+    registered=[]
+    with pytest.raises(d.watermark_install.InstallError):
+        d.convert(p,{"type":"face"},registered.append)
+    assert not registered
+    assert p.read_bytes()==b"bad"
+    assert not list((tmp_path/"models").rglob("*.onnx"))
+
+
+def test_invalid_input_rejected_before_conversion(tmp_path):
+    p=tmp_path/"model.onnx"
+    p.write_bytes(b"x")
+    with pytest.raises(ValueError):
+        d.start(p,{"type":"face"},lambda x: None)
+
+
+def test_ui_wiring():
+    js=(Path(__file__).resolve().parents[1]/"src/fizgig/web/static/app.js").read_text(encoding="utf-8")
+    local=js[js.index("const detectorPt ="):js.index("async function faceSettingsSave(")]
+    assert '"/api/prep/detector_import"' in local
+    assert 'type:"builtin"' in local and 'type:"custom"' in local
+    assert 'confirm(' not in local and 'confirmed:' not in local
+    assert 'accept:detectorAccept(),detector:true' in js
+    assert 'detectorImport(p,{type:"face"}' in js

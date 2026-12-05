@@ -318,6 +318,9 @@ def _side_extras() -> dict:
         wf = watermark_install.status()
         if wf["state"] == "running":
             jobs.append({"what": "Watermark detectors", "done": wf["done"], "total": wf["total"], "tab": "prep"})
+        from fizgig.dataset import detector_import
+        if detector_import.status()["state"] == "running":
+            jobs.append({"what": "YOLO detector conversion", "done": 0, "total": 0, "tab": "prep"})
     except Exception:
         pass
     try:
@@ -4088,6 +4091,9 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 names = []
             return self.json({"user": names})
+        if path == "/api/prep/detector_import_status":
+            from fizgig.dataset import detector_import
+            return self.json(detector_import.status())
         if path == "/api/prep/options":            # Image Prep: its choices, and whether face tools are here
             from fizgig.dataset import prep as _prep
             return self.json({"modes": list(_prep.MODES), "megapixels": _prep.MEGAPIXELS,
@@ -5693,14 +5699,14 @@ class Handler(BaseHTTPRequestHandler):
                 taggers.get(b.get("tagger")).download(user_data.MODELS_DIR)
                 return self.json({"ok": True, "tagger": _tagger_info(), "taggers": _taggers_info()})
             if path == "/api/masks/watermark_fetch":
-                from fizgig.dataset import watermark_install
+                from fizgig.dataset import watermark_install, detector_import
                 import ipaddress
                 token = str(b.get("token") or "")
                 try:
                     if token and not ipaddress.ip_address(self.client_address[0]).is_loopback:
                         raise ValueError("Enter the API key on the Fizgig computer itself, or set CIVITAI_API_TOKEN on the host.")
-                    if prep_jobs.busy():
-                        raise ValueError("Wait for the current Image Prep job to finish.")
+                    if prep_jobs.busy() or detector_import.status()["state"] == "running":
+                        raise ValueError("Wait for the current Image Prep or detector conversion job to finish.")
                     def activate(key, new):
                         with _lock:
                             p = load_prefs()
@@ -5950,6 +5956,25 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json({"path": p, **prep_jobs.face_settings()})
                 except Exception as e:
                     return self.json({"error": f"Download failed: {e}"}, 400)
+            if path == "/api/prep/detector_import":
+                from fizgig.dataset import detector_import, watermark_install
+                import ipaddress
+                try:
+                    # Restrict executable .pt conversion to the host's local UI.
+                    host = (self.headers.get("Host") or "").rsplit(":", 1)[0].lower()
+                    if (host not in LOCAL_HOSTS or not ipaddress.ip_address(self.client_address[0]).is_loopback
+                            or on_runpod() or on_vast()):
+                        raise ValueError("Convert .pt files from Fizgig on the host computer. Remote browsers can use ONNX files.")
+                    if prep_jobs.busy() or watermark_install.status()["state"] == "running":
+                        raise ValueError("Wait for the current Image Prep or detector installation job.")
+                    def register(changes):
+                        with _lock:
+                            p = load_prefs()
+                            p.update(prep_jobs.save_face_settings(changes))
+                            _write_json(PREFS_FILE, p)
+                    return self.json(detector_import.start(b.get("path"), b.get("target"), register))
+                except ValueError as ex:
+                    return self.json({"error": str(ex)}, 400)
             if path == "/api/prep/face_settings":     # the face finder / YOLO model / look match (prefs.json face_*)
                 try:
                     update_prefs(prep_jobs.save_face_settings(b))

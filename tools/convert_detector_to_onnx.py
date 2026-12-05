@@ -25,7 +25,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 FILES = {"aio": "anime_nsfw_aio_v5.onnx", "assdetailer": "assdetailer_v2.onnx",
          "watermark": "watermark_s.onnx", "nsfw_watermark": "nsfw_watermark_s.onnx",
-         "booru": "booru_yolov8s_aa11.onnx"}
+         "booru": "booru_yolov8s_aa11.onnx", "custom": "custom_detector.onnx"}
 
 
 def main(argv=None):

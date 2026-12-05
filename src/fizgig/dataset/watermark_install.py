@@ -138,7 +138,8 @@ def _convert(key, pt, out, tmp):
         subprocess.run([sys.executable, str(root / "tools" / "convert_detector_to_onnx.py"),
                         key, str(pt), "--out", str(out), "--keep-venv"],
                        cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, check=True, timeout=1200)
+                       stderr=subprocess.DEVNULL, check=True, timeout=1200,
+                       **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}))
     except (OSError, subprocess.SubprocessError):
         raise InstallError("ONNX conversion failed. Check disk space and internet access, then retry.") from None
     if not out.is_file() or not out.stat().st_size or detectors.load(key, str(out)) is None:

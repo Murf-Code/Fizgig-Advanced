@@ -11663,6 +11663,34 @@ function faceSettingsShow(f, msg) {
 }
 // Body-part and watermark detectors: one compact row per model (name, what it finds, Installed / Missing, buttons);
 // Choose… and Upload… set the file; the saved path is kept in prefs (no path box shown)
+// User-selected .pt imports start directly; .onnx continues through normal settings.
+const detectorPt = p => /\.pt$/i.test(String(p||"").trim().replace(/"$/,""));
+const detectorAccept = () => pageIsElsewhere() ? ".onnx" : ".onnx,.pt";
+async function detectorImport(path,target,saveOnnx){
+  if(!detectorPt(path))return saveOnnx(path);
+  if(S.prep.detectorConverting)return;
+  S.prep.detectorConverting=true;
+  const msg=$("prepFaceMsg");
+  msg.textContent="Preparing detector conversion…";
+  try{
+    const job=await api("/api/prep/detector_import",{path,target});
+    for(;;){
+      const st=await api("/api/prep/detector_import_status");
+      if(st.id!==job.id)throw new Error("Detector conversion status changed. Reopen Image Prep.");
+      msg.textContent=st.message;
+      if(st.state==="failed")throw new Error(st.message);
+      if(st.state==="done"){
+        const opts=await api("/api/prep/options");
+        if(document.activeElement?.blur)document.activeElement.blur();
+        faceSettingsShow(opts.face_settings,st.message);
+        prepSummary();maskInfo();return true;
+      }
+      await new Promise(resolve=>setTimeout(resolve,1200));
+    }
+  }catch(e){msg.textContent=e.message;return false;}
+  finally{S.prep.detectorConverting=false;}
+}
+
 function detectorsShow(models) {
   const box = $("prepDetectors");
   if (box.contains(document.activeElement)) return;          // never redraw under the typing
@@ -11676,8 +11704,8 @@ function detectorsShow(models) {
       `${m.label} switched ${tog.checked ? "on" : "off"}.`));
     // hidden holder for the saved path: Choose… starts there and Upload… writes into it
     const input = el("input", {type: "hidden", value: m.saved || ""});
-    const set = (p) => faceSettingsSave({detectors: {[m.key]: p}});
-    const up = uploadButton({kind: "path", key: `DETECTOR_${m.key}`, accept: ".onnx"}, input, set);
+    const set = (p) => detectorImport(p,{type:"builtin",key:m.key},q=>faceSettingsSave({detectors:{[m.key]:q},detector_on:{[m.key]:true}}));
+    const up = uploadButton({kind:"path",key:`DETECTOR_${m.key}`,accept:detectorAccept(),detector:true},input,set);
     if (m.custom) {
       // Remove asks twice, like Stop: the first click turns it into "Confirm remove" for 5 s
       const rm = el("button", {class: "btn btn-sm det-remove", text: "Remove",
@@ -11700,7 +11728,7 @@ function detectorsShow(models) {
       continue;
     }
     const acts = el("td", {class: "det-acts"},
-      el("button", {class: "btn btn-sm", text: "Choose…", title: "Pick the .onnx on the machine running Fizgig",
+      el("button", {class: "btn btn-sm", text: "Choose…", title: "Choose an ONNX or YOLO .pt detector",
         onclick: () => pick(input.value || m.default.replace(/[\\/][^\\/]*$/, ""), false, (p) => { input.value = p; set(p); })}),
       up.btn, up.status);
     if (m.download && !m.installed) acts.append(el("button", {class: "btn btn-sm", text: "Download",
@@ -11711,24 +11739,26 @@ function detectorsShow(models) {
         catch (e) { $("prepFaceMsg").textContent = e.message; }
       }}));
     else if (!m.installed) acts.append(el("a", {href: m.page, target: "_blank", rel: "noopener", text: "Get it",
-      title: "The model's page: download the .pt, convert it once, then Choose… or Upload…"}));
+      title: "The model's page: download the .pt, then Choose… or Upload…"}));
     table.append(el("tr", {class: m.on === false ? "det-off" : ""}, el("td", {}, tog),
       el("td", {class: "det-name", text: m.label, title: m.saved || m.default}),
       el("td", {class: "field-hint", text: m.finds}),
       el("td", {class: "det-state", text: m.installed ? "✓ Installed" : "– Missing"}), acts));
   }
   // Add model: your own YOLO / ADetailer .onnx (a file or a folder holding one), body parts or watermarks
-  const addPath = el("input", {type: "text", class: "w-path", placeholder: "Your model's .onnx, or its folder"});
+  const addPath = el("input", {type: "text", class: "w-path", placeholder: "Your .onnx, .pt or model folder"});
   const addName = el("input", {type: "text", placeholder: "Name (optional)"});
   const addKind = el("select", {}, el("option", {value: "body", text: "Body parts"}),
     el("option", {value: "watermark", text: "Watermarks"}));
+  const addModel = p => detectorImport(p,{type:"custom",kind:addKind.value,label:addName.value.trim()},
+    q=>faceSettingsSave({detector_add:{path:q,label:addName.value.trim(),kind:addKind.value}},"Model added to the list."));
+  const addUpload=uploadButton({kind:"path",key:"CUSTOM_DETECTOR",accept:detectorAccept(),detector:true},addPath,addModel);
   const add = el("div", {class: "field-row prep-opts det-add"}, el("span", {class: "field-label", text: "Add model:"}),
     addPath, el("button", {class: "btn btn-sm", text: "Choose…", title: "Pick the .onnx on the machine running Fizgig",
-      onclick: () => pick(addPath.value, false, (p) => { addPath.value = p; })}),
-    addName, addKind, el("button", {class: "btn btn-sm", text: "Add model", onclick: () => {
+      onclick: () => pick(addPath.value, false, (p) => { addPath.value = p; if(detectorPt(p))addModel(p); })}),
+    addName, addKind, addUpload.btn, addUpload.status, el("button", {class: "btn btn-sm", text: "Add model", onclick: () => {
       if (!addPath.value.trim()) { $("prepFaceMsg").textContent = "Pick a model file or folder first."; return; }
-      faceSettingsSave({detector_add: {path: addPath.value.trim(), label: addName.value.trim(), kind: addKind.value}},
-        "Model added to the list.");
+      addModel(addPath.value.trim());
     }}));
   box.append(table, add);
 }
@@ -11753,13 +11783,13 @@ function faceSettingsWire() {
   });
   $("prepIdentity").addEventListener("change", () => faceSettingsSave({identity: $("prepIdentity").value}));
   // the YOLO face model: the standard path row (type, Choose… on the Fizgig machine, or Upload… from this device)
-  const input = $("prepYolo"), set = (p) => faceSettingsSave({yolo_model: p});
+  const input = $("prepYolo"), set = (p) => detectorImport(p,{type:"face"},q=>faceSettingsSave({yolo_model:q}));
   input.addEventListener("change", () => set(input.value.trim()));
   const row = $("prepYoloPick");
   row.append(el("button", {class: "btn", text: "Choose…", title: "Pick from what is on the machine running Fizgig",
     onclick: () => pick(input.value || ((S.prep.face || {}).local_model || "").replace(/[\\/][^\\/]*$/, ""), false,
       (p) => { input.value = p; set(p); })}));
-  const up = uploadButton({kind: "path", key: "FACE_YOLO_MODEL", accept: ".onnx"}, input, set);
+  const up = uploadButton({kind:"path",key:"FACE_YOLO_MODEL",accept:detectorAccept(),detector:true},input,set);
   row.append(up.btn);
   $("prepYoloRow").append(up.status);
 }
@@ -21305,6 +21335,12 @@ function uploadButton(r, input, set) {
       const res = await uploadResumable({single: 1, folder: "", name: tidyName(f.name)}, f,
         (sent, note) => say(`Uploading ${f.name}: ${mb(sent)} of ${mb(f.size)} MB` + (note ? ` (${note})` : "")));
       if (!res.ok) return say(res.data.error || "Upload failed.", true);
+      if(r.detector){
+        input.value=res.data.path;
+        say(detectorPt(res.data.path)?"Uploaded · converting to ONNX…":"Uploaded · registering detector…");
+        await set(res.data.path);
+        return;
+      }
       if (res.skipped) {                     // the same file is already there: use it, nothing to send
         input.value = res.data.path;
         set(res.data.path);
