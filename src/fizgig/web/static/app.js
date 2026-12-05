@@ -30,6 +30,74 @@ const el = (tag, attrs = {}, ...kids) => {
   return e;
 };
 
+// Adapted from Dataset Preflight's proximity.js: sample the local pointer
+// neighborhood, not the whole document. Native fields use layered backgrounds
+// rather than ::after (which is not reliable on replaced form controls).
+function installFieldProximityBorders(doc) {
+  const win=doc.defaultView;
+  const selector='input:not([type]),input:is([type="text"],[type="number"],[type="password"],[type="search"],[type="email"],[type="url"],[type="tel"],[type="date"],[type="time"],[type="datetime-local"]),select,textarea';
+  const range=60, offsets=Array.from({length:9},(_,i)=>(i-4)*15);
+  const active=new Set();
+  let frame=0, point=null;
+  const props=["--fg-near-x","--fg-near-y","--fg-near-alpha","--fg-near-fill","--fg-near-image","--fg-near-size","--fg-near-position","--fg-near-repeat","--fg-near-origin","--fg-near-base"];
+  function reset(field) {
+    field.classList.remove("fg-field-proximity");
+    for(const prop of props) field.style.removeProperty(prop);
+    active.delete(field);
+  }
+  function clear(){for(const field of active)reset(field);}
+  function update(){
+    frame=0;if(!point)return;
+    const {x,y}=point, found=new Set();
+    for(const dx of offsets)for(const dy of offsets){
+      const px=x+dx,py=y+dy;
+      if(px<0||py<0||px>=win.innerWidth||py>=win.innerHeight)continue;
+      const field=doc.elementFromPoint(px,py)?.closest(selector);
+      if(field&&!field.matches(":disabled,[readonly],[aria-disabled=true],:focus")&&!field.closest("[inert]")&&field.getClientRects().length)found.add(field);
+    }
+    const next=new Set(), pending=[];
+    // Read layout and styles first, then write, avoiding interleaved reflows.
+    for(const field of found){
+      const r=field.getBoundingClientRect();
+      const d=Math.hypot(Math.max(r.left-x,0,x-r.right),Math.max(r.top-y,0,y-r.bottom));
+      if(d>=range)continue;
+      let style=null;
+      if(!active.has(field)){
+        const s=win.getComputedStyle(field);
+        if(s.backgroundColor==="transparent"||s.backgroundColor==="rgba(0, 0, 0, 0)"||parseFloat(s.borderTopWidth)<=0)continue;
+        const base=s.borderLeftColor!==s.borderTopColor
+          ? "linear-gradient(to right,"+s.borderLeftColor+" 0 "+s.borderLeftWidth+","+s.borderTopColor+" "+s.borderLeftWidth+" 100%)"
+          : "linear-gradient("+s.borderTopColor+","+s.borderTopColor+")";
+        style=[s.backgroundColor,s.backgroundImage==="none"?"linear-gradient(transparent,transparent)":s.backgroundImage,s.backgroundSize,s.backgroundPosition,s.backgroundRepeat,s.backgroundOrigin,base];
+      }
+      next.add(field);pending.push({field,r,d,style});
+    }
+    for(const field of active)if(!next.has(field))reset(field);
+    for(const {field,r,d,style} of pending){
+      if(style){
+        for(let i=0;i<style.length;i++)field.style.setProperty(props[i+3],style[i]);
+        field.classList.add("fg-field-proximity");
+      }
+      field.style.setProperty(props[0],(x-r.left)+"px");
+      field.style.setProperty(props[1],(y-r.top)+"px");
+      field.style.setProperty(props[2],(100*Math.max(0,1-d/range))+"%");
+      active.add(field);
+    }
+  }
+  function leave(){point=null;if(frame)win.cancelAnimationFrame(frame);frame=0;clear();}
+  function move(e){
+    if(e.pointerType==="touch"||!win.matchMedia("(hover: hover)").matches||win.matchMedia("(prefers-reduced-motion: reduce)").matches){leave();return;}
+    point={x:e.clientX,y:e.clientY};if(!frame)frame=win.requestAnimationFrame(update);
+  }
+  doc.addEventListener("pointermove",move,{passive:true});
+  doc.addEventListener("pointerout",e=>{if(!e.relatedTarget)leave();},{passive:true});
+  doc.addEventListener("focusin",e=>{if(active.has(e.target))reset(e.target);});
+  doc.addEventListener("scroll",leave,{capture:true,passive:true});
+  win.addEventListener("blur",leave);
+  win.addEventListener("resize",leave);
+}
+installFieldProximityBorders(document);
+
 const S = {
   schema: null, fam: null, family: "", values: {}, all: {}, imageFolder: "", prefs: {},
   state: {hidden: [], disabled: [], notes: {}}, run: {}, logSince: 0, inputs: {},

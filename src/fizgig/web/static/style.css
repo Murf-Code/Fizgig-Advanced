@@ -7207,3 +7207,27 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 
 /* Compact data settings popup, sharing the model dialog design. */
 #tab-training .training-data-dialog { width:min(620px,calc(100vw - 24px),max(65vw,420px)); max-height:min(850px,calc(100dvh - 24px),max(65dvh,360px)); }
+
+/* Dataset Preflight-style proximity border for native form fields.
+   The original field background and select arrow remain in the upper layers.
+   Only the border is painted by the pointer-local gradient. */
+.fg-field-proximity:not(:focus):not(:disabled):not([readonly]):not([aria-disabled=true]) {
+  border-color:transparent!important;
+  background-image:var(--fg-near-image),linear-gradient(var(--fg-near-fill),var(--fg-near-fill)),
+    radial-gradient(circle 108px at var(--fg-near-x) var(--fg-near-y),
+      color-mix(in srgb,var(--accent) var(--fg-near-alpha),transparent) 0%,
+      color-mix(in srgb,var(--accent) var(--fg-near-alpha),transparent) 15%,transparent 100%),
+    var(--fg-near-base)!important;
+  background-origin:var(--fg-near-origin),padding-box,border-box,border-box!important;
+  background-clip:padding-box,padding-box,border-box,border-box!important;
+  background-size:var(--fg-near-size),100% 100%,100% 100%,100% 100%!important;
+  background-position:var(--fg-near-position),center,center,center!important;
+  background-repeat:var(--fg-near-repeat),no-repeat,no-repeat,no-repeat!important;
+}
+.fg-field-proximity:hover:not(:focus):not(:disabled):not([readonly]):not([aria-disabled=true]) {
+  --fg-near-alpha:100%!important;
+  border-color:var(--accent)!important;
+}
+@media (hover:none),(prefers-reduced-motion:reduce) {
+  .fg-field-proximity { --fg-near-alpha:0%!important; }
+}
