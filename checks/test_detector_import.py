@@ -118,3 +118,26 @@ def test_validation_cache_tracks_replacement(monkeypatch,tmp_path):
     replacement.replace(p)
     assert not d.detectors.usable(str(p))
     assert calls==[b"old",b"new"]
+
+
+def test_detector_jobs_are_mutually_exclusive(monkeypatch, tmp_path):
+    w = d.watermark_install
+    source = tmp_path / "source.pt"
+    source.write_bytes(b"model")
+    monkeypatch.setattr(w, "_state", {"state": "running"})
+    with pytest.raises(ValueError, match="watermark detector installation"):
+        d.start(source, {"type": "face"}, lambda _: None)
+    monkeypatch.setattr(w, "_state", {"state": "idle"})
+    monkeypatch.setattr(d, "_state", {"state": "running"})
+    monkeypatch.setattr(w.detectors, "model_path", lambda _: "")
+    with pytest.raises(ValueError, match="detector conversion"):
+        w.start("", True, lambda *args: None)
+    assert w.status()["state"] == "idle"
+
+
+def test_custom_detector_destination_and_explicit_success():
+    js = (Path(__file__).resolve().parents[1]/"src/fizgig/web/static/app.js").read_text(encoding="utf-8")
+    assert 'value: "", text: "Choose detector type…"' in js
+    assert 'if(!kind){$("prepFaceMsg").textContent="Choose Body parts or Watermarks first.";return false;}' in js
+    assert "customPicker.disabled=disabled" in js
+    assert 'say(ok===true?"Detector ready."' in js
