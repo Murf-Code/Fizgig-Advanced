@@ -623,6 +623,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     raw_gib = 0.
     delta = 0.
     optimizer_growth = 0.
+    calibrated_replay = False
     selective = bool(run.get("selective_global_replay", getattr(driver, "selective_global_replay", False)))
     from fizgig.krea2.refined_int4_archive import packed_optimizer_supported
     selector_anchor = selector_block = 0.
@@ -686,6 +687,14 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 # requested optimizer cannot lower the conservative native floor.
                 floor = max(extra, anchor_extra, ref_extra if include_adapter else 0.)
                 return None if native is None else native + max(0., floor)
+            # Trial only within the measured replay workload envelope. Do not
+            # relax Standard, unfamiliar optimizers, frozen adapters or compile.
+            calibrated_replay = bool(include_adapter and run.get("global_replay")
+                and int(rank) == 32 and 0.95 <= megapixels <= 1.05
+                and ema and not run.get("context_lora_path") and not run.get("training_adapter")
+                and str(opt).lower() in ("muon_me", "polaris_me", "lora_tsd")
+                and (str(opt).lower() != "lora_tsd" or _args(args).get("research_r13") == "compact")
+                and current["compile_gib"] == 0.)
             candidates = krea2_estimated_candidates(full_joint_inventory, raw_gib, megapixels,
                 native_peak=native_peak, global_replay=bool(run.get("global_replay")),
                 refined_available=True, adjustment_gib=delta, rank=int(rank),
@@ -696,7 +705,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 history_by_precision={p: c for p, (c, _) in corr.items()},
                 previews=previews, host_available_gib=host["host_available_gib"],
                 host_total_gib=host["host_total_gib"], direct_pin=quant.pin_swap_requested(),
-                preview_mp=run.get("preview_mp", 1.))
+                preview_mp=run.get("preview_mp", 1.), calibrated_replay=calibrated_replay)
             estimated, assessed = choose_replay_estimate(candidates,
                 Budget(free_gb, host["host_available_gib"], safety, REPLAY_HOST_MARGIN_GIB),
                 precision=precision, swap=swap)
@@ -716,7 +725,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
             estimated = candidate
     if estimated is not None:
         p, n = estimated.candidate.precision, estimated.candidate.swap
-        reason = ("Provisional joint RAM/VRAM estimate from Phase 13–16 and exact block storage"
+        reason = ("Trial measured-anchor replay estimate with 1 GiB device allowance" if calibrated_replay else "Provisional joint RAM/VRAM estimate from Phase 13–16 and exact block storage"
                   if run.get("global_replay") else
                   "Provisional Standard estimate: full checkpoint boundaries, replay anchor and native training floor; not a measured Standard peak")
         if estimated.status != "fits":
@@ -948,7 +957,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     ema_storage = (optimizer_inventory["weights_gib"] if ema else 0.) if optimizer_inventory and exact else None
     from fizgig.families.hardware_plan import REPLAY_DEVICE_ALLOWANCE_GIB, REPLAY_HOST_ALLOWANCE_GIB
     return dict(ema_storage_gib=ema_storage, manual_vram_advisory=manual_vram_advisory,
-                runtime_allowance_gib=REPLAY_DEVICE_ALLOWANCE_GIB if estimated is not None else None,
+                runtime_allowance_gib=(1.0 if calibrated_replay else REPLAY_DEVICE_ALLOWANCE_GIB) if estimated is not None else None,
                 display_runtime_allowance_gib=(0. if display_calibration else
                     REPLAY_DEVICE_ALLOWANCE_GIB if estimated is not None else None),
                 display_calibration=display_calibration,
