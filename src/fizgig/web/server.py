@@ -1411,9 +1411,12 @@ def _read_safetensors_meta(path, signature) -> dict:
     """Cache only successfully parsed headers, keyed by file identity and revision."""
     with open(path, "rb") as f:
         n = int.from_bytes(f.read(8), "little")
-        if not 0 < n < (64 << 20):
+        if not 0 < n < (64 << 20) or n > signature[2] - 8:
             raise ValueError("Invalid safetensors header length")
-        header = json.loads(f.read(n))
+        raw = f.read(n)
+        if len(raw) != n:
+            raise ValueError("Incomplete safetensors header")
+        header = json.loads(raw)
     if not isinstance(header, dict):
         raise ValueError("Invalid safetensors header")
     meta = header.get("__metadata__") or {}
