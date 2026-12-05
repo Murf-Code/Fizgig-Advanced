@@ -599,6 +599,15 @@ function trainingSettingsLinks() {
     }
   })));
 }
+// Prefer the actual field over its containing section or incidental help matches.
+function trainingSearchRank(candidate, words) {
+  const phrase=words.join(" "), label=candidate.label.trim().toLowerCase();
+  const key=String(candidate.key||"").toLowerCase();
+  if(phrase==="optimizer"&&key==="optimizer_type")return -1;
+  const match=label===phrase?0:label.startsWith(phrase)?1:label.includes(phrase)?2:
+    words.every(w=>label.includes(w))?3:4;
+  return match*4+(candidate.key?(candidate.primary?0:1):2);
+}
 function trainingSearch() {
   const input = $("trainingSettingSearch"), host = $("trainingSearchResults");
   if (!input || !host) return;
@@ -628,13 +637,18 @@ function trainingSearch() {
       for(let n=row.parentElement;n && n!==$("trainingForm");n=n.parentElement)
         if(n.style.display==="none"||n.matches(".training-core-slot[hidden],.training-core-card[hidden]")){hidden=true;break;}
       if (hidden) continue;
-      candidates.push({label:(S.state?.labels||{})[r.key]||r.label,section:sec.title,node:row,target:placedControl,terms:r.key+" "+sec.title+" "+(r.hint||"")+" "+(r.tip||"")+" "+(r.key==="FAMILY_PRECISION"?"vram quantization int4 int8 bf16":r.key==="BLOCKS_SWAP"?"vram offload ram memory":r.key==="DATASET_MEGAPIXELS"?"resolution image size":r.key==="NETWORK_DIM"?"rank lora":"")});
+      const core=row.closest(".training-core-card");
+      const control=$("f_"+r.key);
+      candidates.push({label:(S.state?.labels||{})[r.key]||r.label,key:r.key,primary:!!core,
+        section:core?.querySelector(":scope > .card-title")?.textContent||sec.title,node:row,
+        target:placedControl||(control&&row.contains(control)?control:null),
+        terms:r.key+" "+sec.title+" "+(r.hint||"")+" "+(r.tip||"")+" "+(r.key==="FAMILY_PRECISION"?"vram quantization int4 int8 bf16":r.key==="BLOCKS_SWAP"?"vram offload ram memory":r.key==="DATASET_MEGAPIXELS"?"resolution image size":r.key==="NETWORK_DIM"?"rank lora":"")});
     }
   }
   for (const [label,node] of [["Model",$("trainingSettingsLeaf").querySelector(".family-pick")?.closest(".section-card")],["Presets",$("presets")?.closest(".section-card")]])
     if(node)candidates.push({label,section:"Model & presets",node,terms:label});
   const matches = candidates.filter(x=>q.every(w=>(x.label+" "+x.terms).toLowerCase().includes(w)))
-    .sort((a,b)=>Number(!a.label.toLowerCase().includes(q.join(" ")))-Number(!b.label.toLowerCase().includes(q.join(" "))));
+    .sort((a,b)=>trainingSearchRank(a,q)-trainingSearchRank(b,q));
   const count = Math.min(matches.length,16);
   host.append(el("div",{class:"training-search-count",text:matches.length ? count+" of "+matches.length+" matching settings" : "No matching settings for this model and configuration."}));
   for(const m of matches.slice(0,count))host.append(el("button",{type:"button",class:"training-search-result",onclick:()=>{
@@ -698,6 +712,7 @@ const TRAINING_MORE_FOLDERS=[
 const TRAINING_CHECKPOINT_KEYS = new Set(["RESUME_TRAINING","SAVE_STATE","SAVE_STATE_ON_TRAIN_END","KEEP_LAST_N_STATES"]);
 function trainingUiSections(sections) {
   return sections.flatMap(sec=>{
+    if(sec.tab==="training" && sec.id==="optimizer")return [{...sec,title:"Advanced optimization"}];
     if(sec.tab==="training" && sec.id==="other"){
       const cache=sec.rows.find(r=>r?.key==="ENABLE_CACHE");
       const bucket=sec.rows.find(r=>r?.key==="BUCKET_NO_UPSCALE");
