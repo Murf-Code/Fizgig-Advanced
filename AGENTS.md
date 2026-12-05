@@ -100,7 +100,7 @@ Treat Astra as an independent technical research reviewer, particularly for comp
 - Designing GPU memory optimizations.
 - Reviewing substantial architectural changes before implementation.
 - Investigating persistent bugs when conventional solutions have failed.
-- Reviewing experimental features before integration into WIP.
+- Reviewing experimental features before integration into fizgig-wip.
 
 Routine bug fixes and small UI changes do not require Astra review. If Astra is not directly accessible, prepare a self-contained review request for the user to submit; do not claim a review occurred before receiving actual feedback.
 
@@ -138,12 +138,13 @@ For particularly complex research, follow an iterative cycle of implementation, 
 
 ## 7. Git and branch management
 
-- `fizgig-advanced` is the production branch.
-- Use `WIP` for integration and development.
+- Repository identity: `Murf-Code/Fizgig-Advanced`. Verify the remote repository as well as the exact branch name before acting; other projects may also have branches called WIP.
+- `fizgig-advanced` is the production/default branch.
+- `fizgig-wip` is the single canonical development and integration branch. The old `WIP` name is retired from active use; do not recreate or target it, even if its legacy ref still exists during migration. Historical WIP references denote the former name of this development line.
 - Use dedicated branches for substantial experimental changes.
 - Verify the repository, current branch and intended destination before editing or pushing.
 - Small, tested fixes may be committed directly to the active work branch. Substantial maintenance, integration and research changes use a dedicated branch and pull request; merge only after relevant checks pass.
-- Port applicable fixes from research branches to WIP without unrelated experimental code. Do not leave a completed applicable fix stranded on a temporary branch.
+- Port applicable fixes from research branches to fizgig-wip without unrelated experimental code. Do not leave a completed applicable fix stranded on a temporary branch.
 - Do not overwrite unrelated changes.
 - Check whether upstream improvements already exist locally before merging them.
 - Retain the better implementation when upstream and Advanced offer competing solutions.
@@ -163,8 +164,8 @@ For particularly complex research, follow an iterative cycle of implementation, 
 
 ## 9. Project continuity
 
-- Read [RESEARCH_STATUS.md](RESEARCH_STATUS.md), the [consolidated memory bank](docs/memory-bank/README.md), its [current maintenance status](docs/memory-bank/MAINTENANCE_STATUS.md), and the linked experiment records before proposing, repeating or changing research. Check the canonical WIP ledger for newer entries when working on a research branch.
-- Update the canonical WIP research ledger after substantive findings, including negative results, evidence provenance, remaining gates and branch ownership. Synchronize active branch copies without merging unrelated code. Do not silently reopen closed research.
+- Read [RESEARCH_STATUS.md](RESEARCH_STATUS.md), the [consolidated memory bank](docs/memory-bank/README.md), its [current maintenance status](docs/memory-bank/MAINTENANCE_STATUS.md), and the linked experiment records before proposing, repeating or changing research. Check the canonical fizgig-wip ledger for newer entries when working on a research branch.
+- Update the canonical fizgig-wip research ledger after substantive findings, including negative results, evidence provenance, remaining gates and branch ownership. Synchronize active branch copies without merging unrelated code. Do not silently reopen closed research.
 
 - Consult existing research reports before repeating experiments.
 - Preserve previously validated findings and user-approved design decisions.

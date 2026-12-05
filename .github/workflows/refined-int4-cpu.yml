@@ -2,9 +2,9 @@ name: Refined INT4 CPU integration
 
 on:
   push:
-    branches: [test/refined-int4-integration]
+    branches: [test/refined-int4-integration, fizgig-wip]
   pull_request:
-    branches: [WIP]
+    branches: [fizgig-wip]
     paths:
       - 'src/fizgig/krea2/refined_int4_*.py'
       - 'checks/test_refined_int4_*.py'

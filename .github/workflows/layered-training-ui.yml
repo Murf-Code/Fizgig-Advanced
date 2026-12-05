@@ -1,9 +1,9 @@
 name: Layered Training UI experiment
 on:
   push:
-    branches: [test/layered-training-ux, WIP]
+    branches: [test/layered-training-ux, fizgig-wip]
   pull_request:
-    branches: [WIP]
+    branches: [fizgig-wip]
   workflow_dispatch:
 jobs:
   presentation-regressions:
