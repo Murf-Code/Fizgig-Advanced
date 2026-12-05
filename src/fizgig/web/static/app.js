@@ -11773,21 +11773,32 @@ function detectorsShow(models) {
   // Add model: your own YOLO / ADetailer .onnx (a file or a folder holding one), body parts or watermarks
   const addPath = el("input", {type: "text", class: "w-path", placeholder: "Your .onnx, .pt or model folder"});
   const addName = el("input", {type: "text", placeholder: "Name (optional)"});
-  const addKind = el("select", {}, el("option", {value: "body", text: "Body parts"}),
+  const addKind = el("select", {}, el("option", {value: "", text: "Choose detector type…"}), el("option", {value: "body", text: "Body parts"}),
     el("option", {value: "watermark", text: "Watermarks"}));
   const addModel = (p,original) => {
+    const kind=addKind.value;
+    if(!kind){$("prepFaceMsg").textContent="Choose Body parts or Watermarks first.";return false;}
     const label=addName.value.trim()||(original?original.replace(/\.(pt|onnx)$/i,""):"");
-    return detectorImport(p,{type:"custom",kind:addKind.value,label},
-      q=>faceSettingsSave({detector_add:{path:q,label,kind:addKind.value}},"Model added to the list."));
+    return detectorImport(p,{type:"custom",kind,label},
+      q=>faceSettingsSave({detector_add:{path:q,label,kind}},"Model added to the list."));
   };
   const addUpload=uploadButton({kind:"path",key:"CUSTOM_DETECTOR",accept:detectorAccept(),detector:true},addPath,addModel);
   const add = el("div", {class: "field-row prep-opts det-add"}, el("span", {class: "field-label", text: "Add model:"}),
-    addPath, el("button", {class: "btn btn-sm", text: "Choose…", title: "Choose an ONNX or YOLO .pt detector",
+    addKind, addName, addPath, el("button", {class: "btn btn-sm", text: "Choose…", title: "Choose an ONNX or YOLO .pt detector",
       onclick: () => pick(addPath.value, false, (p) => { addPath.value = p; if(detectorPt(p))addModel(p); })}),
-    addName, addKind, addUpload.btn, addUpload.status, el("button", {class: "btn btn-sm", text: "Add model", onclick: () => {
+    addUpload.btn, addUpload.status, el("button", {class: "btn btn-sm", text: "Add model", onclick: () => {
       if (!addPath.value.trim()) { $("prepFaceMsg").textContent = "Pick a model file or folder first."; return; }
       addModel(addPath.value.trim());
     }}));
+  const customPicker=addUpload.btn.querySelector("input");
+  const syncCustomDestination=()=>{
+    const disabled=!addKind.value;
+    for(const button of add.querySelectorAll("button"))button.disabled=disabled;
+    customPicker.disabled=disabled;
+    addUpload.btn.setAttribute("aria-disabled",String(disabled));
+  };
+  addKind.addEventListener("change",syncCustomDestination);
+  syncCustomDestination();
   box.append(table, add);
 }
 async function faceSettingsSave(changes, msg) {
@@ -21369,7 +21380,7 @@ function uploadButton(r, input, set) {
         input.value=res.data.path;
         say(detectorPt(res.data.path)?"Uploaded · converting to ONNX…":"Uploaded · registering detector…");
         const ok=await set(res.data.path,original);
-        say(ok===false?"Detector registration or conversion failed. See Image Prep status.":"Detector ready.",ok===false);
+        say(ok===true?"Detector ready.":"Detector registration or conversion failed. See Image Prep status.",ok!==true);
         return;
       }
       if (res.skipped) {                     // the same file is already there: use it, nothing to send
