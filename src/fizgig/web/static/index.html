@@ -97,7 +97,7 @@
           <button class="tab-item" data-tab="prep"><i></i><span>2. Image Prep</span></button>
           <button class="tab-item" data-tab="captions"><i></i><span>3. Captions</span></button>
           <button class="tab-item" data-tab="samples"><i></i><span>4. Samples</span></button>
-          <button class="tab-item" data-tab="training"><i></i><span>5. Training</span></button>
+          <button class="tab-item" data-tab="training"><i></i><span>5. Training</span><span id="trainingTabLive" class="fg-tab-live" hidden><span class="fg-live-dot" aria-hidden="true"></span>Live</span></button>
             </div>
           </details>
           <details class="side-section" data-side-section="after" open>
@@ -1027,8 +1027,8 @@
           <header class="training-workspace-header">
             <div class="training-workspace-heading"><h1>Training</h1><p>Configure your run, then follow its progress.</p></div>
             <nav class="training-leaf-switch" aria-label="Training workspace">
-              <button type="button" id="trainingSettingsTab" aria-controls="trainingSettingsLeaf" aria-pressed="true">Settings</button>
-              <button type="button" id="trainingMonitorTab" aria-controls="trainingMonitorLeaf" aria-pressed="false">Training <span id="trainingTabProgress"></span></button>
+              <button type="button" id="trainingSettingsTab" aria-controls="trainingSettingsLeaf" aria-pressed="true">Setup</button>
+              <button type="button" id="trainingMonitorTab" aria-controls="trainingMonitorLeaf" aria-pressed="false">Training <span id="trainingTabProgress"></span><span id="trainingLeafLive" class="fg-tab-live" hidden><span class="fg-live-dot" aria-hidden="true"></span>Live</span></button>
             </nav>
             <div class="training-workspace-status field-hint" id="runStatus"></div>
           </header>
@@ -1036,7 +1036,7 @@
           <div id="trainingLeaves" class="training-leaves" data-leaf="settings">
             <div class="training-leaf training-settings-leaf" id="trainingSettingsLeaf" aria-labelledby="trainingSettingsHeading">
               <div class="training-leaf-heading">
-                <div><h2 id="trainingSettingsHeading">Settings</h2></div><div class="training-search">
+                <div><h2 id="trainingSettingsHeading">Setup</h2></div><div class="training-search">
                 <label for="trainingSettingSearch">Find a setting</label>
                 <div class="training-search-input"><input id="trainingSettingSearch" type="search" placeholder="Rank, precision, optimizer, captions…" autocomplete="off" aria-controls="trainingSearchResults"><kbd>Ctrl K</kbd></div>
                 <div id="trainingSearchResults" class="training-search-results" hidden></div>
@@ -1045,7 +1045,7 @@
               </div>
               <div class="field-hint start-resume" id="startResumeNote" style="display:none"></div>
               
-              <nav id="trainingSectionLinks" class="training-section-links" aria-label="Settings sections"></nav>
+              <nav id="trainingSectionLinks" class="training-section-links" aria-label="Setup sections"></nav>
               <div class="training-model-preset">
           <div class="section-card model-strip">
             <div class="card-content"><div class="field-row"><span class="field-label">Model:</span>
