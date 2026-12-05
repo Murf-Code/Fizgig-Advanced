@@ -56,3 +56,5 @@ The Training run header is compact: name and status share a line, the original f
 The compact run header now places the name, flat progress bar, percentage, and run status on the same horizontal line; very narrow Training leaves place the progress bar on a second line for readability.
 
 The combined training graph no longer displays idle instructional text; its step inspector appears only while inspecting data. Validation group values and sampling metadata share one wrapping horizontal summary row.
+
+Start Training and Add to queue now live with Pause, Resume and Stop in the shared top control bar, outside both leaves. Existing IDs, click handlers, job-context checks and button-state logic are preserved; the former setup footer and redundant monitor subtitle are removed.

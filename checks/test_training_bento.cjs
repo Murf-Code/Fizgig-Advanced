@@ -125,3 +125,11 @@ console.log("Training & model popup placement, search routing and lock checks pa
   assert.equal(size(480,520,820),456);
   assert.equal(size(320,360,850),296);
 }
+
+// Launch actions share the persistent training control bar, not the setup leaf footer.
+{
+  const row=html.slice(html.indexOf('class="training-control-row"'),html.indexOf('id="resumeChoice"'));
+  for(const id of ["btnStart","btnQueue","btnPause","btnStop"])assert.ok(row.includes('id="'+id+'"'),id);
+  assert.ok(!html.includes('class="training-settings-footer"'));
+  assert.ok(!html.includes("Live progress, diagnostics and saved outputs."));
+}

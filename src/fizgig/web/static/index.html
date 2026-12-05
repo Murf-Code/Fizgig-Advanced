@@ -1038,6 +1038,8 @@
             <div class="training-control-row">
               <div class="run-perf" id="runPerf"></div>
               <div class="field-row training-live-actions">
+                <button class="btn btn-primary" id="btnStart">Start Training</button>
+                <button class="btn" id="btnQueue" title="Checked like Start, then lined up: it starts when the runs before it finish">Add to queue</button>
                 <button class="btn btn-warning" id="btnPause">Pause</button>
                 <button class="btn" id="btnSampleNow" style="display:none" title="Make the previews now, after the current training step, without waiting for the epoch to end">Sample now</button>
                 <button class="btn btn-lilac is-off" id="btnImageLoss" style="display:none" title="Each training image's loss by epoch, against the rest of the dataset: which images are still being learned, which are done, and what the loss watch decided about each">Per-image loss</button>
@@ -1086,13 +1088,10 @@
             </div><div id="presetSaveRow"></div></div>
           </div>
               </div>
-              <div id="trainingForm"></div><div class="training-settings-footer"><div class="training-launch-actions">
-                  <button class="btn btn-primary" id="btnStart">Start Training</button>
-                  <button class="btn" id="btnQueue" title="Checked like Start, then lined up: it starts when the runs before it finish">Add to queue</button>
-                </div></div>
+              <div id="trainingForm"></div>
             </div>
             <div class="training-leaf training-monitor-leaf" id="trainingMonitorLeaf" aria-labelledby="trainingMonitorHeading" aria-hidden="true" inert>
-              <div class="training-leaf-heading"><div><h2 id="trainingMonitorHeading">Training</h2><p>Live progress, diagnostics and saved outputs.</p></div></div>
+              <div class="training-leaf-heading"><div><h2 id="trainingMonitorHeading">Training</h2></div></div>
               <div class="training-monitor-grid">
           <div class="section-card accent-card run-card">
             <div class="card-title training-run-heading">

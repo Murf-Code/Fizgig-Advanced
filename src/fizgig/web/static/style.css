@@ -6374,7 +6374,6 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training .training-edge-arrow { font-size:24px; line-height:1; }
 #tab-training .training-leaf-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin:0 0 18px; }
 #tab-training .training-leaf-heading h2 { font-size:21px; letter-spacing:-.025em; margin:0 0 4px; }
-#tab-training .training-launch-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
 #tab-training .training-search { position:relative; display:grid; gap:5px; margin-bottom:12px; }
 #tab-training .training-search > label { font-size:12px; font-weight:600; color:var(--text-secondary); }
 #tab-training .training-search-input { position:relative; display:flex; align-items:center; }
@@ -6590,7 +6589,6 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training .training-more-settings > summary small { color:var(--text-secondary); font-size:11px; font-weight:400; }
 #tab-training .training-more-body { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; padding:0 10px 10px; }
 #tab-training .training-more-body > :is(.training-section-links,.extras-divider,#sec-output,#sec-model,#sec-edit,#sec-slider,#sec-finetune,#sec-params,#sec-other) { grid-column:1/-1; }
-#tab-training .training-settings-footer { display:flex; justify-content:flex-end; margin-top:10px; }
 #tab-training .training-search-hit { animation:training-find-pulse 620ms ease-in-out 3; }
 @keyframes training-find-pulse { 0%,100% { outline-color:transparent; box-shadow:none; } 50% { outline-color:var(--accent); box-shadow:0 0 0 4px var(--accent-subtle); } }
 #tab-training .training-monitor-grid .run-tiles { grid-template-columns:repeat(auto-fit,minmax(min(100%,105px),1fr)); gap:6px; margin-bottom:7px; }

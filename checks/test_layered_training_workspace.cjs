@@ -14,7 +14,7 @@ const original = ["tab-training","trainHelper","presets","presetSave","presetNot
 for(const id of original) assert.equal(ids.filter(x=>x===id).length,1,"Existing Training element: "+id);
 const settings = section.slice(section.indexOf('id="trainingSettingsLeaf"'),section.indexOf('id="trainingMonitorLeaf"'));
 const training = section.slice(section.indexOf('id="trainingMonitorLeaf"'));
-for(const id of ["trainingForm","presets","btnStart","btnQueue","startResumeNote"]) assert.ok(settings.includes('id="'+id+'"'),id);
+for(const id of ["trainingForm","presets","startResumeNote"]) assert.ok(settings.includes('id="'+id+'"'),id);
 for(const id of ["runLoss","runImageLoss","runTrainMaps","runTiles","runSummary","console","checkpoints"]) assert.ok(training.includes('id="'+id+'"'),id);
 const shared=section.slice(section.indexOf('<header'),section.indexOf('</header>'));
 for(const id of ["runPerf","btnResume","btnPause","btnSaveNow","btnStop","btnImageLoss","btnTrainMaps","btnSampleNow","btnReclaimNow","btnMove","resumeChoice","runNowSay","runStatus"]) assert.ok(shared.includes('id="'+id+'"'),id);
@@ -81,4 +81,10 @@ console.log("Layered workspace: all "+original.length+" original IDs, placement,
   assert.ok(markup.includes('id="sideQueueOpen"'));
   assert.ok(!html.includes('id="jobPillGrip"'));
   assert.ok(css.includes(".side-queue[hidden] { display:none !important; }"));
+}
+
+// Launch controls remain accessible in either leaf without duplicating their IDs.
+for(const id of ["btnStart","btnQueue"]){
+  assert.ok(shared.includes('id="'+id+'"'),id);
+  assert.ok(!settings.includes('id="'+id+'"'),id);
 }
