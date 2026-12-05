@@ -94,7 +94,7 @@ assert.ok(src.includes('id:"trainingModelDialog"'));
 assert.ok(src.includes('dialog.addEventListener("close"'));
 assert.ok(app.includes('if(!openTrainingModelDialog())return'));
 assert.ok(app.includes('if(on)$("trainingModelDialog")?.close()'));
-assert.ok(css.includes('training-more-tabs { grid-template-columns:repeat(3,minmax(0,1fr)); }'));
+assert.ok(css.includes('training-more-tabs { grid-template-columns:repeat(2,minmax(0,1fr)); }'));
 assert.ok(css.includes('.training-model-dialog::backdrop'));
 {
   const dialog={open:false,showModal(){this.open=true;}};
@@ -154,3 +154,11 @@ assert.ok(src.includes('text:"Training & model settings"'));
 assert.ok(app.includes('count.textContent=modelCount+" additional "'));
 assert.ok(css.includes('#sec-core-learning .training-model-open { display:flex; grid-column:1/-1;'));
 assert.ok(css.includes('.training-model-open-copy strong { font-size:13px;'));
+
+// Setup and Training use the same folder button, panel surface, and responsive sizing.
+assert.ok(css.includes(':is(.training-monitor-tabs,.training-more-tabs) { display:grid; gap:5px; align-items:stretch; margin:0; }'));
+assert.ok(css.includes(':is(.training-monitor-panel,.training-more-panels) { position:relative; margin-top:-1px;'));
+assert.ok(css.includes('.training-section-links:not(.training-more-tabs) button {'));
+assert.ok(!css.includes('.training-more-tabs .training-monitor-tab {'));
+assert.ok(!css.includes('.training-more-tabs .training-monitor-tab[aria-expanded=true]'));
+assert.ok(app.includes('type:"button",class:"training-monitor-tab",disabled:locked'));
