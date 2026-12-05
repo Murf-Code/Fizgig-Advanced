@@ -7221,11 +7221,17 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training .training-loss-compact .lg-compact-header > .lg-legend > * { flex:none; white-space:nowrap; }
 #tab-training .training-loss-compact .lg-compact-header > .lg-settings { margin-left:auto; flex:none; }
 #tab-training .training-loss-compact .lg-settings-trigger { white-space:nowrap; }
+/* Reserve a stable, one-line slot between the series and settings. On
+   narrow layouts only the complete fields that fit on the first line show. */
 #tab-training .training-loss-compact .lg-compact-header > .lg-header-inspector {
-  display:flex; flex:0 1 auto; min-width:0; max-width:100%; min-height:0; flex-wrap:wrap; overflow:visible;
+  display:flex; flex:1 1 0; min-width:0; max-width:100%; min-height:0; height:1.4em; line-height:1.4; flex-wrap:wrap;
+  align-content:flex-start; overflow:hidden; container:lg-hover / inline-size;
   gap:5px 10px; margin:0; font-variant-numeric:tabular-nums;
 }
-#tab-training .training-loss-compact .lg-header-inspector:empty { display:none; }
+#tab-training .training-loss-compact .lg-header-inspector:empty { display:flex; visibility:hidden; }
+@container lg-hover (max-width:90px) {
+  #tab-training .training-loss-compact .lg-header-inspector > .lg-inspector-value { visibility:hidden; }
+}
 #tab-training .training-loss-compact .lg-header-inspector > .lg-inspector-value { flex:none; white-space:nowrap; }
 
 #tab-training .total-vram-detail > .block-memory-detail-body { padding:8px 0; border-top:1px solid var(--border); }

@@ -215,7 +215,7 @@ const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default
   assert.equal(await page.locator("#runLoss").evaluate(n=>getComputedStyle(n).marginTop),"0px");
   // Actual category renderer: only plotted groups have colored legend values;
   // the step total is attached to the right-hand epoch legend, not above it.
-  await page.addScriptTag({content:"(()=>{"+slice("const LG_KEY =","// PoLoRA's factor size lines")+slice("/* TRAINING_LOSS_UX_BEGIN */","/* TRAINING_LOSS_UX_END */")+slice("const TRAIN_VALIDATION_MODE =","// Category charts are supplementary")+"\nlet lgClipN=0;const S={run:{}};const trainingMotionObserver=null;const trainingLossRevealStop=()=>{};const trainingAnimate=()=>{};const trainingMotionWatch=()=>{};const fgExpandButton=()=>document.createElement('button');window.mountCategories=data=>{localStorage.removeItem(TRAIN_VALIDATION_MODE);document.querySelector('#runLoss').append(splitTrainingGraphs(data,{seen:new Set(['Validation loss','Epoch & running averages','Training loss','Learning rate'])}));};})();"});
+  await page.addScriptTag({content:"(()=>{"+slice("const LG_KEY =","// PoLoRA's factor size lines")+slice("/* TRAINING_LOSS_UX_BEGIN */","/* TRAINING_LOSS_UX_END */")+slice("const TRAIN_VALIDATION_MODE =","// Category charts are supplementary")+"\nlet lgClipN=0;const S={run:{}};const trainingMotionObserver=null;const trainingLossRevealStop=()=>{};const trainingAnimate=()=>{};const trainingMotionWatch=()=>{};const fgExpandButton=()=>document.createElement('button');window.testHoverFields=trainingHoverFields;window.mountCategories=data=>{try{localStorage.removeItem(TRAIN_VALIDATION_MODE);}catch(_){};document.querySelector('#runLoss').append(splitTrainingGraphs(data,{seen:new Set(['Validation loss','Epoch & running averages','Training loss','Learning rate'])}));};})();"});
   await page.locator("#tab-training").evaluate(n=>n.style.width="1000px");
   await page.evaluate(()=>window.mountCategories({steps:3030,stride:2,points:[[1,1,.1,.001],[3030,2,.09,.001]],epochs:[[1,1],[2,1515]],epoch_mean:[[1514,1,.1],[3030,2,.09]],running_avg:[[1,.1],[3030,.09]],val:[[1514,1,.125],[3030,2,.1236]],val_groups:[[1514,1,[.127,.12,.128]],[3030,2,[.126,.1171,.1276]]]}));
   const categories=page.locator("#runLoss > .fg-category-grid");
@@ -236,6 +236,31 @@ const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default
   assert.equal(await stepDetail.textContent(),"3030 steps · every 2th step drawn");
   assert.ok(await stepDetail.evaluate(n=>Math.abs(n.getBoundingClientRect().right-n.parentElement.getBoundingClientRect().right)<1));
   await categories.evaluate(n=>{n._disposeExpanded();n.remove();});
+  // The real placeholder uses the same compact toolbar as the live graph.
+  // Populate its reserved hover slot with the actual main-graph field helper.
+  for(const width of [1600,1000,700,420]){
+    await page.setViewportSize({width:Math.max(width+60,900),height:800});
+    await page.locator("#tab-training").evaluate((n,w)=>n.style.width=w+"px",width);
+    const measure=()=>page.evaluate(()=>{
+      const box=document.querySelector("#runLoss .training-loss-compact");
+      return [".lg-compact-header",".lg-settings",".loss-graph-plot"].map(sel=>{
+        const r=box.querySelector(sel).getBoundingClientRect();return [r.x,r.y,r.width,r.height];
+      });
+    });
+    const before=await measure();
+    await page.evaluate(()=>{
+      const read=document.querySelector("#runLoss .lg-header-inspector");
+      for(const [k,v] of window.testHoverFields([2511,9,.1347,.00313])){
+        const span=document.createElement("span");span.className="lg-inspector-value";
+        const label=document.createElement("span");label.textContent=k;
+        const b=document.createElement("b");b.textContent=v;span.append(label,b);read.append(span);
+      }
+    });
+    assert.deepEqual(await page.locator("#runLoss .lg-inspector-value").allTextContents(),["Step2511","Epoch9","Loss0.1347"]);
+    assert.deepEqual(await measure(),before,"Hover must not move the graph or settings at width "+width);
+    await page.locator("#runLoss .lg-header-inspector").evaluate(n=>n.replaceChildren());
+    assert.deepEqual(await measure(),before,"Clearing hover must not move the graph");
+  }
   assert.deepEqual(errors,[]);
   console.log("Chromium: picker mouse/keyboard, filter aliases, Escape, native exclusions, restored values, three-zone graph and computed colors passed.");
  }finally{await browser.close();}

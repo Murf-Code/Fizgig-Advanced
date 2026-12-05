@@ -4,7 +4,7 @@ const css=fs.readFileSync(path.resolve(__dirname,"../src/fizgig/web/static/style
 new Function(app);
 const start=app.indexOf("/* TRAINING_LOSS_UX_BEGIN"),end=app.indexOf("/* TRAINING_LOSS_UX_END");
 function el(tag,props={},...children){return {tag,props,children,attrs:{...props},setAttribute(k,v){this.attrs[k]=v},addEventListener(k,fn){this[k]=fn}}}
-const api=new Function("el",app.slice(start,end)+"\nreturn {trainingLossLegendButton,trainingLossStats,trainingEpochHover};")(el);
+const api=new Function("el",app.slice(start,end)+"\nreturn {trainingLossLegendButton,trainingLossStats,trainingEpochHover,trainingHoverFields};")(el);
 const input={checked:true}; let redraws=0;
 const button=api.trainingLossLegendButton("Validation",{},"Fixed validation loss",input,()=>{redraws++;button._sync()});
 assert.equal(button.attrs["aria-pressed"],"true");
@@ -16,6 +16,10 @@ assert.deepEqual(stats.groups,[["Group 1","0.1254"],["Group 2","0.1166"],["Group
 assert.ok(stats.detail.includes("every 2th step"));
 assert.ok(stats.stopped.includes("final LoRA: step 100"));
 assert.equal(api.trainingLossStats({},[[1,1,.1]],[.1],[],[],[],0).rows.length,2);
+assert.deepEqual(api.trainingHoverFields([2511,9,.1347,.00313]),[["Step","2511"],["Epoch","9"],["Loss","0.1347"]]);
+assert.ok(app.includes("const fields=trainingHoverFields(pts[i]);"));
+assert.ok(css.includes("flex:1 1 0; min-width:0; max-width:100%; min-height:0; height:1.4em"));
+
 for(const anchor of ['rawOn.checked','smoothOn.checked','settingsPanel.open=false','document.removeEventListener("pointerdown",dismissSettings,true)','graph?.querySelector(".lg-settings[open]")','vgSwatch(s.group)','else box.append(el("div", {class: "field-row loss-graph-ctl"}'])assert.ok(app.includes(anchor),anchor);
 assert.ok(css.includes("backdrop-filter:blur(14px)"));assert.ok(css.includes("prefers-reduced-motion:reduce"));
 console.log("Loss graph UX: legend toggles, accurate metric values, validation group segment matching, optional series, settings cleanup and legacy layout checks passed.");

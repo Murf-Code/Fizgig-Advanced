@@ -1085,7 +1085,7 @@ function trainingStartupPlaceholder(info,signalStyles=trainingSignalStyles()) {
     el("span",{class:"lg-settings-symbol","aria-hidden":"true",text:"≡"}),"Graph settings"));
   const plot=trainingWaitingPlot(info.live?"Waiting for training data":info.title,info.live,info.live);
   root.append(el("div",{class:"loss-graph training-loss-compact fg-startup-combined"},
-    el("div",{class:"lg-compact-header"},legend,settings),plot,
+    el("div",{class:"lg-compact-header"},legend,el("div",{class:"field-hint loss-graph-read lg-header-inspector"}),settings),plot,
     el("div",{class:"lg-metrics"},...trainingMetricSlots()),
     el("div",{class:"lg-summary-row",hidden:true})));
   const grid=el("div",{class:"fg-category-grid"});
@@ -9059,6 +9059,10 @@ function trainingLossLegendButton(label,swatch,description,input,redraw) {
   button.addEventListener("click",()=>{input.checked=!input.checked;redraw();});
   return button;
 }
+// The category graphs own detailed validation and learning-rate inspection.
+function trainingHoverFields(p) {
+  return [["Step",String(p[0])],["Epoch",String(p[1])],["Loss",p[2].toFixed(4)]];
+}
 function trainingStepDetail(data,latestStep) {
   return String(data.steps??latestStep)+" steps"+(data.stride>1?" · every "+data.stride+"th step drawn":"");
 }
@@ -9431,12 +9435,7 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
     svg.append(cursor);
     const say = (i) => {
       if(trainingMotion){
-        const p=pts[i], v=val.find(v=>v[0]===p[0]&&v[1]===p[1]);
-        const g=v?gAt.get(`${v[4]||0}:${v[0]}`):null;
-        const fields=[["Step",String(p[0])],["Epoch",String(p[1])],["Loss",p[2].toFixed(4)]];
-        if(p[3]!=null)fields.push(["LR",Number(p[3]).toExponential(2)]);
-        if(v)fields.push(["Validation",v[2].toFixed(4)]);
-        if(g)g.forEach((x,j)=>fields.push(["Group "+(j+1),x==null?"—":Number(x).toFixed(4)]));
+        const fields=trainingHoverFields(pts[i]);
         read.replaceChildren(...fields.map(([k,v])=>el("span",{class:"lg-inspector-value"},el("span",{text:k}),el("b",{text:v}))));
         return;
       }
