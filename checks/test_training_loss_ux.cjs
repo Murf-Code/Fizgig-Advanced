@@ -4,7 +4,7 @@ const css=fs.readFileSync(path.resolve(__dirname,"../src/fizgig/web/static/style
 new Function(app);
 const start=app.indexOf("/* TRAINING_LOSS_UX_BEGIN"),end=app.indexOf("/* TRAINING_LOSS_UX_END");
 function el(tag,props={},...children){return {tag,props,children,attrs:{...props},setAttribute(k,v){this.attrs[k]=v},addEventListener(k,fn){this[k]=fn}}}
-const api=new Function("el",app.slice(start,end)+"\nreturn {trainingLossLegendButton,trainingLossStats};")(el);
+const api=new Function("el",app.slice(start,end)+"\nreturn {trainingLossLegendButton,trainingLossStats,trainingEpochHover};")(el);
 const input={checked:true}; let redraws=0;
 const button=api.trainingLossLegendButton("Validation",{},"Fixed validation loss",input,()=>{redraws++;button._sync()});
 assert.equal(button.attrs["aria-pressed"],"true");
@@ -57,3 +57,25 @@ assert.ok(app.includes('read.replaceChildren(...fields.map'));
 assert.ok(css.includes('.training-loss-compact .loss-graph-read:empty { display:none; }'));
 assert.ok(app.includes('class:"lg-summary-row"},groupMetrics,metadata'));
 assert.ok(css.includes('.lg-summary-row { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap;'));
+
+// Category graphs snap to actual completed epoch ends, even when epoch sizes differ.
+// Disabled snapping and the pre-first-epoch view retain continuous step inspection.
+{
+  const ends=[[1,110],[2,290],[3,345]];
+  assert.deepEqual(api.trainingEpochHover(ends,195,true),{step:110,epoch:1});
+  assert.deepEqual(api.trainingEpochHover(ends,200,true),{step:110,epoch:1});
+  assert.deepEqual(api.trainingEpochHover(ends,201,true),{step:290,epoch:2});
+  assert.deepEqual(api.trainingEpochHover(ends,340,true),{step:345,epoch:3});
+  assert.deepEqual(api.trainingEpochHover(ends,0,true),{step:110,epoch:1});
+  assert.deepEqual(api.trainingEpochHover(ends,500,true),{step:345,epoch:3});
+  assert.deepEqual(api.trainingEpochHover(ends,201,false),{step:201,epoch:null});
+  assert.deepEqual(api.trainingEpochHover([],20,true),{step:20,epoch:null});
+  const combined=app.slice(app.indexOf("function lossGraph("),app.indexOf("function splitTrainingGraphs("));
+  const categories=app.slice(app.indexOf("function splitTrainingGraphs("),app.indexOf("function trainingLossDashboard("));
+  assert.ok(!combined.includes("trainingEpochHover("));
+  assert.ok(combined.includes('ctl("Snap to epochs",snapOn)'));
+  assert.ok(combined.includes('set.snapEpochs=snapOn.checked;lgSave(set);onSettingsChange?.();'));
+  assert.ok(categories.includes("trainingEpochHover(ends,rawStep,settings.snapEpochs!==false)"));
+  assert.ok(categories.includes('epochLabel.style.display = "none"; base();'));
+  assert.ok(categories.includes("nearest(a, step)"));
+}
