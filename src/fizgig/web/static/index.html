@@ -1036,18 +1036,15 @@
           <div id="trainingLeaves" class="training-leaves" data-leaf="settings">
             <div class="training-leaf training-settings-leaf" id="trainingSettingsLeaf" aria-labelledby="trainingSettingsHeading">
               <div class="training-leaf-heading">
-                <div><h2 id="trainingSettingsHeading">Settings</h2><p>Settings are read at launch. Resume uses the marked settings where supported.</p></div>
-                <div class="training-launch-actions">
-                  <button class="btn btn-primary" id="btnStart">Start Training</button>
-                  <button class="btn" id="btnQueue" title="Checked like Start, then lined up: it starts when the runs before it finish">Add to queue</button>
-                </div>
-              </div>
-              <div class="field-hint start-resume" id="startResumeNote" style="display:none"></div>
-              <div class="training-search">
+                <div><h2 id="trainingSettingsHeading">Settings</h2></div><div class="training-search">
                 <label for="trainingSettingSearch">Find a setting</label>
                 <div class="training-search-input"><input id="trainingSettingSearch" type="search" placeholder="Rank, precision, optimizer, captions…" autocomplete="off" aria-controls="trainingSearchResults"><kbd>Ctrl K</kbd></div>
                 <div id="trainingSearchResults" class="training-search-results" hidden></div>
               </div>
+                
+              </div>
+              <div class="field-hint start-resume" id="startResumeNote" style="display:none"></div>
+              
               <nav id="trainingSectionLinks" class="training-section-links" aria-label="Settings sections"></nav>
               <div class="training-model-preset">
           <div class="section-card model-strip">
@@ -1068,7 +1065,10 @@
             </div><div id="presetSaveRow"></div></div>
           </div>
               </div>
-              <div id="trainingForm"></div>
+              <div id="trainingForm"></div><div class="training-settings-footer"><div class="training-launch-actions">
+                  <button class="btn btn-primary" id="btnStart">Start Training</button>
+                  <button class="btn" id="btnQueue" title="Checked like Start, then lined up: it starts when the runs before it finish">Add to queue</button>
+                </div></div>
             </div>
             <div class="training-leaf training-monitor-leaf" id="trainingMonitorLeaf" aria-labelledby="trainingMonitorHeading" aria-hidden="true" inert>
               <div class="training-leaf-heading"><div><h2 id="trainingMonitorHeading">Training</h2><p>Live progress, diagnostics and saved outputs.</p></div></div>
@@ -1142,7 +1142,7 @@
           </div>
               </div>
             </div>
-            <button type="button" id="trainingLeafEdge" class="training-leaf-edge" aria-controls="trainingMonitorLeaf" aria-label="Bring Training forward"><span class="training-edge-arrow" aria-hidden="true">›</span><span id="trainingEdgeLabel">Training</span><span id="trainingEdgeProgress"></span></button>
+            <button type="button" id="trainingLeafEdge" class="training-leaf-edge" aria-controls="trainingMonitorLeaf" aria-label="Bring Training forward"><span class="training-edge-arrow" aria-hidden="true">›</span><span id="trainingEdgeLabel">Training</span><span id="trainingEdgeProgress"></span><span class="training-edge-track" aria-hidden="true"><span></span></span></button>
           </div>
         </section>
 

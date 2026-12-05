@@ -418,13 +418,16 @@ function trainingReveal(node, target = null) {
     node.querySelector("input:not([disabled]):not([type=hidden]),select:not([disabled]),textarea:not([disabled]),button:not([disabled])"));
   if (target && !target.disabled && target.getClientRects().length) target.focus({preventScroll:true});
   else { node.tabIndex = -1; node.focus({preventScroll:true}); }
+  node.classList.remove("training-search-hit");
+  void node.offsetWidth;
   node.classList.add("training-search-hit");
-  setTimeout(()=>node.classList.remove("training-search-hit"),1500);
+  clearTimeout(node._trainingHitTimer);
+  node._trainingHitTimer=setTimeout(()=>node.classList.remove("training-search-hit"),1900);
 }
 function trainingSettingsLinks() {
   const host = $("trainingSectionLinks");
   if (!host) return;
-  const cards = [...$("trainingForm").querySelectorAll(":scope > .section-card[data-section]")];
+  const cards = [...$("trainingForm").querySelectorAll(".training-more-body > .section-card[data-section]")];
   const locked = $("trainingForm").inert;
   const signature = String(locked)+"|"+cards.filter(c=>c.style.display !== "none").map(c=>c.id).join("|");
   if (host.dataset.signature === signature) return;
@@ -449,17 +452,19 @@ function trainingSearch() {
     candidates.push({label:sec.title,section:"Settings section",node:card,terms:sec.title});
     for (const r of sec.rows) {
       if (!r || !r.label || r.kind==="heading" || r.kind==="note") continue;
-      let row = [...card.querySelectorAll(".form-row[data-key]")].find(x=>x.dataset.key===r.key);
+      let row = [...$("trainingForm").querySelectorAll(".form-row[data-key]")].find(x=>x.dataset.key===r.key &&
+        (card.contains(x)||x.closest(".training-core-slot")?.dataset.trainingOrigin===card.id));
       // Placed controls (such as best checkpoint mode) live inside their owner.
       const placedControl = r.place ? (r.key==="BEST_CHECKPOINT_MODE" ? $("f_best_checkpoint_enabled") : $("f_"+r.key)) : null;
       if (!row && r.place) row = placedControl?.closest(".form-row") ||
         [...card.querySelectorAll("[data-part]")].find(x=>x.dataset.part===r.key)?.closest(".form-row");
-      if (row && !card.contains(row)) continue;
+      if (row && !card.contains(row) && row.closest(".training-core-slot")?.dataset.trainingOrigin!==card.id) continue;
       if (!row || row.style.display==="none") continue;
       let hidden = false;
-      for(let n=row.parentElement;n && n!==card;n=n.parentElement) if(n.style.display==="none"){hidden=true;break;}
+      for(let n=row.parentElement;n && n!==$("trainingForm");n=n.parentElement)
+        if(n.style.display==="none"||n.matches(".training-core-slot[hidden],.training-core-card[hidden]")){hidden=true;break;}
       if (hidden) continue;
-      candidates.push({label:(S.state?.labels||{})[r.key]||r.label,section:sec.title,node:row,target:placedControl,terms:r.key+" "+sec.title});
+      candidates.push({label:(S.state?.labels||{})[r.key]||r.label,section:sec.title,node:row,target:placedControl,terms:r.key+" "+sec.title+" "+(r.hint||"")+" "+(r.tip||"")+" "+(r.key==="FAMILY_PRECISION"?"vram quantization int4 int8 bf16":r.key==="BLOCKS_SWAP"?"vram offload ram memory":r.key==="DATASET_MEGAPIXELS"?"resolution image size":r.key==="NETWORK_DIM"?"rank lora":"")});
     }
   }
   for (const [label,node] of [["Model",$("trainingSettingsLeaf").querySelector(".family-pick")?.closest(".section-card")],["Presets",$("presets")?.closest(".section-card")]])
@@ -479,8 +484,14 @@ function wireTrainingWorkspace() {
   const input = $("trainingSettingSearch");
   input.addEventListener("input",trainingSearch);
   input.addEventListener("keydown",e=>{
+    if(e.key==="ArrowDown"){const first=$("trainingSearchResults").querySelector("button");if(first){e.preventDefault();first.focus();}}
     if(e.key==="Enter"){const first=$("trainingSearchResults").querySelector("button");if(first){e.preventDefault();first.click();}}
     if(e.key==="Escape"){input.value="";trainingSearch();e.stopPropagation();}
+  });
+  $("trainingSearchResults").addEventListener("keydown",e=>{
+    const buttons=[...$("trainingSearchResults").querySelectorAll("button")],i=buttons.indexOf(document.activeElement);
+    if(e.key==="ArrowDown"||e.key==="ArrowUp"){e.preventDefault();const next=i+(e.key==="ArrowDown"?1:-1);if(next<0)input.focus();else buttons[Math.min(next,buttons.length-1)]?.focus();}
+    if(e.key==="Escape"){input.value="";trainingSearch();input.focus();e.stopPropagation();}
   });
   document.addEventListener("keydown",e=>{
     if ((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="k"&&$("tab-training").classList.contains("active") &&
@@ -491,13 +502,84 @@ function wireTrainingWorkspace() {
 }
 /* TRAINING_LEAF_END */
 
+
+/* TRAINING_BENTO_BEGIN */
+const TRAINING_CORE_CARDS = [
+  {id:"parameters",title:"Training parameters",keys:["FAMILY_KIND","NETWORK_DIM","NETWORK_ALPHA","LOKR_FACTOR","DATASET_MEGAPIXELS","MAX_TRAIN_EPOCHS","BATCH_SIZE","NETWORK_TYPE"]},
+  {id:"learning",title:"Optimizer & learning rate",keys:["OPTIMIZER_TYPE","LEARNING_RATE","ADAPTIVE_LR","FAMILY_EMA","KREA2_TRAINING_METHOD"]},
+  {id:"memory",title:"Memory & precision",keys:["FAMILY_PRECISION","BLOCKS_SWAP"]},
+  {id:"distribution",title:"Training Step Distribution",keys:["TIMESTEP_SPREAD"]}
+];
+function trainingCoreSlot(host,key,body) {
+  const row=[...host.querySelectorAll(".section-card[data-section] .form-row[data-key]")].find(n=>n.dataset.key===key);
+  if(!row)return false;
+  const owner=row.closest(".section-card[data-section]");
+  if(!owner||row.closest(".row-advanced,.form-fold"))return false;
+  const node=row.parentElement.classList.contains("timestep-map-row")?row.parentElement:row;
+  const slot=el("div",{class:"training-core-slot","data-training-origin":owner.id,"data-training-key":key});
+  slot.append(node);body.append(slot);
+  return true;
+}
+function trainingCoreSync(host=$("trainingForm")) {
+  if(!host)return;
+  for(const slot of host.querySelectorAll(".training-core-slot[data-training-origin]")){
+    const owner=$(slot.dataset.trainingOrigin),row=slot.querySelector(".form-row[data-key]");
+    slot.hidden=!!(owner?.style.display==="none"||!row||row.style.display==="none"||slot.firstElementChild?.hidden);
+  }
+  for(const card of host.querySelectorAll(".training-core-card")){
+    const slots=[...card.querySelectorAll(":scope > .card-content > .training-core-slot")];
+    const planner=card.querySelector(".optimizer-vram");
+    card.hidden=!slots.some(n=>!n.hidden)&&(!planner||planner.hidden);
+  }
+}
+function buildTrainingBento(host,strip,links,expanded) {
+  const originals=[...host.children];
+  if(strip){
+    strip.querySelector(".training-identity-output")?.remove();
+    const output=el("div",{class:"training-identity-output section-card"},el("div",{class:"card-content"}));
+    if(trainingCoreSlot(host,"LORA_NAME",output.querySelector(".card-content")))strip.append(output);
+    host.prepend(strip);
+  }
+  let after=strip;
+  for(const def of TRAINING_CORE_CARDS){
+    const body=el("div",{class:"card-content"});
+    const card=el("div",{class:"section-card training-core-card",id:"sec-core-"+def.id,"data-training-core":def.id},
+      el("div",{class:"card-title",text:def.title}),body);
+    for(const key of def.keys)trainingCoreSlot(host,key,body);
+    if(!body.children.length&&def.id!=="memory")continue;
+    if(after)after.after(card);else host.prepend(card);
+    after=card;
+  }
+  const graph=host.querySelector(".optimizer-vram"),memory=host.querySelector("#sec-core-memory > .card-content");
+  if(graph&&memory)memory.append(graph);
+  for(const group of host.querySelectorAll(".section-card[data-section] .form-group")){
+    if(!group.querySelector(".form-row[data-key]"))group.remove();
+  }
+  const more=el("details",{class:"training-more-settings",id:"trainingMoreSettings"},
+    el("summary",{},el("span",{text:"More settings"}),el("small",{text:"All additional and model-specific settings"})),
+    el("div",{class:"training-more-body"}));
+  const body=more.lastElementChild;
+  if(links)body.append(links);
+  originals.forEach(n=>body.append(n));
+  more.open=!!expanded||!host.querySelector(".training-core-card .training-core-slot");
+  host.append(more);
+  trainingCoreSync(host);
+}
+/* TRAINING_BENTO_END */
+
 function renderSections(tab, host) {
+  const identity=tab==="training"?$("trainingSettingsLeaf")?.querySelector(".training-model-preset"):null;
+  const links=tab==="training"?$("trainingSectionLinks"):null;
+  const expanded=tab==="training"&&$("trainingMoreSettings")?.open;
+  // Preserve existing model/preset DOM and listeners through form redraws.
+  if(identity&&host.contains(identity))host.before(identity);
+  if(links&&host.contains(links))host.before(links);
   host.innerHTML = "";
   if (!S.secShut) S.secShut = {};
   for (const sec of S.fam.form.sections.filter((s) => s.tab === tab)) {
     // open or closed as the form says, or as you left it this session (a family switch redraws the cards)
     const key = tab + ":" + sec.id, shut = key in S.secShut ? S.secShut[key] :
-      tab === "training" ? !["model","output","params","memory","optimizer","edit","slider","finetune"].includes(sec.id) : !!sec.collapsed;
+      tab === "training" ? !["edit","slider","finetune"].includes(sec.id) : !!sec.collapsed;
     const body = el("div", {class: "card-content" + (shut ? " collapsed" : "")});
     const label = el("span");
     const head = el("div", {class: "card-title collapsible-header"}, label);
@@ -584,6 +666,7 @@ function renderSections(tab, host) {
     const graph = host.querySelector(".optimizer-vram");
     const memory = host.querySelector("#sec-memory > .card-content");
     if (graph && memory) memory.append(graph);
+    buildTrainingBento(host,identity,links,expanded);
     if ($("trainingSectionLinks")) {
       $("trainingSectionLinks").dataset.signature = "";
       trainingSettingsLinks(); trainingSearch();
@@ -2383,8 +2466,9 @@ async function refreshState() {
   });
   const trainingMemory = $("sec-memory"), trainingOptimizer = $("sec-optimizer");
   const planner = $("trainingForm").querySelector(".optimizer-vram");
-  const plannerHome = trainingMemory && trainingMemory.style.display !== "none" ? trainingMemory : trainingOptimizer;
+  const plannerHome = $("sec-core-memory") || (trainingMemory && trainingMemory.style.display !== "none" ? trainingMemory : trainingOptimizer);
   if (planner && plannerHome && !plannerHome.contains(planner)) plannerHome.querySelector(":scope > .card-content")?.append(planner);
+  trainingCoreSync();
   trainingSettingsLinks();
   if (!$("trainingSearchResults").contains(document.activeElement)) trainingSearch();
   trainingMotionScan();
@@ -4212,6 +4296,10 @@ function showProgress(p, state, name, extraNote) {
   }
   if ($("trainingTabProgress")) $("trainingTabProgress").textContent = progress;
   if ($("trainingEdgeProgress")) $("trainingEdgeProgress").textContent = progress;
+  if ($("trainingLeafEdge")) {
+    $("trainingLeafEdge").style.setProperty("--edge-progress",Math.min(100,Math.max(0,Number(pct)||0))+"%");
+    $("trainingLeafEdge").classList.toggle("has-progress",!!progress);
+  }
   $("sideRunName").textContent = name || "No run yet";
   const tiles = $("runTiles"), tileRows = [];
   const tile = (k,v,title) => { if(v !== null && v !== undefined && v !== "") tileRows.push([k,v,title]); };
