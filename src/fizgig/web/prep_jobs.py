@@ -201,9 +201,9 @@ def _progress(done, total):
         p.update(done=done, total=total)
 
 
-def _phase(label, offset=0, extra=0):
+def _phase(label, offset=0, extra=0, total=None):
     with _lock:
-        _job["progress"] = {"done": 0, "total": None, "label": label, "offset": offset, "extra": extra}
+        _job["progress"] = {"done": 0, "total": total, "label": label, "offset": offset, "extra": extra}
 
 
 def _with_progress(work):
@@ -766,7 +766,7 @@ def start_masks(folder, kind, subject_only=False, overwrite=False, sam=None, who
         if _look["state"] == "running":
             raise ValueError("The Look Filter is scanning. Wait for it to finish.")
         _job.update(state="running", log="", folder=folder, started=time.time(), kind="mask",
-                    progress={"done": 0, "total": None, "label": "Watermark masking" if wm_only else "Subject masking",
+                    progress={"done": 0, "total": len(prep.image_files(folder)) if wm_only else len(automask.pictures(folder)), "label": "Watermark masking" if wm_only else "Subject masking",
                               "offset": 0, "extra": len(prep.image_files(folder)) if watermarks else 0})
     from fizgig.dataset.masks import STOP
     STOP.clear()
@@ -825,14 +825,18 @@ def start_masks(folder, kind, subject_only=False, overwrite=False, sam=None, who
                                              detector=det, log=_log, who=who, characters=chars, heads=heads)
                 finally:
                     chars.close()
-            if watermarks and not c.get("stopped"):
+            if watermarks and not c.get("stopped") and not STOP.is_set():
                 _log("\nMasking watermarks...\n")
                 with _lock:
                     offset = _job["progress"]["done"]
-                _phase("Watermark exclusions", offset=offset)
+                _phase("Watermark exclusions", offset=offset, total=len(prep.image_files(folder)))
                 detectors.watermark_folder(folder, wm, log=_log, tracer=_wm_tracer(wm_trace))
             st = c.get("stopped")
-            _log((f"\nStopped after {st[0]} of {st[1]} pictures: " if st else "\nDone: ") + f"{c['made']} mask(s) written"
+            with _lock:
+                progress = dict(_job["progress"])
+            incomplete = progress["total"] is None or progress["done"] < progress["total"] or bool(progress["extra"])
+            stopped = bool(st) or (STOP.is_set() and incomplete)
+            _log((f"\nStopped after {st[0]} of {st[1]} pictures: " if st else "\nStopped: " if stopped else "\nDone: ") + f"{c['made']} mask(s) written"
                  + (f", {c['kept']} already there kept" + (" (no watermark found)" if wm_only else "") if c["kept"] else "")
                  + (f", {c['no_person']} picture(s) with " + ("no watermark found (no mask, they train as normal)"
                     if wm_only else "nothing to mask") if c["no_person"] else "")
@@ -843,7 +847,7 @@ def start_masks(folder, kind, subject_only=False, overwrite=False, sam=None, who
                  + ". Check them on the Captions tab (Show mask); paint over any that are wrong.\n"
                  + ("To remake the ones kept, tick Replace masks already there and press Make masks again.\n"
                     if c["kept"] and not wm_only else ""))
-            end = "stopped" if st or STOP.is_set() else "done"
+            end = "stopped" if stopped else "done"
         except Exception as e:
             _log(f"\nERROR: making masks failed — {type(e).__name__}: {e}\n")
             end = "failed"

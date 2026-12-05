@@ -11649,20 +11649,23 @@ function prepJobProgress(r) {
   const known = p.total != null;
   const done = (p.offset || 0) + (p.done || 0);
   const total = known ? (p.offset || 0) + p.total + (p.extra || 0) : null;
-  const percent = known && total > 0 ? Math.min(100, 100*done/total) : r.state === "done" ? 100 : null;
+  const percent = known && total > 0 ? Math.min(100, 100*done/total) : r.state === "done" ? 100 :
+    r.state === "failed" || r.state === "stopped" ? 0 : null;
   const state = r.state === "done" ? "Complete" : r.state === "failed" ? "Failed" :
     r.state === "stopped" ? "Stopped" : known && done === total ? "Finalizing…" : p.label || "Preparing…";
   const count = known ? `${done} / ${total} ${p.extra || p.offset ? "image passes" : "images"} · ${Math.floor(percent || 0)}%` : "";
   prepProgressRender("prepJobProgress", state, count, percent);
   if (r.kind === "mask") prepProgressRender("maskJobProgress", state, count, percent);
+  else $("maskJobProgress").hidden = true;
 }
 async function pollPrep() {
   clearTimeout(S.prep.timer);
   const r = await api("/api/prep/status?since=" + S.prep.logSize).catch(() => null);
   if (r) {
-    if (r.size < S.prep.logSize) { $("prepLog").textContent = ""; S.prep.logSize = 0; }
+    if (r.size < S.prep.logSize) { $("prepLog").textContent = ""; $("maskLog").textContent = ""; S.prep.logSize = 0; }
     if (r.log) { $("prepLog").textContent += r.log; $("prepLog").scrollTop = $("prepLog").scrollHeight; }
-    if (r.kind === "mask" && r.state === "running") { S.prep.masking = true; $("maskLog").style.display = ""; }
+    if (r.kind === "mask") { S.prep.masking = true; $("maskLog").style.display = ""; }
+    else if (r.kind === "prep") { S.prep.masking = false; $("maskLog").style.display = "none"; }
     if (r.log && S.prep.masking) { $("maskLog").textContent += r.log; $("maskLog").scrollTop = $("maskLog").scrollHeight; }
     S.prep.logSize = r.size;
     const was = S.prep.running;
@@ -11680,7 +11683,7 @@ async function pollPrep() {
     }
     if (S.prep.running) $("prepRun").textContent = S.prep.masking ? "Masking…" : "Preparing…";
     $("prepState").textContent = S.prep.running ? "Working on the Fizgig computer: you can leave this page." :
-      r.state === "done" ? "Done." : r.state === "failed" ? "It stopped with an error: see the log." : "";
+      r.state === "done" ? "Done." : r.state === "stopped" ? "Stopped." : r.state === "failed" ? "It stopped with an error: see the log." : "";
     if (S.prep.masking) {
       $("maskState").textContent = S.prep.running ? "Making masks on the Fizgig computer: you can leave this page." :
         r.state === "done" ? "Done." : r.state === "stopped" ? "Stopped." : r.state === "failed" ? "It stopped with an error: see below." : "";
@@ -11763,8 +11766,10 @@ function detectorLog(kind, st) {
   const previous = logs[kind];
   const lines = st.history?.length ? st.history : [st.message].filter(Boolean);
   const tail = st.total && st.state === "running" ? ` (${(st.done/1048576).toFixed(1)} / ${(st.total/1048576).toFixed(1)} MiB)` : "";
-  logs[kind] = {id: st.id, state: st.state, lines, tail, message: st.message, done: st.done, total: st.total};
-  const active = Object.values(logs).find(entry => entry.state === "running") || logs[kind];
+  const changed = !previous || previous.id !== st.id || previous.state !== st.state || previous.message !== st.message;
+  logs[kind] = {id: st.id, state: st.state, lines, tail, message: st.message, done: st.done, total: st.total,
+    updated: changed ? (S.prep.detectorLogSequence = (S.prep.detectorLogSequence || 0) + 1) : previous.updated};
+  const active = Object.values(logs).sort((a,b) => Number(b.state === "running") - Number(a.state === "running") || b.updated - a.updated)[0];
   const byteProgress = active.state === "running" && active.total > 0;
   prepProgressRender("prepConversionProgress", active.message || active.lines.at(-1) || "Converting…",
     byteProgress ? active.tail.trim() : active.state === "running" ? "Working…" : active.state === "done" ? "Complete" : "Failed",
@@ -11777,7 +11782,7 @@ function detectorLog(kind, st) {
     log.textContent = content;
     log.scrollTop = log.scrollHeight;
   }
-  if (st.state === "running" && previous?.id !== st.id || st.state === "failed" && previous?.state !== "failed")
+  if ((st.state === "running" && previous?.id !== st.id) || (st.state === "failed" && (previous?.id !== st.id || previous?.state !== "failed")))
     $("prepOutputDetails").open = true;
 }
 async function detectorFollow(job){

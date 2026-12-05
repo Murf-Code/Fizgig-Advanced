@@ -159,7 +159,9 @@ def _convert(key, pt, out, tmp):
     def read_progress():
         nonlocal seen
         try:
-            lines = stage_file.read_text(encoding="ascii").splitlines()
+            raw = stage_file.read_text(encoding="ascii")
+            # The worker may be in the middle of appending a stage. Do not consume partial lines.
+            lines = raw.split("\n")[:-1]
         except (OSError, UnicodeError):
             return
         for code in lines[seen:]:
