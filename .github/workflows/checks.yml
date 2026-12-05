@@ -36,6 +36,8 @@ jobs:
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -r checks/requirements.txt
           pip install bitsandbytes==0.50.2
+      - name: Durable settings and recovery regressions
+        run: python -m pytest -q checks/test_durable_user_data.py
       - name: Refined INT4 download and file discovery regressions
         run: python -m pytest --durations=10 -q checks/test_model_files.py checks/test_refined_int4_archive.py
       - name: Watermark detector installation safety and UI wiring
