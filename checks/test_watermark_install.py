@@ -1,0 +1,122 @@
+"""Offline checks for the automatic watermark installer (no Civitai access or pickle execution)."""
+import hashlib
+from pathlib import Path
+import threading
+
+import pytest
+from fizgig.dataset import watermark_install as w
+
+
+def meta(key="watermark"):
+    model, version = w.VERSIONS[key]
+    return {"id": version, "modelId": model, "files": [
+        {"type": "Model", "name": "model.pt", "primary": True,
+         "hashes": {"SHA256": hashlib.sha256(b"trusted fake").hexdigest()},
+         "pickleScanResult": "Success", "virusScanResult": "Success",
+         "downloadUrl": f"https://civitai.com/api/download/models/{version}"}]}
+
+
+def test_exact_version_and_file_validation():
+    m = meta()
+    assert w._file(m, "watermark")[0].endswith("/350000")
+    with pytest.raises(ValueError):
+        w._file(m, "nsfw_watermark")
+    for field, value in (("pickleScanResult", "Pending"), ("virusScanResult", None),
+                         ("hashes", {}), ("downloadUrl", "https://example.com/api/download/models/350000"),
+                         ("downloadUrl", "http://civitai.com/api/download/models/350000")):
+        m = meta()
+        m["files"][0][field] = value
+        with pytest.raises(ValueError):
+            w._file(m, "watermark")
+
+
+class Response:
+    def __init__(self, body=b"", json_data=None, redirect=None):
+        self.body, self.data = body, json_data
+        self.headers = {"Location": redirect} if redirect else {"Content-Length": str(len(body))}
+        self.is_redirect = bool(redirect)
+        self.status_code = 302 if redirect else 200
+
+    def close(self): pass
+    def __enter__(self): return self
+    def __exit__(self, *args): self.close()
+    def json(self): return self.data
+    def iter_content(self, _): yield self.body
+
+
+class Session:
+    def __init__(self, responses):
+        self.responses = iter(responses)
+        self.calls = []
+
+    def get(self, url, **kw):
+        self.calls.append((url, kw))
+        return next(self.responses)
+
+
+def test_token_not_sent_to_cdn_and_download_hash(tmp_path):
+    f = tmp_path / "x.pt"
+    s = Session([Response(json_data=meta()), Response(redirect="https://cdn.example.net/file"),
+                 Response(body=b"trusted fake")])
+    w._download(s, "watermark", "secret", f)
+    assert f.read_bytes() == b"trusted fake"
+    assert s.calls[0][1]["headers"] == {"Authorization": "Bearer secret"}
+    assert s.calls[1][1]["headers"] == {"Authorization": "Bearer secret"}
+    assert s.calls[2][1]["headers"] == {}
+    assert all(not kw["allow_redirects"] for _, kw in s.calls)
+    with pytest.raises(ValueError, match="verification"):
+        w._download(Session([Response(json_data=meta()), Response(body=b"corrupt")]), "watermark", "", f)
+    with pytest.raises(ValueError, match="unsafe"):
+        w._request(Session([Response(redirect="http://cdn.example.net/file")]),
+                   "https://civitai.com/api/download/models/350000", "secret", redirects=True)
+
+
+def test_existing_model_not_downloaded(monkeypatch, tmp_path):
+    monkeypatch.setattr(w.detectors, "model_path", lambda k: str(tmp_path / "existing.onnx"))
+    called = []
+    w._install("watermark", "", lambda *args: called.append(args), tmp_path)
+    assert called == [("watermark", False)]
+
+
+def test_consent_and_partial_success(monkeypatch, tmp_path):
+    monkeypatch.setattr(w.detectors, "model_path", lambda k: "")
+    monkeypatch.setattr(w.detectors, "models_dir", lambda: str(tmp_path))
+    with pytest.raises(ValueError, match="Confirm"):
+        w.start("", False, lambda *a: None)
+    finished = threading.Event()
+    called = []
+
+    def install(key, token, activate, tmp):
+        if key == "nsfw_watermark":
+            raise ValueError("test failure")
+        activate(key, True)
+
+    monkeypatch.setattr(w, "_install", install)
+    original = w._progress
+
+    def progress(**kw):
+        original(**kw)
+        if kw.get("state") in ("done", "failed"):
+            finished.set()
+
+    monkeypatch.setattr(w, "_progress", progress)
+    w.start("", True, lambda *a: called.append(a))
+    assert finished.wait(5)
+    assert called == [("watermark", True)]
+    assert w.status()["state"] == "failed"
+    assert "test failure" in w.status()["message"]
+    assert not list(tmp_path.iterdir())
+
+
+def test_ui_and_server_wiring():
+    root = Path(__file__).resolve().parents[1]
+    html = (root / "src/fizgig/web/static/index.html").read_text(encoding="utf-8")
+    js = (root / "src/fizgig/web/static/app.js").read_text(encoding="utf-8")
+    server = (root / "src/fizgig/web/server.py").read_text(encoding="utf-8")
+    for ident in ("maskWmInstall", "maskWmToken", "maskWmConfirm", "maskWmBack", "maskWmSetup"):
+        assert html.count('id="' + ident + '"') == 1
+        assert '$("' + ident + '")' in js
+    assert 'type="password" id="maskWmToken"' in html
+    assert '$("maskWmToken").value=""' in js
+    assert 'if (!w.ready) return "Install or enable a watermark detector first."' in js
+    assert '"/api/masks/watermark_fetch"' in js and '"/api/masks/watermark_fetch"' in server

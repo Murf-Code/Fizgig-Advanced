@@ -712,6 +712,13 @@ def start_masks(folder, kind, subject_only=False, overwrite=False, sam=None, who
     from fizgig.user_data import MODELS_DIR
     if not folder or not os.path.isdir(folder):
         raise ValueError("Choose the training folder on the Start tab first.")
+    if wm_only or watermarks:
+        from fizgig.dataset import watermark_install
+        setup = watermark_install.info()
+        if setup["fetch"]["state"] == "running":
+            raise ValueError("Wait for the watermark detector installation to finish.")
+        if not setup["ready"]:
+            raise ValueError("Install or enable a watermark detector on the masks card first.")
     if wm_only:
         sam, subject_only, watermarks, rmbg = None, False, False, None
     elif rmbg is not None:
@@ -759,6 +766,12 @@ def start_masks(folder, kind, subject_only=False, overwrite=False, sam=None, who
                  + (" - only your subject where there are several people" if subject_only else "")
                  + (" (replacing masks already there)" if overwrite else " (masks already there are kept)") + "\n\n")
             subject = det = None
+            wm = []
+            if wm_only or watermarks:
+                from fizgig.dataset import detectors
+                wm = detectors.watermark_models(log=_log)
+                if not wm:
+                    raise ValueError("No enabled watermark detector could be loaded. Check the detector files.")
             if subject_only:
                 emb = face_embedder()
                 vecs = [v for v in (emb.embed_pil(_open_rgb(b))[0] for b in bases) if v is not None]
@@ -766,10 +779,6 @@ def start_masks(folder, kind, subject_only=False, overwrite=False, sam=None, who
                     raise ValueError("no face found in the Look Filter's baselines")
                 subject, det = ((lambda crop: emb.embed_pil(crop)[0]), vecs), _face_detector()
             if wm_only:
-                from fizgig.dataset import detectors
-                wm = detectors.watermark_models(log=_log)
-                if not wm:
-                    raise ValueError("no watermark detector is installed or switched on (YOLO detectors section)")
                 c = detectors.watermarks_only_folder(folder, wm, overwrite=overwrite, log=_log,
                                                      tracer=_wm_tracer(wm_trace))
             elif rmbg is not None:
@@ -798,13 +807,8 @@ def start_masks(folder, kind, subject_only=False, overwrite=False, sam=None, who
                 finally:
                     chars.close()
             if watermarks and not c.get("stopped"):
-                from fizgig.dataset import detectors
-                wm = detectors.watermark_models(log=_log)
-                if wm:
-                    _log("\nMasking watermarks...\n")
-                    detectors.watermark_folder(folder, wm, log=_log, tracer=_wm_tracer(wm_trace))
-                else:
-                    _log("\nMask watermarks is on, but neither watermark model is installed - none masked.\n")
+                _log("\nMasking watermarks...\n")
+                detectors.watermark_folder(folder, wm, log=_log, tracer=_wm_tracer(wm_trace))
             st = c.get("stopped")
             _log((f"\nStopped after {st[0]} of {st[1]} pictures: " if st else "\nDone: ") + f"{c['made']} mask(s) written"
                  + (f", {c['kept']} already there kept" + (" (no watermark found)" if wm_only else "") if c["kept"] else "")

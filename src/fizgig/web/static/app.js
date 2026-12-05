@@ -9601,13 +9601,20 @@ async function maskInfo() {
       S.prepSaved = {...(S.prepSaved || {}), maskWmOnly: on};
       api("/api/state", {prep: S.prepSaved}).catch(() => {}); maskShow(S.prep.maskOpts || r); };
     $("maskWmOnly").addEventListener("change", () => wmPick(true));
+    $("maskWmBack").addEventListener("click", () => wmPick(false));
+    $("maskWmInstall").addEventListener("click", maskWatermarkInstall);
+    $("maskWmConfirm").addEventListener("change", () => maskWatermarkInstallShow(S.prep.maskOpts || r));
+    $("maskWmConfigure").addEventListener("click", () => {
+      $("prepChars").open = true; $("prepDetectorsBox").open = true;
+      $("prepDetectorsBox").scrollIntoView({block:"center",behavior:"smooth"});
+    });
     $("maskSamWords").addEventListener("change", () => wmPick(false));
     const saved = (S.prepSaved || {}).maskKind || "person";
     for (const [k, label] of Object.entries(r.kinds)) {
       $("maskKinds").append(el("label", {class: "radio-label"}, el("input", {type: "radio", name: "maskKind", value: k,
         checked: k === saved && !sv.maskWmOnly, onchange: () => { $("maskWmOnly").checked = false;
           S.prepSaved = {...(S.prepSaved || {}), maskKind: k, maskWmOnly: false};
-          api("/api/state", {prep: S.prepSaved}).catch(() => {}); maskShow(r); }}), " ",
+          api("/api/state", {prep: S.prepSaved}).catch(() => {}); maskShow(S.prep.maskOpts || r); }}), " ",
         el("span", {class: "mask-kind-label", "data-kind": k, text: label})),
         el("div", {class: "field-hint radio-hint", "data-kind-hint": k, text: MASK_HINTS[k] || ""}));
     }
@@ -9631,10 +9638,13 @@ function maskSamDrawnWords(r) {
 function maskSamShow(r) {
   const on = $("maskSam").checked, sam = r.sam || {}, f = sam.fetch || {}, wm = $("maskWmOnly").checked;
   $("maskSamBox").style.display = on && !wm ? "" : "none";
-  $("maskSamWordsRow").style.display = on ? "" : "none";
+  $("maskSamWordsRow").style.display = on && !wm ? "" : "none";
+  $("maskMethodStep").style.display = wm ? "none" : "";
+  $("maskMethod").style.display = wm ? "none" : "";
+  $("maskWmBack").style.display = wm ? "" : "none";
   $("maskSamWords").checked = on && !wm;
   const rb = $("maskRmbg").checked;
-  $("maskKinds").style.display = on || rb ? "none" : "";
+  $("maskKinds").style.display = on || rb || wm ? "none" : "";
   $("maskWhoBox").style.display = on || wm || rb ? "none" : "";
   $("maskMethod").querySelectorAll("button").forEach((b) => b.classList.toggle("active",
     b.dataset.sam === (rb ? "2" : on ? "1" : "0")));
@@ -9647,6 +9657,7 @@ function maskSamShow(r) {
     "\"the dog\") and it finds it, with sharper edges. A 1.75 GB download, once; it runs on the GPU." :
     "Finds the person or character for you, no typing: pick who's in your pictures, then what the masks show. " +
     "Small and quick, on the CPU." + (wm ? " Just hide the watermarks uses only the watermark detectors, either way." : "");
+  if (wm) $("maskMethodHint").textContent = "Watermark detection uses the small CPU YOLO detectors below. No subject masking model is needed.";
   $("maskWhoHint").textContent = MASK_WHO_HINTS[who] || "";
   $("maskRunHint").textContent = wm ? "It runs the watermark detectors on the CPU, a fraction of a second a picture." :
     rb ? ($("maskRmbgRefinish").checked ? "It remakes the masks from the saved mattes on the CPU, no model." :
@@ -9679,7 +9690,7 @@ function maskSamShow(r) {
   }
   maskCharShow(r);
   maskRmbgShow(r);
-  $("maskSamPreview").disabled = !!maskBlocked(r) || S.prep.running || (rb && $("maskRmbgRefinish").checked);
+  $("maskSamPreview").disabled = !!maskBlocked(r) || S.prep.running || (rb && !wm && $("maskRmbgRefinish").checked);
 }
 // the character finder's file (drawn and furry pictures): downloaded from here, like SAM 3.1
 function maskCharShow(r) {
@@ -9776,7 +9787,7 @@ function maskRmbgBlocked(r) {
 function maskRmbgShow(r) {
   const rb = $("maskRmbg").checked, wm = $("maskWmOnly").checked, rm = r.rmbg || {}, f = rm.fetch || {};
   $("maskRmbgModelBox").style.display = rb && !wm ? "" : "none";
-  $("maskRmbgBox").style.display = rb ? "" : "none";
+  $("maskRmbgBox").style.display = rb && !wm ? "" : "none";
   $("maskRmbgEdges").style.display = wm ? "none" : "";
   if (!rb) return;
   const kinds = [...document.querySelectorAll('input[name="maskRmbgKind"]')];
@@ -9809,9 +9820,49 @@ function maskRmbgShow(r) {
         (v.gated ? " Bria's repo is gated: accept its form on Hugging Face and log in first." : "")}));
   }
 }
+// Watermark installation stays on Image Prep. Credentials are one-time only.
+function maskWatermarkInstallShow(r) {
+  const w=r.watermark||{}, f=w.fetch||{}, models=w.models||[];
+  const want=$("maskWmOnly").checked||$("maskWatermarks").checked, running=f.state==="running"||!!S.prep.wmInstalling;
+  const built=models.filter(m=>!m.custom), missing=built.some(m=>!m.installed);
+  const needs=built.some(m=>!m.installed||!m.on);
+  $("maskWmSetup").style.display=want||running?"":"none";
+  $("maskWmInstallStatus").textContent=running?(f.message||"Starting installation…")+
+    (f.total?" · "+(f.done/1048576).toFixed(1)+" / "+(f.total/1048576).toFixed(1)+" MiB":""):
+    (f.state==="failed"?f.message:models.filter(m=>m.installed&&m.on).map(m=>m.label).join(", ")? 
+    "Ready: "+models.filter(m=>m.installed&&m.on).map(m=>m.label).join(", "):"No enabled watermark detector.");
+  $("maskWmInstallForm").style.display=needs&&!running?"":"none";
+  $("maskWmDownloadConsent").style.display=missing?"":"none";
+  $("maskWmInstall").textContent=missing?"Download watermark detectors":"Enable watermark detectors";
+  $("maskWmInstall").disabled=running||S.prep.running||(missing&&!$("maskWmConfirm").checked);
+  if(running){
+    clearTimeout(S.prep.wmTimer);
+    S.prep.wmTimer=setTimeout(maskInfo,1500);
+  }
+}
+async function maskWatermarkInstall(){
+  if(S.prep.wmInstalling)return;
+  S.prep.wmInstalling=true;
+  const token=$("maskWmToken").value, confirmed=$("maskWmConfirm").checked;
+  $("maskWmToken").value="";
+  maskWatermarkInstallShow(S.prep.maskOpts||{});
+  try{
+    const ans=await api("/api/masks/watermark_fetch",{token,confirmed});
+    if(S.prep.maskOpts?.watermark)S.prep.maskOpts.watermark.fetch=ans.fetch;
+  }catch(e){$("maskWmInstallStatus").textContent=e.message;}
+  finally{
+    S.prep.wmInstalling=false;
+    await maskInfo();
+  }
+}
 // why Make masks / Preview can't go yet ("" when they can)
 function maskBlocked(r) {
   if (!r.pictures) return "No pictures in the training folder.";
+  if ($("maskWmOnly").checked || $("maskWatermarks").checked) {
+    const w=r.watermark||{};
+    if (S.prep.wmInstalling || w.fetch?.state==="running") return "Installing watermark detectors…";
+    if (!w.ready) return "Install or enable a watermark detector first.";
+  }
   if ($("maskWmOnly").checked) return "";
   if ($("maskRmbg").checked) return maskRmbgBlocked(r);
   if ($("maskSam").checked) return (r.sam || {}).path ? "" : "Download SAM 3.1 first.";
@@ -9902,6 +9953,11 @@ function maskShow(r) {
   else if (!wm && wmBox.dataset.before != null) { wmBox.checked = wmBox.dataset.before === "1"; delete wmBox.dataset.before; }
   wmBox.disabled = wm;
   wmHint.textContent = wm ? "On, as part of Just hide the watermarks." : wmHint.dataset.text;
+  wmBox.closest("label").style.display = wm ? "none" : "";
+  wmHint.style.display = wm ? "none" : "";
+  subj.closest("label").style.display = wm ? "none" : "";
+  $("maskSubjectHint").style.display = wm ? "none" : "";
+  maskWatermarkInstallShow(r);
   // Trace watermark shape: for either watermark choice, when SAM 3.1 is downloaded
   const samHere = !!(r.sam || {}).path, tr = $("maskWmTrace");
   $("maskWmTraceBox").style.display = wm || wmBox.checked ? "" : "none";
@@ -9911,7 +9967,7 @@ function maskShow(r) {
   $("maskWmTraceHint").textContent = samHere ? "SAM 3.1 outlines the watermark inside each box the detectors find, " +
     "so only the letters or logo are blacked out, not the whole box. Off, or where SAM finds nothing: the whole box. " +
     "Fast on a GPU, a few seconds a picture on the CPU." :
-    "Needs SAM 3.1: choose SAM 3.1 under 1 and press Download. Until then the whole box is blacked out.";
+    "Needs SAM 3.1: switch back to subject masking, choose SAM 3.1 and press Download. Until then the whole box is blacked out.";
   $("maskSubjectHint").textContent = wm ? "Not for Just hide the watermarks: nobody is looked for." :
     rb ? "Not for RMBG-3.0: it masks every subject in the picture. Paint out anyone else in the mask editor." : (sam ? (!r.faces ? "Needs face detection, which isn't installed here (run install_fizgig.py)." :
     r.baselines ? "Finds your subject by their face, with the Look Filter's 3 baselines, and keeps only what's on them." :
@@ -9922,7 +9978,11 @@ function maskShow(r) {
     r.baselines ? "Finds your subject by their face, with the Look Filter's 3 baselines; everyone else counts as background." :
     "Needs the Look Filter's 3 baselines: choose them and scan the folder (the last card on this tab), then come back.") +
     (r.faces && r.baselines && !subj.disabled ? chars : "");
-  $("maskRun").disabled = !!maskBlocked(r) || S.prep.running;
+  const blocked=maskBlocked(r);
+  $("maskRun").disabled = !!blocked || S.prep.running;
+  $("maskSamPreview").disabled=!!blocked||S.prep.running||(!wm&&rb&&$("maskRmbgRefinish").checked);
+  $("maskRun").title=blocked;
+  $("maskSamPreview").title=blocked;
 }
 // Make masks' Stop asks twice, like the training Stop: the first press turns it into "Confirm stop" for 30 s
 const MASK_STOP = {timer: null};

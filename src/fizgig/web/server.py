@@ -314,6 +314,10 @@ def _side_extras() -> dict:
         from fizgig.web import prep_jobs
         if prep_jobs.busy():
             jobs.append({"what": "Image Prep", "done": 0, "total": 0, "tab": "prep"})
+        from fizgig.dataset import watermark_install
+        wf = watermark_install.status()
+        if wf["state"] == "running":
+            jobs.append({"what": "Watermark detectors", "done": wf["done"], "total": wf["total"], "tab": "prep"})
     except Exception:
         pass
     try:
@@ -4109,7 +4113,7 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as e:
                 return self.json({"error": str(e)}, 400)
         if path == "/api/masks/info":              # Image Prep's Make masks card: what's there for this folder
-            from fizgig.dataset import automask, charmask
+            from fizgig.dataset import automask, charmask, watermark_install
             folder = (qs.get("folder") or [""])[0]
             pics = automask.pictures(folder) if folder and os.path.isdir(folder) else []
             have = sum(1 for p in pics if mask_for_stem(folder, os.path.splitext(os.path.basename(p))[0]))
@@ -4120,7 +4124,7 @@ class Handler(BaseHTTPRequestHandler):
                               "faces": prep_jobs.faces_available(), "sam": _sam_info(), "tagger": _tagger_info(),
                               "taggers": _taggers_info(),
                               "chars": _char_info(), "who": charmask.WHO, "drawn_kinds": charmask.KIND_LABELS_DRAWN,
-                              "rmbg": _rmbg_info()})
+                              "rmbg": _rmbg_info(), "watermark": watermark_install.info()})
         if path == "/api/prep/summary":            # the What will happen card
             from fizgig.dataset import prep as _prep
             g = lambda k, d="": (qs.get(k) or [d])[0]
@@ -5688,6 +5692,25 @@ class Handler(BaseHTTPRequestHandler):
                 from fizgig.dataset import taggers
                 taggers.get(b.get("tagger")).download(user_data.MODELS_DIR)
                 return self.json({"ok": True, "tagger": _tagger_info(), "taggers": _taggers_info()})
+            if path == "/api/masks/watermark_fetch":
+                from fizgig.dataset import watermark_install
+                import ipaddress
+                token = str(b.get("token") or "")
+                try:
+                    if token and not ipaddress.ip_address(self.client_address[0]).is_loopback:
+                        raise ValueError("Enter the API key on the Fizgig computer itself, or set CIVITAI_API_TOKEN on the host.")
+                    if prep_jobs.busy():
+                        raise ValueError("Wait for the current Image Prep job to finish.")
+                    def activate(key, new):
+                        with _lock:
+                            p = load_prefs()
+                            p["detector_off"] = [x for x in (p.get("detector_off") or []) if x != key]
+                            if new:
+                                p["detector_" + key] = ""  # use the newly installed default file
+                            _write_json(PREFS_FILE, p)
+                    return self.json({"ok": True, "fetch": watermark_install.start(token, b.get("confirmed"), activate)})
+                except ValueError as e:
+                    return self.json({"error": str(e)}, 400)
             if path == "/api/masks/sam_fetch":      # SAM 3.1 into the models folder (1.75 GB, once)
                 from fizgig.dataset import sammask
                 sammask.download(user_data.MODELS_DIR)

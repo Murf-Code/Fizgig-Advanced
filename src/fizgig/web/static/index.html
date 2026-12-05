@@ -517,13 +517,14 @@
                 photo-masklabel.png; the pictures themselves don't change.</div>
               <div class="card-content">
                 <div class="field-hint" id="maskInfo"></div>
-                <div class="mask-step">1. How the masks are made</div>
+                <div class="mask-step" id="maskMethodStep">1. How the masks are made</div>
                 <input type="checkbox" id="maskSam" hidden>
                 <input type="checkbox" id="maskRmbg" hidden>
                 <span class="seg" id="maskMethod"><button class="btn" data-sam="0">Quick finder</button><button
                   class="btn" data-sam="1">SAM 3.1: from words</button><button
                   class="btn" data-sam="2">RMBG-3.0: soft mattes</button></span>
                 <div class="field-hint" id="maskMethodHint"></div>
+                <button class="btn btn-sm" id="maskWmBack" style="display:none">Change to subject masking</button>
                 <div id="maskWhoBox">
                   <div class="field-row"><span class="field-label">Who's in your pictures:</span>
                     <span class="seg" id="maskWho"></span></div>
@@ -604,6 +605,24 @@
                 <div class="field-hint radio-hint" id="maskWmHint">Finds watermarks and signatures with the two watermark detectors
                   (Anime/furry/drawn characters, Body-part and watermark detectors) and blacks them out of each mask,
                   so training ignores them.</div>
+                <div id="maskWmSetup" class="tc-box" style="display:none">
+                  <div class="field-label">Watermark detectors</div>
+                  <div class="field-hint" id="maskWmInstallStatus" role="status" aria-live="polite"></div>
+                  <div id="maskWmInstallForm">
+                    <div id="maskWmDownloadConsent">
+                      <div class="field-hint">Downloads the two documented Civitai models:
+                        <a href="https://civitai.com/models/311866?modelVersionId=350000" target="_blank" rel="noopener">Watermark (s)</a> and
+                        <a href="https://civitai.com/models/311869?modelVersionId=350003" target="_blank" rel="noopener">NSFW Watermark (s)</a>.
+                        Review their terms before continuing. Conversion installs temporary dependencies.
+                        A .pt is executable pickle; the temporary environment is not a security sandbox.</div>
+                      <label class="checkbox-label"><input type="checkbox" id="maskWmConfirm"> I trust these sources and agree to their model terms and local conversion.</label>
+                      <div class="field-row"><label for="maskWmToken">Civitai API key (if required)</label>
+                        <input type="password" id="maskWmToken" autocomplete="off" placeholder="Optional · not saved"></div>
+                    </div>
+                    <button class="btn btn-primary" id="maskWmInstall">Download watermark detectors</button>
+                  </div>
+                  <button class="btn btn-sm" id="maskWmConfigure">Manage YOLO detectors</button>
+                </div>
                 <div id="maskWmTraceBox" style="display:none">
                   <label class="checkbox-label"><input type="checkbox" id="maskWmTrace"> Trace watermark shape with SAM 3.1</label>
                   <div class="field-hint radio-hint" id="maskWmTraceHint"></div>

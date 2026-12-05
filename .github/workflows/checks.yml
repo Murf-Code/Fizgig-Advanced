@@ -25,6 +25,10 @@ jobs:
           pip install bitsandbytes==0.50.2
       - name: Refined INT4 download and file discovery regressions
         run: python -m pytest -q checks/test_model_files.py checks/test_refined_int4_archive.py
+      - name: Watermark detector installation safety and UI wiring
+        run: |
+          python -m pytest -q checks/test_watermark_install.py
+          node --check src/fizgig/web/static/app.js
       - name: Optimizer VRAM panel regressions
         run: |
           node checks/test_optimizer_vram_tabs.cjs
