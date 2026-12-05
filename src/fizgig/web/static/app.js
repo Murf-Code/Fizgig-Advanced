@@ -340,8 +340,8 @@ function trainingMotionEntrance(node, kind) {
       series.forEach(n=>group.append(n));
     }
   } else if (kind==="progress") {
-    const arc = node.querySelector(".training-progress-arc");
-    if (arc) trainingAnimate(arc,[{strokeDashoffset:"100"},{strokeDashoffset:arc.style.strokeDashoffset}],{duration:560});
+    const fill = node.querySelector("#runBar");
+    if (fill) trainingAnimate(fill,[{transform:"scaleX(0)"},{transform:"scaleX(1)"}],{duration:480});
   } else if (kind==="tiles") {
     [...node.children].forEach((tile,i)=>trainingAnimate(tile,[{opacity:.25,transform:"translateY(7px)"},{opacity:1,transform:"translateY(0)"}],
       {duration:360,delay:Math.min(i,7)*45,fill:"backwards"}));
@@ -365,7 +365,7 @@ function trainingMotionWatch(node, kind) {
   // rescan when they come forward; no animation is consumed while inactive.
   trainingMotionObserver.observe(node);
 }
-const TRAINING_MOTION_TARGETS="[data-training-motion], .timestep-map, .total-vram-bar, .training-progress-ring, .loss-graph-plot, #runTiles, #runSummary, .training-log-card, .training-core-card, .training-model-preset, .training-more-settings";
+const TRAINING_MOTION_TARGETS="[data-training-motion], .timestep-map, .total-vram-bar, #trainingFlatProgress, .loss-graph-plot, #runTiles, #runSummary, .training-log-card, .training-core-card, .training-model-preset, .training-more-settings";
 function trainingMotionReset(front) {
   if(!front)return;
   for(const node of front.querySelectorAll(TRAINING_MOTION_TARGETS)){
@@ -390,7 +390,7 @@ function trainingMotionScan() {
   if (!front || !$("tab-training").classList.contains("active")) return;
   for (const node of front.querySelectorAll(TRAINING_MOTION_TARGETS)) {
     const kind = node.dataset.trainingMotion || (node.matches(".timestep-map")?"timestep":node.matches(".total-vram-bar")?"memory":
-      node.matches(".loss-graph-plot")?"loss":node.matches(".training-progress-ring")?"progress":node.id==="runTiles"?"tiles":"card");
+      node.matches(".loss-graph-plot")?"loss":node.id==="trainingFlatProgress"?"progress":node.id==="runTiles"?"tiles":"card");
     trainingMotionWatch(node,kind);
   }
 }
@@ -4523,17 +4523,14 @@ function showProgress(p, state, name, extraNote) {
   for (const id of ["runBar", "sideRunBar"]) $(id).parentElement.dataset.state = state;
   $("runName").textContent = name || "";
   const progress = ["running","starting","pausing","paused"].includes(state) ? Math.round(pct)+"%" : "";
-  const ring = $("trainingProgressRing");
-  if (ring) {
+  const flat = $("trainingFlatProgress");
+  if (flat) {
     const percent = Number.isFinite(pct) ? Math.min(100,Math.max(0,pct)) : 0;
     const display = Math.round(percent)+"%";
-    const arc = ring.querySelector(".training-progress-arc");
-    const label = ring.querySelector(".training-progress-number");
-    ring.dataset.percent = String(percent);
-    ring.setAttribute("aria-label","Run progress: "+display);
-    arc.style.strokeDashoffset = String(100-percent);
-    if (label.textContent !== display) label.textContent=display;
-    trainingMotionWatch(ring,"progress");
+    flat.dataset.percent = String(percent);
+    flat.setAttribute("aria-valuenow",String(percent));
+    $("trainingProgressPercent").textContent=display;
+    trainingMotionWatch(flat,"progress");
   }
   if ($("trainingTabProgress")) $("trainingTabProgress").textContent = progress;
   if ($("trainingEdgeProgress")) $("trainingEdgeProgress").textContent = progress;
@@ -7805,7 +7802,7 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
     metrics=el("div",{class:"lg-metrics"});
     groupMetrics=el("div",{class:"lg-group-metrics"});
     metadata=el("div",{class:"lg-metadata"});
-    box.append(el("div",{class:"lg-compact-header"},el("div",{},el("h3",{text:"Training loss"}),el("div",{class:"lg-compact-sub",text:"Click a series to show or hide it"})),settingsPanel),
+    box.append(el("div",{class:"lg-compact-header"},el("h3",{text:"Training loss",title:"Click a series to show or hide it"}),settingsPanel),
       legend,svgHost,read,metrics,groupMetrics,metadata);
   } else box.append(el("div", {class: "field-row loss-graph-ctl"},
     el("span", {class: "field-label", text: "Smoothing:"}), smooth, ctl("Log scale", log), ctl("Clip outliers", clip),
