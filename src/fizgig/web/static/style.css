@@ -6386,9 +6386,9 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training .training-search-result small { color:var(--text-secondary); text-align:right; }
 #tab-training .training-search-result:hover { background:var(--bg-hover); }
 #tab-training .training-search-hit { outline:2px solid var(--accent); outline-offset:3px; border-radius:8px; }
-#tab-training .training-section-links { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 14px; }
-#tab-training .training-section-links button { border:1px solid var(--border); background:var(--bg-inset); color:var(--text-secondary); border-radius:999px; padding:6px 10px; font:inherit; font-size:11.5px; cursor:pointer; }
-#tab-training .training-section-links button:hover { border-color:var(--accent); color:var(--text-primary); }
+#tab-training .training-section-links:not(.training-more-tabs) { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 14px; }
+#tab-training .training-section-links:not(.training-more-tabs) button { border:1px solid var(--border); background:var(--bg-inset); color:var(--text-secondary); border-radius:999px; padding:6px 10px; font:inherit; font-size:11.5px; cursor:pointer; }
+#tab-training .training-section-links:not(.training-more-tabs) button:hover { border-color:var(--accent); color:var(--text-primary); }
 #tab-training .training-leaf .section-card { margin:0; min-width:0; border-radius:14px; background:var(--bg-raised); box-shadow:none; padding-bottom:10px; }
 #tab-training .training-leaf .section-card > .card-title { padding:13px 16px 9px; font-size:14px; }
 #tab-training .training-leaf .section-card > .card-content { padding:8px 16px 10px; min-width:0; }
@@ -6424,8 +6424,8 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 }
 @media(prefers-reduced-motion:reduce) { #tab-training .training-leaf { transition:none; } }
 
-#tab-training .training-section-links button:disabled { opacity:.5; cursor:default; }
-#tab-training .training-section-links button:disabled:hover { border-color:var(--border); color:var(--text-secondary); }
+#tab-training .training-section-links:not(.training-more-tabs) button:disabled { opacity:.5; cursor:default; }
+#tab-training .training-section-links:not(.training-more-tabs) button:disabled:hover { border-color:var(--border); color:var(--text-secondary); }
 #tab-training .training-leaf .form-row { scroll-margin-top:110px; }
 #tab-training .training-leaf .section-card { scroll-margin-top:110px; }
 /* Container-based fallback also works when a wide window has a narrow central pane. */
@@ -6617,11 +6617,12 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 
 /* Keep secondary monitoring views accessible without stacking them under the plot. */
 #tab-training .training-monitor-secondary { grid-column:1/-1; min-width:0; }
-#tab-training .training-monitor-tabs { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:5px; align-items:stretch; }
+#tab-training :is(.training-monitor-tabs,.training-more-tabs) { display:grid; gap:5px; align-items:stretch; margin:0; }
+#tab-training .training-monitor-tabs { grid-template-columns:repeat(4,minmax(0,1fr)); }
 #tab-training .training-monitor-tab { position:relative; min-width:0; border:1px solid var(--border); border-radius:10px; background:var(--bg-raised); color:var(--text-secondary); padding:10px 12px; text-align:left; font:inherit; font-size:12px; font-weight:600; cursor:pointer; }
 #tab-training .training-monitor-tab:hover { color:var(--text-primary); border-color:var(--accent-border); }
 #tab-training .training-monitor-tab[aria-expanded=true] { color:var(--accent-text); background:var(--bg-raised); border-color:var(--accent-border); border-bottom-color:var(--bg-raised); border-radius:10px 10px 0 0; z-index:1; }
-#tab-training .training-monitor-panel { position:relative; margin-top:-1px; min-width:0; border:1px solid var(--accent-border); border-radius:0 0 12px 12px; background:var(--bg-raised); }
+#tab-training :is(.training-monitor-panel,.training-more-panels) { position:relative; margin-top:-1px; min-width:0; border:1px solid var(--accent-border); border-radius:0 0 12px 12px; background:var(--bg-raised); }
 #tab-training .training-monitor-panel[hidden],#tab-training .training-monitor-detail[hidden],#tab-training #trainingSummaryEmpty[hidden] { display:none!important; }
 #tab-training .training-monitor-detail { min-width:0; }
 #tab-training .training-monitor-detail-body { padding:12px; min-width:0; }
@@ -6635,7 +6636,7 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training .training-core-card .total-vram-summary { align-items:center; }
 #tab-training .training-core-card .vram-view-switch { margin:0; }
 #tab-training .training-core-card .vram-view-switch button { padding:4px 7px; }
-@container training-leaf (max-width:560px) { #tab-training .training-monitor-tabs { gap:3px; } #tab-training .training-monitor-tab { font-size:11px; padding:8px 5px; text-align:center; overflow-wrap:anywhere; } }
+@container training-leaf (max-width:560px) { #tab-training :is(.training-monitor-tabs,.training-more-tabs) { gap:3px; } #tab-training .training-monitor-tab { font-size:11px; padding:8px 5px; text-align:center; overflow-wrap:anywhere; } }
 
 /* Training dashboard: dominant original graph, compact category cards and quiet motion. */
 .fg-training-dashboard { display:grid; gap:12px; min-width:0; margin:8px 0; }
@@ -6872,17 +6873,12 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training .training-more-empty,
 #tab-training .training-more-panels > .extras-divider { display:none!important; }
 #tab-training .training-more-body { display:block; padding:0 10px 10px; }
-#tab-training .training-more-tabs { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:5px; margin:0; }
-#tab-training .training-more-tabs .training-monitor-tab { border-radius:10px 10px 0 0; padding:9px 10px; text-align:left; font-size:12px; }
-#tab-training .training-more-tabs .training-monitor-tab[aria-expanded=true] { border-color:var(--accent-border); border-bottom-color:var(--bg-raised); color:var(--accent-text); background:var(--bg-raised); z-index:1; }
-#tab-training .training-more-panels { margin-top:-1px; border:1px solid var(--accent-border); border-radius:0 0 10px 10px; min-width:0; }
 #tab-training .training-more-folder { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; align-items:start; padding:8px; min-width:0; animation:fg-detail-enter 150ms ease-out; }
 #tab-training .training-more-folder > .section-card { min-width:0; }
 #tab-training .training-more-folder > :is(#sec-params,#sec-model,#sec-edit,#sec-slider,#sec-finetune,#sec-refmod,#sec-other) { grid-column:1/-1; }
 #tab-training .training-more-folder > .section-card:only-child { grid-column:1/-1; }
 @container training-leaf (max-width:700px) {
   #tab-training .training-more-folder { grid-template-columns:minmax(0,1fr); }
-  #tab-training .training-more-tabs .training-monitor-tab { padding:7px 4px; font-size:11px; text-align:center; overflow-wrap:anywhere; }
 }
 @media(prefers-reduced-motion:reduce) { #tab-training .training-more-folder { animation:none; } }
 
@@ -6890,13 +6886,12 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training .training-more-settings { background:transparent; border:0; border-radius:0; }
 #tab-training .training-more-body { padding:0; }
 #tab-training .training-more-panels[hidden] { display:none!important; }
-#tab-training .training-more-settings:not(.folder-open) .training-more-tabs .training-monitor-tab { border-radius:10px; }
-#tab-training .training-more-settings .training-more-tabs { margin:0; }
-#tab-training .training-more-tabs .training-monitor-tab:focus-visible { outline-offset:-2px; }
+#tab-training .training-monitor-tab:focus-visible { outline-offset:-2px; }
+#tab-training .training-monitor-tab:disabled { opacity:.5; cursor:default; }
+#tab-training .training-monitor-tab:disabled:hover { color:var(--text-secondary); border-color:var(--border); }
 
 /* Model-specific settings remain schema-owned inside the real Training form.
    Native top-layer dialog avoids clipping by either layered workspace leaf. */
-#tab-training .training-more-tabs { grid-template-columns:repeat(3,minmax(0,1fr)); }
 #tab-training #sec-core-learning .training-model-open { display:flex; grid-column:1/-1; align-items:center; gap:9px; width:100%; min-width:0; box-sizing:border-box; margin:0 0 2px; padding:8px 10px; text-align:left; border:1px solid var(--accent); border-radius:9px; background:color-mix(in srgb,var(--accent) 10%,var(--bg-inset)); color:var(--text-primary); white-space:normal; }
 #tab-training #sec-core-learning .training-model-open:not(:disabled):hover { background:color-mix(in srgb,var(--accent) 19%,var(--bg-inset)); border-color:var(--accent-hover); }
 #tab-training .training-model-open:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
