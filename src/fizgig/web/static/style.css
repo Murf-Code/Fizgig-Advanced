@@ -6393,13 +6393,13 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training .training-workspace-status:empty, #tab-training .training-workspace-notice:empty { display:none; }
 #tab-training .training-workspace-notice { margin:12px 24px 0; overflow-wrap:anywhere; }
 #tab-training .training-leaves { position:relative; isolation:isolate; overflow:clip; margin:16px 20px 28px; padding:2px 2px 12px; }
-#tab-training .training-leaf { box-sizing:border-box; width:calc(100% - var(--leaf-peek)); min-width:0; border:1px solid var(--border); border-radius:20px; padding:16px; background:var(--bg-surface); box-shadow:0 8px 24px color-mix(in srgb,var(--shadow) 45%,transparent); container:training-leaf / inline-size; transition:transform var(--leaf-motion),filter var(--leaf-motion); }
+#tab-training .training-leaf { box-sizing:border-box; width:calc(100% - var(--leaf-peek)); min-width:0; border:1px solid var(--border); border-radius:20px; padding:16px; background:var(--bg-surface); box-shadow:0 8px 24px color-mix(in srgb,var(--shadow) 45%,transparent); container:training-leaf / inline-size; transition:transform var(--leaf-motion),filter 330ms ease-in-out; }
 #tab-training .training-settings-leaf { transform:translateX(0); }
 #tab-training .training-monitor-leaf { transform:translateX(var(--leaf-peek)); }
 #tab-training .training-leaves[data-leaf=settings] .training-settings-leaf,
 #tab-training .training-leaves[data-leaf=training] .training-monitor-leaf { position:relative; z-index:3; filter:none; }
 #tab-training .training-leaves[data-leaf=settings] .training-monitor-leaf,
-#tab-training .training-leaves[data-leaf=training] .training-settings-leaf { position:absolute; left:2px; top:10px; min-height:calc(100% - 28px); z-index:1; pointer-events:none; filter:brightness(.91); }
+#tab-training .training-leaves[data-leaf=training] .training-settings-leaf { position:absolute; left:2px; top:10px; min-height:calc(100% - 28px); z-index:1; pointer-events:none; filter:brightness(.85) blur(2px); }
 #tab-training .training-leaves[data-leaf=settings] .training-monitor-leaf { transform:translateX(var(--leaf-peek)); transform-origin:right top; }
 #tab-training .training-leaves[data-leaf=training] .training-settings-leaf { transform:translateX(0); transform-origin:left top; }
 #tab-training .training-leaf-edge { position:absolute; z-index:4; top:15px; width:calc(var(--leaf-peek) - 7px); height:180px; display:flex; align-items:center; flex-direction:column; gap:12px; padding:12px 4px; border:0; border-radius:10px; background:var(--bg-raised); color:var(--text-secondary); cursor:pointer; font:inherit; font-weight:600; }
@@ -6616,14 +6616,14 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training .training-leaves[data-leaf=settings] .training-leaf-edge { right:2px; }
 #tab-training .training-leaves[data-leaf=training] .training-leaf-edge { left:2px; align-items:flex-start; border-radius:17px 0 0 17px; }
 #tab-training .training-leaf-edge:hover { background:color-mix(in srgb,var(--accent) 9%,transparent); transition-duration:85ms; }
-/* The rear page responds immediately to the full clickable strip, then settles gently on exit. */
+/* Rear sheets remain softly defocused; the clickable edge brightens them without changing focus. Both sheets ease into their new depth on a switch. */
 #tab-training .training-leaves[data-leaf=settings] .training-monitor-leaf,
 #tab-training .training-leaves[data-leaf=training] .training-settings-leaf {
-  transition:transform var(--leaf-motion),filter 160ms ease-out;
+  transition:transform var(--leaf-motion),filter 330ms ease-in-out;
 }
 #tab-training .training-leaves[data-leaf=settings]:has(.training-leaf-edge:is(:hover,:focus-visible)) .training-monitor-leaf,
 #tab-training .training-leaves[data-leaf=training]:has(.training-leaf-edge:is(:hover,:focus-visible)) .training-settings-leaf {
-  filter:brightness(1.06); transition:transform var(--leaf-motion),filter 85ms ease-out;
+  filter:brightness(1.06) blur(2px); transition:transform var(--leaf-motion),filter 330ms ease-in-out;
 }
 @media(prefers-reduced-motion:reduce) {
   #tab-training .training-leaves .training-leaf { transition:none!important; }
