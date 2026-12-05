@@ -6721,3 +6721,25 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 @keyframes fg-live-breathe { 0%,100% { opacity:1; } 50% { opacity:.48; } }
 .fg-live-dot { animation:fg-live-breathe 2.4s ease-in-out infinite; }
 @media(prefers-reduced-motion:reduce) { .fg-live-dot { animation:none; } }
+
+
+/* Block-swap summary: compact, neutral, no duplicate capacity gauge. */
+#tab-training .form-row[data-key="BLOCKS_SWAP"] .row-note.block-swap-memory-note:not(:empty) {
+  padding:0; margin:7px 0 0; background:transparent; border:0; color:var(--text-secondary); font-size:11px; line-height:1.4;
+}
+#tab-training .block-memory-summary { display:grid; gap:7px; padding:9px 10px; border:1px solid var(--border); border-radius:9px; background:var(--bg-inset); color:var(--text-secondary); min-width:0; }
+#tab-training .block-memory-title { font-size:11px; color:var(--text-primary); font-weight:600; }
+#tab-training .block-memory-rows { display:grid; gap:4px; }
+#tab-training .block-memory-row { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:3px 10px; }
+#tab-training .block-memory-row > span { color:var(--text-secondary); }
+#tab-training .block-memory-row > b { font-weight:600; color:var(--text-primary); font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+#tab-training .block-memory-good { color:var(--success)!important; }
+#tab-training .block-memory-caution { color:var(--warning-text-soft)!important; }
+#tab-training .block-memory-danger { color:var(--danger-text)!important; }
+#tab-training .block-memory-warning { border-left:2px solid currentColor; padding-left:7px; font-size:11px; line-height:1.4; }
+#tab-training .block-memory-details { border-top:1px solid var(--border); padding-top:6px; min-width:0; color:var(--text-secondary); }
+#tab-training .block-memory-details > summary { cursor:pointer; font-size:11px; color:var(--text-secondary); }
+#tab-training .block-memory-details > summary:hover { color:var(--text-primary); }
+#tab-training .block-memory-detail-body { display:grid; gap:6px; margin-top:8px; }
+#tab-training .block-memory-detail-title { margin-top:5px; font-weight:600; color:var(--text-primary); }
+#tab-training .block-memory-pending { color:var(--text-secondary); padding:5px 0; }
