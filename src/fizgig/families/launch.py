@@ -2455,6 +2455,20 @@ def start_problems(desc, inputs):
     from fizgig.families import checks
     v = inputs
     out = checks.learning_rate(v)
+    from fizgig.training import vesper
+    if vesper.is_candidate(v.get("OPTIMIZER_TYPE"), v.get("OPTIMIZER_ARGS")) and not ft_on(desc, v):
+        tokens, _ = option_tokens(desc, v)
+        lw = v.get("loss_watch") or {}
+        out += vesper.recipe_problems(
+            args=v.get("OPTIMIZER_ARGS"),
+            selective=desc.key == "krea2" and "training_method=global_replay" in tokens and "selective_block_check=1" in tokens,
+            compensation="selective_compensation=1" in tokens, finetune=False,
+            accumulation=v.get("GRADIENT_ACCUMULATION") or 1, rate=v.get("LEARNING_RATE"),
+            ema=str(v.get("FAMILY_EMA") or desc.ema_default).split(" ")[0],
+            adaptive=bool(v.get("ADAPTIVE_LR")), per_image=bool(lw.get("per_image_lr")),
+            recaption=bool(lw.get("recaption")), early_stop=str(v.get("VALIDATION_EARLY_STOP") or "").lower() in ("1", "true", "on", "yes"),
+            staged=stage_mp(desc, v), warmup=bool(lw.get("warmup")),
+            scheduler=v.get("LR_SCHEDULER") or "constant", warmup_steps=v.get("LR_WARMUP_STEPS") or 0)
     from fizgig.training.optimizer_me import BOUNDED_ME
     if _s(v.get("OPTIMIZER_TYPE")).lower() in BOUNDED_ME:
         if (desc.key != "krea2" or ft_on(desc, v) or slider_on(desc, v) or edit_on(desc, v)

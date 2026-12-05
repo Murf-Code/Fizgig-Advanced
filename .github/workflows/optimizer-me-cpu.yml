@@ -32,6 +32,9 @@ on:
       - 'checks/test_optimizer_me_choices.py'
       - 'checks/test_lr_hint_optimizer.py'
       - 'src/fizgig/training/optimizer_me.py'
+      - 'src/fizgig/training/vesper*.py'
+      - 'checks/test_vesper_wip_integration.py'
+      - 'src/fizgig/web/server.py'
       - 'src/fizgig/training/adam_bounded_optimizer.py'
   pull_request:
     branches: [WIP]
@@ -74,3 +77,6 @@ jobs:
           python -m pytest -q checks/test_muon_batched_lerp.py checks/test_polora_skip.py checks/test_polora_stacked.py checks/test_polora_adaptive.py checks/test_optimizers.py checks/test_optimizers_upstream.py checks/test_polora_boxes.py checks/test_optimizer_tooltips.py
       - name: UI branch optimizer choices and learning-rate hints
         run: python -m pytest -q checks/test_optimizer_me_choices.py checks/test_lr_hint_optimizer.py
+
+      - name: Vesper-ME trainer entry, resume and probe guards
+        run: python -m pytest -q checks/test_vesper_wip_integration.py

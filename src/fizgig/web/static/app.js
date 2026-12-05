@@ -2359,6 +2359,7 @@ const TSD_ONLY_KEYS = new Set(["ball_iters", "max_delta_norm", "ridge_eps", "bal
   "research_r13", "tangent_lr_scale", "budget", "tangent_clip", "tangent_steps", "tangent_floor", "budget_min", "budget_beta", "budget_fast_beta"]);
 const VESPER_ARGS = "magnitude_scale=3 balance=False max_delta_norm=0.1 ball_iters=1 tangent_lr_scale=2 budget=snr_inv tangent_clip=1.0 research_r13=compact";
 function isVesper(values) {
+  values = values || {};
   return String(values.OPTIMIZER_TYPE || "").toLowerCase() === "lora_tsd" &&
     /(?:^|\s)research_r13=compact(?:\s|$)/.test(String(values.OPTIMIZER_ARGS || ""));
 }
@@ -4740,6 +4741,7 @@ const RESUME_KEYS = ["SAMPLE_PROMPT", "SAMPLE_PAIRS", "SAMPLE_PAIRED", "SAMPLE_S
 function resumeMarks() {
   const r = S.run || {}, on = r.state === "paused" && r.family === S.family && r.resume_mode !== "ft";
   const keys = new Set([...RESUME_KEYS, ...Object.keys(SIZE_KEYS)]);
+  if(isVesper(r.values)){keys.delete("LEARNING_RATE");for(const k of Object.keys(SIZE_KEYS))keys.delete(k);}
   document.querySelectorAll(".form-row[data-key]").forEach((row) =>
     row.classList.toggle("row-resume", on && keys.has(row.dataset.key)));
 }
@@ -4749,8 +4751,8 @@ async function resumeClick() {
   // the previews as the Samples tab has them now (prompts, seed, size, steps, CFG, Turbo strength, the preview
   // checkpoint tick), block swap, the save schedule and the learning rate go with the resume
   const samples = r.family === S.family ? Object.fromEntries(RESUME_KEYS
-    .filter((k) => k in S.values).map((k) => [k, S.values[k]])) : {};
-  const diff = r.family === S.family ? Object.keys(SIZE_KEYS).filter((k) => S.values[k] !== undefined &&
+    .filter((k) => k in S.values && !(isVesper(was)&&k==="LEARNING_RATE")).map((k) => [k, S.values[k]])) : {};
+  const diff = r.family === S.family && !isVesper(was) ? Object.keys(SIZE_KEYS).filter((k) => S.values[k] !== undefined &&
     String(S.values[k]).trim() !== "" && Number(S.values[k]) !== Number(was[k])) : [];
   if (!diff.length) { box.style.display = "none"; return start("/api/resume", {samples}); }
   const say = diff.map((k) => `${SIZE_KEYS[k]} ${was[k] || "?"} → ${S.values[k]}`).join(", ");
@@ -4823,17 +4825,18 @@ async function pollRun() {
   const pausing = !!(r.running && r.pause);
   const savedPause = r.state === "paused" && !r.running && !!r.resume;
   const ftNow = r.values && r.values.FAMILY_KIND && /fine-tune/i.test(String(r.values.FAMILY_KIND));
+  const epochPauseOnly = ftNow || isVesper(r.values);
   const pb = $("btnPause");
   // Only show Saved after the trainer has exited and the backend has
   // confirmed a resumable restore point. Never infer success from save_stop
   // alone: that flag also remains true while the checkpoint is being written.
   pb.textContent = savedPause ? "Saved" :
-    !pausing ? "Pause" : r.save_stop ? "Saving…" : ftNow ? "Pausing…" : "Save & stop";
-  pb.disabled = savedPause || !r.running || (pausing && (!!r.save_stop || !!ftNow));
+    !pausing ? "Pause" : r.save_stop ? "Saving…" : epochPauseOnly ? "Pausing…" : "Save & stop";
+  pb.disabled = savedPause || !r.running || (pausing && (!!r.save_stop || !!epochPauseOnly));
   pb.classList.toggle("is-saved", savedPause);
   pb.title = savedPause ? "Restore point saved. Use Continue to resume training." :
     !pausing ? "Stop cleanly at the end of this epoch, with a saved state that Resume carries on from"
-    : "Don't wait for the epoch's end: save a restore point after the current step, then stop. Resume carries on " +
+    : epochPauseOnly ? "Waiting for the epoch or rotation boundary." : "Don't wait for the epoch's end: save a restore point after the current step, then stop. Resume carries on " +
       "from it, mid-epoch";
   if (pausing && r.save_stop) $("runStatus").textContent = "Saving restore point, then stopping…";
   else if (pausing && r.save_stop_note) {

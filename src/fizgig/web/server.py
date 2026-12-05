@@ -2494,11 +2494,18 @@ def _stop_and_wait(timeout=20.0):
     return True
 
 
+def _vesper_values(vals):
+    from fizgig.training.vesper import is_candidate
+    return is_candidate((vals or {}).get("OPTIMIZER_TYPE"), (vals or {}).get("OPTIMIZER_ARGS"))
+
+
 def _save_stop(out, stage, fam, vals, saving):
     """Pause's second press (its button reads Save & stop then): the trainer saves a full restore point after the
     current step (`.savestop_now`, as Save now's request) and exits; the run ends paused, so Resume carries on from
     there. A restore point that can't be saved leaves `.savestop_failed` (why): the run trains on and still pauses at
     the epoch's end."""
+    if _vesper_values(vals):
+        return {"error": "Vesper-ME pauses at an epoch boundary; mid-epoch Save & stop is not supported."}
     if saving:
         return {"ok": True}
     if stage != "Training":
@@ -5347,6 +5354,18 @@ class Handler(BaseHTTPRequestHandler):
                 if last["state"] != "paused" or not last["resume"]:
                     return self.json({"error": "No paused run to resume."}, 400)
                 last["values"] = dict(last["values"] or {})
+                vesper_resume = _vesper_values(last["values"])
+                samples = b.get("samples") if isinstance(b.get("samples"), dict) else {}
+                if vesper_resume:
+                    for key, value in [(k, b.get(k)) for k in _SIZE_KEYS] + [("LEARNING_RATE", samples.get("LEARNING_RATE"))]:
+                        if value is None or not str(value).strip():
+                            continue
+                        try:
+                            same = float(value) == float(last["values"].get(key))
+                        except (ValueError, TypeError):
+                            same = str(value) == str(last["values"].get(key))
+                        if not same:
+                            return self.json({"error": "Vesper-ME requires the original learning rate and dataset resolution on resume."}, 400)
                 for k in _SIZE_KEYS:                     # Resume at the size the form has now: caches again first
                     if str(b.get(k) or "").strip():
                         last["values"][k] = str(b[k]).strip()
@@ -5477,7 +5496,7 @@ class Handler(BaseHTTPRequestHandler):
                 _d = get_family(fam)
                 _ft = _d is not None and vals and form._kind(_d, vals) == "finetune"
                 append_log("\n⏸ Pause requested: the run stops cleanly at the end of this epoch."
-                           + ("" if _ft else " Press Save & stop to stop sooner, after the current step, with a "
+                           + ("" if _ft or _vesper_values(vals) else " Press Save & stop to stop sooner, after the current step, with a "
                                              "restore point.") + "\n")
                 return self.json({"ok": True})
             if path == "/api/fetch":

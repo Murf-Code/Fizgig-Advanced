@@ -30,6 +30,62 @@ def resolved_epochs(steps_per_epoch, short=False):
 COMPACT_ARGS = ("magnitude_scale=3 balance=False max_delta_norm=0.1 ball_iters=1 "
                 "tangent_lr_scale=2 budget=snr_inv tangent_clip=1.0 research_r13=compact")
 
+def is_candidate(optimizer, args):
+    """Recognize the serialized compact recipe without importing torch."""
+    if str(optimizer or "").strip().lower() != "lora_tsd":
+        return False
+    import ast
+    tokens = [t.split("=", 1)[1] for t in str(args or "").split() if t.startswith("research_r13=")]
+    if not tokens:
+        return False
+    try:
+        value = ast.literal_eval(tokens[-1])
+    except (ValueError, SyntaxError):
+        value = tokens[-1]
+    return value == "compact"
+
+
+def recipe_problems(*, args, selective, compensation, finetune, accumulation, rate, ema,
+                    adaptive, per_image, recaption, early_stop, staged, warmup=False,
+                    scheduler="constant", warmup_steps=0):
+    from fizgig.training.optimizers import parse_optimizer_args
+    errors = []
+    def need(condition, message):
+        if not condition:
+            errors.append("Vesper-ME: " + message)
+    def equal(value, target):
+        try:
+            return float(value) == target
+        except (TypeError, ValueError, OverflowError):
+            return False
+    try:
+        canonical = parse_optimizer_args(args or "") == parse_optimizer_args(COMPACT_ARGS)
+    except ValueError:
+        canonical = False
+    need(canonical, "use the validated compact optimizer arguments.")
+    need(selective and not finetune, "requires Krea 2 Selective Global Replay.")
+    need(not compensation, "Selective LR compensation must be off.")
+    need(equal(accumulation, 1), "Gradient accumulation must be 1.")
+    need(equal(rate, .005), "Learning rate must be 0.005.")
+    need(equal(ema, .98), "EMA must be 0.98.")
+    need(not adaptive, "Adaptive LR must be off.")
+    need(not per_image, "Per-image LR must be off.")
+    need(not recaption, "Auto-recaption must be off.")
+    need(not early_stop, "Validation early stop must be off.")
+    need(not staged, "Staged training must be off.")
+    need(not warmup, "Look warm-up must be off.")
+    need(str(scheduler or "constant").lower() == "constant" and equal(warmup_steps or 0, 0),
+         "Use a constant LR schedule with zero warm-up steps.")
+    return errors
+
+
+def require_resume_recipe(meta, *, order, rate, batch, accumulation):
+    if (meta.get("epoch_order") != order or meta.get("learning_rate") != rate
+            or meta.get("batch_size", 1) != batch
+            or meta.get("gradient_accumulation_steps") != accumulation):
+        raise RuntimeError("Vesper WIP resume requires unchanged training order, rate and batching")
+
+
 def verify_sources():
     folder = Path(__file__).parent
     path = folder / (SOURCE_NAME + ".py")
@@ -46,13 +102,13 @@ def load_compact():
     verify_sources()
     return importlib.import_module("fizgig.training." + SOURCE_NAME).LoRATSD
 
-def shadow_gate(rows, expected_probes=(8,16,24)):
+def shadow_gate(rows, expected_probes=(8,16,24), *, allow_unscored=False):
     """Only real, complete, same-input probes qualify the accelerated path."""
     probes = [r["selective_probe"]["speed_shadow"] for r in rows
               if r.get("selective_probe", {}).get("speed_shadow")]
     parity = (bool(expected_probes) and [p["step"] for p in probes] == list(expected_probes)
               and all(p["pairs"] == 224 and len(p["blocks"]) == 28
-                      and p["valid_reference_blocks"] > 0
+                      and (p["valid_reference_blocks"] > 0 or (allow_unscored and p["valid_reference_blocks"] == 0))
                       and not p["invalid_pairs"] and not p["pair_mismatches"]
                       and 0 <= p["fallbacks"] <= p["pairs"]
                       and p["mask_match"]
@@ -211,7 +267,7 @@ def check_input(control, index, initial, digest, components, active=None):
     return None if active is None else sorted(set(active) ^ set(row["active_blocks"]))
 
 
-def validate_fast_probe(snapshot, step, *, prior=None):
+def validate_fast_probe(snapshot, step, *, prior=None, allow_unscored=False):
     """Verify same-state evidence, recompute EMA and require exact decision parity.
 
     The persisted prior is checked against live driver state before the step
@@ -225,7 +281,7 @@ def validate_fast_probe(snapshot, step, *, prior=None):
         reject("missing same-state fast audit")
     report = snapshot.get("speed_shadow", {})
     try:
-        if not shadow_gate([{"selective_probe": snapshot}], (step,))["passed"]:
+        if not shadow_gate([{"selective_probe": snapshot}], (step,), allow_unscored=allow_unscored)["passed"]:
             reject("pair/block/mask parity")
         if any(type(report[k]) is not int for k in ("step","pairs","fallbacks","invalid_pairs","pair_mismatches","valid_reference_blocks","valid_candidate_blocks")):
             reject("invalid audit counts")
@@ -264,7 +320,7 @@ def validate_fast_probe(snapshot, step, *, prior=None):
                 reject("observability mismatch")
             for key,value in (("reference",x),("candidate",y)):
                 if value is not None: scores[key][int(i)]=value
-        if not scores["reference"] or any(report["valid_"+k+"_blocks"]!=len(s) for k,s in scores.items()):
+        if (not scores["reference"] and not allow_unscored) or any(report["valid_"+k+"_blocks"]!=len(s) for k,s in scores.items()):
             reject("invalid scored block count")
         cosines=snapshot["cosines"]
         if len(cosines)!=len(scores["candidate"]) or {int(i):s for i,s in cosines.items()} != scores["candidate"]:

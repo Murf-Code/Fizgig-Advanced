@@ -1,0 +1,90 @@
+"""Regression coverage for WIP integration, not a CUDA throughput qualification."""
+import ast
+from pathlib import Path
+
+import pytest
+
+from fizgig.training import vesper
+from fizgig.families import form, launch
+from fizgig.families.registry import get
+
+
+def test_resume_accum_is_initialized_before_real_trainer_guard():
+    # Inspect the actual trainer path: a component-only continuation test missed this.
+    path = Path(__file__).resolve().parents[1] / "src/fizgig/families/train.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_train_family")
+    assign = [n.lineno for n in fn.body if isinstance(n, ast.Assign) and
+              any(isinstance(t, ast.Name) and t.id == "accum" for t in n.targets)]
+    guard = next(n for n in ast.walk(fn) if isinstance(n, ast.Call) and
+                 isinstance(n.func, ast.Attribute) and n.func.attr == "require_resume_recipe")
+    assert len(assign) == 1 and assign[0] < guard.lineno
+    meta = {"epoch_order": {"order": 1}, "learning_rate": .005, "gradient_accumulation_steps": 1}
+    vesper.require_resume_recipe(meta, order={"order": 1}, rate=.005, batch=1, accumulation=1)
+    for change in ({"rate": .004}, {"batch": 2}, {"accumulation": 2}, {"order": {}}):
+        with pytest.raises(RuntimeError, match="unchanged"):
+            vesper.require_resume_recipe(meta, **({"order": {"order": 1}, "rate": .005,
+                                                "batch": 1, "accumulation": 1} | change))
+
+
+@pytest.mark.parametrize("changes, message", [
+    ({"ADAPTIVE_LR": True}, "Adaptive LR"),
+    ({"KREA2_SELECTIVE_BLOCK_CHECK": False}, "Selective Global Replay"),
+    ({"LEARNING_RATE": ".004"}, "Learning rate"),
+    ({"GRADIENT_ACCUMULATION": "2"}, "Gradient accumulation"),
+    ({"FAMILY_EMA": "Off"}, "EMA"),
+    ({"KREA2_WARMUP_LOOK": True}, "Look warm-up"),
+    ({"LR_WARMUP_STEPS": "1"}, "constant LR schedule"),
+])
+def test_launch_refuses_incompatible_vesper(tmp_path, changes, message):
+    desc = get("krea2")
+    values = {**form.DEFAULTS, "OPTIMIZER_TYPE": "lora_tsd", "OPTIMIZER_ARGS": vesper.COMPACT_ARGS,
+              "KREA2_TRAINING_METHOD": "Global replay", "KREA2_SELECTIVE_BLOCK_CHECK": True,
+              "KREA2_SELECTIVE_COMPENSATION": False, "LEARNING_RATE": ".005",
+              "FAMILY_EMA": "0.98 (recommended)", "GRADIENT_ACCUMULATION": "1",
+              "ADAPTIVE_LR": False, "KREA2_PER_IMAGE_LR": False, "KREA2_WARMUP_LOOK": False,
+              "KREA2_AUTO_RECAPTION": False, "VALIDATION_EARLY_STOP": False,
+              "STAGE_MP": "Off", "LR_SCHEDULER": "constant", "LR_WARMUP_STEPS": "0"}
+    def problems(v):
+        inputs = form.inputs(desc, v, models={}, python="python", repo_dir=str(tmp_path),
+                             image_folder=str(tmp_path), cache_root=str(tmp_path), samples_dir=str(tmp_path))
+        return [e for e in launch.start_problems(desc, inputs) if e.startswith("Vesper-ME:")]
+    assert problems(values) == []
+    assert any(message in e for e in problems({**values, **changes}))
+
+
+def zero_probe(prior=None):
+    prior = [None]*28 if prior is None else prior
+    blank = {"score": None, "reason": "zero", "observability": None}
+    report = {"step": 8 if prior == [None]*28 else 16, "pairs": 224,
+              "fallbacks": 224, "invalid_pairs": 0, "pair_mismatches": 0,
+              "valid_reference_blocks": 0, "valid_candidate_blocks": 0,
+              "mask_match": True, "reference_active": list(range(28)),
+              "candidate_active": list(range(28)), "reference_ema": [None]*28,
+              "candidate_ema": [None]*28, "reference_pair_seconds": 0.,
+              "candidate_pair_seconds": 0., "max_term_relative_error": 0.,
+              "blocks": {str(i): {"matched": True, "missing": False, "reference": dict(blank),
+                                   "candidate": dict(blank)} for i in range(28)}}
+    return {"same_state_fast_gate": True, "speed_shadow": report, "cosines": {},
+            "same_state_prior_ema": prior, "same_state_decay": .5}
+
+
+def test_no_score_probe_is_valid_runtime_but_not_research_qualification():
+    for prior in ([None]*28, [.2]*28):
+        probe = zero_probe(prior)
+        step = probe["speed_shadow"]["step"]
+        report = vesper.validate_fast_probe(probe, step, prior=prior, allow_unscored=True)
+        assert report["candidate_active"] == list(range(28))
+        with pytest.raises(RuntimeError, match="mismatch"):
+            vesper.validate_fast_probe(probe, step, prior=prior)
+        probe["speed_shadow"]["pair_mismatches"] = 1
+        with pytest.raises(RuntimeError, match="mismatch"):
+            vesper.validate_fast_probe(probe, step, prior=prior, allow_unscored=True)
+
+
+def test_vesper_mid_epoch_save_stop_does_not_create_request(tmp_path):
+    from fizgig.web import server
+    result = server._save_stop(str(tmp_path), "Training", "krea2",
+                               {"OPTIMIZER_TYPE": "lora_tsd", "OPTIMIZER_ARGS": vesper.COMPACT_ARGS}, False)
+    assert "epoch boundary" in result["error"]
+    assert not (tmp_path / ".savestop_now").exists()

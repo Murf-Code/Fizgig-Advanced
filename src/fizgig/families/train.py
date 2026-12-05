@@ -1760,13 +1760,14 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                         and parse_optimizer_args(optimizer_args or "").get("research_r13") == "compact")
     if vesper_candidate:
         from fizgig.training import vesper
-        if (parse_optimizer_args(optimizer_args or "") != parse_optimizer_args(vesper.COMPACT_ARGS)
-                or not selective_global_replay or selective_compensation or finetune
-                or int(gradient_accumulation_steps) != 1 or float(learning_rate) != .005
-                or float(ema_decay) != .98 or adaptive_lr or per_image_lr
-                or auto_recaption or validation_early_stop or stage_dataset_config):
-            raise RuntimeError("Vesper-ME WIP requires the validated compact recipe, Krea 2 Selective Global Replay, "
-                               "LR .005, EMA .98, accumulation 1, no compensation/adaptive LR or staged training")
+        issues = vesper.recipe_problems(
+            args=optimizer_args, selective=selective_global_replay, compensation=selective_compensation,
+            finetune=finetune, accumulation=gradient_accumulation_steps, rate=learning_rate,
+            ema=ema_decay, adaptive=adaptive_lr, per_image=per_image_lr, recaption=auto_recaption,
+            early_stop=validation_early_stop, staged=stage_dataset_config,
+            warmup=warmup_look_outliers, scheduler=lr_scheduler, warmup_steps=lr_warmup_steps)
+        if issues:
+            raise RuntimeError("; ".join(issues))
         vesper.verify_sources()
         max_grad_norm = 0.0  # Round 13 performs gauge-invariant tangent clipping internally.
         logger.info("[vesper] WIP candidate: compact Round 13, guarded same-state accelerated selector")
@@ -3046,6 +3047,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         ema = _ema_class(net, float(ema_decay))
         logger.info(f"[ema] ON at decay {float(ema_decay):g} - checkpoints and previews use the running average")
 
+    accum = 1 if slider else max(1, int(gradient_accumulation_steps or 1))
     start_epoch = global_step = 0
     resume_mid = None                # a Save & stop restore point: where inside its epoch the run stopped
     resume_es = None                 # the early stop's count, from the resumed state
@@ -3055,11 +3057,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         start_epoch, global_step, meta = _load_state(resume_state_dir, net, optimizer, device, state_arch,
                                                      untagged_own=desc.resumes_untagged_states, driver=driver,
                                                      already_resolved=True)
-        if vesper_candidate and (meta.get("epoch_order") != _order_contract
-                                 or meta.get("learning_rate") != box_learning_rate
-                                 or meta.get("batch_size", 1) != bsz
-                                 or meta.get("gradient_accumulation_steps") != accum):
-            raise RuntimeError("Vesper WIP resume requires unchanged training order, rate and batching")
+        if vesper_candidate:
+            vesper.require_resume_recipe(meta, order=_order_contract, rate=box_learning_rate,
+                                         batch=bsz, accumulation=accum)
         if bool(meta.get("selective_compensation", False)) != selective_compensation:
             raise RuntimeError("Resume requires the same Selective LR compensation setting as the saved state.")
         if selective_compensation and (not meta.get("own_state") or meta.get("selective_global_replay") is None):
@@ -3144,7 +3144,6 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     # Gradient accumulation (Krea 2's rule): N micro-batches average into one update - each loss is divided by N, the
     # optimizer steps every N and at every epoch end (a partial group is flushed), so updates per epoch are
     # ceil(steps / N) and the schedule runs in those updates. Sliders already backpropagate two poles per step: 1.
-    accum = 1 if slider else max(1, int(gradient_accumulation_steps or 1))
     updates_per_epoch = math.ceil(steps_per_epoch / accum)
     if accum > 1:
         logger.info(f"[grad_accum] {accum} micro-batches per optimizer step (effective batch {accum}); "
@@ -4091,7 +4090,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         selective_snapshot = driver.selective_snapshot_before_step() if selective_global_replay else None
         if vesper_candidate and driver.selective_probe_due:
             vesper.validate_fast_probe(selective_snapshot, driver._selective_optimizer_steps + 1,
-                                       prior=driver._selective_scores)
+                                       prior=driver._selective_scores, allow_unscored=True)
         if selective_compensation:
             scale = driver.selective_learning_multiplier()
             optimizer.step(learning_multiplier=scale)
