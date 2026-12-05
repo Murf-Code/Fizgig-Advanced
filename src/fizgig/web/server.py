@@ -2566,7 +2566,7 @@ def _stop_paused():
 UPLOAD_EXTS = (MEDIA - {".gif", ".webm"}) | {".txt", ".caption", ".json", ".zip"}
 UPLOAD_DEFAULT = os.path.join(BASE_DIR, "training_data")     # when Preferences has no input folder set
 UPLOAD_FILES = os.path.join(BASE_DIR, "uploads")              # single files: a context LoRA, a test photo
-UPLOAD_FILE_EXTS = (UPLOAD_EXTS - {".zip"}) | {".safetensors", ".onnx"}      # .onnx: a YOLO face model (Image Prep)
+UPLOAD_FILE_EXTS = (UPLOAD_EXTS - {".zip"}) | {".safetensors", ".onnx", ".pt"}  # single detector files, never dataset media
 
 
 def uploads_root() -> str:
@@ -3199,7 +3199,7 @@ def _upload_target(folder, name, single):
     ext = os.path.splitext(name)[1].lower()
     if single:
         if ext not in UPLOAD_FILE_EXTS:
-            raise ValueError(f"{name}: not a LoRA (.safetensors), face model (.onnx), picture, clip or song.")
+            raise ValueError(f"{name}: not a LoRA (.safetensors), detector (.onnx or .pt), picture, clip or song.")
         dest = UPLOAD_FILES
     else:
         # "name/sub/folder": a folder upload that keeps its sub-folders (Include sub-folders)

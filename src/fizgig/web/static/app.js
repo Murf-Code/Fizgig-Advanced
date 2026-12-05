@@ -11754,7 +11754,7 @@ function detectorsShow(models) {
     q=>faceSettingsSave({detector_add:{path:q,label:addName.value.trim(),kind:addKind.value}},"Model added to the list."));
   const addUpload=uploadButton({kind:"path",key:"CUSTOM_DETECTOR",accept:detectorAccept(),detector:true},addPath,addModel);
   const add = el("div", {class: "field-row prep-opts det-add"}, el("span", {class: "field-label", text: "Add model:"}),
-    addPath, el("button", {class: "btn btn-sm", text: "Choose…", title: "Pick the .onnx on the machine running Fizgig",
+    addPath, el("button", {class: "btn btn-sm", text: "Choose…", title: "Choose an ONNX or YOLO .pt detector",
       onclick: () => pick(addPath.value, false, (p) => { addPath.value = p; if(detectorPt(p))addModel(p); })}),
     addName, addKind, addUpload.btn, addUpload.status, el("button", {class: "btn btn-sm", text: "Add model", onclick: () => {
       if (!addPath.value.trim()) { $("prepFaceMsg").textContent = "Pick a model file or folder first."; return; }
@@ -11763,8 +11763,8 @@ function detectorsShow(models) {
   box.append(table, add);
 }
 async function faceSettingsSave(changes, msg) {
-  try { faceSettingsShow(await api("/api/prep/face_settings", changes), msg); prepSummary(); maskInfo(); }
-  catch (e) { $("prepFaceMsg").textContent = e.message; }
+  try { faceSettingsShow(await api("/api/prep/face_settings", changes), msg); prepSummary(); maskInfo(); return true; }
+  catch (e) { $("prepFaceMsg").textContent = e.message; return false; }
 }
 function faceSettingsWire() {
   // the YOLO detectors section remembers whether it was open (closed the first time)
@@ -21338,7 +21338,8 @@ function uploadButton(r, input, set) {
       if(r.detector){
         input.value=res.data.path;
         say(detectorPt(res.data.path)?"Uploaded · converting to ONNX…":"Uploaded · registering detector…");
-        await set(res.data.path);
+        const ok=await set(res.data.path);
+        say(ok===false?"Detector registration or conversion failed. See Image Prep status.":"Detector ready.",ok===false);
         return;
       }
       if (res.skipped) {                     // the same file is already there: use it, nothing to send

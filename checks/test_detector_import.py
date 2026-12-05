@@ -69,3 +69,18 @@ def test_ui_wiring():
     assert 'confirm(' not in local and 'confirmed:' not in local
     assert 'accept:detectorAccept(),detector:true' in js
     assert 'detectorImport(p,{type:"face"}' in js
+
+
+def test_pt_upload_is_single_file_only():
+    # Evaluate the actual extension policy without starting the web server.
+    import ast
+    root=Path(__file__).resolve().parents[1]
+    tree=ast.parse((root/"src/fizgig/web/server.py").read_text(encoding="utf-8"))
+    policy={"MEDIA":{".png",".jpg",".gif",".webm"}}
+    for node in tree.body:
+        if isinstance(node,ast.Assign) and any(isinstance(t,ast.Name) and t.id in
+                ("UPLOAD_EXTS","UPLOAD_FILE_EXTS") for t in node.targets):
+            exec(compile(ast.Module(body=[node],type_ignores=[]),"<upload policy>","exec"),policy)
+    assert ".pt" in policy["UPLOAD_FILE_EXTS"]
+    assert ".onnx" in policy["UPLOAD_FILE_EXTS"]
+    assert ".pt" not in policy["UPLOAD_EXTS"]
