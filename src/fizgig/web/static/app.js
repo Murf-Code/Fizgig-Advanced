@@ -4853,7 +4853,7 @@ async function pollRun(signal) {
   const accept = runResponse();
   let result;
   try { result = await api("/api/run", undefined, signal); } catch (e) { return; }
-  if (!accept()) return;
+  if (signal?.aborted || !accept()) return;
   S.run = result;
   trainingLiveIndicator();
   startupOffer();
@@ -5338,7 +5338,7 @@ async function pollStats(signal) {
   const accept = statsResponse();
   let s;
   try { s = await api("/api/stats", undefined, signal); } catch (e) { return; }     // the server restarts
-  if (!accept()) return;
+  if (signal?.aborted || !accept()) return;
   S.stats = s;
   const gb = (b) => (b / 2 ** 30).toFixed(1);
   const meter = (label, value, frac, warn) => el("div", {class: "meter" + (warn ? " warn" : "")},
@@ -5716,7 +5716,7 @@ async function loadGallery() {
   const vj = S.viewJob;
   const out = (vj && vj.output_dir) || S.run.output_dir || S.values.LORA_OUTPUT_DIR || S.outputDefault;   // empty = default
   const host = $("gallery");
-  if (!out) { host.innerHTML = ""; $("galleryControls").style.display = "none"; return; }
+  if (!out) { host.innerHTML = ""; S.gal = null; $("galleryControls").style.display = "none"; return; }
   const sep = out.includes("\\") ? "\\" : "/";
   const dir = out + sep + "sample";
   // the run picked here stays picked until another run starts (or another job is loaded)
@@ -5750,8 +5750,8 @@ async function loadGallery() {
   // redrawn only when something changed (a new preview, another run or view), and never under a clip or song that
   // is playing - the 15 s refresh used to rebuild the gallery and stop it
   // (with each picture's prompt and the epochs' records: one written after its pictures appear still redraws)
-  const sig = JSON.stringify([dir, run, view, training(), S.fam && S.fam.key,
-    g.items, g.prompts || [], g.epoch_prompts || {}, g.loras || {}, g.preview_labels || {}]);
+  const sig = JSON.stringify([dir, run, cur, !!vj, view, training(), S.fam && S.fam.key,
+    g.runs, g.items, g.prompts || [], g.epoch_prompts || {}, g.loras || {}, g.preview_labels || {}]);
   const playing = [...host.querySelectorAll("video, audio")].some((m) => !m.paused);
   if (S.gal && S.gal.sig === sig || (playing && S.gal && S.gal.run === run && S.gal.dir === dir)) {
     likenessShow(dir, g.items, run, view); styleShow(dir, g.items, run); return; }
