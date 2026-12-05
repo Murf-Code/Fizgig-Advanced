@@ -66,24 +66,36 @@ def recipe_problems(*, args, selective, compensation, finetune, accumulation, ra
     need(selective and not finetune, "requires Krea 2 Selective Global Replay.")
     need(not compensation, "Selective LR compensation must be off.")
     need(equal(accumulation, 1), "Gradient accumulation must be 1.")
-    need(equal(rate, .005), "Learning rate must be 0.005.")
+    try:
+        starting_rate = float(rate)
+        valid_rate = math.isfinite(starting_rate) and starting_rate > 0
+        if adaptive:
+            valid_rate = valid_rate and 0 < starting_rate * 1e-6 < starting_rate < starting_rate * 1e6 and math.isfinite(starting_rate * 1e6)
+    except (TypeError, ValueError, OverflowError):
+        valid_rate = False
+    need(valid_rate, "Learning rate must be positive and finite, within Adaptive LR bounds when enabled.")
     need(equal(ema, .98), "EMA must be 0.98.")
-    need(not adaptive, "Adaptive LR must be off.")
     need(not per_image, "Per-image LR must be off.")
     need(not recaption, "Auto-recaption must be off.")
     need(not early_stop, "Validation early stop must be off.")
     need(not staged, "Staged training must be off.")
     need(not warmup, "Look warm-up must be off.")
-    need(str(scheduler or "constant").lower() == "constant" and equal(warmup_steps or 0, 0),
+    need(adaptive or (str(scheduler or "constant").lower() == "constant" and equal(warmup_steps or 0, 0)),
          "Use a constant LR schedule with zero warm-up steps.")
     return errors
 
 
-def require_resume_recipe(meta, *, order, rate, batch, accumulation):
+def require_resume_recipe(meta, *, order, rate, batch, accumulation, adaptive=False, adaptive_on_val=True):
     if (meta.get("epoch_order") != order or meta.get("learning_rate") != rate
             or meta.get("batch_size", 1) != batch
             or meta.get("gradient_accumulation_steps") != accumulation):
         raise RuntimeError("Vesper WIP resume requires unchanged training order, rate and batching")
+    saved = meta.get("adaptive_lr_state")
+    if (saved is not None) != bool(adaptive):
+        raise RuntimeError("Vesper resume requires the original Adaptive LR mode")
+    if adaptive and (not isinstance(saved, dict) or not saved
+                     or meta.get("vesper_adaptive_lr_on_val") is not bool(adaptive_on_val)):
+        raise RuntimeError("Vesper resume requires saved Adaptive LR state and the original loss signal")
 
 
 def verify_sources():

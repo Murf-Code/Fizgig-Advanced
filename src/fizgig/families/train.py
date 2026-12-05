@@ -3059,7 +3059,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                                      already_resolved=True)
         if vesper_candidate:
             vesper.require_resume_recipe(meta, order=_order_contract, rate=box_learning_rate,
-                                         batch=bsz, accumulation=accum)
+                                         batch=bsz, accumulation=accum, adaptive=adaptive is not None,
+                                         adaptive_on_val=adaptive_lr_on_val)
         if bool(meta.get("selective_compensation", False)) != selective_compensation:
             raise RuntimeError("Resume requires the same Selective LR compensation setting as the saved state.")
         if selective_compensation and (not meta.get("own_state") or meta.get("selective_global_replay") is None):
@@ -3827,6 +3828,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                    "scheduler_steps": None if scheduler is None else int(scheduler.last_epoch),
                                    "scheduler_recipe": scheduler_recipe,
                                    **({"adaptive_lr_state": adaptive.state_dict()} if adaptive else {}),
+                                   **({"vesper_adaptive_lr_on_val": bool(adaptive_lr_on_val)}
+                                      if vesper_candidate and adaptive else {}),
                                    **({"mid_epoch": mid} if mid is not None else {}),
                                    **({"epoch_order": _order_contract} if _order_contract is not None and not _live_schedule else {}),
                                    **({"live_schedule_changed": True} if _live_schedule else {}),

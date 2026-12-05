@@ -3,7 +3,7 @@ name: ME optimizer CPU checks
 on:
   workflow_dispatch:
   push:
-    branches: [WIP, test/refined-int4-integration, test/layered-training-ux]
+    branches: [fizgig-wip, test/refined-int4-integration, test/layered-training-ux]
     paths:
       - '.github/workflows/optimizer-me-cpu.yml'
       - 'src/fizgig/training/muon*.py'
@@ -37,7 +37,7 @@ on:
       - 'src/fizgig/web/server.py'
       - 'src/fizgig/training/adam_bounded_optimizer.py'
   pull_request:
-    branches: [WIP]
+    branches: [fizgig-wip]
     paths:
       - '.github/workflows/optimizer-me-cpu.yml'
       - 'src/fizgig/training/**'

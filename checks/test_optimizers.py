@@ -335,20 +335,21 @@ def test_form_state_prodigy_and_muon_transitions(tmp_path):
     st_off = form.state(krea, {**vals, "KREA2_PER_IMAGE_LR": False})   # its own state is left as it is, either way
     assert "KREA2_PER_IMAGE_LR" not in st_off["force"] and "KREA2_PER_IMAGE_LR" not in st_off["disabled"]
 
-    # 2. Switching from prodigy to muon unlocks LEARNING_RATE (restores "1e-4"), strips Prodigy args,
+    # 2. The server unlocks LEARNING_RATE without silently overwriting it, strips Prodigy args,
     #    auto-fills MUON_DEFAULT_ARGS, and keeps Adaptive LR available
     vals_muon = {**vals, **st["force"], "OPTIMIZER_TYPE": "muon"}
     st_muon = form.state(krea, vals_muon)
     assert "LEARNING_RATE" not in st_muon["disabled"]
     assert "ADAPTIVE_LR" not in st_muon["disabled"]
     assert "OPTIMIZER_ARGS" not in st_muon["disabled"]
-    assert st_muon["force"]["LEARNING_RATE"] == "1e-4"
+    assert "LEARNING_RATE" not in st_muon["force"]
+    assert "Caution" in st_muon["notes"]["LEARNING_RATE"]
     assert st_muon["force"]["OPTIMIZER_ARGS"] == MUON_DEFAULT_ARGS
     assert "Newton-Schulz" in st_muon["notes"]["OPTIMIZER_TYPE"]
     assert "match_rms_adamw" in st_muon["notes"]["OPTIMIZER_ARGS"]
 
     # 3. Switching from muon back to prodigy strips Muon args, locks LR="1.0", and fills PRODIGY_DEFAULT_ARGS
-    vals_back_prodigy = {**vals_muon, **st_muon["force"], "OPTIMIZER_TYPE": "prodigy"}
+    vals_back_prodigy = {**vals_muon, **st_muon["force"], "LEARNING_RATE": "0.0001", "OPTIMIZER_TYPE": "prodigy"}
     st_back_prodigy = form.state(krea, vals_back_prodigy)
     assert st_back_prodigy["force"]["LEARNING_RATE"] == "1.0"
     assert st_back_prodigy["force"]["OPTIMIZER_ARGS"] == PRODIGY_DEFAULT_ARGS
@@ -358,9 +359,10 @@ def test_form_state_prodigy_and_muon_transitions(tmp_path):
     st_adam = form.state(krea, vals_adam)
     assert st_adam["force"]["OPTIMIZER_ARGS"] == ""
 
-    # 5. Switching from prodigy to SDXL adamw restores SDXL's 5e-5 LR and clears args
+    # 5. Server state warns about the old Prodigy LR and clears incompatible args
     st_sdxl = form.state(sdxl, {**vals, **st["force"], "OPTIMIZER_TYPE": "adamw"})
-    assert st_sdxl["force"]["LEARNING_RATE"] == "5e-5"
+    assert "LEARNING_RATE" not in st_sdxl["force"]
+    assert "Caution" in st_sdxl["notes"]["LEARNING_RATE"]
     assert st_sdxl["force"]["OPTIMIZER_ARGS"] == ""
 
 
