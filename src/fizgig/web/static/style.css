@@ -7068,3 +7068,17 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training #sec-optimizer .form-row[data-key="OPTIMIZER_ARGS"] { grid-column:1/-1; }
 #tab-training #sec-optimizer .form-row[data-key="OPTIMIZER_ARGS"] > .field-row > input { flex-basis:100%; }
 #tab-training #sec-checkpoint-state .form-group[data-group="states"] { grid-column:1/-1; }
+
+/* Keep the Krea 2 learning switches directly below EMA and Training method. */
+#tab-training #sec-core-learning .training-core-slot:is([data-training-key="KREA2_SELECTIVE_BLOCK_CHECK"],[data-training-key="KREA2_DIRECTION_EDIT"],[data-training-key="KREA2_SELECTIVE_COMPENSATION"]) .form-row.kind-check {
+  padding:2px 0; margin:0; border:0; background:transparent; box-shadow:none; border-radius:0;
+}
+#tab-training #sec-core-learning .training-core-slot:is([data-training-key="KREA2_SELECTIVE_BLOCK_CHECK"],[data-training-key="KREA2_DIRECTION_EDIT"],[data-training-key="KREA2_SELECTIVE_COMPENSATION"]) .explain-line {
+  gap:3px; min-height:24px; align-items:center;
+}
+#tab-training #sec-core-learning .training-core-slot:is([data-training-key="KREA2_SELECTIVE_BLOCK_CHECK"],[data-training-key="KREA2_DIRECTION_EDIT"],[data-training-key="KREA2_SELECTIVE_COMPENSATION"]) .checkbox-label {
+  align-items:center; min-width:0; font-size:12px; font-weight:500; line-height:1.3;
+}
+#tab-training #sec-core-learning .training-core-slot:is([data-training-key="KREA2_SELECTIVE_BLOCK_CHECK"],[data-training-key="KREA2_DIRECTION_EDIT"],[data-training-key="KREA2_SELECTIVE_COMPENSATION"]) input[type="checkbox"] {
+  flex:none; margin-top:0;
+}

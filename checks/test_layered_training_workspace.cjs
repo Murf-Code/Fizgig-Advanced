@@ -169,3 +169,15 @@ assert.ok(app.includes('text: name || label, title: name || label'));
   assert.ok(app.includes("trainingUiSections(S.fam?.form?.sections || []).filter"));
   assert.ok(app.includes("trainingUiSections(S.fam.form.sections).filter"));
 }
+
+{
+  const begin=app.indexOf("const TRAINING_CORE_CARDS ="),end=app.indexOf("function trainingCoreSlot(",begin);
+  const cards=new Function(app.slice(begin,end)+"\nreturn TRAINING_CORE_CARDS;")();
+  const keys=cards.find(c=>c.id==="learning").keys;
+  assert.equal(keys.slice(-6).join(","),"FAMILY_EMA,KREA2_TRAINING_METHOD,KREA2_SELECTIVE_BLOCK_CHECK,KREA2_DIRECTION_EDIT,KREA2_SELECTIVE_COMPENSATION,KREA2_DIRECTION_TARGET_TAGS");
+  for(const k of ["KREA2_SELECTIVE_BLOCK_CHECK","KREA2_DIRECTION_EDIT","KREA2_SELECTIVE_COMPENSATION","KREA2_DIRECTION_TARGET_TAGS"])
+    assert.equal(cards.flatMap(c=>c.keys).filter(x=>x===k).length,1);
+  assert.ok(app.includes('TRAINING_CORE_CARDS.filter(card => card.id !== "memory").flatMap(card => card.keys)'));
+  assert.ok(app.includes('slot.hidden=!!(owner?.style.display==="none"||!row||row.style.display==="none"||slot.firstElementChild?.hidden)'));
+  assert.ok(css.includes('[data-training-key="KREA2_SELECTIVE_BLOCK_CHECK"],[data-training-key="KREA2_DIRECTION_EDIT"]'));
+}
