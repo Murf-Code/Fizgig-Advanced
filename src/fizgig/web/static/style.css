@@ -7436,6 +7436,12 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 /* Run details precede graphs so the live console never moves on first data. */
 #tab-training .training-loss-region { grid-column:1/-1; min-width:0; }
 #tab-training .training-loss-region:empty { display:none; }
+/* Center the legend between the open Training log and the main plot.
+   The monitor grid has an 8px gap; the compact chart uses 4px internally.
+   Remove only the intervening top margins and offset the extra 4px. */
+#tab-training #trainingMonitorSecondary:has(#trainingLogDetail:not([hidden])) + #runLoss { margin-top:-4px; }
+#tab-training #trainingMonitorSecondary:has(#trainingLogDetail:not([hidden])) + #runLoss > .fg-training-dashboard,
+#tab-training #trainingMonitorSecondary:has(#trainingLogDetail:not([hidden])) + #runLoss .training-loss-compact { margin-top:0; }
 
 /* Matching graph geometry and an ambient ASCII signal field, at 30% preview speed. */
 #tab-training .fg-wait-plot { background:var(--bg-deep); }

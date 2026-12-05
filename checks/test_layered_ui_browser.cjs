@@ -190,6 +190,29 @@ const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default
     assert.ok(Math.abs((await page.locator("#console").boundingBox()).height-220)<1);
   }
   await page.locator("#console").evaluate(n=>{n.style.height="";n.parentElement.remove();});
+  // Measure the two actual vertical gaps with the monitor grid, open log,
+  // and real combined graph shell at both desktop and compact widths.
+  await page.evaluate(()=>{
+    const host=document.getElementById("runLoss");
+    const grid=document.createElement("div");grid.className="training-monitor-grid";
+    host.before(grid);
+    const secondary=document.createElement("div");secondary.id="trainingMonitorSecondary";secondary.className="training-monitor-secondary";
+    secondary.innerHTML='<div class="training-monitor-tabs"><button class="training-monitor-tab">Training log</button></div><div class="training-monitor-panel"><div id="trainingLogDetail" class="training-monitor-detail">Training output</div></div>';
+    grid.append(secondary,host);
+  });
+  for(const width of [800,420]){
+    await page.locator("#tab-training").evaluate((n,w)=>n.style.width=w+"px",width);
+    const gaps=await page.evaluate(()=>{
+      const log=document.getElementById("trainingMonitorSecondary").getBoundingClientRect();
+      const header=document.querySelector("#runLoss .lg-compact-header").getBoundingClientRect();
+      const plot=document.querySelector("#runLoss .training-loss-compact > .loss-graph-plot").getBoundingClientRect();
+      return {above:header.top-log.bottom,below:plot.top-header.bottom};
+    });
+    assert.ok(Math.abs(gaps.above-gaps.below)<1,JSON.stringify(gaps));
+    assert.ok(gaps.below>=3,JSON.stringify(gaps));
+  }
+  await page.locator("#trainingLogDetail").evaluate(n=>n.hidden=true);
+  assert.equal(await page.locator("#runLoss").evaluate(n=>getComputedStyle(n).marginTop),"0px");
   assert.deepEqual(errors,[]);
   console.log("Chromium: picker mouse/keyboard, filter aliases, Escape, native exclusions, restored values, three-zone graph and computed colors passed.");
  }finally{await browser.close();}
