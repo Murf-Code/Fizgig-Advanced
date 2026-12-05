@@ -113,7 +113,6 @@ _CATALOG = {
     "adamw8bit":          ("bitsandbytes", "AdamW, 8-bit state (default — the validated recipe)"),
     "adamw":              (None,           "AdamW, fp32 state, CUDA-fused where available"),
     "adamw_me":           (None, "AdamW-ME — experimental bounded non-fused foreach groups (32 MiB); not a memory improvement over native fused AdamW"),
-    "adamw8bit_me":       ("bitsandbytes", "AdamW8bit-ME — explicit native AdamW8bit alias, identical execution and state"),
     "lion_me":            ("bitsandbytes", "Lion-ME — experimental FP32 bounded packed dispatch (128 MiB), LR 0.000025"),
     "ademamix_me":        ("bitsandbytes", "AdEMAMix-ME — experimental FP32 bounded packed dispatch (32 MiB), LR 0.00025"),
     # Back 9 Nov 2026 (#312) at a FIXED rate (relative_step off, the rate is the Learning Rate box), so Adaptive LR
@@ -363,7 +362,10 @@ def owns_its_rate(optimizer) -> bool:
 
 
 def describe(name: str) -> str:
-    return _CATALOG.get(name.lower(), (None, "custom optimizer"))[1]
+    key = name.lower()
+    if key == "adamw8bit_me":  # legacy saved runs only; not a selectable optimizer
+        key = "adamw8bit"
+    return _CATALOG.get(key, (None, "custom optimizer"))[1]
 
 
 def parse_optimizer_args(raw: str) -> dict:
