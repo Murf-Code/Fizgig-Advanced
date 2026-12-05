@@ -6412,14 +6412,14 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 @media(max-width:580px){ .fg-category-grid{grid-template-columns:minmax(0,1fr);} .fg-chart-wide{grid-column:auto;} .fg-dashboard-card,.fg-validation-card{padding:9px;} }
 /* Reveals start only on first intersection; hidden content is never required for layout or interaction. */
 @keyframes fg-section-in { from{opacity:.35;transform:translateY(5px)} to{opacity:1;transform:translateY(0)} }
-@keyframes fg-axes-in { from{opacity:.2} to{opacity:1} }
+@keyframes fg-axes-in { from{opacity:0} }
 @keyframes fg-draw-in { from{transform:scaleX(var(--fg-draw-start,0))} to{transform:scaleX(1)} }
 @keyframes fg-popup-in { from{opacity:0;transform:scale(.98) translateY(-3px)} to{opacity:1;transform:scale(1) translateY(0)} }
-.fg-section-enter { animation:fg-section-in 240ms cubic-bezier(.2,.7,.25,1) both; }
-.fg-graph-enter .lg-grid,.fg-graph-enter .lg-epoch,.fg-graph-enter .lg-axis { animation:fg-axes-in 180ms ease-out both; }
+.fg-section-enter { animation:fg-section-in 240ms cubic-bezier(.2,.7,.25,1) backwards; }
+.fg-graph-enter .lg-grid,.fg-graph-enter .lg-epoch,.fg-graph-enter .lg-axis { animation:fg-axes-in 180ms ease-out backwards; }
 .fg-draw-rect { transform-box:fill-box; transform-origin:left center; animation:fg-draw-in 300ms cubic-bezier(.2,.7,.25,1) both; }
 .fg-graph-enter .fg-draw-rect { animation-delay:80ms; }
-.fg-graph-settings[open]>.fg-graph-controls,.modal-backdrop.active>.modal-window { animation:fg-popup-in 180ms ease-out both; transform-origin:top center; }
+.fg-graph-settings[open]>.fg-graph-controls,.modal-backdrop.active>.modal-window { animation:fg-popup-in 180ms ease-out backwards; transform-origin:top center; }
 @media(prefers-reduced-motion:reduce) {
   .fg-section-enter,.fg-graph-enter .lg-grid,.fg-graph-enter .lg-epoch,.fg-graph-enter .lg-axis,.fg-draw-rect,.fg-graph-settings[open]>.fg-graph-controls,.modal-backdrop.active>.modal-window { animation:none!important; transform:none!important; opacity:1!important; }
   .fg-segment-indicator { transition:none!important; }
