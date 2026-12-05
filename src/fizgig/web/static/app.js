@@ -7152,7 +7152,7 @@ function lossGraph(data, dashboard = null) {
     details.open = !!dashboard.settingsOpen;
     details.addEventListener("toggle", () => { dashboard.settingsOpen = details.open; });
     box.append(el("div", {class: "fg-card-heading"}, el("span", {text: "Combined loss graph"}),
-      details, fgExpandButton(box, "Combined loss graph", dashboard)));
+      details));
   } else box.append(controls);
   box.append(svgHost, legend, read);
   let firstDraw = true;
@@ -7444,6 +7444,38 @@ function fgExpandButton(card, title, state = null) {
   btn.addEventListener("click",()=>set(!card.classList.contains("fg-chart-expanded")));
   return btn;
 }
+// Use measured values only; no inferred memory breakdown or interpolated loss numbers.
+function fgTrainingStats(data, state) {
+  const strip = el("div",{class:"fg-stat-strip"});
+  const p = (typeof S !== "undefined" && S.run && S.run.progress) || {};
+  const pts = data.points || [], last = pts[pts.length-1];
+  const valid = v => v != null && Number.isFinite(Number(v));
+  const best = (rows) => (rows || []).filter(r=>valid(r[2])).reduce((a,r)=>!a || Number(r[2])<Number(a[2])?r:a,null);
+  const em = best(data.epoch_mean);
+  const sections = valSections((data.val || []).filter(r=>valid(r[2])));
+  const val = best(sections[sections.length-1]);
+  const step = valid(p.step) ? Number(p.step) : last && Number(last[0]);
+  const epoch = valid(p.epoch) ? Number(p.epoch) : last && Number(last[1]);
+  const rate = last && valid(last[3]) ? Number(last[3]).toExponential(2) : null;
+  const metric = (key,value,sub) => {
+    if (value == null || value === "") return;
+    const val = el("div",{class:"fg-stat-value",text:String(value)});
+    const card = el("div",{class:"fg-dashboard-card fg-stat-card"},
+      el("div",{class:"fg-stat-label",text:key}),val,sub ? el("div",{class:"field-hint",text:sub}) : null);
+    const old = state.stats && state.stats.get(key);
+    if (old != null && old !== String(value) && fgMotion() && val.animate)
+      val.animate([{opacity:.55,transform:"translateY(2px)"},{opacity:1,transform:"translateY(0)"}],{duration:160,easing:"ease-out"});
+    if (!state.stats) state.stats = new Map();
+    state.stats.set(key,String(value)); strip.append(card);
+  };
+  if (valid(step)) metric("Step",step.toLocaleString(),valid(p.total_steps) && Number(p.total_steps)>0 ? "of "+Number(p.total_steps).toLocaleString():null);
+  if (valid(epoch)) metric("Epoch",epoch,valid(p.total_epochs) && Number(p.total_epochs)>0 ? "of "+p.total_epochs:null);
+  if (p.speed != null && p.speed !== "") metric("Step speed",String(p.speed),null);
+  if (em) metric("Best epoch loss",Number(em[2]).toFixed(4),"Epoch "+em[1]+" · step "+em[0]);
+  if (val) metric("Best validation",Number(val[2]).toFixed(4),"Epoch "+val[1]+" · step "+val[0]);
+  if (rate) metric("Learning rate",rate,null);
+  return strip;
+}
 function trainingGraph(data, state) {
   state = state || {drawn:new Map(),observers:new Set()};
   const box = el("div",{class:"fg-training-dashboard"});
@@ -7454,7 +7486,7 @@ function trainingGraph(data, state) {
   state.settingsChanged = fill;
   const combined = lossGraph(data,state);
   combined.classList.add("fg-dashboard-card","fg-combined-card");
-  box.append(combined,categories);
+  box.append(fgTrainingStats(data,state),combined,categories);
   fill();
   box._dispose = () => {
     if (combined._dispose) combined._dispose();
