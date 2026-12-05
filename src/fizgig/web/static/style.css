@@ -6570,7 +6570,19 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training .training-leaf-edge { top:12px; bottom:22px; height:auto; min-height:0; width:var(--leaf-peek); box-sizing:border-box; border:0; border-radius:0 17px 17px 0; background:transparent; justify-content:flex-start; align-items:flex-end; padding:8px 7px; gap:0; transition:background 180ms ease,color 180ms ease; }
 #tab-training .training-leaves[data-leaf=settings] .training-leaf-edge { right:2px; }
 #tab-training .training-leaves[data-leaf=training] .training-leaf-edge { left:2px; align-items:flex-start; border-radius:17px 0 0 17px; }
-#tab-training .training-leaf-edge:hover { background:color-mix(in srgb,var(--accent) 5%,transparent); }
+#tab-training .training-leaf-edge:hover { background:color-mix(in srgb,var(--accent) 9%,transparent); transition-duration:85ms; }
+/* The rear page responds immediately to the full clickable strip, then settles gently on exit. */
+#tab-training .training-leaves[data-leaf=settings] .training-monitor-leaf,
+#tab-training .training-leaves[data-leaf=training] .training-settings-leaf {
+  transition:transform var(--leaf-motion),filter 160ms ease-out;
+}
+#tab-training .training-leaves[data-leaf=settings]:has(.training-leaf-edge:is(:hover,:focus-visible)) .training-monitor-leaf,
+#tab-training .training-leaves[data-leaf=training]:has(.training-leaf-edge:is(:hover,:focus-visible)) .training-settings-leaf {
+  filter:brightness(1.06); transition:transform var(--leaf-motion),filter 85ms ease-out;
+}
+@media(prefers-reduced-motion:reduce) {
+  #tab-training .training-leaves .training-leaf { transition:none!important; }
+}
 #tab-training .training-edge-handle { display:flex; flex-direction:column; align-items:center; gap:9px; box-sizing:border-box; width:42px; padding:9px 3px; border:1px solid var(--border); border-radius:11px; background:var(--bg-raised); color:var(--text-secondary); box-shadow:0 3px 12px var(--shadow); transition:background 180ms ease,border-color 180ms ease,color 180ms ease; }
 #tab-training .training-leaf-edge:hover .training-edge-handle { border-color:var(--accent-border); color:var(--accent-text); }
 #tab-training #trainingEdgeLabel { font-size:13px; }
