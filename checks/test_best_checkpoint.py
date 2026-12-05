@@ -215,7 +215,7 @@ def test_retained_checkpoint_marker_uses_committed_sidecar_and_existing_file(tmp
     old = Path(checkpoint_path(base, 128))
     old.write_bytes(b"saved")
     t.saved(.15, 128, 1)
-    save_snapshot(meta, {**t.snapshot(), "checkpoint_filename": old.name})
+    save_snapshot(str(meta), {**t.snapshot(), "checkpoint_filename": old.name})
     expected = {"mode": "train", "step": 128, "epoch": 1, "score": .15, "filename": old.name}
     assert retained_checkpoint(tmp_path, "run", "Smoothed training loss") == expected
     new = Path(checkpoint_path(base, 260))
@@ -223,13 +223,13 @@ def test_retained_checkpoint_marker_uses_committed_sidecar_and_existing_file(tmp
     # A candidate or an uncommitted save cannot move the star.
     assert retained_checkpoint(tmp_path, "run", "train") == expected
     t.saved(.13, 260, 2)
-    save_snapshot(meta, {**t.snapshot(), "checkpoint_filename": new.name})
+    save_snapshot(str(meta), {**t.snapshot(), "checkpoint_filename": new.name})
     assert retained_checkpoint(tmp_path, "run", "train")["step"] == 260
     assert retained_checkpoint(tmp_path, "run", "Off") is None
     assert retained_checkpoint(tmp_path, "run", "Fixed validation loss") is None
     new.unlink()
     assert retained_checkpoint(tmp_path, "run", "train") is None
-    save_snapshot(meta, {**t.snapshot(), "checkpoint_filename": old.name})
+    save_snapshot(str(meta), {**t.snapshot(), "checkpoint_filename": old.name})
     assert retained_checkpoint(tmp_path, "run", "train") is None
 
 
@@ -240,12 +240,12 @@ def test_retained_checkpoint_marker_validation_and_legacy_metadata(tmp_path):
     legacy.write_bytes(b"saved")
     t = RollingBest("validation")
     t.saved(.1234, 0, 0, seg=0)
-    save_snapshot(meta, t.snapshot())
+    save_snapshot(str(meta), t.snapshot())
     assert retained_checkpoint(tmp_path, "run", "Fixed validation loss") == {
         "mode": "validation", "step": 0, "epoch": 0, "score": .1234, "filename": legacy.name}
     for bad in ({"step": True}, {"epoch": -1}, {"score": float("nan")}, {"score": "0.1"},
                 {"mode": "train"}, {"checkpoint_filename": "../unrelated.safetensors"}):
-        save_snapshot(meta, {**t.snapshot(), **bad})
+        save_snapshot(str(meta), {**t.snapshot(), **bad})
         assert retained_checkpoint(tmp_path, "run", "validation") is None
     meta.write_text("{", encoding="utf-8")
     assert retained_checkpoint(tmp_path, "run", "validation") is None
