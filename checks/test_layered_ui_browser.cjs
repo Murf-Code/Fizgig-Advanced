@@ -61,6 +61,11 @@ const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default
   assert.equal(new Set(colors).size,3);
   await page.locator(".tm-zone").nth(1).click();
   assert.equal(await page.locator(".tm-zone").nth(1).getAttribute("aria-pressed"),"true");
+  // Serve the real local ASCII asset in the isolated browser fixture.
+  await page.evaluate(data=>{
+    const original=window.fetch;
+    window.fetch=(url,...args)=>url==="/pigeon-frames.json"?Promise.resolve({ok:true,json:async()=>data}):original(url,...args);
+  },JSON.parse(fs.readFileSync(path.join(dir,"pigeon-frames.json"),"utf8")));
   // Exercise the actual empty-chart renderer for idle, first cache stage and run failure.
   await page.addScriptTag({content:"(()=>{"+slice("/* TRAINING_STARTUP_BEGIN */","/* TRAINING_STARTUP_END */")+slice("function drawTrainingLoss(","async function runLossTick(")+"\nconst S={run:{state:'idle'}};const $=id=>document.getElementById(id);const activeTab=()=> 'training';const closeTrainingGraph=()=>{};window.testStartup=(run)=>{S.run=run;drawTrainingLoss(null);};})();"});
   await page.evaluate(()=>{
@@ -71,14 +76,55 @@ const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default
   const shells=page.locator("#runLoss .fg-wait-plot");
   assert.equal(await shells.count(),5);
   assert.equal(await page.locator("#runLoss .fg-wait-message").first().textContent(),"Ready to train");
+  assert.equal(await page.locator("#runLoss .fg-signal-field").count(),4);
+  assert.equal(await page.locator("#runLoss .fg-signal-field.is-live").count(),0);
+  assert.equal(await page.locator("#runLoss .fg-signal-column").count(),116);
+  const signalStyles=()=>page.locator("#runLoss .fg-signal-field").evaluateAll(nodes=>nodes.map(n=>n.dataset.signalStyle));
+  const expectedStyles=["digital-waterfall","digital-waveform","matrix-breathing","signal-field"];
+  assert.deepEqual((await signalStyles()).sort(),expectedStyles);
   assert.equal(await page.locator("#runLoss .fg-wait-pigeon").count(),0);
   assert.ok((await shells.first().boundingBox()).height>100);
   await page.evaluate(()=>window.testStartup({state:"running",lora:"new",stage:"Cache Preparation",progress:{note:"Caching pictures: 2 of 5"}}));
   assert.equal(await shells.count(),5);
   assert.equal(await page.locator("#runLoss .fg-wait-pigeon").count(),1);
-  assert.equal(await page.locator("#runLoss .fg-startup-note").textContent(),"Caching pictures: 2 of 5");
+  await page.waitForFunction(()=>document.querySelectorAll("#runLoss .fg-pigeon-frame").length===8);
+  assert.equal(await page.locator("#runLoss img.fg-wait-pigeon").count(),0);
+  assert.equal(await page.locator("#runLoss .fg-wait-message").first().textContent(),"Waiting for training data");
+  assert.equal(await page.locator("#runLoss .fg-startup-note,.fg-startup-detail,.fg-startup-log-link").count(),0);
+  assert.equal(await page.locator("#runLoss .fg-signal-field.is-live").count(),4);
+  const firstStyles=await signalStyles();
+  assert.deepEqual([...firstStyles].sort(),expectedStyles);
+  await page.evaluate(()=>window.testStartup({state:"running",lora:"new",stage:"Training"}));
+  assert.deepEqual(await signalStyles(),firstStyles,"Stage changes must not reshuffle the loaders");
+  assert.equal(await page.locator("#runLoss .fg-signal-column > span").first().evaluate(n=>getComputedStyle(n).animationName),"none","Reduced motion must stop all ASCII loaders");
+  await page.emulateMedia({reducedMotion:"no-preference"});
+  const periods=await page.locator("#runLoss .fg-signal-field").evaluateAll(nodes=>Object.fromEntries(nodes.map(n=>[n.dataset.signalStyle,getComputedStyle(n.querySelector(".fg-signal-column > span")).animationDuration])));
+  assert.deepEqual(periods,{"matrix-breathing":"24.43s","signal-field":"24.43s","digital-waterfall":"4.2s","digital-waveform":"19.33s"});
+  // Fill the actual data rectangle and place the text over the animation.
+  for(const width of [800,420]){
+    await page.locator("#tab-training").evaluate((n,w)=>n.style.width=w+"px",width);
+    const geometry=await page.locator("#runLoss .fg-signal-field").evaluateAll(nodes=>nodes.map(field=>{
+      const f=field.getBoundingClientRect(),p=field.closest(".fg-wait-plot").getBoundingClientRect();
+      const label=field.parentElement.querySelector(".fg-wait-message"),l=label.getBoundingClientRect();
+      return {width:f.width,height:f.height,plotWidth:p.width,plotHeight:p.height,
+        centered:Math.abs(l.x+l.width/2-f.x-f.width/2)<2 && Math.abs(l.y+l.height/2-f.y-f.height/2)<2,
+        overlay:getComputedStyle(label).zIndex==="1"};
+    }));
+    for(const g of geometry){
+      assert.ok(Math.abs(g.width-(g.plotWidth-78))<3,JSON.stringify(g));
+      assert.ok(Math.abs(g.height-(g.plotHeight-41))<3,JSON.stringify(g));
+      assert.ok(g.centered&&g.overlay,JSON.stringify(g));
+    }
+  }
+  await page.locator("#tab-training").evaluate(n=>n.style.width="800px");
+  const pigeon=await page.locator("#runLoss .fg-wait-pigeon").evaluate(n=>({width:n.getBoundingClientRect().width,height:n.getBoundingClientRect().height,plotHeight:n.closest(".fg-wait-plot").getBoundingClientRect().height}));
+  assert.ok(Math.abs(pigeon.width-166.4)<1,JSON.stringify(pigeon));
+  assert.ok(pigeon.height>0&&pigeon.height<pigeon.plotHeight,JSON.stringify(pigeon));
+  await page.emulateMedia({reducedMotion:"reduce"});
+  assert.equal(await page.locator("#runLoss .lg-metric").count(),5);
+  assert.deepEqual(await page.locator("#runLoss .lg-metric b").allTextContents(),["","","","",""]);
   await page.evaluate(()=>window.testStartup({state:"failed",lora:"new"}));
-  assert.equal(await shells.count(),1);
+  assert.equal(await shells.count(),5);
   assert.equal(await page.locator("#runLoss .fg-wait-pigeon").count(),0);
   await page.evaluate(()=>window.testStartup({state:"idle"}));
   assert.equal(await shells.count(),5);

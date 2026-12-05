@@ -1658,10 +1658,11 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
             notes["OPTIMIZER_ARGS"] = str(exc) + ". " + notes["OPTIMIZER_ARGS"]
     from fizgig.training.vesper import is_candidate as _is_vesper
     if _is_vesper(opt, raw_args):
-        notes["OPTIMIZER_TYPE"] = ("Vesper-ME uses the fixed compact Round 13 recipe: LR 0.005, EMA 0.98, "
-                                   "Selective Global Replay, no adaptive LR. Pause at an epoch boundary.")
-        notes["ADAPTIVE_LR"] = "Vesper-ME requires Adaptive LR off."
-        notes["LEARNING_RATE"] = "Vesper-ME requires 0.005, unchanged on resume."
+        notes["OPTIMIZER_TYPE"] = ("Vesper-ME uses compact Round 13 with Selective Global Replay and EMA 0.98. "
+                                   "Suggested starting LR 0.005; Adaptive LR is optional. Pause at an epoch boundary.")
+        notes["ADAPTIVE_LR"] = "Vesper-ME supports epoch-level Adaptive LR; keep the original mode and loss signal on resume."
+        if "LEARNING_RATE" not in bad_lr:
+            notes["LEARNING_RATE"] = "Vesper-ME: 0.005 suggested, editable before Start; unchanged on resume."
     if opt not in ("prodigy", "muon", "muon_me", "puresoap") and cleaned_args != raw_args:
         force["OPTIMIZER_ARGS"] = cleaned_args
     if opt != "prodigy":
@@ -1669,10 +1670,9 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
             lr_val = float(str(values.get("LEARNING_RATE") or "").strip())
         except ValueError:
             lr_val = 0.0
-        if lr_val >= 0.1:
-            restored_lr = "1e-6" if opt in ("automagic3", "automagic4") else _default_lr(desc)
-            force["LEARNING_RATE"] = restored_lr
-            values = {**values, "LEARNING_RATE": restored_lr}
+        if lr_val >= 0.1 and "LEARNING_RATE" not in bad_lr:
+            tip = "Caution: unusually high starting LR for this optimizer. Check before training; your value is unchanged."
+            notes["LEARNING_RATE"] = (notes.get("LEARNING_RATE", "") + " " + tip).strip()
     hidden |= {s for s, k in (("edit", "edit"), ("slider", "slider"), ("finetune", "finetune")) if k != kind}
     if kind == "finetune":
         disabled |= {"MAX_TRAIN_EPOCHS", "SAVE_EVERY_N_EPOCHS", "BEST_CHECKPOINT_MODE"}
@@ -1790,7 +1790,7 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
         tip = "💡 Hint: " + small[1].format(n=n_pics)
         notes["MAX_TRAIN_EPOCHS"] = notes["MAX_TRAIN_EPOCHS"] + " " + tip if notes.get("MAX_TRAIN_EPOCHS") else tip
     lr_note = _lr_hint(desc, values, kind, image_folder)
-    if lr_note and lr_note[0] not in bad_lr:       # show an invalid starting rate before a hint
+    if lr_note and lr_note[0] not in bad_lr and not notes.get(lr_note[0]):  # preserve explicit warnings
         notes[lr_note[0]] = lr_note[1]
         actions[lr_note[0]] = {"label": "Use 1e-4", "values": {"LEARNING_RATE": "1e-4"}}
     if kind in ("edit", "slider"):

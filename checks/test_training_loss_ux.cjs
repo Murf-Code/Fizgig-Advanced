@@ -103,7 +103,7 @@ assert.ok(css.includes('.lg-summary-row { display:flex; align-items:center; just
   assert.equal(nodes.trainingLogLatest.hidden,true);
   S.run.state="failed";f.trainingLogStatus();assert.equal(nodes.trainingLogBadge.dataset.state,"failed");
 }
-for(const anchor of ['src:"/startup-pigeon.gif"','S.lossRequest!==request','trainingGraphKey(S.run)!==key','trainingStartupRun(r)','trainingOpenLog(true)','S.logFollowing=trainingLogAtEnd'])assert.ok(app.includes(anchor),anchor);
+for(const anchor of ['fetch("/pigeon-frames.json")','S.lossRequest!==request','trainingGraphKey(S.run)!==key','trainingStartupRun(r)','trainingOpenLog(true)','S.logFollowing=trainingLogAtEnd'])assert.ok(app.includes(anchor),anchor);
 assert.ok(css.includes(".fg-wait-pigeon"));assert.ok(css.includes(".fg-log-badge[data-state=failed]"));
 console.log("Startup placeholder, real run stages, run identity and log-follow regressions passed.");
 
@@ -129,4 +129,78 @@ console.log("Startup placeholder, real run stages, run identity and log-follow r
   assert.equal(S.trainingLossData,data);assert.equal(rendered.at(-1),data);
   assert.equal(sparks.at(-1),data);
   console.log("In-flight previous-run loss cannot overwrite fresh-run graphs.");
+})().catch(e=>{console.error(e);process.exitCode=1;});
+
+// Placeholder geometry: same cards and controls; decorative glyphs are not data.
+for(const anchor of ["trainingMetricSlots(stats.rows)","...trainingMetricSlots()","fg-signal-field","fg-validation-heading","lg-summary-row"])assert.ok(app.includes(anchor),anchor);
+assert.ok(css.includes("animation-duration:24.43s"));
+assert.ok(css.includes("animation-duration:4.2s"));
+assert.ok(css.includes("animation-duration:19.33s"));
+{
+  const a=app.indexOf("const TRAINING_SIGNAL_STYLES="),b=app.indexOf("function trainingSignalField(",a);
+  const shuffle=new Function(app.slice(a,b)+"\nreturn trainingSignalStyles;")();
+  const expected=["digital-waterfall","digital-waveform","matrix-breathing","signal-field"];
+  const low=Object.values(shuffle(()=>0)),high=Object.values(shuffle(()=>.999));
+  assert.deepEqual([...low].sort(),expected);
+  assert.deepEqual([...high].sort(),expected);
+  assert.notDeepEqual(low,high);
+}
+assert.ok(!css.includes(".fg-wait-content::before"));
+assert.ok(!css.includes(".fg-wait-content::after"));
+
+
+// Confirmed Stop must preserve the current view and dashboard while termination is outstanding.
+(async()=>{
+  const a=app.indexOf("const STOP_CONFIRM ="),b=app.indexOf("const RUN_LABELS =",a);
+  const h=app.indexOf("function responseOrder()"),p=app.indexOf("async function pollRun(signal)"),q=app.indexOf("  trainingLiveIndicator();",p);
+  assert.ok(h>=0&&p>h&&q>p);
+  const S={run:{state:"running",lora:"mine"},editQueue:{id:"q"},viewJob:{lora:"another"}};
+  const nodes=new Map(),requests=[],applied=[];
+  const $=id=>{if(!nodes.has(id))nodes.set(id,{dataset:{},textContent:"",disabled:false});return nodes.get(id);};
+  const api=path=>new Promise(resolve=>requests.push({path,resolve}));
+  const f=new Function("S","$","api","clearTimeout","applied",app.slice(a,b)+app.slice(h,p)+app.slice(p,q)+"applied.push(S.run);}\nreturn {stopRun,pollRun};")(S,$,api,()=>{},applied);
+  const stale=f.pollRun();
+  const stopping=f.stopRun();
+  assert.equal($("btnStop").textContent,"Stopping…");
+  assert.equal($("btnStop").disabled,true);
+  assert.equal($("btnStart").disabled,true);
+  assert.equal(S.run.state,"running");
+  assert.deepEqual(S.editQueue,{id:"q"});
+  assert.deepEqual(S.viewJob,{lora:"another"});
+  requests[0].resolve({state:"idle"});await stale;
+  assert.equal(applied.length,0,"A pre-Stop status response must not replace the dashboard");
+  const during=f.pollRun();requests[2].resolve({state:"stopped",stopping:true});await during;
+  assert.equal(S.run.state,"running");
+  assert.equal(applied.length,0);
+  requests[1].resolve({ok:true});
+  await Promise.resolve();
+  requests[3].resolve({state:"stopped",stopping:true});await stopping;
+  assert.equal(S.stopPending,true);
+  const final=f.pollRun();requests[4].resolve({state:"stopped",stopping:false});await final;
+  assert.equal(S.stopPending,false);
+  assert.equal(S.run.state,"stopped");
+  assert.equal(applied.length,1);
+  assert.deepEqual(S.editQueue,{id:"q"});
+  assert.deepEqual(S.viewJob,{lora:"another"});
+  console.log("Stop pending: retained context, ignored stale poll, deferred dashboard refresh until acknowledgement.");
+})().catch(e=>{console.error(e);process.exitCode=1;});
+
+
+// Run history details are bounded, applied progressively, and stop on supersession.
+(async()=>{
+  const a=app.indexOf("async function loadRunDetails("),b=app.indexOf("async function loadRuns()",a);
+  const load=new Function(app.slice(a,b)+"\nreturn loadRunDetails;")();
+  const runs=Array.from({length:17},(_,i)=>({id:String(i)})),calls=[],applied=[];
+  let current=true;
+  await load(runs,(id,d)=>applied.push([id,d]),()=>current,async path=>{
+    const ids=new URLSearchParams(path.split("?")[1]).getAll("id");
+    calls.push(ids);
+    if(calls.length===2)current=false;
+    return {runs:ids.map(id=>({id,continue:null}))};
+  });
+  assert.deepEqual(calls.map(c=>c.length),[8,8]);
+  assert.equal(applied.length,8);
+  assert.ok(app.includes('api("/api/runs?summary=1")'));
+  assert.ok(app.includes("host.replaceChildren(fragment)"));
+  console.log("Run history detail batches and superseded requests passed.");
 })().catch(e=>{console.error(e);process.exitCode=1;});

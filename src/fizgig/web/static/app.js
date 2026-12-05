@@ -949,28 +949,136 @@ function trainingStartupInfo(r, d) {
     status:live?"Awaiting training data":failed?"Run failed":paused?"Paused":"No data",
     detail:live?"Graphs appear as recorded training steps become available.":"The log contains this run’s last reported activity."};
 }
-function trainingWaitingPlot(message, mascot=false) {
-  const content=el("div",{class:"fg-wait-content"},...(mascot?[
-    el("img",{class:"fg-wait-pigeon",src:"/startup-pigeon.gif",alt:"","aria-hidden":"true"})]:[]),
-    el("span",{class:"fg-wait-message",text:message}));
-  return el("div",{class:"loss-graph-plot fg-wait-plot"},content);
-}
-function trainingStartupPlaceholder(info) {
-  const root=el("div",{class:"fg-training-dashboard fg-training-placeholder"});
-  const plot=trainingWaitingPlot(info.title,info.live);
-  const content=plot.firstElementChild;
-  content.append(el("small",{class:"fg-startup-note",text:info.note}),
-    el("small",{class:"fg-startup-detail",text:info.detail}),
-    ...(!info.idle?[el("button",{type:"button",class:"btn btn-sm fg-startup-log-link",text:info.failed?"View error log":"View training log",onclick:()=>trainingOpenLog(true)})]:[]));
-  root.append(el("div",{class:"training-loss-compact fg-startup-combined"},
-    el("div",{class:"fg-card-heading fg-startup-heading"},el("span",{text:"Training loss"}),el("small",{text:info.status})),plot));
-  if(info.live||info.idle) {
-    const grid=el("div",{class:"fg-category-grid"});
-    for(const title of ["Validation loss","Epoch & running averages","Training loss","Learning rate"])
-      grid.append(el("div",{class:"fg-dashboard-card fg-category-card"},
-        el("div",{class:"fg-card-heading",text:title}),trainingWaitingPlot(info.idle?"No training data yet":"Awaiting data")));
-    root.append(grid);
+// Decorative ASCII fields: CSS-only motion, independent of real training data.
+const TRAINING_SIGNAL_STYLES=["matrix-breathing","signal-field","digital-waterfall","digital-waveform"];
+function trainingSignalStyles(random=Math.random) {
+  // Shuffle once per run so all four smaller panels get a different style.
+  const styles=[...TRAINING_SIGNAL_STYLES];
+  for(let i=styles.length-1;i>0;i--){
+    const j=Math.floor(random()*(i+1));
+    [styles[i],styles[j]]=[styles[j],styles[i]];
   }
+  return Object.fromEntries(["Validation loss","Epoch & running averages","Training loss","Learning rate"].map((title,i)=>[title,styles[i]]));
+}
+function trainingSignalField(live=false,variant="signal-field") {
+  if(!TRAINING_SIGNAL_STYLES.includes(variant))variant="signal-field";
+  const field=el("div",{class:"fg-signal-field"+(live?" is-live":""),"data-signal-style":variant,"aria-hidden":"true"});
+  const tau=2*Math.PI;
+  for(let col=0;col<29;col++){
+    const column=el("span",{class:"fg-signal-column"});
+    const waveHeight=1+Math.round(6*(.5+.5*Math.sin(col*.42)+.12*Math.sin(col*1.7)));
+    column.style.setProperty("--wave-delay",(-col*.42/tau*19.33)+"s");
+    for(let row=0;row<9;row++){
+      const chars=variant==="digital-waveform"?"▪":variant==="digital-waterfall"?"01:¦":variant==="matrix-breathing"?"01":"01·+";
+      const glyph=el("span",{text:chars[(col*13+row*7)%chars.length]});
+      let delay=0,level=.08;
+      if(variant==="matrix-breathing"){
+        const phase=col*.26+row*.46;
+        delay=-phase/tau*24.43;
+        level=.12+.65*Math.pow(.5+.5*Math.sin(phase),3);
+      }else if(variant==="digital-waterfall"){
+        const phase=(row+Math.floor(9*Math.sin(col*1.9))+9000)%9;
+        delay=-phase*(4.2/9);
+        level=Math.max(.06,1-phase*.19);
+        glyph.style.setProperty("--waterfall-strength",String(.5+.5*Math.sin(col*.76)**2));
+      }else if(variant==="digital-waveform"){
+        level=row>=9-waveHeight?.65:.06;
+      }else{
+        delay=-col*.28/tau*24.43;
+        level=Math.max(.07,.9-Math.abs(row-4-3*Math.sin(col*.28))*.28);
+      }
+      glyph.style.setProperty("--signal-delay",delay+"s");
+      glyph.style.setProperty("--signal-level",String(level));
+      glyph.style.setProperty("--signal-row",String(row));
+      column.append(glyph);
+    }
+    field.append(column);
+  }
+  return field;
+}
+// Render the original coloured ASCII frames, not a raster GIF. Render once
+// per mount; CSS switches frames without a polling timer or a background loop.
+let trainingPigeonFrames;
+function trainingAsciiPigeon() {
+  const node=el("div",{class:"fg-wait-pigeon","aria-hidden":"true"});
+  const fallback=el("pre",{class:"fg-pigeon-fallback",text:"   __\n <(o )___\n  ( ._> /\n   `---'"});
+  node.append(fallback);
+  if(!trainingPigeonFrames)trainingPigeonFrames=fetch("/pigeon-frames.json")
+    .then(r=>{if(!r.ok)throw Error("ASCII frames unavailable");return r.json();})
+    .catch(e=>{trainingPigeonFrames=null;throw e;});
+  trainingPigeonFrames.then(data=>{
+    if(!node.isConnected)return;
+    const {cols,rows,palette,frames,duration_ms}=data;
+    if(!Array.isArray(frames)||frames.length!==8||cols!==51||rows!==39)return;
+    const canvases=frames.map((frame,i)=>{
+      const canvas=el("canvas",{class:"fg-pigeon-frame",width:cols*12,height:rows*18});
+      const ctx=canvas.getContext("2d");
+      if(!ctx)throw Error("Canvas unavailable");
+      ctx.font="18px monospace";ctx.textBaseline="middle";ctx.textAlign="center";
+      for(let y=0;y<rows;y++)for(let x=0;x<cols;x++){
+        const ch=frame.text[y][x];
+        if(!ch||ch===" ")continue;
+        ctx.fillStyle=palette[frame.colors[y][x]];
+        ctx.fillText(ch,x*12+6,y*18+9);
+      }
+      canvas.style.setProperty("--pigeon-period",frames.length*duration_ms+"ms");
+      canvas.style.setProperty("--pigeon-delay",-((frames.length-i)%frames.length)*duration_ms+"ms");
+      return canvas;
+    });
+    node.replaceChildren(...canvases);
+  }).catch(()=>{}); // keep a small ASCII fallback if the local asset is unavailable
+  return node;
+}
+function trainingWaitingContent(message, mascot=false, live=false, scan=false) {
+  return el("div",{class:"fg-wait-content"},...(mascot?[
+    trainingAsciiPigeon()]:scan?[trainingSignalField(live,typeof scan==="string"?scan:"signal-field")]:[]),
+    el("span",{class:"fg-wait-message",text:message}));
+}
+function trainingWaitingPlot(message, mascot=false, live=false, scan=false) {
+  return el("div",{class:"loss-graph-plot fg-wait-plot"},trainingWaitingContent(message,mascot,live,scan));
+}
+function trainingMetricSlots(rows=[]) {
+  const specs=[["Latest step loss","raw"],["Smoothed loss","smooth"],["Best epoch mean","best"],["Validation loss","val"],["Learning rate","lr"]];
+  return specs.map(([label,tone])=>{
+    const row=rows.find(r=>r[3]===tone);
+    return el("div",{class:"lg-metric lg-metric-"+tone},
+      el("span",{text:label}),el("b",{text:row?.[1]??""}),el("small",{text:row?.[2]??""}));
+  });
+}
+function trainingShellKey(label,cls) {
+  return el("span",{class:"lg-key"},el("i",{class:"lg-sw "+cls}),label);
+}
+function trainingStartupPlaceholder(info,signalStyles=trainingSignalStyles()) {
+  const root=el("div",{class:"fg-training-dashboard fg-training-placeholder"});
+  const legend=el("div",{class:"lg-legend"});
+  for(const [label,cls] of [["Smoothed","lg-sw-smooth"],["Epoch avg","lg-sw-emean"],["Running avg","lg-sw-ravg"],["Validation","lg-sw-val"],["LR","lg-sw-lr"],["Val. groups","lg-sw-val"]])
+    legend.append(el("button",{class:"lg-series-button",type:"button",disabled:true,"aria-pressed":"true"},el("i",{class:"lg-sw "+cls}),el("span",{text:label})));
+  legend.append(el("span",{class:"lg-static-key"},el("i",{class:"lg-sw lg-sw-best"}),"Best epoch"));
+  const settings=el("div",{class:"lg-settings"},el("button",{class:"lg-settings-trigger",type:"button",disabled:true},
+    el("span",{class:"lg-settings-symbol","aria-hidden":"true",text:"≡"}),"Graph settings"));
+  const plot=trainingWaitingPlot(info.live?"Waiting for training data":info.title,info.live,info.live);
+  root.append(el("div",{class:"loss-graph training-loss-compact fg-startup-combined"},
+    el("div",{class:"lg-compact-header"},legend,settings),plot,
+    el("div",{class:"lg-metrics"},...trainingMetricSlots()),
+    el("div",{class:"lg-summary-row"})));
+  const grid=el("div",{class:"fg-category-grid"});
+  const waiting=title=>trainingWaitingPlot("Awaiting data",false,info.live,signalStyles[title]);
+  const expand=()=>el("button",{class:"btn btn-sm fg-graph-expand",type:"button",disabled:true,text:"↗","aria-label":"Expand graph (waiting for data)"});
+  const footer=(keys)=>[el("div",{class:"lg-legend"},...keys.map(([name,cls])=>trainingShellKey(name,cls))),
+    el("div",{class:"field-hint loss-graph-read"})];
+  const toolbar=el("div",{class:"fg-segmented"},el("span",{class:"fg-segment-indicator","aria-hidden":"true"}),
+    ...["All","Avg. validation","Groups"].map((label,i)=>el("button",{class:"btn btn-sm",type:"button",disabled:true,"aria-pressed":String(i===0),text:label})));
+  grid.append(el("div",{class:"fg-validation-card"},
+    el("div",{class:"fg-card-heading fg-validation-heading"},el("span",{text:"Validation loss"}),toolbar,expand()),
+    el("div",{class:"fg-validation-body"},el("div",{class:"fg-dashboard-card fg-category-card fg-category-no-heading"},
+      waiting("Validation loss"),...footer([["Average","lg-sw-val"]])))));
+  for(const [title,keys] of [
+    ["Epoch & running averages",[["Epoch average","lg-sw-emean"],["Running average","lg-sw-ravg"]]],
+    ["Training loss",[["Step loss","lg-sw-raw"],["Smoothed","lg-sw-smooth"]]],
+    ["Learning rate",[["Learning rate","lg-sw-lr"]]]])
+    grid.append(el("div",{class:"fg-dashboard-card fg-category-card"},
+      el("div",{class:"fg-card-heading"},el("span",{text:title}),expand()),waiting(title),...footer(keys)));
+  root.append(el("div",{class:"fg-category-area"},grid));
   return root;
 }
 function trainingLogVisible() {
@@ -1826,7 +1934,7 @@ function renderRow(r, compactSection = false) {
         opts.splice(opts.indexOf("lora_tsd")+1, 0, "vesper_me");
       for (const c of opts) {
         const o = el("option", {value: c, text: c === "vesper_me" ? "Vesper-ME" : choiceText(r, c)});
-        const tip = c === "vesper_me" ? "Validated compact Round 13 + accelerated Selective Global Replay. Selecting it sets the staged WIP recipe, LR .005, EMA .98 and disables incompatible LR/early-stop features. Choose before resuming." : choiceTip(r, c);
+        const tip = c === "vesper_me" ? "Compact Round 13 + Selective Global Replay. Suggested editable starting LR .005, EMA .98; optional epoch-level Adaptive LR. Choose before resuming." : choiceTip(r, c);
         if (tip) o.title = tip;
         input.append(o);
       }
@@ -2369,14 +2477,14 @@ function optimizerDisplayValue(values) {
 }
 function pickVesper() {
   // Preserve the canonical WIP recipe for existing checkpoints, planner, queue and CLI.
-  // Select only the validated Vesper settings; do not change unrelated model/rank/seed settings.
+  // Suggest a starting LR and retain the user’s Adaptive LR choice; do not change model/rank/seed settings.
   if (String(S.values.RESUME_TRAINING || "").trim()) {
     syncInputs(["OPTIMIZER_TYPE"]); return;
   }
   const values = {OPTIMIZER_TYPE:"lora_tsd", OPTIMIZER_ARGS:VESPER_ARGS, LEARNING_RATE:"0.005",
     FAMILY_EMA:"0.98 (recommended)", KREA2_TRAINING_METHOD:"Global replay",
     KREA2_SELECTIVE_BLOCK_CHECK:true, KREA2_SELECTIVE_COMPENSATION:false,
-    ADAPTIVE_LR:false, KREA2_PER_IMAGE_LR:false, KREA2_WARMUP_LOOK:false,
+    KREA2_PER_IMAGE_LR:false, KREA2_WARMUP_LOOK:false,
     KREA2_AUTO_RECAPTION:false, VALIDATION_EARLY_STOP:false, STAGE_MP:"Off",
     GRADIENT_ACCUMULATION:"1", MAX_GRAD_NORM:"0", LR_SCHEDULER:"constant", LR_WARMUP_STEPS:"0"};
   Object.assign(S.values, values);
@@ -4730,7 +4838,7 @@ function showWarnings(list, body) {
 }
 
 async function start(path, body) {
-  if (S.starting) return;                  // checking a run takes the server a few seconds: one press is one run
+  if (S.starting || S.stopPending) return; // one run action at a time
   S.starting = true;
   const btn = path === "/api/start" ? $("btnStart") : null;
   if (btn) { btn.disabled = true; btn.dataset.label = btn.dataset.label || btn.textContent; btn.textContent = "Starting…"; }
@@ -4810,6 +4918,39 @@ function stopConfirmReset() {
   const b = $("btnStop");
   if (b) { b.textContent = b.dataset.idle || "Stop"; b.title = ""; }
 }
+// Stop is not Start: keep the existing DOM, context and charts until the
+// process has exited and the server's stage watcher has acknowledged it.
+function showStoppingRun() {
+  S.stopPending = true;
+  const b = $("btnStop");
+  if(b){b.textContent="Stopping…";b.disabled=true;b.title="Waiting for the trainer to exit.";}
+  for(const id of ["btnStart","btnPause","btnResume","btnSampleNow","btnSaveNow","btnReclaimNow","btnMove"]){
+    const node=$(id);if(node)node.disabled=true;
+  }
+  for(const id of ["runBadge","runCardBadge"]){
+    const node=$(id);if(node){node.textContent="Stopping";node.dataset.state="running";}
+  }
+  $("runStatus").textContent="Stopping…";
+}
+async function stopRun() {
+  if(S.stopPending || S.starting)return;
+  stopConfirmReset();
+  const request={};
+  S.stopRequest=request;
+  // Discard any status request issued before the confirmed stop.
+  runResponse()(); // barrier: invalidate every request issued before Stop
+  showStoppingRun();
+  let error="";
+  try {
+    const result=await api("/api/stop",{});
+    if(!result.ok)error=result.error||"No active or paused run to stop.";
+  } catch(e){error=e.message||String(e);}
+  finally {
+    if(S.stopRequest===request)S.stopRequest=null;
+    await pollRun();
+    if(error)$("runStatus").textContent=error;
+  }
+}
 const RUN_LABELS = {idle: "Idle", starting: "Starting", running: "Running", pausing: "Pausing", paused: "Paused",
                     completed: "Finished", failed: "Failed", stopped: "Stopped", moved: "Moved"};
 
@@ -4851,10 +4992,18 @@ const runResponse = responseOrder(), statsResponse = responseOrder();
 
 async function pollRun(signal) {
   const accept = runResponse();
-  let result;
-  try { result = await api("/api/run", undefined, signal); } catch (e) { return; }
-  if (signal?.aborted || !accept()) return;
-  S.run = result;
+  let next;
+  try { next = await api("/api/run", undefined, signal); } catch (e) { return; }
+  if (signal?.aborted || !next || typeof next.state !== "string" || !accept()) return;
+  // Keep the current dashboard and job context until Stop is acknowledged.
+  if(S.stopRequest || next.stopping){showStoppingRun();return;}
+  if(S.stopPending){
+    S.stopPending=false;
+    for(const id of ["btnResume","btnSampleNow","btnSaveNow","btnReclaimNow","btnMove"]){
+      const node=$(id);if(node)node.disabled=false;
+    }
+  }
+  S.run=next;
   trainingLiveIndicator();
   startupOffer();
   resumeMarks();
@@ -6968,18 +7117,40 @@ const RESULT_STATE = {running: "running", finished: "completed", failed: "failed
 const RESULT_LABEL = {running: "Running", finished: "Finished", failed: "Failed", stopped: "Stopped", paused: "Paused",
                       unknown: "Ended"};
 
+// List history immediately; checkpoint and log inspection is deliberately
+// separate and bounded. Superseded requests cannot repaint newer rows.
+async function loadRunDetails(runs, apply, current, request=api) {
+  for(let i=0;i<runs.length;i+=8){
+    if(!current())return;
+    const ids=runs.slice(i,i+8).map(r=>String(r.id));
+    try {
+      const d=await request("/api/runs?details=1&"+ids.map(id=>"id="+encodeURIComponent(id)).join("&"));
+      if(!current())return;
+      const byId=new Map((d.runs||[]).map(r=>[String(r.id),r]));
+      for(const id of ids)apply(id,byId.get(id)||null);
+    } catch(e) {
+      if(!current())return;
+      for(const id of ids)apply(id,null);
+    }
+  }
+}
 async function loadRuns() {
-  const requestId = S._runsRequestId = (S._runsRequestId || 0) + 1;
+  const seq=S._runsRequestId=(S._runsRequestId||0)+1;
+  const host=$("runsList"), current=()=>S._runsRequestId===seq;
+  if(!host.querySelector(".run-row"))host.replaceChildren(el("div",{class:"field-hint",text:"Loading runs…",role:"status"}));
   let r;
-  try { r = await api("/api/runs"); } catch (e) {
-    if (requestId === S._runsRequestId) S.runsToCurrent = false;
+  try { r=await api("/api/runs?summary=1"); }
+  catch(e) {
+    if(!current())return;
+    S.runsToCurrent=false;
+    if(!host.querySelector(".run-row"))host.replaceChildren(el("div",{class:"field-hint",text:"Couldn't load runs. Use Reload to try again."}));
     return;
   }
-  if (requestId !== S._runsRequestId) return;
+  if(!current())return;
   const toCurrent = S.runsToCurrent;      // read after the fetch: the tab's click sets it just after showTab
   S.runsToCurrent = false;
-  const host = $("runsList");
-  host.innerHTML = "";
+  const fragment=document.createDocumentFragment(), detailRows=new Map();
+  const pending=[];
   const famName = (k) => ((S.schema.families.find((f) => f.key === k) || {}).display_name) || k;
   const dur = (a, b) => { const m = Math.round(((b || Date.now() / 1000) - a) / 60);
     return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
@@ -7006,7 +7177,7 @@ async function loadRuns() {
     // Continue: on from the run's newest save, with its own settings (only when that save is still there); a run that
     // trained all it was set to asks how far to train first
     const contBox = el("div", {class: "field-row", style: "display:none"});
-    const cp = run.continue;
+    let cp = run.continue;
     let contGoing = false;
     const contGo = async (more) => {
       if (contGoing) return;
@@ -7042,7 +7213,7 @@ async function loadRuns() {
         el("button", {class: "btn btn-sm", text: "Cancel", onclick: () => { contBox.style.display = "none"; }}));
       contBox.style.display = "";
     };
-    const cont = cp ? el("button", {class: "btn btn-sm btn-primary",
+    const makeCont = () => cp ? el("button", {class: "btn btn-sm btn-primary",
       text: cp.done >= cp.of ? "Continue…" : "Continue",
       title: `Trains on from its newest save (${cp.unit} ${cp.done}${cp.of ? " of " + cp.of : ""}), with this run's own ` +
         "settings, into this same run" + (cp.done >= cp.of ? `. It has trained all its ${cp.unit}s, so you choose how ` +
@@ -7053,7 +7224,7 @@ async function loadRuns() {
           contAsk(`It has trained all ${cp.of} ${cp.unit}s.`);
         } else contGo("");
       }}) : null;
-    const contHint = cp ? el("span", {class: "field-hint",
+    const makeContHint = () => cp ? el("span", {class: "field-hint",
       text: `Saved at ${cp.unit} ${cp.done}${cp.of ? " of " + cp.of : ""}`}) : null;
     // Delete run follows Stop's two-click confirmation, in one fixed-width button.
     // Only saved run outputs/history are deleted; the training dataset is never touched.
@@ -7110,7 +7281,7 @@ async function loadRuns() {
         notesBox.style.display = "";
       }});
     const lgBox = el("div", {style: "display:none"});
-    const lgBtn = run.loss_graph ? el("button", {class: "btn btn-sm", text: "Loss graph",
+    const makeLgBtn = () => run.loss_graph ? el("button", {class: "btn btn-sm", text: "Loss graph",
       title: "The run's loss at every step: smoothing, log scale, the learning rate",
       onclick: async () => {
         if (lgBox.style.display !== "none") { lgBox.style.display = "none"; return; }
@@ -7121,7 +7292,7 @@ async function loadRuns() {
     // per-image loss (a family with the loss watch, when the run kept its log)
     const ilBox = el("div", {class: "il-box", style: "display:none"});
     const ilFam = S.schema.families.find((f) => f.key === run.family);
-    const ilBtn = !run.image_loss && ilFam && ilFam.loss_watch !== false ? el("button", {
+    const makeIlBtn = () => !run.image_loss && ilFam && ilFam.loss_watch !== false ? el("button", {
       class: "btn btn-sm btn-lilac is-off", text: "Per-image loss", "aria-disabled": "true",
       title: "This run didn't track it. " + IL_OFF_TIP}) :
       run.image_loss ? el("button", {class: "btn btn-sm btn-lilac", text: "Per-image loss", title: IL_ON_TIP,
@@ -7133,14 +7304,31 @@ async function loadRuns() {
       }}) : null;
     // training maps (training/train_maps.py), when the run made them
     const tmBox = el("div", {class: "tm-box", style: "display:none"});
-    const tmBtn = run.train_maps ? el("button", {class: "btn btn-sm btn-lilac", text: "Training maps", title: TM_TIP,
+    const makeTmBtn = () => run.train_maps ? el("button", {class: "btn btn-sm btn-lilac", text: "Training maps", title: TM_TIP,
       onclick: async () => {
         if (tmBox.style.display !== "none") { tmBox.style.display = "none"; return; }
         tmBox.style.display = ""; tmBox.textContent = "Loading…";
         try { const load = trainMapsLoad(run.id); trainMapsPanel(tmBox, await load(), run, load); }
         catch (e) { tmBox.replaceChildren(el("div", {class: "problems", text: e.message})); }
       }}) : null;
-    host.append(el("div", {class: "run-row", "data-result": run.result || ""},
+    const continueActions=el("span",{style:"display:contents"});
+    const logActions=el("span",{style:"display:contents"});
+    const refreshDetails=details=>{
+      if(!details){
+        logActions.replaceChildren(el("span",{class:"field-hint",text:"Saved-file checks unavailable. Reload to retry."}));
+        return;
+      }
+      Object.assign(run,details);cp=run.continue;
+      continueActions.replaceChildren(...[makeCont(),makeContHint()].filter(Boolean));
+      logActions.replaceChildren(...[makeLgBtn(),makeIlBtn(),makeTmBtn()].filter(Boolean));
+    };
+    if(Object.prototype.hasOwnProperty.call(run,"continue"))refreshDetails(run);
+    else {
+      logActions.append(el("span",{class:"field-hint",text:"Checking saved files…"}));
+      detailRows.set(String(run.id),refreshDetails);
+      pending.push(run);
+    }
+    fragment.append(el("div", {class: "run-row", "data-result": run.result || ""},
       el("div", {class: "run-row-head"},
         el("span", {class: "run-badge", "data-state": RESULT_STATE[run.result] || "idle", text: RESULT_LABEL[run.result] || run.result}),
         el("b", {text: run.lora || "(unnamed)"}),
@@ -7149,13 +7337,18 @@ async function loadRuns() {
         `${new Date(run.started_at * 1000).toLocaleString()} · ${dur(run.started_at, run.ended_at)}`, figs]
         .filter(Boolean).join("  ·  ")}),
       lossChart(run.curve),
-      el("div", {class: "field-row"}, cont, contHint, showFiles, lgBtn, ilBtn, tmBtn, notesBtn, again, del), contBox,
+      el("div", {class: "field-row"}, continueActions, showFiles, logActions, notesBtn, again, del), contBox,
       alertRow, notesBox, files,
       lgBox, ilBox, tmBox));
   }
-  if (!r.runs.length) host.append(el("div", {class: "field-hint", text: "No runs yet. Every run you start is listed here " +
+  if (!r.runs.length) fragment.append(el("div", {class: "field-hint", text: "No runs yet. Every run you start is listed here " +
     "with its results."}));
+  host.replaceChildren(fragment);
   if (toCurrent) runsScrollToCurrent(host);
+  // Do not delay the first paint or basic actions for any checkpoint scan.
+  if(pending.length)requestAnimationFrame(()=>{
+    loadRunDetails(pending,(id,details)=>detailRows.get(id)?.(details),current);
+  });
 }
 // opened from its tab while a run trains: Runs & outputs goes to that run (the newest in Runs), not the queue above
 function runsScrollToCurrent(host) {
@@ -8795,16 +8988,17 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
       ["PoLoRA factor","lg-sw-pf","Factor size on its own right-hand scale; also controls its log lines.",pfOn,hasPf],
       ["Val. groups","lg-sw-val","Show each validation group's offset trend alongside the validation mean. Exact group values are in the readout.",vgOn,hasGroups]
     ];
-    for(const [label,cls,description,input,available] of definitions)if(available){
+    for(const [label,cls,description,input,available] of definitions)if(available||label!=="PoLoRA factor"){
       const swatch=label==="Val. groups"?vgSwatch(0):el("i",{class:"lg-sw "+cls,"aria-hidden":"true"});
       const b=trainingLossLegendButton(label,swatch,description,input,redraw);
+      b.disabled=!available;
       seriesButtons.push(b);legend.append(b);
     }
-    if(em.length)legend.append(el("span",{class:"lg-static-key",title:"Lowest completed epoch mean, not the best saved checkpoint."},el("i",{class:"lg-sw lg-sw-best"}),"Best epoch"));
-    const groupsButton=hasGroups?seriesButtons[seriesButtons.length-1]:null;
+    legend.append(el("span",{class:"lg-static-key",title:"Lowest completed epoch mean, not the best saved checkpoint."},el("i",{class:"lg-sw lg-sw-best"}),"Best epoch"));
+    const groupsButton=seriesButtons[seriesButtons.length-1];
     if(groupsButton){
       const sync=groupsButton._sync;
-      groupsButton._sync=()=>{sync();groupsButton.disabled=!valOn.checked;};
+      groupsButton._sync=()=>{sync();groupsButton.disabled=!hasGroups||!valOn.checked;};
     }
     legendFill();
     const smoothingValue=el("output",{text:Number(smooth.value).toFixed(2)});
@@ -9078,8 +9272,7 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
     };
     if(trainingMotion){
       const stats=trainingLossStats(data,pts,sm,em,val,vgRows,nGroups);
-      metrics.replaceChildren(...stats.rows.map(([label,value,detail,tone])=>el("div",{class:"lg-metric lg-metric-"+tone},
-        el("span",{text:label}),el("b",{text:value}),el("small",{text:detail}))));
+      metrics.replaceChildren(...trainingMetricSlots(stats.rows));
       groupMetrics.hidden=!stats.groups.length;
       groupMetrics.replaceChildren(...(stats.groups.length?[el("span",{class:"lg-group-label",text:"Latest validation groups"}),...stats.groups.map(([label,value],i)=>
         el("span",{class:"lg-group-value"},vgSwatch(i),el("span",{text:label}),el("b",{text:value})))]:[]));
@@ -9211,7 +9404,9 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
     panel.append(host, legend, read);
     target.append(panel);
     if (!lines.some(s => s.parts.some(p => p.length))) {
-      host.append(el("div",{class:"fg-wait-content"},el("span",{class:"fg-wait-message",text:options.empty || "Waiting for data."})));
+      dashboard.signalStyles ||= trainingSignalStyles();
+      host.append(trainingWaitingContent(options.empty || "Awaiting data",false,!!S.run?.running,dashboard.signalStyles[title] || "signal-field"));
+      legend.append(...lines.map(s=>trainingShellKey(s.name,"lg-sw-"+s.cls.replace("lg-",""))));
       host.classList.add("fg-category-empty","fg-wait-plot");
       return;
     }
@@ -9394,7 +9589,7 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
   chart("Epoch & running averages", [series("Epoch average", "lg-emean", em, 2, true), series("Running average", "lg-ravg", ra, 1)],
     {fit: em.map(p => p[2]).concat(raFit(ra, starts).map(p => p[1])), log: settings.log, best: lowest(em), empty: "Waiting for epoch averages."});
   chart("Training loss", [series("Step loss", "lg-raw", pts, 2), series("Smoothed", "lg-smooth", smooth, 1)], {fit, log: settings.log});
-  if (lr.length) chart("Learning rate", [series("Learning rate", "lg-lr", lr, 3)], {range: [0, lrAxis(lr.map(p => p[3])).top], rate: true});
+  chart("Learning rate", [series("Learning rate", "lg-lr", lr, 3)], {range: [0, lrAxis(lr.map(p => p[3])).top], rate: true});
   if (pf.length) chart("PoLoRA factor size", [series("Factor size", "lg-pf", pf, 1)], {range: [0, Math.max(...pf.map(p => p[1])) * 1.1 || 1]});
   return grid;
 }
@@ -9432,17 +9627,19 @@ function drawTrainingLoss(d) {
   const runKey = trainingGraphKey(S.run);
   const sameRun = host._categoryState?.runKey === runKey;
   const placeholder=graph?.classList.contains("fg-training-placeholder");
+  if(host._signalRunKey!==runKey || !host._signalStyles){
+    host._signalRunKey=runKey;host._signalStyles=trainingSignalStyles();
+  }
   if (!trainingHasLoss(d)) {
     const info=trainingStartupInfo(S.run,d);
     const signature=JSON.stringify([runKey,info?.idle,info?.live,info?.failed,info?.status]);
     if(placeholder&&host._startupSignature===signature) {
-      graph.querySelector(".fg-wait-message").textContent=info.title;
-      graph.querySelector(".fg-startup-note").textContent=info.note;
+      graph.querySelector(".fg-wait-message").textContent=info.live?"Waiting for training data":info.title;
       return;
     }
     closeTrainingGraph();
     graph?._disposeLoss?.();
-    host.replaceChildren(...(info?[trainingStartupPlaceholder(info)]:[]));
+    host.replaceChildren(...(info?[trainingStartupPlaceholder(info,host._signalStyles)]:[]));
     host._startupSignature=signature;
     host._lossSignature=null;host._lossData=null;host._lossRevealed=false;host._categoryState=null;
     return;
@@ -9460,7 +9657,7 @@ function drawTrainingLoss(d) {
   const newRun = !sameRun || host._categoryState.step > d.points[d.points.length-1][0];
   if (newRun) {
     closeTrainingGraph();
-    host._categoryState = {runKey,seen:new Set()};
+    host._categoryState = {runKey,seen:new Set(),signalStyles:host._signalStyles};
     host._lossRevealed = false;
   }
   host._categoryState.step = d.points[d.points.length-1][0];
@@ -22315,6 +22512,7 @@ function wire() {
   $("btnPause").addEventListener("click", () => start("/api/pause"));
   // Stop asks twice, like Pause's second press: the first turns it into "Confirm stop" for 30 s
   $("btnStop").addEventListener("click", () => {
+    if (S.stopPending || S.starting) return;
     if (!STOP_CONFIRM.timer) {
       const b = $("btnStop");
       const held = b.dataset.idle === "Stop paused run";
@@ -22325,8 +22523,7 @@ function wire() {
       STOP_CONFIRM.timer = setTimeout(stopConfirmReset, 30000);
       return;
     }
-    stopConfirmReset();
-    start("/api/stop");
+    stopRun();
   });
   $("btnResume").addEventListener("click", resumeClick);
   $("btnMove").addEventListener("click", () => { if (S.moveOpen) { S.moveOpen = false; pollRun(); } else moveOpen(); });

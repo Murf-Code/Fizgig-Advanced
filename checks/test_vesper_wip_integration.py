@@ -28,9 +28,9 @@ def test_resume_accum_is_initialized_before_real_trainer_guard():
 
 
 @pytest.mark.parametrize("changes, message", [
-    ({"ADAPTIVE_LR": True}, "Adaptive LR"),
     ({"KREA2_SELECTIVE_BLOCK_CHECK": False}, "Selective Global Replay"),
-    ({"LEARNING_RATE": ".004"}, "Learning rate"),
+    ({"LEARNING_RATE": "0"}, "Learning rate"),
+    ({"LEARNING_RATE": "nan"}, "Learning rate"),
     ({"GRADIENT_ACCUMULATION": "2"}, "Gradient accumulation"),
     ({"FAMILY_EMA": "Off"}, "EMA"),
     ({"KREA2_WARMUP_LOOK": True}, "Look warm-up"),
@@ -51,6 +51,11 @@ def test_launch_refuses_incompatible_vesper(tmp_path, changes, message):
         return [e for e in launch.start_problems(desc, inputs) if e.startswith("Vesper-ME:")]
     assert problems(values) == []
     assert any(message in e for e in problems({**values, **changes}))
+    for lr in (".004", ".005", ".006", "0.00025"):
+        assert problems({**values, "LEARNING_RATE": lr}) == []
+        assert problems({**values, "LEARNING_RATE": lr, "ADAPTIVE_LR": True,
+                         "LR_SCHEDULER": "cosine", "LR_WARMUP_STEPS": "10"}) == []
+
 
 
 def zero_probe(prior=None):
@@ -109,3 +114,29 @@ def test_actual_dual_selector_zero_gradient_probe():
                 "same_state_prior_ema": old, "same_state_decay": .5}
     assert vesper.validate_fast_probe(snapshot, 8, prior=old, allow_unscored=True)["candidate_active"] == list(range(28))
     assert not vesper.shadow_gate([{"selective_probe": snapshot}], (8,))["passed"]
+
+
+def test_vesper_adaptive_resume_requires_saved_mode_and_signal():
+    recipe = dict(order={"order": 1}, rate=.004, batch=1, accumulation=1)
+    meta = dict(epoch_order=recipe["order"], learning_rate=.004, gradient_accumulation_steps=1)
+    vesper.require_resume_recipe(meta, **recipe)
+    with pytest.raises(RuntimeError, match="original Adaptive LR mode"):
+        vesper.require_resume_recipe(meta, **recipe, adaptive=True)
+    meta.update(adaptive_lr_state={"best_loss": .25}, vesper_adaptive_lr_on_val=True)
+    vesper.require_resume_recipe(meta, **recipe, adaptive=True)
+    with pytest.raises(RuntimeError, match="original Adaptive LR mode"):
+        vesper.require_resume_recipe(meta, **recipe)
+    with pytest.raises(RuntimeError, match="original loss signal"):
+        vesper.require_resume_recipe(meta, **recipe, adaptive=True, adaptive_on_val=False)
+    with pytest.raises(RuntimeError, match="original loss signal"):
+        vesper.require_resume_recipe({**meta, "adaptive_lr_state": {}}, **recipe, adaptive=True)
+
+
+def test_vesper_form_preserves_start_rate_and_adaptive_choice():
+    vals = {**form.DEFAULTS, "OPTIMIZER_TYPE": "lora_tsd", "OPTIMIZER_ARGS": vesper.COMPACT_ARGS,
+            "LEARNING_RATE": ".004", "ADAPTIVE_LR": True}
+    state = form.state(get("krea2"), vals)
+    assert "LEARNING_RATE" not in state["force"]
+    assert "ADAPTIVE_LR" not in state["force"]
+    assert "ADAPTIVE_LR" not in state["disabled"]
+    assert "suggested" in state["notes"]["LEARNING_RATE"]
