@@ -65,3 +65,22 @@ def test_incompatible_bounded_args_fail_closed():
 
 def test_native_adamw8bit_alias_shares_memory_history():
     assert vram_plan.key("krea2", "int8", "lora", "adamw8bit_me") == vram_plan.key("krea2", "int8", "lora", "adamw8bit")
+
+
+def test_native_adamw8bit_alias_is_legacy_only(monkeypatch):
+    from fizgig.training import optimizers
+    from fizgig.families import form
+    monkeypatch.setattr(optimizers.importlib.util, "find_spec", lambda name: object())
+    names = available_optimizers(probe=False)
+    assert "adamw8bit" in names
+    assert "adamw8bit_me" not in names
+    assert "adamw8bit_me" not in form._optimizers()
+    assert optimizers.describe("adamw8bit_me") == optimizers.describe("adamw8bit")
+    calls = []
+    def fake_bnb(name):
+        calls.append(name)
+        return lambda params, **kwargs: torch.optim.AdamW(params, **kwargs)
+    monkeypatch.setattr(optimizers, "_bnb", fake_bnb)
+    p = torch.nn.Parameter(torch.ones(4, 4))
+    create_optimizer("adamw8bit_me", [p], .00025)
+    assert calls == ["AdamW8bit"]
