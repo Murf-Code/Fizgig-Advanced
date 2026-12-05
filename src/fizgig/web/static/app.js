@@ -3485,18 +3485,26 @@ async function refreshState() {
     const box = $("f_" + k);
     if (box) box.placeholder = ph;
   }
+  // Index the schema once, retaining the first definition for repeated keys.
+  const rowDefs = new Map();
+  for (const section of S.fam.form.sections)
+    for (const def of section.rows)
+      if (def && !rowDefs.has(def.key)) rowDefs.set(def.key, def);
+  const checkedGroups = new Set();
   document.querySelectorAll(".form-row[data-key]").forEach((row) => {
     const k = row.dataset.key;
     row.style.display = hidden.has(k) ? "none" : "";
     if (k === "TIMESTEP_SPREAD" && row.parentElement.classList.contains("timestep-map-row"))
       row.parentElement.hidden = hidden.has(k);
     const grp = row.closest(".form-group");         // a box shows while any of its rows does
-    if (grp) grp.style.display = [...grp.querySelectorAll(".form-row[data-key]")]
-      .some((x) => !hidden.has(x.dataset.key)) ? "" : "none";
+    if (grp && !checkedGroups.has(grp)) {
+      checkedGroups.add(grp);
+      grp.style.display = Array.from(grp.querySelectorAll(".form-row[data-key]"))
+        .some((x) => !hidden.has(x.dataset.key)) ? "" : "none";
+    }
     // a label the state renumbers (the Edit pairs steps when an extra-pictures folder joins), else the form's own
     // its own label (not one of the advanced rows inside it)
-    const lab = row.querySelector(":scope > .field-row > .field-label"), rowDef = (S.fam.form.sections.flatMap((s) => s.rows)
-      .find((r) => r && r.key === k));
+    const lab = row.querySelector(":scope > .field-row > .field-label"), rowDef = rowDefs.get(k);
     if (lab && rowDef) {
       const target = lab.querySelector(".compact-setting-label-text") || lab;
       target.textContent = ((S.state.labels || {})[k] || rowDef.label) + ":";
