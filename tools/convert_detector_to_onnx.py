@@ -28,6 +28,13 @@ FILES = {"aio": "anime_nsfw_aio_v5.onnx", "assdetailer": "assdetailer_v2.onnx",
          "booru": "booru_yolov8s_aa11.onnx", "custom": "custom_detector.onnx"}
 
 
+def _stage(code):
+    path = os.environ.get("FIZGIG_CONVERTER_PROGRESS")
+    if path:
+        with open(path, "a", encoding="ascii") as log:
+            log.write(code + "\n")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("model", choices=sorted(FILES), help="which detector this .pt is")
@@ -44,11 +51,17 @@ def main(argv=None):
     py = os.path.join(tmp, "Scripts" if os.name == "nt" else "bin", "python.exe" if os.name == "nt" else "python")
     try:
         if not os.path.isfile(py):
+            _stage("environment")
             print(f"[convert] making a throwaway venv in {tmp} (not Fizgig's)")
             venv.create(tmp, with_pip=True)
+            _stage("dependencies")
             subprocess.check_call([py, "-m", "pip", "install", "--quiet", "ultralytics", "onnx"])
+        else:
+            _stage("reuse_environment")
+        _stage("export")
         subprocess.check_call([py, os.path.join(ROOT, "src", "fizgig", "scripts", "convert_yolo_to_onnx.py"), pt,
                                "--out", out, "--detector"])
+        _stage("exported")
         print(f"[convert] saved {out}")
     finally:
         if not a.keep_venv:

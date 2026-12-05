@@ -13,6 +13,8 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
+import uuid
 from urllib.parse import urljoin, urlsplit
 
 from fizgig.dataset import detectors
@@ -32,11 +34,14 @@ class InstallError(ValueError):
 
 def status():
     with _lock:
-        return dict(_state)
+        return {**_state, "history": list(_state.get("history", []))}
 
 
 def _progress(**changes):
     with _lock:
+        message = changes.get("message")
+        if message and message != _state.get("message"):
+            _state.setdefault("history", []).append(message)
         _state.update(changes)
 
 
@@ -138,14 +143,55 @@ def _convert(key, pt, out, tmp):
     # Separate converter venv from both the app and any manual conversion.
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("CIVITAI")}
     env.update(TMP=str(tmp), TEMP=str(tmp), TMPDIR=str(tmp), CUDA_VISIBLE_DEVICES="")
+    # Only report fixed stage codes, never raw pip output, paths or credentials.
+    from fizgig.dataset import detector_import
+    progress = detector_import._set if key == "custom" else _progress
+    stage_file = tmp / "conversion-progress.txt"
+    stage_file.unlink(missing_ok=True)
+    env["FIZGIG_CONVERTER_PROGRESS"] = str(stage_file)
+    stages = {"environment": "Creating temporary Python environment",
+              "dependencies": "Installing conversion dependencies (Ultralytics and ONNX)",
+              "reuse_environment": "Using existing temporary conversion environment",
+              "export": "Exporting YOLO model to ONNX",
+              "exported": "ONNX export completed"}
+    seen = 0
+
+    def read_progress():
+        nonlocal seen
+        try:
+            lines = stage_file.read_text(encoding="ascii").splitlines()
+        except (OSError, UnicodeError):
+            return
+        for code in lines[seen:]:
+            if code in stages:
+                progress(message=stages[code])
+        seen = len(lines)
+
     try:
-        subprocess.run([sys.executable, str(root / "tools" / "convert_detector_to_onnx.py"),
-                        key, str(pt), "--out", str(out), "--keep-venv"],
-                       cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, check=True, timeout=1200,
-                       **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}))
+        with subprocess.Popen([sys.executable, str(root / "tools" / "convert_detector_to_onnx.py"),
+                               key, str(pt), "--out", str(out), "--keep-venv"],
+                              cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL,
+                              **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {})) as proc:
+            deadline = time.monotonic() + 1200
+            while True:
+                read_progress()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    proc.kill()
+                    proc.wait()
+                    raise subprocess.TimeoutExpired(proc.args, 1200)
+                try:
+                    code = proc.wait(timeout=min(1, remaining))
+                    read_progress()
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+            if code:
+                raise subprocess.CalledProcessError(code, proc.args)
     except (OSError, subprocess.SubprocessError):
         raise InstallError("ONNX conversion failed. Check disk space and internet access, then retry.") from None
+    progress(message="Validating converted ONNX")
     if not out.is_file() or not out.stat().st_size or not detectors.usable(str(out)):
         raise InstallError("The converted ONNX could not be loaded by Fizgig.")
 
@@ -174,6 +220,7 @@ def _install(key, token, activate, tmp):
             raise InstallError("An existing ONNX file is unreadable. Move it aside or choose another file.")
     else:
         os.replace(out, dest)
+    _progress(message="Registering " + model["label"])
     activate(key, True)
 
 
@@ -191,7 +238,8 @@ def start(token, confirmed, activate):
         with _lock:
             if _state["state"] == "running":
                 raise InstallError("Watermark detector installation is already running.")
-            _state.update(state="running", message="Preparing watermark detectors", done=0, total=0)
+            _state.update(id=uuid.uuid4().hex, state="running", message="Preparing watermark detectors",
+                          done=0, total=0, history=["Preparing watermark detectors"])
 
     def work():
         errors = []

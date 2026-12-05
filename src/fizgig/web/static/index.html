@@ -503,7 +503,10 @@
             </div>
             <details class="section-card prep-output-card" id="prepOutputDetails">
               <summary class="card-title">Output log <span id="prepLogState" class="prep-summary-note" role="status"></span></summary>
-              <div class="card-content"><pre class="console-terminal prep-log" id="prepLog"></pre></div>
+              <div class="card-content">
+                <div id="prepDetectorLogBox" hidden><div class="field-label">YOLO detector conversion</div><pre class="console-terminal prep-log" id="prepDetectorLog" role="log" aria-live="polite"></pre></div>
+                <pre class="console-terminal prep-log" id="prepLog"></pre>
+              </div>
             </details>
             </div>
             <div class="section-card" id="maskCard">

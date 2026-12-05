@@ -9847,6 +9847,7 @@ function maskRmbgShow(r) {
 // Watermark installation stays on Image Prep. Credentials are one-time only.
 function maskWatermarkInstallShow(r) {
   const w=r.watermark||{}, f=w.fetch||{}, models=w.models||[];
+  detectorLog("Watermark detectors", f);
   const want=$("maskWmOnly").checked||$("maskWatermarks").checked, running=f.state==="running"||!!S.prep.wmInstalling;
   const built=models.filter(m=>!m.custom), missing=built.some(m=>!m.installed);
   const needs=built.some(m=>!m.installed||!m.on);
@@ -11732,6 +11733,25 @@ function detectorUploadName(name){
   const nonce=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,"0")).join("");
   return `${stem}-${nonce}${ext}`;
 }
+// Keep detector history separate from the preparation job's offset-based log.
+function detectorLog(kind, st) {
+  if (!st || !st.id) return;
+  const logs = S.prep.detectorLogs ||= {};
+  const previous = logs[kind];
+  const lines = st.history?.length ? st.history : [st.message].filter(Boolean);
+  const tail = st.total && st.state === "running" ? ` (${(st.done/1048576).toFixed(1)} / ${(st.total/1048576).toFixed(1)} MiB)` : "";
+  logs[kind] = {id: st.id, state: st.state, lines, tail};
+  const box = $("prepDetectorLogBox"), log = $("prepDetectorLog");
+  box.hidden = false;
+  const content = Object.entries(logs).map(([name, entry]) =>
+    "[" + name + "] " + entry.lines.join("\n[" + name + "] ") + entry.tail).join("\n");
+  if (log.textContent !== content) {
+    log.textContent = content;
+    log.scrollTop = log.scrollHeight;
+  }
+  if (st.state === "running" && previous?.id !== st.id || st.state === "failed" && previous?.state !== "failed")
+    $("prepOutputDetails").open = true;
+}
 async function detectorFollow(job){
   const msg=$("prepFaceMsg");
   S.prep.detectorConverting=true;
@@ -11740,6 +11760,7 @@ async function detectorFollow(job){
       const st=await api("/api/prep/detector_import_status");
       if(st.id!==job.id)throw new Error("Detector conversion status changed. Reopen Image Prep.");
       msg.textContent=st.message;
+      detectorLog("Local YOLO", st);
       if(st.state==="failed")throw new Error(st.message);
       if(st.state==="done"){
         const opts=await api("/api/prep/options");
@@ -11757,7 +11778,10 @@ async function detectorResume(){
   const st=await api("/api/prep/detector_import_status").catch(()=>null);
   if(S.prep.detectorConverting||!st||!st.id)return;
   if(st.state==="running")return detectorFollow(st);
-  if(st.state==="done"||st.state==="failed")$("prepFaceMsg").textContent=st.message;
+  if(st.state==="done"||st.state==="failed"){
+    $("prepFaceMsg").textContent=st.message;
+    detectorLog("Local YOLO", st);
+  }
 }
 async function detectorImport(path,target,saveOnnx){
   if(S.prep.detectorConverting){
@@ -11770,6 +11794,7 @@ async function detectorImport(path,target,saveOnnx){
   msg.textContent="Preparing detector conversion…";
   try{
     const job=await api("/api/prep/detector_import",{path,target});
+    detectorLog("Local YOLO", {...job, message:"Preparing detector conversion"});
     return await detectorFollow(job);
   }catch(e){msg.textContent=e.message;return false;}
   finally{S.prep.detectorConverting=false;}

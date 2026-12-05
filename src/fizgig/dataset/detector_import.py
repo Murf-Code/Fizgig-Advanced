@@ -15,11 +15,14 @@ MAX_BYTES = 512 * 1024 * 1024
 
 def status():
     with _lock:
-        return dict(_state)
+        return {**_state, "history": list(_state.get("history", []))}
 
 
 def _set(**changes):
     with _lock:
+        message = changes.get("message")
+        if message and message != _state.get("message"):
+            _state.setdefault("history", []).append(message)
         _state.update(changes)
 
 
@@ -86,6 +89,7 @@ def convert(source, target, register):
             watermark_install._convert("custom", pt, out, tmp)
         candidate = dest if reused else out
         if target["type"] == "face":
+            _set(message="Validating face detector")
             _validate_face(candidate)
         _set(message="Registering existing conversion" if reused else "Registering converted detector")
         if not reused:
@@ -115,7 +119,8 @@ def start(path, target, register):
             if _state["state"] == "running":
                 raise ValueError("Another detector conversion is already running.")
             job_id = uuid.uuid4().hex
-            _state.update(id=job_id, state="running", message="Preparing detector conversion")
+            _state.update(id=job_id, state="running", message="Preparing detector conversion",
+                          history=["Preparing detector conversion"])
 
     def work():
         try:

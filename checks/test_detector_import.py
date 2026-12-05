@@ -141,3 +141,16 @@ def test_custom_detector_destination_and_explicit_success():
     assert 'if(!kind){$("prepFaceMsg").textContent="Choose Body parts or Watermarks first.";return false;}' in js
     assert "customPicker.disabled=disabled" in js
     assert 'say(ok===true?"Detector ready."' in js
+
+
+def test_conversion_status_keeps_stage_history(monkeypatch):
+    from fizgig.dataset import detector_import as d, watermark_install as w
+    for module, update in ((d, d._set), (w, w._progress)):
+        monkeypatch.setattr(module, "_state", {"state": "running", "message": "Preparing", "history": ["Preparing"]})
+        update(message="Exporting")
+        update(message="Exporting")
+        update(state="done", message="Registered")
+        snapshot = module.status()
+        assert snapshot["history"] == ["Preparing", "Exporting", "Registered"]
+        snapshot["history"].clear()
+        assert module.status()["history"] == ["Preparing", "Exporting", "Registered"]
