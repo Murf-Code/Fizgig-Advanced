@@ -245,3 +245,14 @@ assert.ok(app.includes('text: name || label, title: name || label'));
   assert.ok(body.includes("read.replaceChildren(...fields.map"));
   assert.ok(css.includes(".lg-compact-header > .lg-settings { margin-left:auto; flex:none; }"));
 }
+
+// Optimizer-specific Adaptive LR guidance must not linger after switching optimizers.
+{
+  const filter=new Function(app.slice(app.indexOf("function optimizerScopedNote("),app.indexOf("function compactSettingReferenceNote("))+"\nreturn optimizerScopedNote;")();
+  const note="PoLoRA / Polaris-ME adapts its real learning rate from the starting rate; magnitude_scale stays as set.";
+  for(const opt of ["polora","polaris_me"," PoLoRA "])assert.equal(filter("ADAPTIVE_LR",note,opt),note);
+  for(const opt of ["muon","muon_me","adamw","puresoap","vesper_me","lora_tsd",""])assert.equal(filter("ADAPTIVE_LR",note,opt),"");
+  assert.equal(filter("ADAPTIVE_LR","Other warning","muon"),"Other warning");
+  assert.ok(app.includes('optimizerScopedNote(k,S.state.notes[k] || "",S.values.OPTIMIZER_TYPE)'));
+  assert.ok(app.includes('optimizerScopedNote("ADAPTIVE_LR",adaptiveNote.textContent,S.values.OPTIMIZER_TYPE)'));
+}
