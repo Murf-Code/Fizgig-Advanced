@@ -1,0 +1,44 @@
+// Conservative UI polling and detached-view lifecycle regressions; run with Node.
+const assert=require("node:assert/strict"),fs=require("node:fs");
+const src=fs.readFileSync("src/fizgig/web/static/app.js","utf8");
+const cut=(a,b)=>{const i=src.indexOf(a),j=src.indexOf(b,i+a.length);assert.ok(i>=0&&j>i,a);return src.slice(i,j);};
+function node(tag,attrs={},...children){
+  const n={tag,children,className:attrs.class||"",title:attrs.title||"",textContent:attrs.text||"",style:{},isConnected:true,onclick:attrs.onclick,
+    addEventListener(name,cb){this["on"+name]=cb;},replaceChildren(...c){this.children=c;this.rebuilds=(this.rebuilds||0)+1;},
+    get firstElementChild(){return this.children[0];}};
+  return n;
+}
+const taps=[];
+const stats=new Function("el","showTab","showSharedGpuRam",cut("function statusRows(","// ---- the Training tab's Run summary")+"return {statusRows,renderStatusRows};")(node,x=>taps.push(x),s=>!!s.shared_gpu_bytes);
+const host=node("div");
+const base={device_name:"GPU",util:10,temp:60,vram:[1,2],ram:[2,4],disk:{total:100*2**30,used:30*2**30,free:70*2**30,path:"disk"},loaded:[{tab:"studio",what:"Studio"}],jobs:[{tab:"prep",what:"Masking",done:1,total:8}]};
+stats.renderStatusRows(host,stats.statusRows(base,false));
+const original=[...host.children];
+for(let i=0;i<100;i++)stats.renderStatusRows(host,stats.statusRows({...base,util:i,jobs:[{...base.jobs[0],done:i%8}]},false));
+assert.equal(host.rebuilds,1);assert.deepEqual(host.children,original);
+assert.equal(host.children[1].children[0].children[1].textContent,"99% · 60°C");
+assert.equal(host.children[1].children[1].children[0].style.width,"99.0%");
+host.children.at(-1).onclick();assert.deepEqual(taps,["prep"]);
+stats.renderStatusRows(host,stats.statusRows({...base,shared_gpu_bytes:2**30},false));assert.equal(host.rebuilds,2);
+assert.equal(host.children[3].children[0].children[1].textContent,"1.0 GB");
+stats.renderStatusRows(host,stats.statusRows({...base,loaded:[{tab:"royale",what:"Royale"}]},false));host.children.at(-2).onclick();assert.deepEqual(taps,["prep","royale"]);
+console.log("Telemetry row identity, changing values, structure and click routes passed.");
+let now=0, next=0, tasks=new Map(), calls=0;
+const S={_formRequestId:1};
+const timers=new Function("S","Date","setTimeout","clearTimeout","refreshStateSoon",cut("let formRefreshTimer = null;","async function refreshState()")+"return {scheduleFormRefresh,cancelFormRefresh};")(S,{now:()=>now},(cb,delay)=>{const id=++next;tasks.set(id,{cb,delay});return id;},id=>tasks.delete(id),()=>calls++);
+timers.scheduleFormRefresh(1,2000);timers.scheduleFormRefresh(1,2500);assert.equal(tasks.size,1);
+timers.scheduleFormRefresh(1,500);assert.equal(tasks.size,1);assert.equal([...tasks.values()][0].delay,500);
+const stale=[...tasks.values()][0].cb;S._formRequestId=2;timers.scheduleFormRefresh(2,2000);stale();assert.equal(calls,0);assert.equal(tasks.size,1);
+[...tasks.values()][0].cb();assert.equal(calls,1);
+timers.cancelFormRefresh();timers.scheduleFormRefresh(1,500);assert.equal(calls,1);
+console.log("Form retry coalescing, earlier deadline and stale generation passed.");
+(async()=>{
+  let pending=[], disposed=0, rendered=[];
+  const view=new Function("el","api","lossGraph","trainMapsPanel",cut("function closeHistoryLoss(","async function loadRuns()")+cut("function closeTrainMaps(","function trainMapsPanel(")+"return {openHistoryLoss,closeHistoryLoss,openTrainMaps,closeTrainMaps};")(node,()=>new Promise(r=>pending.push(r)),data=>({_disposeLoss:()=>disposed++,data}),(box,meta)=>{rendered.push(meta);box._tmDispose=()=>disposed++;});
+  const box=node("div");let a=view.openHistoryLoss(box,"a");view.closeHistoryLoss(box);let b=view.openHistoryLoss(box,"b");
+  pending[1]("new");await b;pending[0]("old");await a;assert.equal(box.firstElementChild.data,"new");view.closeHistoryLoss(box);assert.equal(disposed,1);
+  const map=node("div"), load=()=>new Promise(r=>pending.push(r));
+  a=view.openTrainMaps(map,{id:"a"},load);view.closeTrainMaps(map);b=view.openTrainMaps(map,{id:"b"},load);
+  pending[3]("new");await b;pending[2]("old");await a;assert.deepEqual(rendered,["new"]);view.closeTrainMaps(map);assert.equal(disposed,2);
+  console.log("Closed and superseded history/map viewer responses cannot recreate content; disposal passed.");
+})().catch(e=>{console.error(e);process.exitCode=1;});

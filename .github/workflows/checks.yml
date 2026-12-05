@@ -49,6 +49,7 @@ jobs:
         run: |
           node checks/test_optimizer_vram_tabs.cjs
           node checks/test_web_polling_order.cjs
+          node checks/test_ui_conservative_lifecycle.cjs
           python -m pytest --durations=10 -q checks/test_vram_planner.py -k "optimizer_panel_components or shared_planner_cap_changes or catalog_optimizer_memory_inventory or joint_history or memory_preview"
           python -m pytest --durations=10 -q checks/test_refined_int4_launch.py
       - name: Shared GPU memory and phase timing regressions

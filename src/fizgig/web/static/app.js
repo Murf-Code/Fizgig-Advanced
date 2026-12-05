@@ -3558,7 +3558,7 @@ async function pollMemoryEstimate(token, requestId, snapshot) {
         const note = $("note_BLOCKS_SWAP");
         if (note) showVramPlan(note,failure);
         renderOptimizerVram(failure,S.state.kind);
-        setTimeout(refreshStateSoon,500);
+        scheduleFormRefresh(requestId,500);
       }
       return;
     }
@@ -3573,7 +3573,28 @@ async function pollMemoryEstimate(token, requestId, snapshot) {
   }
 }
 
+// One generation-scoped automatic refresh, even when download and planner notes
+// both ask for another poll. Explicit edits still refresh through the same debounce.
+let formRefreshTimer = null;
+function cancelFormRefresh() {
+  if (formRefreshTimer) clearTimeout(formRefreshTimer.id);
+  formRefreshTimer = null;
+}
+function scheduleFormRefresh(requestId, delay) {
+  if (requestId !== S._formRequestId) return;
+  const due = Date.now() + delay;
+  if (formRefreshTimer?.requestId === requestId && formRefreshTimer.due <= due) return;
+  cancelFormRefresh();
+  const entry = {requestId, due, id:null};
+  entry.id = setTimeout(() => {
+    if (formRefreshTimer !== entry) return;
+    formRefreshTimer = null;
+    if (requestId === S._formRequestId) refreshStateSoon();
+  }, delay);
+  formRefreshTimer = entry;
+}
 async function refreshState() {
+  cancelFormRefresh();
   const requestId = S._formRequestId = (S._formRequestId || 0) + 1;
   const snapshot = JSON.stringify({family:S.family,values:S.values,image_folder:S.imageFolder});
   let next;
@@ -3586,7 +3607,7 @@ async function refreshState() {
   }
   if (requestId !== S._formRequestId || snapshot !== JSON.stringify({family:S.family,values:S.values,image_folder:S.imageFolder})) return;
   S.state = next;
-  if (S.state.poll) setTimeout(refreshStateSoon, 2000);     // a download under way: its note moves on
+  if (S.state.poll) scheduleFormRefresh(requestId, 2000);     // a download under way: its note moves on
   const force = Object.keys(S.state.force || {});      // what a setting turns off (automagic3: Adaptive LR...)
   if (force.length) { Object.assign(S.values, S.state.force); syncInputs(force); saveStateSoon(); }
   const hidden = new Set(S.state.hidden), disabled = new Set(S.state.disabled);
@@ -3702,7 +3723,7 @@ async function refreshState() {
   const token = S.state.vram_plan?.preview_token;
   if (token) pollMemoryEstimate(token,requestId,
     JSON.stringify({family:S.family,values:S.values,image_folder:S.imageFolder}));
-  if (S.state.pending) setTimeout(refreshStateSoon, 2500);   // other notes (e.g. fine-tune)
+  if (S.state.pending) scheduleFormRefresh(requestId, 2500);   // other notes (e.g. fine-tune)
 }
 
 // Steps and CFG follow the Turbo LoRA, as the desktop's Samples tab: its own (Qwen: 8 steps, CFG 1) while it renders -
@@ -3839,6 +3860,7 @@ function setFolderOpt(rel, key, val) {
 
 const refreshFormDebounced = debounce(refreshState, 85);
 function refreshStateSoon() {
+  cancelFormRefresh();
   // Clear stale optimizer-specific guidance immediately, while the next form response is pending.
   const adaptiveNote = $("note_ADAPTIVE_LR");
   if(adaptiveNote && !optimizerScopedNote("ADAPTIVE_LR",adaptiveNote.textContent,S.values.OPTIMIZER_TYPE))
@@ -5088,7 +5110,8 @@ async function pollRun(signal) {
   // Training maps: the run going now made them (its Training tab tick)
   const tmOn = live && r.history_id && [true, "true", "True", "1", 1].includes((r.values || {}).TRAINING_MAPS);
   $("btnTrainMaps").style.display = tmOn ? "" : "none";
-  if (!tmOn) $("runTrainMaps").style.display = "none";
+  const tmHost=$("runTrainMaps");
+  if (!tmOn || (tmHost._tmRunId && tmHost._tmRunId!==r.history_id)) closeTrainMaps(tmHost);
   // Sample now / Save now: while a LoRA trains (a fine-tune saves and previews at whole rotations)
   const runDesc = S.schema.families.find((f) => f.key === r.family);
   const ftRun = r.values && r.values.FAMILY_KIND && /fine-tune/i.test(String(r.values.FAMILY_KIND));
@@ -5489,50 +5512,79 @@ async function pollStats(signal) {
   try { s = await api("/api/stats", undefined, signal); } catch (e) { return; }     // the server restarts
   if (signal?.aborted || !accept()) return;
   S.stats = s;
+  renderStatusRows($("statusBar"), statusRows(s, S.onPod));
+}
+
+// The same labels, rounding, thresholds, and click destinations as the original
+// sidebar. Keep the data separate from the DOM so a telemetry tick need not
+// destroy the meters, progress animations or clickable background jobs.
+function statusRows(s, onPod) {
+  const rows = [];
   const gb = (b) => (b / 2 ** 30).toFixed(1);
-  const meter = (label, value, frac, warn) => el("div", {class: "meter" + (warn ? " warn" : "")},
-    el("div", {class: "meter-head"}, el("span", {text: label}), el("span", {text: value})),
-    el("div", {class: "meter-bar"}, el("span", {style: `width:${Math.max(0, Math.min(100, frac * 100)).toFixed(1)}%`})));
-  const host = $("statusBar");
-  host.innerHTML = "";
-  host.append(el("div", {class: "gpu-name", text: s.device_name}));
-  if (s.util !== undefined && s.util !== null) host.append(meter("GPU", `${Math.round(s.util)}%` +
-    (s.temp ? ` · ${Math.round(s.temp)}°C` : ""), s.util / 100, s.temp >= 85));
-  host.append(meter("VRAM", `${gb(s.vram[0])} / ${gb(s.vram[1])} GB`, s.vram[1] ? s.vram[0] / s.vram[1] : 0,
-    s.vram[1] && s.vram[0] / s.vram[1] > 0.95));
-  if (showSharedGpuRam(s)) {
-    const title = "Windows shared GPU memory (all adapters). High dedicated VRAM use plus shared allocations may indicate memory pressure, but pinned staging and other programs can also contribute.";
-    host.append(el("div",{class:"meter warn",title},
-      el("div",{class:"meter-head"},el("span",{text:"Shared GPU RAM"}),el("span",{text:gb(s.shared_gpu_bytes)+" GB"}))));
-  }
-  host.append(meter("RAM", `${gb(s.ram[0])} / ${gb(s.ram[1])} GB`, s.ram[1] ? s.ram[0] / s.ram[1] : 0,
-    s.ram[1] && s.ram[0] / s.ram[1] > 0.95));
-  // the drive LoRAs go to: checkpoints and saved states fill it fast (red under 5% or 20 GB free)
+  const meter = (label, value, frac, warn, extra={}) => rows.push({
+    kind:"meter", label, value, width:Math.max(0, Math.min(100, frac * 100)).toFixed(1)+"%",
+    className:"meter" + (warn ? " warn" : ""), ...extra});
+  rows.push({kind:"device",value:s.device_name});
+  if (s.util !== undefined && s.util !== null) meter("GPU", `${Math.round(s.util)}%` +
+    (s.temp ? ` · ${Math.round(s.temp)}°C` : ""), s.util / 100, s.temp >= 85);
+  meter("VRAM", `${gb(s.vram[0])} / ${gb(s.vram[1])} GB`, s.vram[1] ? s.vram[0] / s.vram[1] : 0,
+    s.vram[1] && s.vram[0] / s.vram[1] > 0.95);
+  if (showSharedGpuRam(s)) rows.push({kind:"shared",label:"Shared GPU RAM",value:gb(s.shared_gpu_bytes)+" GB",
+    title:"Windows shared GPU memory (all adapters). High dedicated VRAM use plus shared allocations may indicate memory pressure, but pinned staging and other programs can also contribute."});
+  meter("RAM", `${gb(s.ram[0])} / ${gb(s.ram[1])} GB`, s.ram[1] ? s.ram[0] / s.ram[1] : 0,
+    s.ram[1] && s.ram[0] / s.ram[1] > 0.95);
   const d = s.disk;
   if (d && d.total) {
     const free = d.free >= 2 ** 40 ? `${(d.free / 2 ** 40).toFixed(1)} TB free` : `${gb(d.free)} GB free`;
-    const m = meter("Disk" + (d.where && d.where !== "/" ? ` ${d.where}` : ""), free,
-      d.used / d.total, d.free < Math.max(20 * 2 ** 30, d.total * 0.05));
-    if (d.path) m.title = `LoRAs save to ${d.path}` + (S.onPod ? ". On a pod this is what the drive reports: a " +
+    meter("Disk" + (d.where && d.where !== "/" ? ` ${d.where}` : ""), free,
+      d.used / d.total, d.free < Math.max(20 * 2 ** 30, d.total * 0.05),
+      {title:d.path ? `LoRAs save to ${d.path}` + (onPod ? ". On a pod this is what the drive reports: a " +
       "network volume reports the whole shared storage, so the free space shown may be far more than your " +
-      "volume's own size" : "");
-    host.append(m);
+      "volume's own size" : "") : ""});
   }
-  // what's loaded on the GPU now, each a click to its tab
-  for (const m of s.loaded || []) host.append(el("div", {class: "side-loaded", title: `Open the ${m.tab} tab`,
-    onclick: () => showTab(m.tab)}, el("span", {class: "side-loaded-dot"}),
-    el("span", {class: "side-loaded-text", text: m.what + (m.name ? `: ${m.name}` : "")})));
-  // jobs going in the background, wherever you are
+  for (const m of s.loaded || []) rows.push({kind:"loaded",tab:m.tab,title:`Open the ${m.tab} tab`,
+    value:m.what + (m.name ? `: ${m.name}` : "")});
   for (const j of s.jobs || []) {
     const frac = j.total ? j.done / j.total : 0;
     const count = !j.total ? "" : j.total > 2 ** 20 ? `${Math.round(100 * frac)}%` : `${j.done} of ${j.total}`;
-    const m = meter(j.what, count, frac, false);
-    m.classList.add("side-job");
-    if (!j.total) m.classList.add("indeterminate");
-    m.title = `Open the ${j.tab} tab`;
-    m.addEventListener("click", () => showTab(j.tab));
-    host.append(m);
+    meter(j.what, count, frac, false, {className:"meter side-job"+(!j.total?" indeterminate":""),
+      tab:j.tab,title:`Open the ${j.tab} tab`});
   }
+  return rows;
+}
+
+function renderStatusRows(host, rows) {
+  const layout = JSON.stringify(rows.map(r=>[r.kind,r.label,r.tab]));
+  let view = host._statusView;
+  if (!view || view.layout !== layout) {
+    view = {layout,items:rows.map(row=>{
+      if(row.kind==="device") { const node=el("div",{class:"gpu-name"}); return {node,value:node}; }
+      if(row.kind==="loaded") {
+        const value=el("span",{class:"side-loaded-text"});
+        const node=el("div",{class:"side-loaded",onclick:()=>showTab(row.tab)},
+          el("span",{class:"side-loaded-dot"}),value);
+        return {node,value};
+      }
+      const label=el("span"),value=el("span");
+      const head=el("div",{class:"meter-head"},label,value);
+      const fill=row.kind==="meter"?el("span"):null;
+      const node=el("div",{},head,...(fill?[el("div",{class:"meter-bar"},fill)]:[]));
+      if(row.tab!==undefined)node.addEventListener("click",()=>showTab(row.tab));
+      return {node,label,value,fill};
+    })};
+    host.replaceChildren(...view.items.map(it=>it.node));
+    host._statusView=view;
+  }
+  const setText=(node,value)=>{const text=String(value??"");if(node.textContent!==text)node.textContent=text;};
+  rows.forEach((row,i)=>{
+    const it=view.items[i];
+    const cls=row.kind==="device"?"gpu-name":row.kind==="loaded"?"side-loaded":row.kind==="shared"?"meter warn":row.className;
+    if(it.node.className!==cls)it.node.className=cls;
+    if(it.node.title!==(row.title||""))it.node.title=row.title||"";
+    if(it.label)setText(it.label,row.label);
+    setText(it.value,row.value);
+    if(it.fill && it.fill.style.width!==row.width)it.fill.style.width=row.width;
+  });
 }
 
 // ---- the Training tab's Run summary: time, learning and the run's own setup (its values, not the form's)
@@ -7134,6 +7186,24 @@ async function loadRunDetails(runs, apply, current, request=api) {
     }
   }
 }
+function closeHistoryLoss(box) {
+  box._lossRequest=null;
+  box.firstElementChild?._disposeLoss?.();
+  box.style.display="none";
+}
+async function openHistoryLoss(box,id) {
+  closeHistoryLoss(box);
+  const request={};
+  box._lossRequest=request;
+  box.style.display="";box.textContent="Loading…";
+  const current=()=>box.isConnected && box._lossRequest===request;
+  try {
+    const data=await api("/api/runs/loss?id="+encodeURIComponent(id));
+    if(current())box.replaceChildren(lossGraph(data));
+  } catch(e) {
+    if(current())box.replaceChildren(el("div",{class:"problems",text:e.message}));
+  }
+}
 async function loadRuns() {
   const seq=S._runsRequestId=(S._runsRequestId||0)+1;
   const host=$("runsList"), current=()=>S._runsRequestId===seq;
@@ -7280,14 +7350,12 @@ async function loadRuns() {
         }
         notesBox.style.display = "";
       }});
-    const lgBox = el("div", {style: "display:none"});
+    const lgBox = el("div", {class:"history-loss-host",style: "display:none"});
     const makeLgBtn = () => run.loss_graph ? el("button", {class: "btn btn-sm", text: "Loss graph",
       title: "The run's loss at every step: smoothing, log scale, the learning rate",
       onclick: async () => {
-        if (lgBox.style.display !== "none") { lgBox.style.display = "none"; return; }
-        lgBox.style.display = ""; lgBox.textContent = "Loading…";
-        try { lgBox.replaceChildren(lossGraph(await api("/api/runs/loss?id=" + encodeURIComponent(run.id)))); }
-        catch (e) { lgBox.replaceChildren(el("div", {class: "problems", text: e.message})); }
+        if (lgBox.style.display !== "none") { closeHistoryLoss(lgBox); return; }
+        await openHistoryLoss(lgBox,run.id);
       }}) : null;
     // per-image loss (a family with the loss watch, when the run kept its log)
     const ilBox = el("div", {class: "il-box", style: "display:none"});
@@ -7306,10 +7374,8 @@ async function loadRuns() {
     const tmBox = el("div", {class: "tm-box", style: "display:none"});
     const makeTmBtn = () => run.train_maps ? el("button", {class: "btn btn-sm btn-lilac", text: "Training maps", title: TM_TIP,
       onclick: async () => {
-        if (tmBox.style.display !== "none") { tmBox.style.display = "none"; return; }
-        tmBox.style.display = ""; tmBox.textContent = "Loading…";
-        try { const load = trainMapsLoad(run.id); trainMapsPanel(tmBox, await load(), run, load); }
-        catch (e) { tmBox.replaceChildren(el("div", {class: "problems", text: e.message})); }
+        if (tmBox.style.display !== "none") { closeTrainMaps(tmBox); return; }
+        await openTrainMaps(tmBox,run,trainMapsLoad(run.id));
       }}) : null;
     const continueActions=el("span",{style:"display:contents"});
     const logActions=el("span",{style:"display:contents"});
@@ -7343,6 +7409,8 @@ async function loadRuns() {
   }
   if (!r.runs.length) fragment.append(el("div", {class: "field-hint", text: "No runs yet. Every run you start is listed here " +
     "with its results."}));
+  for(const box of host.querySelectorAll(".tm-box"))closeTrainMaps(box);
+  for(const box of host.querySelectorAll(".history-loss-host"))closeHistoryLoss(box);
   host.replaceChildren(fragment);
   if (toCurrent) runsScrollToCurrent(host);
   // Do not delay the first paint or basic actions for any checkpoint scan.
@@ -7469,7 +7537,29 @@ const trainMapsLoad = (id) => (key, t) => api("/api/runs/train_maps?id=" + encod
 const tmPref = (k, dflt) => { try { return localStorage.getItem("fizgig.tm." + k) || dflt; } catch (e) { return dflt; } };
 const tmSetPref = (k, v) => { try { localStorage.setItem("fizgig.tm." + k, v); } catch (e) { /* private window */ } };
 
+function closeTrainMaps(box) {
+  box._tmRequest=null;
+  box._tmDispose?.();
+  box._tmDispose=null;
+  box._tmRunId=null;
+  box.style.display="none";
+}
+async function openTrainMaps(box, run, load) {
+  closeTrainMaps(box);
+  const request={};
+  box._tmRequest=request;
+  box._tmRunId=run.id;
+  box.style.display="";box.textContent="Loading…";
+  const current=()=>box.isConnected && box._tmRequest===request;
+  try {
+    const meta=await load();
+    if(current())trainMapsPanel(box,meta,run,load);
+  } catch(e) {
+    if(current())box.replaceChildren(el("div",{class:"problems",text:e.message}));
+  }
+}
 function trainMapsPanel(box, meta, run, load) {
+  let disposed=false,fetchRevision=0,imageRevision=0;
   const st = {key: meta.keys[0], t: "all", kind: "learned", trig: "",
               i: Math.max(0, meta.epochs.length - 1), timer: null, img: null,
               bands: tmPref("scale", "bands") === "bands", grey: tmPref("picture", "grey") === "grey",
@@ -7480,12 +7570,17 @@ function trainMapsPanel(box, meta, run, load) {
               opacity: Math.max(0, Math.min(1.5, Number(tmPref("opacity", "1")) || 0))};
   const d = {...meta, epochs: []};
   const fetchOne = async () => {          // this picture + level's epochs (All levels: each level's, merged by epoch)
-    const ts = st.t === "all" ? d.timesteps.map(String) : [st.t];
-    const rs = await Promise.all(ts.map((t) => load(st.key, t)));
+    const revision=++fetchRevision, key=st.key, level=st.t;
+    const current=()=>!disposed && stage.isConnected && revision===fetchRevision && key===st.key && level===st.t;
+    const ts = level === "all" ? d.timesteps.map(String) : [level];
+    let rs;
+    try { rs=await Promise.all(ts.map((t)=>load(key,t))); }
+    catch(e) { if(current())throw e; return; }
+    if(!current())return;
     const by = new Map();
     for (const r of rs) for (const e of r.epochs) {
-      const row = by.get(e.epoch) || {epoch: e.epoch, maps: {[st.key]: {}}};
-      Object.assign(row.maps[st.key], (e.maps || {})[st.key] || {});
+      const row = by.get(e.epoch) || {epoch: e.epoch, maps: {[key]: {}}};
+      Object.assign(row.maps[key], (e.maps || {})[key] || {});
       by.set(e.epoch, row);
     }
     const atEnd = st.i >= d.epochs.length - 1;
@@ -7657,11 +7752,12 @@ function trainMapsPanel(box, meta, run, load) {
     legendHi.textContent = g.signed ? (g.share && st.learnedAs === "fixed" ? "20% better" : "better") : "more";
   };
   const showPic = () => {
-    const p = (d.images || {})[st.key];
+    const revision=++imageRevision, key=st.key;
+    const p = (d.images || {})[key];
     st.img = null;
     if (!p) { say.textContent = "The picture isn't in the training folder any more."; return; }
     const im = new Image();
-    im.onload = () => { st.img = im; draw(); };
+    im.onload = () => { if(!disposed && stage.isConnected && revision===imageRevision && st.key===key){st.img=im;draw();} };
     im.src = `/api/media?path=${encodeURIComponent(p)}&t=${encodeURIComponent(TOKEN)}`;
   };
   const chips = (items, cur, set) => el("span", {class: "tm-row"}, ...items.map(([v, label, tip]) =>
@@ -7701,7 +7797,7 @@ function trainMapsPanel(box, meta, run, load) {
   const step = (n) => { if (!d.epochs.length) return;
     st.i = Math.max(0, Math.min(d.epochs.length - 1, st.i + n)); scrub.value = String(st.i); draw(); };
   const onKey = (e) => {
-    if (!box.isConnected) { setBig(false); return; }
+    if (disposed || !stage.isConnected) { document.removeEventListener("keydown",onKey); return; }
     if (e.key === "Escape") { e.preventDefault(); setBig(false); }
     else if (e.key === "ArrowLeft") { e.preventDefault(); step(-1); }
     else if (e.key === "ArrowRight") { e.preventDefault(); step(1); }
@@ -7719,7 +7815,7 @@ function trainMapsPanel(box, meta, run, load) {
     play.textContent = "❚❚ Pause";
     if (st.i >= d.epochs.length - 1) st.i = 0;
     st.timer = setInterval(() => {
-      if (!box.isConnected) { clearInterval(st.timer); st.timer = null; return; }
+      if (disposed || !stage.isConnected) { clearInterval(st.timer); st.timer = null; return; }
       st.i = (st.i + 1) % Math.max(1, d.epochs.length); scrub.value = String(st.i); draw();
     }, 700);
   }});
@@ -7730,19 +7826,32 @@ function trainMapsPanel(box, meta, run, load) {
   const auto = el("input", {type: "checkbox"});
   auto.checked = tmPref("auto", "1") === "1";
   const autoLab = el("label", {class: "tm-auto", title: "Fetch each new epoch's maps as it lands"}, auto, " Auto-refresh");
-  let poll = null;
-  const stopPoll = () => { if (poll) { clearInterval(poll); poll = null; } };
+  let poll = null, pollRevision=0, pollBusy=false;
+  const stopPoll = () => { pollRevision++; if (poll) { clearInterval(poll); poll = null; } };
   const arm = () => {
     stopPoll();
-    if (!auto.checked || !d.live) return;
+    if (disposed || !stage.isConnected || !auto.checked || !d.live) return;
+    const revision=pollRevision;
+    const current=()=>!disposed && stage.isConnected && revision===pollRevision;
     poll = setInterval(async () => {
-      if (!box.isConnected) { stopPoll(); return; }
+      if (!current()) { if(revision===pollRevision)stopPoll(); return; }
+      if(pollBusy)return;
+      pollBusy=true;
       try {
         const m = await load();
+        if(!current())return;
         if ((m.epochs || []).length > d.epochs.length) await fetchOne();
-        if (!m.live) { stopPoll(); d.live = false; refresh.style.display = autoLab.style.display = "none"; }
+        if(current() && !m.live) { stopPoll(); d.live = false; refresh.style.display = autoLab.style.display = "none"; }
       } catch (e) { /* a missed poll: the next one tries again */ }
+      finally {pollBusy=false;}
     }, 10000);
+  };
+  box._tmDispose=()=>{
+    disposed=true;fetchRevision++;imageRevision++;
+    stopPoll();
+    if(st.timer){clearInterval(st.timer);st.timer=null;}
+    document.removeEventListener("keydown",onKey);
+    st.big=false;stage.classList.remove("tm-big");
   };
   auto.addEventListener("change", () => { tmSetPref("auto", auto.checked ? "1" : "0"); arm(); });
   box.replaceChildren(
@@ -22219,13 +22328,11 @@ function wire() {
     const wasSetup = $("trainingLeaves").dataset.leaf === "settings";
     if(wasSetup) trainingLeaf("training",{restore:false});
     if (box.style.display !== "none") {
-      if(!wasSetup) box.style.display = "none";
+      if(!wasSetup) closeTrainMaps(box);
       else box.scrollIntoView({block:"nearest"});
       return;
     }
-    box.style.display = ""; box.textContent = "Loading…";
-    try { const load = trainMapsLoad(id); trainMapsPanel(box, await load(), {...S.run, id}, load); }
-    catch (e) { box.replaceChildren(el("div", {class: "problems", text: e.message})); }
+    await openTrainMaps(box,{...S.run,id},trainMapsLoad(id));
   });
   $("btnImageLoss").addEventListener("click", async () => {      // the same view as Runs & outputs, for the run going now
     const box = $("runImageLoss"), id = S.run && S.run.history_id;
