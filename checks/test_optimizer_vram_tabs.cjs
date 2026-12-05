@@ -169,3 +169,34 @@ assert.ok(source.includes("Could not refresh training settings:"),"Expose form r
    renderCount++;
  }
  console.log(renderCount+" synthetic optimizer render scenarios passed.");
+
+
+// Actual form refresh fragments: preserve first-match labels and group visibility,
+// without traversing the schema and the same DOM group once per row.
+{
+  const indexing = extract("  const rowDefs = new Map();",
+    '  document.querySelectorAll(".form-row[data-key]").forEach((row) => {');
+  const groupCheck = extract("    if (grp && !checkedGroups.has(grp))", "    // a label the state renumbers");
+  const formIndex = new Function("S", "groups", "hidden", indexing +
+    "\nfor (const grp of groups) {" + groupCheck + "}\nreturn rowDefs;");
+  let scenarios = 0;
+  for (let n = 1; n <= 128; n++) {
+    const rows = Array.from({length:n}, (_,i) => ({key:"k"+i, label:"Label "+i}));
+    const sections = [{rows:[null,...rows]}, {rows:[{key:"k0",label:"Duplicate"}]}];
+    for (let mask=0; mask<8; mask++) {
+      const hidden = new Set(rows.filter((_,i) => ((i+mask)%3!==0)||mask===7).map(x=>x.key));
+      let queries = 0;
+      const group = {style:{},querySelectorAll() {
+        queries++;
+        return rows.map(row=>({dataset:{key:row.key}}));
+      }};
+      const index = formIndex({fam:{form:{sections}}},Array(n).fill(group),hidden);
+      for (const row of rows)
+        assert.equal(index.get(row.key),sections.flatMap(s=>s.rows).find(r=>r&&r.key===row.key));
+      assert.equal(queries,1);
+      assert.equal(group.style.display,rows.some(x=>!hidden.has(x.key))?"":"none");
+      scenarios++;
+    }
+  }
+  console.log(scenarios+" training form indexing and group visibility cases passed.");
+}
