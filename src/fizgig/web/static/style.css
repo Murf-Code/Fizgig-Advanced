@@ -6769,3 +6769,9 @@ body:has(.caption-removal-backdrop){overflow:hidden}
   #tab-training .training-edge-arrow { font-size:17px; }
   #tab-training .training-workspace-status { text-align:left; }
 }
+
+/* Output storage is configured in Preferences; retain the original model name in Setup. */
+#tab-training #sec-output:not(:has(.form-row[data-key])) { display:none!important; }
+.prefs-model-output { display:grid; gap:8px; margin-top:12px; padding-top:12px; border-top:1px solid var(--border); }
+.prefs-model-output[inert] { opacity:.6; }
+.prefs-model-output .field-row { flex-wrap:wrap; }

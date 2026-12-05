@@ -440,7 +440,7 @@ function trainingReveal(node, target = null) {
 function trainingSettingsLinks() {
   const host = $("trainingSectionLinks");
   if (!host) return;
-  const cards = [...$("trainingForm").querySelectorAll(".training-more-body > .section-card[data-section]")];
+  const cards = [...$("trainingForm").querySelectorAll(".training-more-body > .section-card[data-section]")].filter(c=>c.id!=="sec-output"||c.querySelector(".form-row[data-key]"));
   const locked = $("trainingForm").inert;
   const signature = String(locked)+"|"+cards.filter(c=>c.style.display !== "none").map(c=>c.id).join("|");
   if (host.dataset.signature === signature) return;
@@ -462,7 +462,8 @@ function trainingSearch() {
   for (const sec of (S.fam?.form?.sections || []).filter(s=>s.tab==="training")) {
     const card = $("sec-"+sec.id);
     if (!card || card.style.display==="none") continue;
-    candidates.push({label:sec.title,section:"Settings section",node:card,terms:sec.title});
+    if(sec.id!=="output"||card.querySelector(".form-row[data-key]"))
+      candidates.push({label:sec.title,section:"Settings section",node:card,terms:sec.title});
     for (const r of sec.rows) {
       if (!r || !r.label || r.kind==="heading" || r.kind==="note") continue;
       let row = [...$("trainingForm").querySelectorAll(".form-row[data-key]")].find(x=>x.dataset.key===r.key &&
@@ -608,6 +609,7 @@ function renderSections(tab, host) {
   // Preserve existing model/preset DOM and listeners through form redraws.
   if(identity&&host.contains(identity))host.before(identity);
   if(links&&host.contains(links))host.before(links);
+  if(tab==="training"){ S.outputDirectoryRow?.remove(); S.outputDirectoryRow=null; }
   host.innerHTML = "";
   if (!S.secShut) S.secShut = {};
   for (const sec of S.fam.form.sections.filter((s) => s.tab === tab)) {
@@ -701,6 +703,12 @@ function renderSections(tab, host) {
     const memory = host.querySelector("#sec-memory > .card-content");
     if (graph && memory) memory.append(graph);
     buildTrainingBento(host,identity,links,expanded);
+    // Preserve the original field and its handlers; only its UI home changes.
+    S.outputDirectoryRow=host.querySelector('.form-row[data-key="LORA_OUTPUT_DIR"]');
+    if(S.outputDirectoryRow){
+      S.outputDirectoryRow.remove();
+      $("prefsModelOutput")?.append(S.outputDirectoryRow);
+    }
     if ($("trainingSectionLinks")) {
       $("trainingSectionLinks").dataset.signature = "";
       trainingSettingsLinks(); trainingSearch();
@@ -3262,13 +3270,16 @@ function showUploadRoot() {
   }).catch(() => {});
 }
 
-// the default LoRA output folder: where a model's LoRAs go until you pick its own on the Training tab
+// Global output default and the selected model's optional override both live in Preferences.
 function outputFolderCard() {
   const input = el("input", {type: "text", class: "w-path", value: S.outputPref || "",
     placeholder: "output_loras inside Fizgig"});
-  const hint = el("div", {class: "field-hint", text: "Where a model's LoRAs and checkpoints go until you pick a " +
-    "folder for it on the Training tab (that one is kept for that model; Reset to default comes back here). Leave " +
-    "it empty for output_loras inside Fizgig."});
+  const hint = el("div", {class: "field-hint", text: "Default location for LoRAs, checkpoints and previews. Leave it empty for output_loras inside Fizgig."});
+  const modelOutput=el("div",{id:"prefsModelOutput",class:"prefs-model-output"});
+  if(S.outputDirectoryRow)modelOutput.append(S.outputDirectoryRow);
+  const modelLabel=el("div",{class:"field-label",text:"Override for "+(S.fam?.display_name||S.family||"this model")});
+  modelOutput.prepend(modelLabel);
+  modelOutput.inert=ctxKind()==="run";
   const save = async () => {
     try {
       await api("/api/prefs", {changes: {lora_output_dir: input.value.trim()}});
@@ -3285,7 +3296,7 @@ function outputFolderCard() {
     el("div", {class: "card-content"},
       el("div", {class: "field-row"}, el("span", {class: "field-label", text: "Folder:"}), input,
         el("button", {class: "btn", text: "Choose…", title: "Pick from what is on the machine running Fizgig", onclick: () =>
-          pick(input.value || S.outputDefault, true, (p) => { input.value = p; save(); })})), hint));
+          pick(input.value || S.outputDefault, true, (p) => { input.value = p; save(); })})), hint,modelOutput));
 }
 
 function dataFolderCard() {
@@ -4668,6 +4679,7 @@ function ctxLock() {
   const parts = [$("trainingForm"), $("datasetsCard"), $("imageFolder").closest(".section-card"),
     ...document.querySelectorAll(".preset-row"), ...[...document.querySelectorAll(".family-pick")].map((x) => x.parentElement)];
   for (const p of parts) if (p) p.inert = on;
+  if($("prefsModelOutput"))$("prefsModelOutput").inert=ctxKind()==="run";
   $("btnQueue").disabled = on;        // (the Check settings button is gone from the Start tab)
   trainingSettingsLinks(); trainingSearch();
   document.body.classList.toggle("ctx-view", ctxKind() !== "draft");

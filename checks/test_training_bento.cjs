@@ -37,3 +37,8 @@ console.log("Bento core mapping, original row ownership, full-height leaf target
   for(const id of ids)assert.ok(row.includes('aria-controls="'+id+'"'));
   assert.ok(css.includes(".training-monitor-tab[aria-expanded=true]"));
 }
+
+assert.ok(app.includes('S.outputDirectoryRow=host.querySelector(\'.form-row[data-key="LORA_OUTPUT_DIR"]\')'));
+assert.ok(app.includes('modelOutput.append(S.outputDirectoryRow)'));
+assert.ok(app.includes('trainingCoreSlot(host,"LORA_NAME"'));
+assert.ok(css.includes('#sec-output:not(:has(.form-row[data-key]))'));
