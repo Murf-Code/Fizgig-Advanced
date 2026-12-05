@@ -408,6 +408,8 @@ def _log_where():
 
 # ---- prefs and the web UI's own state ---------------------------------------------------------------------------
 def _read_json(path) -> dict:
+    if path in (PREFS_FILE, STATE_FILE, LAST_USED_FILE):
+        return user_data.read_json(path, dict, {}) 
     try:
         with open(path, encoding="utf-8") as f:
             d = json.load(f)
@@ -417,6 +419,8 @@ def _read_json(path) -> dict:
 
 
 def _write_json(path, data):
+    if path in (PREFS_FILE, STATE_FILE, LAST_USED_FILE):
+        return user_data.write_json(path, data)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
@@ -935,10 +939,7 @@ def _studio_post(what, b):
         if os.path.exists(p) and not b.get("overwrite"):
             return {"exists": True, "name": os.path.basename(p)[:-5]}
         os.makedirs(STUDIO_SETUPS, exist_ok=True)
-        tmp = p + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-        os.replace(tmp, p)
+        user_data.write_json(p, data)
         return {"ok": True, "name": os.path.basename(p)[:-5]}
     if what == "load":
         if _gpu_training():
@@ -4073,8 +4074,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.json({"setups": _setups()})
         if path == "/api/studio/setup":
             try:
-                with open(_setup_path((qs.get("name") or [""])[0]), encoding="utf-8") as f:
-                    d = json.load(f)
+                d = user_data.read_json(_setup_path((qs.get("name") or [""])[0]))
             except (OSError, ValueError) as e:
                 return self.json({"error": f"Could not read the setup: {e}"}, 404)
             if not isinstance(d, dict) or not d.get("fizgig_repair_setup"):
@@ -5134,11 +5134,10 @@ class Handler(BaseHTTPRequestHandler):
                 if os.path.exists(path_) and not b.get("overwrite"):
                     return self.json({"exists": True})
                 os.makedirs(d, exist_ok=True)
-                with open(path_, "w", encoding="utf-8") as f:
-                    vals = b.get("values") or {}
-                    json.dump(form.to_preset(desc, vals) if desc is not _RefModPresets else
-                              {k: v for k, v in vals.items() if not str(k).startswith("__") and k != "H3_TRAIN_BASE"},
-                              f, indent=4)
+                vals = b.get("values") or {}
+                user_data.write_json(path_, form.to_preset(desc, vals) if desc is not _RefModPresets else
+                                     {k: v for k, v in vals.items() if not str(k).startswith("__") and k != "H3_TRAIN_BASE"},
+                                     indent=4)
                 return self.json({"ok": True, "user": user_presets(desc)})
             if path in ("/api/prompt_set", "/api/prompt_set/save", "/api/prompt_set/delete"):
                 try:
@@ -5170,8 +5169,9 @@ class Handler(BaseHTTPRequestHandler):
                 preset = dict(desc.presets or ()).get(b.get("name")) if desc else None
                 if preset is None and desc is not None and b.get("name") in user_presets(desc):
                     try:                             # one you saved, in either app
-                        with open(os.path.join(PRESETS_DIR, desc.gui_label, b["name"] + ".json"), encoding="utf-8") as f:
-                            preset = json.load(f)
+                        preset = user_data.read_json(os.path.join(PRESETS_DIR, desc.gui_label, b["name"] + ".json"))
+                        if preset is None:
+                            raise ValueError("Invalid preset")
                     except (OSError, ValueError):
                         return self.json({"error": "That preset's file can't be read."}, 400)
                 if preset is None:
