@@ -1,6 +1,8 @@
 name: PureSOAP WIP CPU checks
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [WIP]
   push:
     branches: [WIP]
     paths:
