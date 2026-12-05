@@ -1056,7 +1056,10 @@ def _uses_small_table(desc) -> bool:
 
 # ---- learned corrections --------------------------------------------------------------------------------------
 def key(desc_key, precision, network_type, optimizer) -> str:
-    return f"{desc_key}|{precision}|{str(network_type or 'lora').lower()}|{str(optimizer or '').lower()}"
+    opt = str(optimizer or "").lower()
+    if opt == "adamw8bit_me":  # native alias: share the same measured memory history
+        opt = "adamw8bit"
+    return f"{desc_key}|{precision}|{str(network_type or 'lora').lower()}|{opt}"
 
 
 def _read(path=None):
