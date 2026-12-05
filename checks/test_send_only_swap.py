@@ -165,8 +165,17 @@ def _train(m, fwd, driver, between=None, *, reclaim=False, optimizer_id="adamw")
         if reclaim:
             from fizgig.training import vram_reclaim
             old_ring = tuple(m.offloader.ring_flat) if getattr(m,"offloader",None) else ()
-            res = vram_reclaim.reclaim(modules=(m,),optimizers=(opt,),device="cpu",
-                                      chunk_bytes=1024,probe_windows=False)
+            # Keep multi-chunk CPU coverage without invoking a full Python GC
+            # for every 1 KiB of this tiny model's state.
+            from unittest.mock import patch
+            chunk_bytes = min(64 * 1024, max(1, sum(
+                p.numel() * p.element_size() for p in params.values()) // 2))
+            with patch.object(vram_reclaim, "_flush", wraps=vram_reclaim._flush) as flush:
+                res = vram_reclaim.reclaim(modules=(m,),optimizers=(opt,),device="cpu",
+                                          chunk_bytes=chunk_bytes,probe_windows=False)
+                # Initial/final flushes, one per ring slot, and at least two
+                # non-ring chunks. The real reclaim/GC path still executes.
+                assert flush.call_count >= 2 + len(old_ring) + 2
             assert res["bytes"] > 0
             if old_ring:
                 for old,new,views in zip(old_ring,m.offloader.ring_flat,m.offloader.ring_param):

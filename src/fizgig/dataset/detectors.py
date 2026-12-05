@@ -130,8 +130,7 @@ def resolve_model_file(p):
                              "There's no .onnx model in that folder.")
         p = os.path.join(p, found[0])
     if p.lower().endswith(".pt"):
-        raise ValueError("A .pt model needs converting to .onnx once first: tools/convert_detector_to_onnx.py "
-                         "(docs/FACE_BACKENDS.md). Then add the .onnx.")
+        raise ValueError("Choose or upload the .pt file in Image Prep to convert it automatically.")
     if not p:
         raise ValueError("Pick a model file or folder first.")
     return check_path(p)
@@ -159,8 +158,7 @@ def check_path(p):
     """A path the page sends for a model: "" (the default place) or an .onnx file that is there."""
     p = str(p or "").strip().strip('"')
     if p and not (p.lower().endswith(".onnx") and os.path.isfile(p)):
-        raise ValueError("Pick an .onnx model on the Fizgig computer. A Civitai .pt file needs converting once: "
-                         "tools/convert_detector_to_onnx.py (docs/FACE_BACKENDS.md).")
+        raise ValueError("Choose an existing ONNX file, or select a local .pt file to convert in Image Prep.")
     return p
 
 
@@ -176,12 +174,13 @@ def _backend_class():
     return DetectorModel
 
 
-def load(key, path=None, conf=CONF):
+def load(key, path=None, conf=CONF, *, cache_session=True):
     """The model, loaded; None when its file isn't there or it can't load."""
     p = path or model_path(key)
     if not p:
         return None
     b = _backend_class()(p, conf=conf)
+    b.cache_session = cache_session
     c = {m["key"]: m["label"] for m in custom_models()}
     b.label = MODELS[key]["label"] if key in MODELS else c.get(key) or os.path.basename(p)
     try:
@@ -189,6 +188,39 @@ def load(key, path=None, conf=CONF):
     except Exception:
         return None
     return b if b.names else None
+
+
+_validation_lock = threading.Lock()
+_validation_cache = {}
+
+
+def usable(path, *, face=False):
+    """Validate ONNX loading and class metadata, cache only the result for this file revision."""
+    try:
+        path = os.path.realpath(path)
+        st = os.stat(path)
+        key = (path, face, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
+        with _validation_lock:
+            if key in _validation_cache:
+                return _validation_cache[key]
+        if face:
+            from fizgig.face_utils import YoloOnnxBackend
+            model = YoloOnnxBackend(path)
+            model.cache_session = False
+            model.load()
+            valid = bool(model.names and model.class_ids)
+        else:
+            valid = load("custom", path, cache_session=False) is not None
+    except Exception:
+        return False
+    with _validation_lock:
+        for old in list(_validation_cache):
+            if old[:2] == key[:2] and old != key:
+                _validation_cache.pop(old, None)
+        if len(_validation_cache) >= 128:
+            _validation_cache.pop(next(iter(_validation_cache)))
+        _validation_cache[key] = valid
+    return valid
 
 
 def classes_for(word, names):
@@ -548,12 +580,18 @@ def _model_finds(b, arr, ids):
     return found
 
 
+class WatermarkInferenceError(RuntimeError):
+    """A detector could not evaluate a picture; not equivalent to finding no watermark."""
+
+
 def watermark_boxes(arr, models):
     h, w = arr.shape[:2]
     out = []
     for b in models:
         try:
             ids = sorted((b.all_classes() or {}).keys())
+            if not ids:
+                raise ValueError("No usable detector classes")
             for x1, y1, x2, y2, s in _model_finds(b, arr, ids):
                 if x2 <= x1 or y2 <= y1:                       # wholly in the letterbox's padding
                     continue
@@ -562,8 +600,9 @@ def watermark_boxes(arr, models):
                            min(w, int(np.ceil(x2)) + WM_PAD), min(h, int(np.ceil(y2)) + WM_PAD))
                     if box not in out:
                         out.append(box)
-        except Exception:
-            continue
+        except Exception as exc:
+            label = getattr(b, "label", type(b).__name__)
+            raise WatermarkInferenceError(f"Watermark inference failed for {label} ({type(exc).__name__}).") from exc
     return out
 
 
@@ -617,8 +656,9 @@ def watermarks_only_folder(folder, models, overwrite=False, log=print, tracer=No
     from fizgig.dataset.masks import MASK_SUFFIX, mask_for
     from fizgig.dataset.masks import stop_here
     c = {"made": 0, "merged": 0, "kept": 0, "skipped": 0, "no_person": 0, "removed": 0}
+    from fizgig.dataset.prep_progress import tracked
     pics = prep.image_files(folder)
-    for i, p in enumerate(pics, 1):
+    for i, p in enumerate(tracked(pics), 1):
         if stop_here(i, len(pics), c):
             break
         name, old = os.path.basename(p), mask_for(p)
@@ -635,6 +675,8 @@ def watermarks_only_folder(folder, models, overwrite=False, log=print, tracer=No
                     base = np.asarray(o.convert("L").resize((arr.shape[1], arr.shape[0]))).copy()
             cover = watermark_cover(arr, boxes, tracer) if boxes else None
             m = watermarks_only(arr.shape, boxes, base, cover)
+        except WatermarkInferenceError as e:
+            raise WatermarkInferenceError(f"{name}: {e} Existing mask preserved; masking stopped.") from e
         except Exception as e:
             log(f"  {name}: not checked ({e})\n")
             c["skipped"] += 1
@@ -675,8 +717,9 @@ def watermark_folder(folder, models, log=print, tracer=None):
     [(name, share covered)] of the pictures with any."""
     from fizgig.dataset import prep
     from fizgig.dataset.masks import STOP
+    from fizgig.dataset.prep_progress import tracked
     found = []
-    for p in prep.image_files(folder):
+    for p in tracked(prep.image_files(folder)):
         if STOP.is_set():
             log("Stopped: the rest of the pictures' watermarks weren't checked.\n")
             break
@@ -686,6 +729,8 @@ def watermark_folder(folder, models, log=print, tracer=None):
                 share = watermark_mask(p, img, models, tracer)
             finally:
                 img.close()
+        except WatermarkInferenceError as e:
+            raise WatermarkInferenceError(f"{os.path.basename(p)}: {e} Existing mask preserved; masking stopped.") from e
         except Exception as e:
             log(f"  {os.path.basename(p)}: watermarks not checked ({e})\n")
             continue

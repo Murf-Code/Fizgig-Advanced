@@ -1,0 +1,36 @@
+name: Layered Training UI experiment
+on:
+  push:
+    branches: [test/layered-training-ux, WIP]
+  pull_request:
+    branches: [WIP]
+  workflow_dispatch:
+jobs:
+  presentation-regressions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: node --check src/fizgig/web/static/app.js
+      - run: node checks/test_layered_training_workspace.cjs
+      - run: node checks/test_training_motion.cjs
+      - run: node checks/test_training_loss_ux.cjs
+      - run: node checks/test_training_bento.cjs
+      - run: node checks/test_optimizer_vram_tabs.cjs
+      - run: node checks/test_timestep_map.cjs
+      - run: node checks/test_fetch_display.cjs
+  browser-regressions:
+    # Playwright 1.51.1 supports Ubuntu 24.04, not the newer ubuntu-latest image.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm install --no-save --package-lock=false playwright@1.51.1
+      - run: npx playwright install --with-deps chromium
+      - run: node checks/test_layered_ui_browser.cjs

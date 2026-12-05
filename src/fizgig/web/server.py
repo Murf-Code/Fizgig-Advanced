@@ -313,7 +313,20 @@ def _side_extras() -> dict:
     try:
         from fizgig.web import prep_jobs
         if prep_jobs.busy():
-            jobs.append({"what": "Image Prep", "done": 0, "total": 0, "tab": "prep"})
+            ps = prep_jobs.status()
+            pp = ps.get("progress", {})
+            done = (pp.get("offset") or 0) + (pp.get("done") or 0)
+            total = ((pp.get("offset") or 0) + pp["total"] + (pp.get("extra") or 0)
+                     if pp.get("total") is not None else 0)
+            jobs.append({"what": "Image Prep", "done": done if ps["state"] == "running" else 0,
+                         "total": total if ps["state"] == "running" else 0, "tab": "prep"})
+        from fizgig.dataset import watermark_install
+        wf = watermark_install.status()
+        if wf["state"] == "running":
+            jobs.append({"what": "Watermark detectors", "done": wf["done"], "total": wf["total"], "tab": "prep"})
+        from fizgig.dataset import detector_import
+        if detector_import.status()["state"] == "running":
+            jobs.append({"what": "YOLO detector conversion", "done": 0, "total": 0, "tab": "prep"})
     except Exception:
         pass
     try:
@@ -2559,7 +2572,7 @@ def _stop_paused():
 UPLOAD_EXTS = (MEDIA - {".gif", ".webm"}) | {".txt", ".caption", ".json", ".zip"}
 UPLOAD_DEFAULT = os.path.join(BASE_DIR, "training_data")     # when Preferences has no input folder set
 UPLOAD_FILES = os.path.join(BASE_DIR, "uploads")              # single files: a context LoRA, a test photo
-UPLOAD_FILE_EXTS = (UPLOAD_EXTS - {".zip"}) | {".safetensors", ".onnx"}      # .onnx: a YOLO face model (Image Prep)
+UPLOAD_FILE_EXTS = (UPLOAD_EXTS - {".zip"}) | {".safetensors", ".onnx", ".pt"}  # single detector files, never dataset media
 
 
 def uploads_root() -> str:
@@ -3192,7 +3205,7 @@ def _upload_target(folder, name, single):
     ext = os.path.splitext(name)[1].lower()
     if single:
         if ext not in UPLOAD_FILE_EXTS:
-            raise ValueError(f"{name}: not a LoRA (.safetensors), face model (.onnx), picture, clip or song.")
+            raise ValueError(f"{name}: not a LoRA (.safetensors), detector (.onnx or .pt), picture, clip or song.")
         dest = UPLOAD_FILES
     else:
         # "name/sub/folder": a folder upload that keeps its sub-folders (Include sub-folders)
@@ -3760,6 +3773,8 @@ class Handler(BaseHTTPRequestHandler):
                     "/style.css", "/caption_tagbench_theme.css", "/qrcode.js"):
             return self._file(os.path.join(STATIC_DIR, path[1:]),
                               "application/javascript; charset=utf-8" if path.endswith(".js") else "text/css")
+        if path == "/startup-pigeon.gif":
+            return self._file(os.path.join(STATIC_DIR, "startup-pigeon.gif"), "image/gif")
         if path == "/icon.png":
             return self._file(os.path.join(STATIC_DIR, "icon.png"))
         if path == "/logo.jpg":
@@ -3811,6 +3826,7 @@ class Handler(BaseHTTPRequestHandler):
                               "qt_disable_gpu": __import__("fizgig.web.webview2_performance", fromlist=["gpu_disabled"]).gpu_disabled(p),
                               # the app window's GPU switch: Linux's (Qt WebEngine) and Windows' (WebView2) windows
                               "qt_gpu_option": sys.platform.startswith("linux") or sys.platform == "win32",
+                              "launch_mode": p.get("launch_mode") if p.get("launch_mode") in ("desktop", "browser", "headless") else "desktop",
                               "password_env": bool(os.environ.get("FIZGIG_PASSWORD")) or getattr(self, "password_arg", False),
                               "lan_ip": __import__("fizgig.web.port", fromlist=["x"]).lan_ip(),
                               "cuda_device": str(p.get("cuda_device") or ""), "gpus": list_gpus(),
@@ -4081,6 +4097,9 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 names = []
             return self.json({"user": names})
+        if path == "/api/prep/detector_import_status":
+            from fizgig.dataset import detector_import
+            return self.json(detector_import.status())
         if path == "/api/prep/options":            # Image Prep: its choices, and whether face tools are here
             from fizgig.dataset import prep as _prep
             return self.json({"modes": list(_prep.MODES), "megapixels": _prep.MEGAPIXELS,
@@ -4106,7 +4125,7 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as e:
                 return self.json({"error": str(e)}, 400)
         if path == "/api/masks/info":              # Image Prep's Make masks card: what's there for this folder
-            from fizgig.dataset import automask, charmask
+            from fizgig.dataset import automask, charmask, watermark_install
             folder = (qs.get("folder") or [""])[0]
             pics = automask.pictures(folder) if folder and os.path.isdir(folder) else []
             have = sum(1 for p in pics if mask_for_stem(folder, os.path.splitext(os.path.basename(p))[0]))
@@ -4117,7 +4136,7 @@ class Handler(BaseHTTPRequestHandler):
                               "faces": prep_jobs.faces_available(), "sam": _sam_info(), "tagger": _tagger_info(),
                               "taggers": _taggers_info(),
                               "chars": _char_info(), "who": charmask.WHO, "drawn_kinds": charmask.KIND_LABELS_DRAWN,
-                              "rmbg": _rmbg_info()})
+                              "rmbg": _rmbg_info(), "watermark": watermark_install.info()})
         if path == "/api/prep/summary":            # the What will happen card
             from fizgig.dataset import prep as _prep
             g = lambda k, d="": (qs.get(k) or [d])[0]
@@ -5495,6 +5514,10 @@ class Handler(BaseHTTPRequestHandler):
                     upd["runpod_stop_when_done"] = "1" if ch["runpod_stop_when_done"] in (True, "1", 1) else "0"
                 if "runpod_api_key" in ch:
                     upd["runpod_api_key"] = str(ch["runpod_api_key"] or "").strip()
+                if "launch_mode" in ch:
+                    if ch["launch_mode"] not in ("desktop", "browser", "headless"):
+                        raise ValueError("Invalid launch mode.")
+                    upd["launch_mode"] = ch["launch_mode"]
                 if "web_port" in ch:
                     port = int(ch["web_port"])
                     if not 1024 <= port <= 65535:
@@ -5681,6 +5704,25 @@ class Handler(BaseHTTPRequestHandler):
                 from fizgig.dataset import taggers
                 taggers.get(b.get("tagger")).download(user_data.MODELS_DIR)
                 return self.json({"ok": True, "tagger": _tagger_info(), "taggers": _taggers_info()})
+            if path == "/api/masks/watermark_fetch":
+                from fizgig.dataset import watermark_install, detector_import
+                import ipaddress
+                token = str(b.get("token") or "")
+                try:
+                    if token and not ipaddress.ip_address(self.client_address[0]).is_loopback:
+                        raise ValueError("Enter the API key on the Fizgig computer itself, or set CIVITAI_API_TOKEN on the host.")
+                    if prep_jobs.busy() or detector_import.status()["state"] == "running":
+                        raise ValueError("Wait for the current Image Prep or detector conversion job to finish.")
+                    def activate(key, new):
+                        with _lock:
+                            p = load_prefs()
+                            p["detector_off"] = [x for x in (p.get("detector_off") or []) if x != key]
+                            if new:
+                                p["detector_" + key] = ""  # use the newly installed default file
+                            _write_json(PREFS_FILE, p)
+                    return self.json({"ok": True, "fetch": watermark_install.start(token, b.get("confirmed"), activate)})
+                except ValueError as e:
+                    return self.json({"error": str(e)}, 400)
             if path == "/api/masks/sam_fetch":      # SAM 3.1 into the models folder (1.75 GB, once)
                 from fizgig.dataset import sammask
                 sammask.download(user_data.MODELS_DIR)
@@ -5920,9 +5962,41 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json({"path": p, **prep_jobs.face_settings()})
                 except Exception as e:
                     return self.json({"error": f"Download failed: {e}"}, 400)
+            if path == "/api/prep/detector_import":
+                from fizgig.dataset import detector_import, watermark_install
+                try:
+                    # Restrict executable .pt conversion to the host's local UI.
+                    host = (self.headers.get("Host") or "").rsplit(":", 1)[0].lower()
+                    if (host not in LOCAL_HOSTS or not self._local_viewer()
+                            or on_runpod() or on_vast()):
+                        raise ValueError("Convert .pt files from Fizgig on the host computer. Remote browsers can use ONNX files.")
+                    if prep_jobs.busy() or watermark_install.status()["state"] == "running":
+                        raise ValueError("Wait for the current Image Prep or detector installation job.")
+                    def register(changes):
+                        with _lock:
+                            p = load_prefs()
+                            p.update(prep_jobs.save_face_settings(changes))
+                            _write_json(PREFS_FILE, p)
+                    return self.json(detector_import.start(b.get("path"), b.get("target"), register))
+                except ValueError as ex:
+                    return self.json({"error": str(ex)}, 400)
             if path == "/api/prep/face_settings":     # the face finder / YOLO model / look match (prefs.json face_*)
                 try:
-                    update_prefs(prep_jobs.save_face_settings(b))
+                    from fizgig.dataset import detectors
+                    with _lock:
+                        ch = prep_jobs.save_face_settings(b)
+                        for key, path in ch.items():
+                            if key.startswith("detector_") and key[9:] in detectors.MODELS and path and not detectors.usable(path):
+                                raise ValueError("The selected ONNX detector could not be loaded.")
+                            if key == "face_yolo_model" and path and not detectors.usable(os.path.join(BASE_DIR, path), face=True):
+                                raise ValueError("The selected ONNX face model could not be loaded.")
+                        if isinstance(b.get("detector_add"), dict):
+                            path = detectors.resolve_model_file(b["detector_add"].get("path"))
+                            if not detectors.usable(path):
+                                raise ValueError("The selected ONNX detector could not be loaded.")
+                        p = load_prefs()
+                        p.update(ch)
+                        _write_json(PREFS_FILE, p)
                     return self.json(prep_jobs.face_settings())
                 except ValueError as e:
                     return self.json({"error": str(e)}, 400)
@@ -6553,7 +6627,13 @@ def run_server(host, port=None, password=None, password_arg=False, open_browser=
     logger.info(f"Fizgig web UI on http://{shown}:{port}/" + (" (password required)" if password else ""))
     if open_browser:                           # Fizgig in browser: the page, once this is listening
         import webbrowser
-        threading.Timer(0.5, webbrowser.open, args=(f"http://127.0.0.1:{port}/",)).start()
+        def open_when_ready():
+            from fizgig.web.startup_ready import ready
+            try:
+                webbrowser.open(f"http://127.0.0.1:{port}/")
+            finally:
+                ready()
+        threading.Timer(0.5, open_when_ready).start()
     def _term(*_a):                            # a service manager's stop: end the run with it, as Ctrl+C does
         raise KeyboardInterrupt
     try:
@@ -6694,6 +6774,8 @@ def main(argv=None):
             import webbrowser
             print(f"Fizgig is already running on port {running}: opening it.")
             webbrowser.open(f"http://127.0.0.1:{running}/")
+            from fizgig.web.startup_ready import ready
+            ready()
             return
     run_server(host, a.port, password=pwd, password_arg=bool(a.password), open_browser=a.open and not on_pod())
 

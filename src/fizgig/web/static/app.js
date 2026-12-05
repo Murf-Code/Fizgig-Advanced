@@ -30,6 +30,281 @@ const el = (tag, attrs = {}, ...kids) => {
   return e;
 };
 
+// Adapted from Dataset Preflight's proximity.js: sample the local pointer
+// neighborhood, not the whole document. Native fields use layered backgrounds
+// rather than ::after (which is not reliable on replaced form controls).
+function installFieldProximityBorders(doc) {
+  const win=doc.defaultView;
+  const selector='input:not([type]),input:is([type="text"],[type="number"],[type="password"],[type="search"],[type="email"],[type="url"],[type="tel"],[type="date"],[type="time"],[type="datetime-local"]),select,textarea';
+  const range=60, offsets=Array.from({length:9},(_,i)=>(i-4)*15);
+  const active=new Set();
+  let frame=0, point=null;
+  const props=["--fg-near-x","--fg-near-y","--fg-near-alpha","--fg-near-fill","--fg-near-image","--fg-near-size","--fg-near-position","--fg-near-repeat","--fg-near-origin","--fg-near-base"];
+  function reset(field) {
+    field.classList.remove("fg-field-proximity");
+    for(const prop of props) field.style.removeProperty(prop);
+    active.delete(field);
+  }
+  function clear(){for(const field of active)reset(field);}
+  function update(){
+    frame=0;if(!point)return;
+    const {x,y}=point, found=new Set();
+    for(const dx of offsets)for(const dy of offsets){
+      const px=x+dx,py=y+dy;
+      if(px<0||py<0||px>=win.innerWidth||py>=win.innerHeight)continue;
+      const field=doc.elementFromPoint(px,py)?.closest(selector);
+      if(field&&!field.matches(":disabled,[readonly],[aria-disabled=true],:focus")&&!field.closest("[inert]")&&field.getClientRects().length)found.add(field);
+    }
+    const next=new Set(), pending=[];
+    // Read layout and styles first, then write, avoiding interleaved reflows.
+    for(const field of found){
+      const r=field.getBoundingClientRect();
+      const d=Math.hypot(Math.max(r.left-x,0,x-r.right),Math.max(r.top-y,0,y-r.bottom));
+      if(d>=range)continue;
+      let style=null;
+      if(!active.has(field)){
+        const s=win.getComputedStyle(field);
+        if(s.backgroundColor==="transparent"||s.backgroundColor==="rgba(0, 0, 0, 0)"||parseFloat(s.borderTopWidth)<=0)continue;
+        const base=s.borderLeftColor!==s.borderTopColor
+          ? "linear-gradient(to right,"+s.borderLeftColor+" 0 "+s.borderLeftWidth+","+s.borderTopColor+" "+s.borderLeftWidth+" 100%)"
+          : "linear-gradient("+s.borderTopColor+","+s.borderTopColor+")";
+        style=[s.backgroundColor,s.backgroundImage==="none"?"linear-gradient(transparent,transparent)":s.backgroundImage,s.backgroundSize,s.backgroundPosition,s.backgroundRepeat,s.backgroundOrigin,base];
+      }
+      next.add(field);pending.push({field,r,d,style});
+    }
+    for(const field of active)if(!next.has(field))reset(field);
+    for(const {field,r,d,style} of pending){
+      if(style){
+        for(let i=0;i<style.length;i++)field.style.setProperty(props[i+3],style[i]);
+        field.classList.add("fg-field-proximity");
+      }
+      field.style.setProperty(props[0],(x-r.left)+"px");
+      field.style.setProperty(props[1],(y-r.top)+"px");
+      field.style.setProperty(props[2],(100*Math.max(0,1-d/range))+"%");
+      active.add(field);
+    }
+  }
+  function leave(){point=null;if(frame)win.cancelAnimationFrame(frame);frame=0;clear();}
+  function move(e){
+    if(e.pointerType==="touch"||!win.matchMedia("(hover: hover)").matches||win.matchMedia("(prefers-reduced-motion: reduce)").matches){leave();return;}
+    point={x:e.clientX,y:e.clientY};if(!frame)frame=win.requestAnimationFrame(update);
+  }
+  doc.addEventListener("pointermove",move,{passive:true});
+  doc.addEventListener("pointerout",e=>{if(!e.relatedTarget)leave();},{passive:true});
+  doc.addEventListener("focusin",e=>{if(active.has(e.target))reset(e.target);});
+  doc.addEventListener("scroll",leave,{capture:true,passive:true});
+  win.addEventListener("blur",leave);
+  win.addEventListener("resize",leave);
+}
+installFieldProximityBorders(document);
+
+// Shared choice picker. Keep the original select as the visible and focusable
+// control so native values, IDs, form layout, and existing change handlers stay
+// intact. Captions (including its dialogs) deliberately retain their native UI.
+let choicePicker = null, closingChoicePanel = null, choicePickerSerial = 0;
+const choicePickerDescriptions = {
+  adamw8bit:"Default · 8-bit optimizer state", adamw:"Full-precision optimizer state",
+  muon:"Orthogonalized momentum", muon_me:"Memory-efficient Muon",
+  polora:"Joint LoRA factor updates", polaris_me:"Memory-efficient PoLoRA",
+  lora_tsd:"Spectral updates on the LoRA tangent space", vesper_me:"Applies the staged training recipe",
+  puresoap:"Bounded SOAP preconditioning", adamw_me:"Experimental bounded execution",
+  lion_me:"Experimental bounded Lion", ademamix_me:"Experimental bounded AdEMAMix",
+  pagedadamw8bit:"Pages optimizer state to system RAM", pagedademamix8bit:"Pages optimizer state to system RAM"
+};
+const choicePickerAliases = {
+  adamw8bit:"adamw 8 bit bitsandbytes bnb", pagedadamw8bit:"paged adamw 8 bit bnb",
+  polaris_me:"polora memory efficient", vesper_me:"lora tsd round 13", muon_me:"memory efficient muon",
+  puresoap:"soap 512", ademamix8bit:"ademamix 8 bit", lion8bit:"lion 8 bit"
+};
+const choicePickerNormalize = s => String(s || "").toLowerCase().replace(/[^a-z0-9]/g,"");
+function choicePickerEligible(s) {
+  return s instanceof HTMLSelectElement && !s.multiple && s.size<=1 && !s.matches(":disabled") &&
+    !s.closest("#tab-captions,[inert],[data-native-select]") &&
+    !document.querySelector("#tab-captions.active") &&
+    !matchMedia("(forced-colors: active)").matches &&
+    s.getClientRects().length>0;
+}
+function choicePickerLabel(s) {
+  return s.getAttribute("aria-label") || s.labels?.[0]?.textContent?.trim() ||
+    s.closest(".form-row")?.querySelector(".compact-setting-label-text,.field-label")?.textContent?.trim().replace(/:$/,"") ||
+    s.parentElement?.querySelector(".field-label,label")?.textContent?.trim().replace(/:$/,"") ||
+    (s.id==="presets"?"Presets":s.id==="f_OPTIMIZER_TYPE"?"Optimizer":s.id==="f_KREA2_TRAINING_METHOD"?"Training method":"Choose an option");
+}
+function choicePickerOptions(s) {
+  return Array.from(s.options).map((o,index)=>({index,value:o.value,label:o.text,group:o.parentElement?.tagName==="OPTGROUP"?o.parentElement.label:"",
+    disabled:o.disabled||o.hidden||!!o.closest("optgroup:disabled"),hidden:o.hidden||!!o.closest("optgroup[hidden]"),tip:o.title}));
+}
+function choicePickerSignature(s) {
+  return JSON.stringify([s.selectedIndex,s.disabled,choicePickerOptions(s)]);
+}
+function closeChoicePicker({restore=false,immediate=false}={}) {
+  if(immediate&&closingChoicePanel){closingChoicePanel.remove();closingChoicePanel=null;}
+  const p=choicePicker;if(!p)return;choicePicker=null;
+  p.select.classList.remove("fg-choice-open");
+  for(const [key,value] of p.savedAttrs) {
+    if(value===null)p.select.removeAttribute(key);else p.select.setAttribute(key,value);
+  }
+  p.observer?.disconnect();
+  if(restore&&p.select.isConnected&&!p.select.disabled&&!p.select.closest("[inert]"))p.select.focus({preventScroll:true});
+  p.panel.setAttribute("aria-hidden","true");p.panel.inert=true;
+  function remove(){
+    if(p.topLayer&&p.panel.isConnected){try{p.panel.hidePopover();}catch{/* already dismissed */}}
+    p.panel.remove();if(closingChoicePanel===p.panel)closingChoicePanel=null;
+  }
+  if(immediate||matchMedia("(prefers-reduced-motion: reduce)").matches){remove();return;}
+  closingChoicePanel=p.panel;p.panel.classList.add("fg-choice-closing");setTimeout(remove,105);
+}
+function syncChoicePicker() {
+  const p=choicePicker;if(!p)return;
+  if(!p.select.isConnected||!choicePickerEligible(p.select)||choicePickerSignature(p.select)!==p.signature)
+    closeChoicePicker({restore:p.panel.contains(document.activeElement),immediate:true});
+}
+function positionChoicePicker(p) {
+  const r=p.select.getBoundingClientRect(),vw=document.documentElement.clientWidth,vh=window.innerHeight,edge=8,gap=5;
+  p.panel.style.maxHeight="400px";
+  const below=vh-r.bottom-edge-gap,above=r.top-edge-gap;
+  const width=Math.min(vw-2*edge,Math.max(r.width,p.search?270:0));
+  p.panel.style.width=width+"px";
+  p.panel.style.left=Math.max(edge,Math.min(r.left,vw-width-edge))+"px";
+  const up=below<Math.min(p.panel.scrollHeight,260)&&above>below;
+  p.panel.dataset.side=up?"up":"down";
+  p.panel.style.maxHeight=Math.max(0,Math.min(400,up?above:below))+"px";
+  p.panel.style.top=up?Math.max(edge,r.top-gap-p.panel.offsetHeight)+"px":r.bottom+gap+"px";
+}
+function choicePickerScrollTarget(p) {
+  const row=p.rows[p.index];if(!row)return;
+  const r=row.getBoundingClientRect(),list=p.list.getBoundingClientRect();
+  // Scroll the option list only, never the layered page or its owning modal.
+  if(r.top<list.top)p.list.scrollTop+=r.top-list.top;
+  else if(r.bottom>list.bottom)p.list.scrollTop+=r.bottom-list.bottom;
+}
+function choicePickerHighlight(p,index,scroll=true) {
+  p.index=index;
+  for(const [i,row] of p.rows.entries())row.classList.toggle("fg-choice-target",i===index);
+  const row=p.rows[index],focus=p.search||p.select;
+  if(row){focus.setAttribute("aria-activedescendant",row.id);if(scroll)choicePickerScrollTarget(p);}
+  else focus.removeAttribute("aria-activedescendant");
+}
+function choicePickerCommit(p,index) {
+  const item=p.items[index];
+  if(choicePicker!==p||!item||item.disabled||p.select.disabled)return;
+  const s=p.select,changed=s.selectedIndex!==item.index;
+  closeChoicePicker({restore:true});
+  if(changed&&s.isConnected){s.selectedIndex=item.index;s.dispatchEvent(new Event("input",{bubbles:true}));s.dispatchEvent(new Event("change",{bubbles:true}));}
+}
+function choicePickerRender(p,query="") {
+  const tokens=query.trim().split(/\s+/).filter(Boolean).map(choicePickerNormalize).filter(Boolean);
+  p.items=choicePickerOptions(p.select).filter(o=>!o.hidden&&tokens.every(t=>choicePickerNormalize(o.label+" "+o.value+" "+(p.optimizer?choicePickerAliases[o.value]||"":"")).includes(t)));
+  p.list.replaceChildren();p.rows=[];
+  let group="";
+  p.items.forEach((item,i)=>{
+    if(item.group&&item.group!==group)p.list.append(el("div",{class:"fg-choice-group",role:"presentation",text:item.group}));
+    group=item.group;
+    const selected=item.index===p.select.selectedIndex,desc=p.optimizer?choicePickerDescriptions[item.value]:"";
+    const row=el("div",{id:p.id+"-option-"+i,class:"fg-choice-option",role:"option","aria-selected":String(selected),"aria-disabled":String(item.disabled),
+      title:item.tip||null},el("span",{class:"fg-choice-copy"},el("span",{class:"fg-choice-label",text:item.label}),
+      desc?el("small",{class:"fg-choice-description",text:desc}):null),
+      el("span",{class:"fg-choice-check","aria-hidden":"true",text:selected?"✓":""}));
+    row.addEventListener("pointermove",e=>{
+      if(e.pointerType==="touch")return;
+      const r=row.getBoundingClientRect();row.style.setProperty("--fg-choice-x",e.clientX-r.left+"px");
+    });
+    row.addEventListener("mousedown",e=>e.preventDefault());
+    row.addEventListener("click",()=>choicePickerCommit(p,i));
+    p.rows.push(row);p.list.append(row);
+  });
+  if(!p.items.length)p.list.append(el("div",{class:"fg-choice-empty",role:"presentation",text:"No matching options"}));
+  if(p.status)p.status.textContent=p.items.length?p.items.length+" options":"No matching options";
+  const selected=p.items.findIndex(o=>o.index===p.select.selectedIndex&&!o.disabled);
+  choicePickerHighlight(p,selected>=0?selected:p.items.findIndex(o=>!o.disabled),false);
+  p.list.scrollTop=0;
+  positionChoicePicker(p);
+  choicePickerScrollTarget(p);
+}
+function openChoicePicker(s,{keyboard=false,initial=""}={}) {
+  if(!choicePickerEligible(s))return false;
+  if(choicePicker?.select===s){closeChoicePicker({restore:true});return true;}
+  closeChoicePicker({immediate:true});
+  if(closingChoicePanel){closingChoicePanel.remove();closingChoicePanel=null;}
+  const optimizer=s.id==="f_OPTIMIZER_TYPE",searchable=optimizer||s.options.length>=12;
+  const id="fg-choice-"+(++choicePickerSerial),label=choicePickerLabel(s);
+  const panel=el("div",{class:"fg-choice-panel"+(keyboard?" fg-choice-keyboard":""),id:id});
+  const list=el("div",{class:"fg-choice-list",id:id+"-list",role:"listbox","aria-label":label});
+  const savedAttrs=["aria-expanded","aria-controls","aria-activedescendant","aria-haspopup","aria-hidden","tabindex"].map(k=>[k,s.getAttribute(k)]);
+  const p={select:s,panel,list,id,optimizer,savedAttrs,signature:choicePickerSignature(s),items:[],rows:[],index:-1,typeahead:"",typedAt:0};
+  if(searchable){
+    const placeholder=optimizer?"Search optimizers":"Search options";
+    p.search=el("input",{type:"search",class:"fg-choice-search",role:"combobox","aria-label":placeholder,"aria-autocomplete":"list","aria-expanded":"true","aria-controls":list.id,placeholder,autocomplete:"off",spellcheck:"false"});
+    p.status=el("span",{class:"fg-choice-sr",role:"status","aria-live":"polite"});
+    panel.append(el("div",{class:"fg-choice-search-wrap"},el("span",{class:"fg-choice-search-icon","aria-hidden":"true",text:"⌕"}),p.search),p.status);
+    p.search.addEventListener("input",()=>choicePickerRender(p,p.search.value));
+    p.search.value=initial;
+  }
+  panel.append(list);
+  // Manual popovers use the browser top layer when available, including inside
+  // a modal. Older webviews fall back to a fixed overlay in the owning dialog.
+  const owner=s.closest("dialog[open]")||document.body;
+  owner.append(panel);
+  if(typeof panel.showPopover==="function"){panel.setAttribute("popover","manual");try{panel.showPopover();p.topLayer=true;}catch{panel.removeAttribute("popover");}}
+  choicePicker=p;s.classList.add("fg-choice-open");s.setAttribute("aria-expanded","true");s.setAttribute("aria-controls",list.id);s.setAttribute("aria-haspopup","listbox");
+  choicePickerRender(p,p.search?initial:"");
+  if(p.search){p.search.focus({preventScroll:true});s.setAttribute("tabindex","-1");s.setAttribute("aria-hidden","true");s.removeAttribute("aria-activedescendant");}
+  else{s.focus({preventScroll:true});if(initial)choicePickerTypeahead(p,initial);}
+  p.observer=new MutationObserver(syncChoicePicker);
+  p.observer.observe(s,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:["disabled","hidden","selected","label","value"]});
+  return true;
+}
+function choicePickerTypeahead(p,key) {
+  const now=performance.now();p.typeahead=now-p.typedAt>650?key:p.typeahead+key;p.typedAt=now;
+  const q=choicePickerNormalize(p.typeahead);if(!q)return;
+  let i=p.items.findIndex(o=>!o.disabled&&choicePickerNormalize(o.label).startsWith(q));
+  if(i<0){p.typeahead=key;i=p.items.findIndex(o=>!o.disabled&&choicePickerNormalize(o.label).startsWith(choicePickerNormalize(key)));}
+  if(i>=0)choicePickerHighlight(p,i);
+}
+function wireChoicePickers() {
+  // Delegated handlers also cover options rebuilt by schema, presets and dialogs.
+  document.addEventListener("pointerdown",e=>{
+    const s=e.target.closest?.("select");
+    if(choicePicker&&(!choicePicker.panel.contains(e.target)&&s!==choicePicker.select))closeChoicePicker({immediate:true});
+    if(e.button!==0||!choicePickerEligible(s))return;
+    e.preventDefault();e.stopPropagation();openChoicePicker(s);
+  },true);
+  // Suppress the subsequent native click, including browser-specific select
+  // opening. Assistive-technology clicks (detail 0) can open the picker.
+  document.addEventListener("click",e=>{
+    const s=e.target.closest?.("select");if(!choicePickerEligible(s))return;
+    e.preventDefault();e.stopPropagation();
+    if(e.detail===0&&!choicePicker)openChoicePicker(s,{keyboard:true});
+  },true);
+  document.addEventListener("keydown",e=>{
+    const p=choicePicker;
+    if(p&&(e.target===p.select||p.panel.contains(e.target))){
+      if(e.key==="Tab"){closeChoicePicker({restore:true,immediate:true});e.stopPropagation();return;}
+      if(e.key==="Escape"){e.preventDefault();e.stopPropagation();closeChoicePicker({restore:true});return;}
+      const nav=["ArrowDown","ArrowUp","Home","End","PageDown","PageUp"].includes(e.key)&&(!p.search||!["Home","End"].includes(e.key));
+      if(nav){
+        e.preventDefault();e.stopPropagation();const valid=p.items.map((o,i)=>o.disabled?-1:i).filter(i=>i>=0);
+        if(!valid.length)return;const at=valid.indexOf(p.index),d=e.key==="ArrowDown"?1:e.key==="ArrowUp"?-1:e.key==="PageDown"?8:-8;
+        choicePickerHighlight(p,e.key==="Home"?valid[0]:e.key==="End"?valid[valid.length-1]:valid[Math.max(0,Math.min(valid.length-1,at<0?(d>0?0:valid.length-1):at+d))]);return;
+      }
+      if(e.key==="Enter"||(!p.search&&e.key===" ")){e.preventDefault();e.stopPropagation();choicePickerCommit(p,p.index);return;}
+      if(!p.search&&e.key.length===1&&!e.ctrlKey&&!e.metaKey&&!e.altKey){e.preventDefault();choicePickerTypeahead(p,e.key);}
+      e.stopPropagation();return;
+    }
+    const s=e.target;if(!choicePickerEligible(s)||e.ctrlKey||e.metaKey||e.isComposing)return;
+    const printable=e.key.length===1&&e.key!==" "&&!e.altKey;
+    if(printable||[" ","Enter","ArrowDown","ArrowUp","Home","End","F4"].includes(e.key)){
+      e.preventDefault();e.stopPropagation();openChoicePicker(s,{keyboard:true,initial:printable?e.key:""});
+    }
+  },true);
+  document.addEventListener("focusin",e=>{const p=choicePicker;if(p&&e.target!==p.select&&!p.panel.contains(e.target))closeChoicePicker({immediate:true});},true);
+  document.addEventListener("change",e=>{if(e.target===choicePicker?.select)syncChoicePicker();},true);
+  document.addEventListener("scroll",e=>{if(choicePicker&&!choicePicker.panel.contains(e.target))closeChoicePicker({restore:choicePicker.panel.contains(document.activeElement),immediate:true});},{capture:true,passive:true});
+  window.addEventListener("resize",()=>{if(choicePicker)positionChoicePicker(choicePicker);});
+  window.addEventListener("blur",()=>closeChoicePicker({immediate:true}));
+}
+wireChoicePickers();
+
 const S = {
   schema: null, fam: null, family: "", values: {}, all: {}, imageFolder: "", prefs: {},
   state: {hidden: [], disabled: [], notes: {}}, run: {}, logSince: 0, inputs: {},
@@ -82,6 +357,7 @@ async function boot() {
   S.passwordOn = pr.password_on;
   S.portFixed = pr.port_fixed;
   S.pw = {saved: pr.password_saved, env: pr.password_env, lan: pr.lan_ip || ""};
+  S.launchMode = pr.launch_mode || "desktop";
   S.qtGpu = pr.qt_gpu_option ? {saved: !!pr.qt_disable_gpu, changed: false} : null;   // Linux's and Windows' app window
   S.pod = pr.pod;
   S.outputDefault = pr.output_default || "";
@@ -100,12 +376,9 @@ async function boot() {
   }
   await chooseFamily(st.family && S.schema.order.includes(st.family) ? st.family : S.schema.order[0]);
   showTab("start");                // Fizgig always opens on Start (its News card), never the last tab used
-  // the forms are there: the page is usable. The cover stays at least 3.5 s from the page opening, so its tip can be
-  // read - once a window: switching it between this computer and a pod (window.name stays across the switch, whatever
-  // the address) shows the cover only while the page loads
-  const switched = window.name === "fizgig-window";
+  // The forms are ready; the startup animation never adds an artificial wait.
   window.name = "fizgig-window";
-  setTimeout(() => $("bootCover").classList.add("done"), switched ? 0 : Math.max(0, 3500 - performance.now()));
+  $("bootCover").classList.add("done");
   newsCard();
   wire();
   $("podsTabBtn").style.display = S.onPod ? "none" : "";      // on a pod there's nothing to connect to
@@ -270,12 +543,679 @@ function triggerCheckBlock() {
   return d;
 }
 
+
+/* TRAINING_LEAF_BEGIN
+ * Two persistent surfaces over the original schema-driven form. No form values,
+ * run data, or trainer API behavior belong to this presentation layer.
+ */
+
+/* TRAINING_MOTION_BEGIN
+ * Presentation only. Animate once per page visit on real exposure, never on each poll.
+ * The underlying chart data and accessible values always stay authoritative.
+ */
+function trainingMotionAllowed(node) {
+  if (!node?.isConnected || document.hidden || typeof node.animate !== "function" ||
+      typeof window.matchMedia !== "function" || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return false;
+  const leaf = node.closest(".training-leaf");
+  return !!leaf && !leaf.inert && $("tab-training")?.classList.contains("active") &&
+    !!node.getClientRects().length;
+}
+function trainingAnimate(node, frames, options) {
+  if (!trainingMotionAllowed(node)) return;
+  // An update interrupts the previous value transition rather than stacking animations.
+  node._trainingAnimation?.cancel();
+  node._trainingAnimation = node.animate(frames,{duration:420,easing:"cubic-bezier(.22,.75,.22,1)",...options});
+}
+// Animate an SVG geometry attribute, not a transform on clipPath content (WebView2 can
+// paint those transforms inconsistently). Keep the timeline on the plot, not its replaceable SVG.
+function trainingLossClip(svg) {
+  if(svg._fgRevealRect)return svg._fgRevealRect;
+  const series=[...svg.children].filter(n=>n.matches(".lg-raw,.lg-smooth,.lg-ravg,.lg-emean,.lg-emean-dot,.lg-val,.lg-val-dot,.lg-vg,.lg-vg-dot,.lg-lr,.lg-lr-now,.lg-pf,.lg-best,.lg-stop-best,.lg-steps-fit,.fg-category-series"));
+  if(!series.length || !svg.viewBox?.baseVal)return null;
+  const {width,height}=svg.viewBox.baseVal, ns="http://www.w3.org/2000/svg";
+  const clip=document.createElementNS(ns,"clipPath"), rect=document.createElementNS(ns,"rect"), group=document.createElementNS(ns,"g");
+  const id="training-reveal-"+(++lgClipN);
+  clip.setAttribute("id",id);
+  rect.setAttribute("width",width); rect.setAttribute("height",height);
+  svg._fgRevealRect=rect;
+  clip.append(rect); svg.append(clip);
+  group.setAttribute("clip-path","url(#"+id+")");
+  svg.insertBefore(group,series[0]);
+  series.forEach(n=>group.append(n));
+  return rect;
+}
+function trainingLossRevealFraction(elapsed) {
+  const t=Math.max(0,Math.min(1,(elapsed-45)/480));
+  return t*t*(3-2*t);
+}
+function trainingLossRevealPaint(node, now) {
+  const state=node._trainingReveal;
+  if(!state)return false;
+  const svg=node.querySelector("svg");
+  const rect=svg && trainingLossClip(svg);
+  if(rect){
+    if(state.svg!==svg){
+      svg.classList.remove("fg-series-reveal");
+      void svg.getBoundingClientRect();
+      svg.classList.add("fg-series-reveal");
+      state.svg=svg;
+    }
+    rect.setAttribute("width",svg.viewBox.baseVal.width*trainingLossRevealFraction(now-state.start));
+  }
+  return now-state.start<525;
+}
+function trainingLossRevealStop(node) {
+  const state=node._trainingReveal;
+  if(!state)return;
+  if(state.frame != null)cancelAnimationFrame(state.frame);
+  const svg=node.querySelector("svg");
+  if(svg?._fgRevealRect)svg._fgRevealRect.setAttribute("width",svg.viewBox.baseVal.width);
+  node._trainingReveal=null;
+}
+function trainingLossRevealStart(node) {
+  trainingLossRevealStop(node);
+  const state=node._trainingReveal={start:performance.now(),svg:null,frame:null};
+  trainingLossRevealPaint(node,state.start);
+  const tick=now=>{
+    if(node._trainingReveal!==state)return;
+    if(!trainingMotionAllowed(node)||!trainingLossRevealPaint(node,now)){trainingLossRevealStop(node);return;}
+    state.frame=requestAnimationFrame(tick);
+  };
+  state.frame=requestAnimationFrame(tick);
+}
+function trainingMotionEntrance(node, kind) {
+  if (!trainingMotionAllowed(node) || node._trainingEntered) return false;
+  const r = node.getBoundingClientRect();
+  if (r.bottom <= 0 || r.top >= window.innerHeight || r.right <= 0 || r.left >= window.innerWidth) return false;
+  // Avoid an empty entrance before a graph or run has received valid data.
+  if (kind==="timestep" && !node.querySelector('.tm-bar[height]:not([height="0"])')) return false;
+  if (kind==="memory" && !node._valid) return false;
+  if (kind==="loss" && !node.querySelector("svg")) return false;
+  if (kind==="progress" && !node.dataset.percent) return false;
+  if (kind==="tiles" && !node.children.length) return false;
+  node._trainingEntered = true;
+  if (kind==="timestep") {
+    [...node.querySelectorAll(".tm-bar")].forEach((bar,i)=>trainingAnimate(bar,
+      [{transform:"scaleY(0)"},{transform:"scaleY(1)"}],{duration:380,delay:Math.min(i,19)*12,fill:"backwards"}));
+  } else if (kind==="memory") {
+    // Reveal only colored segments. Black headroom, capacity boundary and overflow remain truthful.
+    [...node.querySelectorAll(".total-vram-segment:not(.vram-color-headroom)")].filter(n=>parseFloat(n.style.width)>0)
+      .sort((a,b)=>parseFloat(a.style.left)-parseFloat(b.style.left)).forEach((segment,i)=>trainingAnimate(segment,
+        [{transform:"scaleX(0)"},{transform:"scaleX(1)"}],{duration:400,delay:Math.min(i,8)*18,fill:"backwards"}));
+  } else if (kind==="loss") {
+    trainingLossRevealStart(node);
+  } else if (kind==="progress") {
+    const fill = node.querySelector("#runBar");
+    if (fill) trainingAnimate(fill,[{transform:"scaleX(0)"},{transform:"scaleX(1)"}],{duration:480});
+  } else if (kind==="tiles") {
+    [...node.children].forEach((tile,i)=>trainingAnimate(tile,[{opacity:.25,transform:"translateY(7px)"},{opacity:1,transform:"translateY(0)"}],
+      {duration:360,delay:Math.min(i,7)*45,fill:"backwards"}));
+  } else {
+    trainingAnimate(node,[{opacity:.45,transform:"translateY(8px)"},{opacity:1,transform:"translateY(0)"}],{duration:420});
+  }
+  return true;
+}
+let trainingMotionObserver;
+function trainingMotionWatch(node, kind) {
+  if (!node?.isConnected || node._trainingEntered) return;
+  node.dataset.trainingMotion = kind;
+  if (trainingMotionEntrance(node,kind)) { trainingMotionObserver?.unobserve(node); return; }
+  if (typeof IntersectionObserver !== "function") return;
+  if (!trainingMotionObserver) trainingMotionObserver = new IntersectionObserver(entries=>{
+    for (const entry of entries) if (!entry.target.isConnected ||
+      (entry.isIntersecting && trainingMotionEntrance(entry.target,entry.target.dataset.trainingMotion)))
+      trainingMotionObserver.unobserve(entry.target);
+  },{threshold:.05});
+  // Hidden leaves are still mounted and may geometrically intersect. Explicitly
+  // rescan when they come forward; no animation is consumed while inactive.
+  trainingMotionObserver.observe(node);
+}
+const TRAINING_MOTION_TARGETS="[data-training-motion], .timestep-map, .total-vram-bar, #trainingFlatProgress, .loss-graph-plot, #runTiles, #runSummary, .training-log-card, .training-core-card, .training-model-preset, .training-more-settings";
+function trainingMotionReset(front) {
+  if(!front)return;
+  for(const node of front.querySelectorAll(TRAINING_MOTION_TARGETS)){
+    trainingLossRevealStop(node);
+    node._trainingEntered=false;
+    trainingMotionObserver?.unobserve(node);
+  }
+  // The dashboard also remembers plots replaced by ordinary live refreshes.
+  const loss=front.querySelector("#runLoss");
+  if(loss){
+    loss._lossRevealed=false;
+    loss._categoryState?.seen.clear();
+  }
+}
+function trainingMotionVisit() {
+  const leaf=$("trainingLeaves")?.dataset.leaf;
+  const front=$(leaf==="training"?"trainingMonitorLeaf":"trainingSettingsLeaf");
+  trainingMotionReset(front);
+}
+function trainingMotionScan() {
+  const leaf = $("trainingLeaves")?.dataset.leaf;
+  const front = $(leaf==="training"?"trainingMonitorLeaf":"trainingSettingsLeaf");
+  if (!front || !$("tab-training").classList.contains("active")) return;
+  for (const node of front.querySelectorAll(TRAINING_MOTION_TARGETS)) {
+    const kind = node.dataset.trainingMotion || (node.matches(".timestep-map")?"timestep":node.matches(".total-vram-bar")?"memory":
+      node.matches(".loss-graph-plot")?"loss":node.id==="trainingFlatProgress"?"progress":node.id==="runTiles"?"tiles":"card");
+    trainingMotionWatch(node,kind);
+  }
+}
+function trainingValue(node,value) {
+  const next = String(value);
+  if (node.textContent===next) return false;
+  const previous = node.textContent;
+  node.textContent = next;
+  if (previous) trainingAnimate(node,[{opacity:.58,transform:"translateY(2px)"},{opacity:1,transform:"translateY(0)"}],{duration:260});
+  return true;
+}
+function trainingKeyedTiles(host, rows) {
+  const cache = host._trainingTiles || (host._trainingTiles = new Map());
+  const wanted = new Set(rows.map(r=>r[0]));
+  for(const [key,node] of cache) if(!wanted.has(key)){node.remove();cache.delete(key);}
+  rows.forEach(([key,value,title],i)=>{
+    let node = cache.get(key);
+    if(!node){node=el("div",{class:"run-tile"},el("span",{text:key}),el("b",{text:String(value)}));cache.set(key,node);}
+    node.title=title||"";
+    trainingValue(node.lastElementChild,value);
+    if(host.children[i]!==node) host.insertBefore(node,host.children[i]||null);
+  });
+  trainingMotionWatch(host,"tiles");
+}
+/* TRAINING_MOTION_END */
+
+function trainingLeaf(page, {focus = false, restore = true} = {}) {
+  if(page!=="settings")closeChoicePicker({immediate:true});
+  const stage = $("trainingLeaves");
+  if (!stage || !["settings", "training"].includes(page)) return;
+  const old = stage.dataset.leaf, settings = page === "settings";
+  const pane = document.querySelector(".notebook-pane");
+  const visible = $("tab-training").classList.contains("active");
+  const positions = S.trainingLeafScroll || (S.trainingLeafScroll = {});
+  if (old !== page && visible && restore) positions[old] = [pane?.scrollTop || 0, window.scrollY];
+  if (!settings) { $("trainingModelDialog")?.close(); $("trainingDataDialog")?.close(); }
+  stage.dataset.leaf = page;
+  const front = $(settings ? "trainingSettingsLeaf" : "trainingMonitorLeaf");
+  const back = $(settings ? "trainingMonitorLeaf" : "trainingSettingsLeaf");
+  front.inert = false; front.removeAttribute("aria-hidden");
+  // Move keyboard focus before the formerly active surface becomes inert.
+  if (back.contains(document.activeElement) || focus)
+    $("trainingLeafEdge").focus({preventScroll:true});
+  back.inert = true; back.setAttribute("aria-hidden","true");
+  $("trainingEdgeLabel").textContent = settings ? "Training" : "Setup";
+  const edge = $("trainingLeafEdge");
+  edge.setAttribute("aria-controls", back.id);
+  edge.setAttribute("aria-label", settings ? "Bring Training forward" : "Bring Setup forward");
+  edge.querySelector(".training-edge-arrow").textContent = settings ? "›" : "‹";
+  $("trainingEdgeProgress").hidden = !settings;
+  if (old !== page && visible) {
+    const [py, wy] = restore ? positions[page] || [0,0] : [0,0];
+    if (pane) pane.scrollTop = py;
+    window.scrollTo(0,wy);
+    if (typeof trainingMotionVisit === "function") trainingMotionVisit();
+    if (typeof trainingMotionScan === "function") requestAnimationFrame(trainingMotionScan);
+  }
+}
+function trainingReveal(node, target = null) {
+  if (!node?.isConnected || node.closest("#trainingForm[inert]")) return;
+  const folder=node.closest(".training-more-folder");
+  if(folder?.dataset.folder==="training"){
+    if(!openTrainingModelDialog())return;
+  }else if(folder?.dataset.folder==="data"){
+    if(!openTrainingDataDialog())return;
+  }else if(folder){
+    S.trainingMoreFolder=folder.dataset.folder;
+    trainingSettingsLinks();
+  }
+  const card = node.closest(".section-card[data-section]");
+  if (card?.querySelector(":scope > .card-content.collapsed"))
+    card.querySelector(":scope > .collapsible-header")?.click();
+  for (let n = node.parentElement; n && n.id !== "trainingForm"; n = n.parentElement) {
+    if (n.matches("details")) n.open = true;
+    if (n.matches(".row-advanced[hidden]")) n.parentElement.querySelector(":scope > .adv-toggle")?.click();
+  }
+  node.scrollIntoView({block:"center",behavior:window.matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth"});
+  target = target || (node.matches(".section-card[data-section]") ? node.querySelector(":scope > .collapsible-header") :
+    node.querySelector("input:not([disabled]):not([type=hidden]),select:not([disabled]),textarea:not([disabled]),button:not([disabled])"));
+  if (target && !target.disabled && target.getClientRects().length) target.focus({preventScroll:true});
+  else { node.tabIndex = -1; node.focus({preventScroll:true}); }
+  node.classList.remove("training-search-hit");
+  void node.offsetWidth;
+  node.classList.add("training-search-hit");
+  clearTimeout(node._trainingHitTimer);
+  node._trainingHitTimer=setTimeout(()=>node.classList.remove("training-search-hit"),1900);
+}
+function openTrainingModelDialog() {
+  const dialog=$("trainingModelDialog"), button=$("trainingModelOpen");
+  if(!dialog||!button||button.hidden||button.disabled||$("trainingForm").inert||
+      $("trainingSettingsLeaf").inert||!$("tab-training").classList.contains("active"))return false;
+  if(!dialog.open){
+    dialog.showModal();
+    button.setAttribute("aria-expanded","true");
+    $("trainingModelClose").focus({preventScroll:true});
+  }
+  return true;
+}
+function openTrainingDataDialog() {
+  const dialog=$("trainingDataDialog"), button=$("trainingDataOpen");
+  if(!dialog||!button||button.hidden||button.disabled||$("trainingForm").inert||
+      $("trainingSettingsLeaf").inert||!$("tab-training").classList.contains("active"))return false;
+  if(!dialog.open){
+    dialog.showModal();
+    button.setAttribute("aria-expanded","true");
+    $("trainingDataClose").focus({preventScroll:true});
+  }
+  return true;
+}
+function trainingSettingsLinks() {
+  const tabs=$("trainingSectionLinks"), more=$("trainingMoreSettings");
+  if(!tabs||!more)return;
+  const folders=[...more.querySelectorAll(".training-more-folder")];
+  const available=folders.filter(folder=>[...folder.querySelectorAll(".section-card[data-section]")].some(trainingMoreCardVisible));
+  const selected=available.find(p=>p.dataset.folder===S.trainingMoreFolder);
+  S.trainingMoreFolder=selected?.dataset.folder||"";
+  const locked=$("trainingForm").inert;
+  const modelFolder=$("training-more-training"), modelButton=$("trainingModelOpen");
+  const modelCards=modelFolder?[...modelFolder.querySelectorAll(".section-card[data-section]")].filter(trainingMoreCardVisible):[];
+  const modelCount=modelCards.reduce((n,card)=>n+[...card.querySelectorAll(".form-row[data-key]")].filter(row=>row.style.display!=="none"&&row.dataset.key!=="_when_read").length,0);
+  const modelAvailable=modelCount>0;
+  if(modelButton){
+    modelButton.hidden=!modelAvailable;
+    modelButton.disabled=locked;
+    const count=modelButton.querySelector(".training-model-count");
+    if(count)count.textContent=modelCount+" additional "+(modelCount===1?"setting":"settings");
+    if(modelAvailable&&modelButton.closest(".training-core-card"))
+      modelButton.closest(".training-core-card").hidden=false;
+  }
+  const modelDialog=$("trainingModelDialog");
+  if(modelDialog?.open&&(locked||!modelAvailable))modelDialog.close();
+  const dataFolder=$("training-more-data"), dataButton=$("trainingDataOpen");
+  const dataCards=dataFolder?[...dataFolder.querySelectorAll(".section-card[data-section]")].filter(trainingMoreCardVisible):[];
+  const dataAvailable=dataCards.length>0;
+  const masksOnly=dataCards.length===1&&dataCards[0].id==="sec-masks";
+  if(dataButton){
+    dataButton.hidden=!dataAvailable;
+    dataButton.disabled=locked;
+    const title=masksOnly?"Masked training":"Data & captions";
+    dataButton.querySelector("strong").textContent=title;
+    dataButton.title=masksOnly?"Configure masked training":"Open data, captions and mask settings";
+    $("trainingDataDialogTitle").textContent=title;
+    const count=dataButton.querySelector(".training-model-count");
+    const maskRow=dataFolder?.querySelector('.form-row[data-key="MASKED_TRAINING"] input[type="checkbox"]');
+    const settingCount=dataCards.reduce((n,card)=>n+[...card.querySelectorAll(".form-row[data-key]")].filter(row=>row.style.display!=="none"&&row.dataset.key!=="_when_read").length,0);
+    count.textContent=masksOnly&&maskRow?(maskRow.checked?"Enabled":"Off"):settingCount+" "+(settingCount===1?"setting":"settings");
+    if(dataAvailable&&dataButton.closest(".training-core-card"))dataButton.closest(".training-core-card").hidden=false;
+  }
+  const dataDialog=$("trainingDataDialog");
+  if(dataDialog?.open&&(locked||!dataAvailable))dataDialog.close();
+  for(const folder of folders)folder.hidden=folder!==selected;
+  for(const folder of [...folders,...(modelFolder?[modelFolder]:[]),...(dataFolder?[dataFolder]:[])]){
+    for(const card of folder.querySelectorAll(".section-card[data-section]"))
+      card.classList.toggle("training-more-empty",!trainingMoreCardVisible(card));
+  }
+  tabs.hidden=!available.length;
+  more.hidden=!available.length;
+  more.querySelector(".training-more-panels").hidden=!selected;
+  more.classList.toggle("folder-open",!!selected);
+  const signature=JSON.stringify([locked,S.trainingMoreFolder,available.map(p=>p.dataset.folder)]);
+  if(tabs.dataset.signature===signature)return;
+  tabs.dataset.signature=signature;
+  tabs.replaceChildren(...available.map(folder=>el("button",{
+    type:"button",class:"training-monitor-tab",disabled:locked,
+    "aria-controls":folder.id,"aria-expanded":String(folder===selected),text:folder.dataset.title,
+    onclick:()=>{
+      S.trainingMoreFolder=S.trainingMoreFolder===folder.dataset.folder?"":folder.dataset.folder;
+      trainingSettingsLinks();
+      [...tabs.children].find(b=>b.getAttribute("aria-controls")===folder.id)?.focus({preventScroll:true});
+      if(S.trainingMoreFolder){
+        trainingMotionReset(folder);
+        requestAnimationFrame(trainingMotionScan);
+      }
+    }
+  })));
+}
+// Prefer the actual field over its containing section or incidental help matches.
+function trainingSearchRank(candidate, words) {
+  const phrase=words.join(" "), label=candidate.label.trim().toLowerCase();
+  const key=String(candidate.key||"").toLowerCase();
+  if(phrase==="optimizer"&&key==="optimizer_type")return -1;
+  const match=label===phrase?0:label.startsWith(phrase)?1:label.includes(phrase)?2:
+    words.every(w=>label.includes(w))?3:4;
+  return match*4+(candidate.key?(candidate.primary?0:1):2);
+}
+function trainingSearch() {
+  const input = $("trainingSettingSearch"), host = $("trainingSearchResults");
+  if (!input || !host) return;
+  const q = input.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  host.replaceChildren(); host.hidden = !q.length;
+  if (!q.length) return;
+  if ($("trainingForm").inert) {
+    host.append(el("div",{class:"field-hint",text:"This run's settings are read-only. Switch to your setup to edit them."})); return;
+  }
+  const candidates = [];
+  for (const sec of trainingUiSections(S.fam?.form?.sections || []).filter(s=>s.tab==="training")) {
+    const card = $("sec-"+sec.id);
+    if (!card || card.style.display==="none") continue;
+    if(sec.id!=="output"||card.querySelector(".form-row[data-key]"))
+      candidates.push({label:sec.title,section:"Settings section",node:card,terms:sec.title});
+    for (const r of sec.rows) {
+      if (!r || !r.label || r.kind==="heading" || r.kind==="note") continue;
+      let row = [...$("trainingForm").querySelectorAll(".form-row[data-key]")].find(x=>x.dataset.key===r.key &&
+        (card.contains(x)||x.closest(".training-core-slot")?.dataset.trainingOrigin===card.id));
+      // Placed controls (such as best checkpoint mode) live inside their owner.
+      const placedControl = r.place ? (r.key==="BEST_CHECKPOINT_MODE" ? $("f_best_checkpoint_enabled") : $("f_"+r.key)) : null;
+      if (!row && r.place) row = placedControl?.closest(".form-row") ||
+        [...card.querySelectorAll("[data-part]")].find(x=>x.dataset.part===r.key)?.closest(".form-row");
+      if (row && !card.contains(row) && row.closest(".training-core-slot")?.dataset.trainingOrigin!==card.id) continue;
+      if (!row || row.style.display==="none") continue;
+      let hidden = false;
+      for(let n=row.parentElement;n && n!==$("trainingForm");n=n.parentElement)
+        if(n.style.display==="none"||n.matches(".training-core-slot[hidden],.training-core-card[hidden]")){hidden=true;break;}
+      if (hidden) continue;
+      const core=row.closest(".training-core-card");
+      const control=$("f_"+r.key);
+      candidates.push({label:(S.state?.labels||{})[r.key]||r.label,key:r.key,primary:!!core,
+        section:core?.querySelector(":scope > .card-title")?.textContent||sec.title,node:row,
+        target:placedControl||(control&&row.contains(control)?control:null),
+        terms:r.key+" "+sec.title+" "+(r.hint||"")+" "+(r.tip||"")+" "+(r.key==="FAMILY_PRECISION"?"vram quantization int4 int8 bf16":r.key==="BLOCKS_SWAP"?"vram offload ram memory":r.key==="DATASET_MEGAPIXELS"?"resolution image size":r.key==="NETWORK_DIM"?"rank lora":"")});
+    }
+  }
+  for (const [label,node] of [["Model",$("trainingSettingsLeaf").querySelector(".family-pick")?.closest(".section-card")],["Presets",$("presets")?.closest(".section-card")]])
+    if(node)candidates.push({label,section:"Model & presets",node,terms:label});
+  const matches = candidates.filter(x=>q.every(w=>(x.label+" "+x.terms).toLowerCase().includes(w)))
+    .sort((a,b)=>trainingSearchRank(a,q)-trainingSearchRank(b,q));
+  const count = Math.min(matches.length,16);
+  host.append(el("div",{class:"training-search-count",text:matches.length ? count+" of "+matches.length+" matching settings" : "No matching settings for this model and configuration."}));
+  for(const m of matches.slice(0,count))host.append(el("button",{type:"button",class:"training-search-result",onclick:()=>{
+    input.value="";trainingSearch();trainingReveal(m.node,m.target);
+  }},el("span",{text:m.label}),el("small",{text:m.section})));
+}
+// The file-folder headers never move; only their shared content area changes.
+function trainingMonitorSelect(host,id) {
+  const panel=host.querySelector(".training-monitor-panel");
+  const buttons=[...host.querySelectorAll(".training-monitor-tab")];
+  const details=[...panel.querySelectorAll(".training-monitor-detail")];
+  const next=buttons.some(b=>b.getAttribute("aria-controls")===id) && host.dataset.openDetail!==id ? id : "";
+  host.dataset.openDetail=next;
+  for(const b of buttons)b.setAttribute("aria-expanded",String(b.getAttribute("aria-controls")===next));
+  for(const detail of details)detail.hidden=detail.id!==next;
+  panel.hidden=!next;
+  return next;
+}
+function wireTrainingWorkspace() {
+  $("trainingLeafEdge").addEventListener("click",()=>trainingLeaf($("trainingLeaves").dataset.leaf==="settings"?"training":"settings",{focus:true}));
+  const secondary=$("trainingMonitorSecondary");
+  const tabs=[...secondary.querySelectorAll(".training-monitor-tab")];
+  for(const [i,tab] of tabs.entries()){
+    tab.addEventListener("click",()=>{
+      if(trainingMonitorSelect(secondary,tab.getAttribute("aria-controls")))requestAnimationFrame(trainingMotionScan);
+    });
+    tab.addEventListener("keydown",e=>{
+      const next=e.key==="ArrowRight"?(i+1)%tabs.length:e.key==="ArrowLeft"?(i+tabs.length-1)%tabs.length:e.key==="Home"?0:e.key==="End"?tabs.length-1:null;
+      if(next!==null){e.preventDefault();tabs[next].focus();}
+    });
+  }
+  const input = $("trainingSettingSearch");
+  input.addEventListener("input",trainingSearch);
+  input.addEventListener("keydown",e=>{
+    if(e.key==="ArrowDown"){const first=$("trainingSearchResults").querySelector("button");if(first){e.preventDefault();first.focus();}}
+    if(e.key==="Enter"){const first=$("trainingSearchResults").querySelector("button");if(first){e.preventDefault();first.click();}}
+    if(e.key==="Escape"){input.value="";trainingSearch();e.stopPropagation();}
+  });
+  $("trainingSearchResults").addEventListener("keydown",e=>{
+    const buttons=[...$("trainingSearchResults").querySelectorAll("button")],i=buttons.indexOf(document.activeElement);
+    if(e.key==="ArrowDown"||e.key==="ArrowUp"){e.preventDefault();const next=i+(e.key==="ArrowDown"?1:-1);if(next<0)input.focus();else buttons[Math.min(next,buttons.length-1)]?.focus();}
+    if(e.key==="Escape"){input.value="";trainingSearch();input.focus();e.stopPropagation();}
+  });
+  document.addEventListener("keydown",e=>{
+    if ((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="k"&&$("tab-training").classList.contains("active") &&
+        !document.querySelector(".modal.active, dialog[open]") && $("lightbox").style.display==="none") {
+      e.preventDefault(); trainingLeaf("settings"); input.focus(); input.select();
+    }
+  });
+}
+/* TRAINING_LEAF_END */
+
+
+/* TRAINING_BENTO_BEGIN */
+const TRAINING_MORE_FOLDERS=[
+  {id:"training",title:"Training & model",sections:["model","params","edit","slider","finetune","refmod","optimizer","memory"]},
+  {id:"data",title:"Data & captions",sections:["subjects","masks","captions"]},
+  {id:"files",title:"Files & metadata",sections:["checkpoint-state","other","output"]}
+];
+// Web layout only: checkpoint controls are file operations, not model precision settings.
+const TRAINING_CHECKPOINT_KEYS = new Set(["RESUME_TRAINING","SAVE_STATE","SAVE_STATE_ON_TRAIN_END","KEEP_LAST_N_STATES"]);
+function trainingUiSections(sections) {
+  const compensation=sections.find(sec=>sec.tab==="training"&&sec.id==="other")?.rows.find(r=>r?.key==="KREA2_SELECTIVE_COMPENSATION");
+  const hasOptimizer=sections.some(sec=>sec.tab==="training"&&sec.id==="optimizer");
+  return sections.flatMap(sec=>{
+    if(sec.tab==="training" && sec.id==="optimizer")return [compensation?{...sec,title:"Advanced optimization",rows:[...sec.rows,{
+      ...compensation,hint:"Advanced override for built-in Muon (match_rms_adamw). New Selective configurations enable it automatically when supported. Restored runs retain their saved choice. Active updates receive a bounded square-root multiplier; full probes and decay are unchanged."
+    }]}:{...sec,title:"Advanced optimization"}];
+    if(sec.tab==="training" && sec.id==="other"){
+      if(compensation&&hasOptimizer)sec={...sec,rows:sec.rows.filter(r=>r?.key!=="KREA2_SELECTIVE_COMPENSATION")};
+      const cache=sec.rows.find(r=>r?.key==="ENABLE_CACHE");
+      const bucket=sec.rows.find(r=>r?.key==="BUCKET_NO_UPSCALE");
+      if(cache && bucket){
+        const rows=sec.rows.filter(r=>r?.key!=="ENABLE_CACHE");
+        rows.splice(rows.indexOf(bucket)+1,0,{...cache,group:"buckets",group_label:"Buckets"});
+        return [{...sec,rows}];
+      }
+    }
+    if(sec.tab!=="training" || sec.id!=="memory")return [sec];
+    const checkpointRows=sec.rows.filter(r=>r && TRAINING_CHECKPOINT_KEYS.has(r.key));
+    if(!checkpointRows.length)return [sec];
+    return [{...sec,rows:sec.rows.filter(r=>!r || !TRAINING_CHECKPOINT_KEYS.has(r.key))},
+      {id:"checkpoint-state",title:"Checkpoints & resume",tab:"training",rows:checkpointRows}];
+  });
+}
+function trainingMoreFolderFor(section) {
+  return TRAINING_MORE_FOLDERS.find(f=>f.sections.includes(section))?.id||"training";
+}
+function trainingMoreCardVisible(card) {
+  if(card.style.display==="none")return false;
+  // Core settings keep their original schema owner even when all its controls moved out.
+  return [...card.querySelectorAll(".form-row[data-key]")].some(row=>row.style.display!=="none"&&row.dataset.key!=="_when_read");
+}
+const TRAINING_CORE_CARDS = [
+  {id:"parameters",title:"Training parameters",keys:["FAMILY_KIND","NETWORK_DIM","NETWORK_ALPHA","LOKR_FACTOR","DATASET_MEGAPIXELS","MAX_TRAIN_EPOCHS","BATCH_SIZE","NETWORK_TYPE"]},
+  {id:"learning",title:"Optimizer & learning rate",keys:["OPTIMIZER_TYPE","LEARNING_RATE","ADAPTIVE_LR","FAMILY_EMA","KREA2_TRAINING_METHOD","KREA2_SELECTIVE_BLOCK_CHECK","KREA2_DIRECTION_EDIT","KREA2_DIRECTION_TARGET_TAGS"]},
+  {id:"distribution",title:"Training Step Distribution",keys:["TIMESTEP_SPREAD"]},
+  {id:"memory",title:"Memory & precision",keys:["FAMILY_PRECISION","BLOCKS_SWAP"]}
+];
+function trainingCoreSlot(host,key,body) {
+  const row=[...host.querySelectorAll(".section-card[data-section] .form-row[data-key]")].find(n=>n.dataset.key===key);
+  if(!row)return false;
+  const owner=row.closest(".section-card[data-section]");
+  if(!owner||row.closest(".row-advanced,.form-fold"))return false;
+  const node=row.parentElement.classList.contains("timestep-map-row")?row.parentElement:row;
+  const slot=el("div",{class:"training-core-slot","data-training-origin":owner.id,"data-training-key":key});
+  slot.append(node);body.append(slot);
+  return true;
+}
+function trainingCoreSync(host=$("trainingForm")) {
+  if(!host)return;
+  for(const slot of host.querySelectorAll(".training-core-slot[data-training-origin]")){
+    const owner=$(slot.dataset.trainingOrigin),row=slot.querySelector(".form-row[data-key]");
+    slot.hidden=!!(owner?.style.display==="none"||!row||row.style.display==="none"||slot.firstElementChild?.hidden);
+  }
+  for(const card of host.querySelectorAll(".training-core-card")){
+    const slots=[...card.querySelectorAll(":scope > .card-content > .training-core-slot")];
+    const planner=card.querySelector(".optimizer-vram");
+    card.hidden=!slots.some(n=>!n.hidden)&&(!planner||planner.hidden);
+  }
+}
+// Frequency-based order for the remaining settings in the Training & model dialog.
+// The original schema, groups, input elements, visibility and saved values stay intact.
+function orderTrainingModelDialog(folder) {
+  const sections=["params","optimizer","memory","model","edit","slider","finetune","refmod"];
+  const rank=(order,key)=>{const i=order.indexOf(key);return i<0?order.length:i;};
+  const cards=[...folder.children].filter(n=>n.matches(".section-card[data-section]"));
+  cards.sort((a,b)=>rank(sections,a.dataset.section)-rank(sections,b.dataset.section));
+  for(const card of cards)folder.append(card);
+  const body=folder.querySelector("#sec-params > .card-content");
+  if(!body)return;
+  const priority=node=>{
+    // Keep complete groups, cadence widgets, and their subordinate controls together.
+    if(node.matches(".sec-video")||node.dataset.key==="_when_read")return 0;
+    if(node.dataset.key==="SAVE_EVERY_N_EPOCHS")return 10;
+    if(node.dataset.group==="size")return 20;
+    if(["KREA2_LOSS_WATCH","TRAINING_MAPS","FAMILY_TRAINING_ADAPTER"].includes(node.dataset.key))return 30;
+    if(node.dataset.group==="context")return 60;
+    if(node.dataset.group==="length")return 70; // only the seed remains after core extraction
+    if(node.dataset.group==="elementboost")return 80;
+    return 40; // retain relative order of all other family-specific settings
+  };
+  const children=[...body.children];
+  children.sort((a,b)=>priority(a)-priority(b));
+  for(const node of children)body.append(node);
+  // The group only contains Seed now; the epoch count is on the main page.
+  const length=body.querySelector('.form-group[data-group="length"]');
+  if(length&&length.querySelectorAll(".form-row[data-key]").length===1&&length.querySelector('[data-key="SEED"]')){
+    const title=length.querySelector(".form-group-head > span");
+    if(title)title.textContent="Reproducibility";
+  }
+}
+
+function buildTrainingBento(host,strip,links) {
+  const originals=[...host.children];
+  if(strip){
+    strip.querySelector(".training-identity-output")?.remove();
+    const output=el("div",{class:"training-identity-output section-card"},el("div",{class:"card-content"}));
+    if(trainingCoreSlot(host,"LORA_NAME",output.querySelector(".card-content"))){
+      const presetCard=strip.querySelector("#presets")?.closest(".section-card");
+      strip.insertBefore(output,presetCard || null);
+    }
+    host.prepend(strip);
+  }
+  let after=strip;
+  for(const def of TRAINING_CORE_CARDS){
+    const body=el("div",{class:"card-content"});
+    const card=el("div",{class:"section-card training-core-card",id:"sec-core-"+def.id,"data-training-core":def.id},
+      el("div",{class:"card-title",text:def.title}),body);
+    for(const key of def.keys)trainingCoreSlot(host,key,body);
+    if(def.id==="parameters"){
+      body.prepend(el("button",{type:"button",id:"trainingDataOpen",
+        class:"btn training-model-open training-data-open",hidden:true,
+        "aria-haspopup":"dialog","aria-controls":"trainingDataDialog","aria-expanded":"false",
+        title:"Open data and captions settings",onclick:openTrainingDataDialog},
+        el("span",{class:"training-model-open-icon","aria-hidden":"true",text:"◐"}),
+        el("span",{class:"training-model-open-copy"},
+          el("strong",{text:"Data & captions"}),
+          el("span",{class:"training-model-count"})),
+        el("span",{class:"training-model-open-arrow","aria-hidden":"true",text:"›"})));
+    }
+    if(def.id==="memory"){
+      // Always mount the real visualizer in the core card. Optimizer Args may
+      // be hidden, folded, grouped or absent for the selected model.
+      body.append(buildVramVisualizer());
+    }
+    if(def.id==="learning"){
+      body.prepend(el("button",{type:"button",id:"trainingModelOpen",
+        class:"btn training-model-open",hidden:true,
+        "aria-haspopup":"dialog","aria-controls":"trainingModelDialog","aria-expanded":"false",
+        title:"Open additional training and model settings",onclick:openTrainingModelDialog},
+        el("span",{class:"training-model-open-icon","aria-hidden":"true",text:"⚙"}),
+        el("span",{class:"training-model-open-copy"},
+          el("strong",{text:"Training & model settings"}),
+          el("span",{class:"training-model-count"})),
+        el("span",{class:"training-model-open-arrow","aria-hidden":"true",text:"›"})));
+    }
+    if(!body.children.length&&def.id!=="memory"&&def.id!=="learning")continue;
+    if(after)after.after(card);else host.prepend(card);
+    after=card;
+  }
+  for(const group of host.querySelectorAll(".section-card[data-section] .form-group")){
+    if(!group.querySelector(".form-row[data-key]"))group.remove();
+  }
+  const more=el("div",{class:"training-more-settings",id:"trainingMoreSettings"},
+    el("div",{class:"training-more-body"}));
+  const body=more.lastElementChild;
+  if(links){
+    links.classList.add("training-more-tabs");
+    links.setAttribute("aria-label","Additional settings categories");
+    body.append(links);
+  }
+  const panels=el("div",{class:"training-more-panels",hidden:true});
+  const folders=new Map(TRAINING_MORE_FOLDERS.map(f=>[f.id,el("div",{
+    class:"training-more-folder",id:"training-more-"+f.id,"data-folder":f.id,"data-title":f.title,
+    role:"region","aria-label":f.title,hidden:true})]));
+  const modelFolder=folders.get("training");
+  modelFolder.hidden=false;
+  const close=el("button",{type:"button",class:"btn btn-sm",id:"trainingModelClose",text:"Done"});
+  const dialog=el("dialog",{id:"trainingModelDialog",class:"training-model-dialog",
+    "aria-labelledby":"trainingModelDialogTitle"},
+    el("div",{class:"training-model-dialog-head"},
+      el("strong",{id:"trainingModelDialogTitle",text:"Training & model"}),close),
+    el("div",{class:"training-model-dialog-body"},modelFolder));
+  close.addEventListener("click",()=>dialog.close());
+  dialog.addEventListener("click",e=>{
+    if(e.target!==dialog)return;
+    const r=dialog.getBoundingClientRect();
+    if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dialog.close();
+  });
+  dialog.addEventListener("close",()=>{
+    if(!dialog.isConnected)return;
+    const button=$("trainingModelOpen");
+    button?.setAttribute("aria-expanded","false");
+    if(button&&!button.hidden&&!button.disabled&&!$("trainingSettingsLeaf").inert&&
+        $("tab-training").classList.contains("active"))button.focus({preventScroll:true});
+  });
+  const dataFolder=folders.get("data");
+  dataFolder.hidden=false;
+  const dataClose=el("button",{type:"button",class:"btn btn-sm",id:"trainingDataClose",text:"Done"});
+  const dataDialog=el("dialog",{id:"trainingDataDialog",class:"training-model-dialog training-data-dialog",
+    "aria-labelledby":"trainingDataDialogTitle"},
+    el("div",{class:"training-model-dialog-head"},
+      el("strong",{id:"trainingDataDialogTitle",text:"Data & captions"}),dataClose),
+    el("div",{class:"training-model-dialog-body"},dataFolder));
+  dataClose.addEventListener("click",()=>dataDialog.close());
+  dataDialog.addEventListener("click",e=>{
+    if(e.target!==dataDialog)return;
+    const r=dataDialog.getBoundingClientRect();
+    if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dataDialog.close();
+  });
+  dataDialog.addEventListener("close",()=>{
+    if(!dataDialog.isConnected)return;
+    const button=$("trainingDataOpen");
+    button?.setAttribute("aria-expanded","false");
+    if(button&&!button.hidden&&!button.disabled&&!$("trainingSettingsLeaf").inert&&
+        $("tab-training").classList.contains("active"))button.focus({preventScroll:true});
+  });
+  for(const [id,folder] of folders)if(id!=="training"&&id!=="data")panels.append(folder);
+  for(const n of originals){
+    if(n.matches(".section-card[data-section]")){
+      const folder=folders.get(trainingMoreFolderFor(n.dataset.section));
+      folder.append(n);
+      // These are subsections of a folder, not a second layer of closed tabs.
+      const content=n.querySelector(":scope > .card-content");
+      if(content?.classList.contains("collapsed") && !S.secShut?.["training:"+n.dataset.section])
+        n.querySelector(":scope > .collapsible-header")?.click();
+    }else{
+      // Keep schema-owned non-card nodes, but the folder headers replace decorative extras dividers.
+      n.hidden=true;panels.append(n);
+    }
+  }
+  orderTrainingModelDialog(modelFolder);
+  body.append(panels);
+  host.append(more,dialog,dataDialog);
+  trainingCoreSync(host);
+}
+/* TRAINING_BENTO_END */
+
 function renderSections(tab, host) {
+  if(choicePicker&&host.contains(choicePicker.select))closeChoicePicker({immediate:true});
+  const identity=tab==="training"?$("trainingSettingsLeaf")?.querySelector(".training-model-preset"):null;
+  const links=tab==="training"?$("trainingSectionLinks"):null;
+  // Preserve existing model/preset DOM and listeners through form redraws.
+  if(identity&&host.contains(identity))host.before(identity);
+  if(links&&host.contains(links))host.before(links);
+  if(tab==="training"){ $("trainingModelDialog")?.close(); $("trainingDataDialog")?.close(); S.outputDirectoryRow?.remove(); S.outputDirectoryRow=null; }
   host.innerHTML = "";
   if (!S.secShut) S.secShut = {};
-  for (const sec of S.fam.form.sections.filter((s) => s.tab === tab)) {
+  for (const sec of trainingUiSections(S.fam.form.sections).filter((s) => s.tab === tab)) {
     // open or closed as the form says, or as you left it this session (a family switch redraws the cards)
-    const key = tab + ":" + sec.id, shut = key in S.secShut ? S.secShut[key] : !!sec.collapsed;
+    const key = tab + ":" + sec.id, shut = key in S.secShut ? S.secShut[key] :
+      tab === "training" ? !["edit","slider","finetune"].includes(sec.id) : !!sec.collapsed;
     const body = el("div", {class: "card-content" + (shut ? " collapsed" : "")});
     const label = el("span");
     const head = el("div", {class: "card-title collapsible-header"}, label);
@@ -285,8 +1225,16 @@ function renderSections(tab, host) {
       card.classList.toggle("sec-open", !c);
     };
     head.onclick = () => { body.classList.toggle("collapsed"); S.secShut[key] = body.classList.contains("collapsed"); show(); };
+    if (tab === "training") {
+      head.setAttribute("role","button"); head.tabIndex = 0;
+      head.setAttribute("aria-expanded",String(!shut));
+      const toggle = head.onclick;
+      head.onclick = () => { toggle(); head.setAttribute("aria-expanded",String(!body.classList.contains("collapsed"))); };
+      head.addEventListener("keydown",e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();head.click();}});
+    }
     if (sec.help) {         // the card's video, a link across the top of the card
-      body.append(el("a", {class: "sec-video", href: sec.help.href, target: "_blank", rel: "noopener"},
+      const compactVideo = tab === "training" && sec.id === "subjects";
+      body.append(el("a", {class: "sec-video" + (compactVideo ? " sec-video-compact" : ""), href: sec.help.href, target: "_blank", rel: "noopener", title:sec.help.text + " · " + (sec.help.sub || "Watch on YouTube")},
         el("span", {class: "sec-video-play", text: "▶"}),
         el("span", {class: "sec-video-text"}, el("b", {text: sec.help.text}),
           el("span", {class: "sec-video-sub", text: sec.help.sub || "Watch on YouTube"}))));
@@ -295,7 +1243,7 @@ function renderSections(tab, host) {
     const groups = {}, folds = {};
     for (const r of sec.rows) {
       if (r && r.place) continue;                     // a placed row is drawn elsewhere
-      const row = renderRow(r);
+      const row = renderRow(r, tab === "training" && COMPACT_TRAINING_SECTIONS.has(sec.id));
       if (r && r.timestep_map) {
         body.append(el("div", {class: "timestep-map-row"}, row, buildTimestepMap(r.timestep_map)));
         continue;
@@ -318,9 +1266,6 @@ function renderSections(tab, host) {
       }
       if (!r || !r.group) {
         body.append(row);
-        if (sec.id === "optimizer" && r && r.key === "OPTIMIZER_ARGS") {
-          body.append(buildVramVisualizer());
-        }
         continue;
       }
       let g = groups[r.group];
@@ -334,7 +1279,7 @@ function renderSections(tab, host) {
         body.append(box);
       }
       g.inner.append(row);
-      if (r.hint) g.help.append(el("div", {}, el("b", {text: r.label.replace(/:$/, "") + ": "}), r.hint));
+      if (r.hint && !row._compactHelp) g.help.append(el("div", {}, el("b", {text: r.label.replace(/:$/, "") + ": "}), r.hint));
     }
     for (const g of Object.values(groups)) if (!g.help.children.length) g.q.remove();
     // Check a trigger word: after the card's rows, above any fold of its own (the Regularisation dataset)
@@ -347,7 +1292,22 @@ function renderSections(tab, host) {
     if (sec.extras) host.append(el("div", {class: "extras-divider", "data-extras": "1"}, el("span", {text: "✦ Extras ✦"})));
     if (sec.extras) card.classList.add("sec-extra");
     else if (host.querySelector(".extras-divider")) card.classList.add("sec-extra");
+    if (tab === "training") card.dataset.sectionTitle = sec.title;
     host.append(card);
+  }
+  if (tab === "training") {
+    buildTrainingBento(host,identity,links);
+    // Preserve the original field and its handlers; only its UI home changes.
+    S.outputDirectoryRow=host.querySelector('.form-row[data-key="LORA_OUTPUT_DIR"]');
+    if(S.outputDirectoryRow){
+      S.outputDirectoryRow.remove();
+      $("prefsModelOutput")?.append(S.outputDirectoryRow);
+    }
+    if ($("trainingSectionLinks")) {
+      $("trainingSectionLinks").dataset.signature = "";
+      trainingSettingsLinks(); trainingSearch();
+      trainingMotionScan();
+    }
   }
 }
 
@@ -429,20 +1389,38 @@ function buildTimestepMap(spec) {
     if (text) n.textContent = text;
     return n;
   };
-  const svg = svgNode("svg", {viewBox: "0 0 420 129", class: "timestep-map-plot", tabindex: "0",
+  const svg = svgNode("svg", {viewBox: "0 0 420 229", class: "timestep-map-plot", tabindex: "0",
     role: "group", "aria-label": "Timestep probability chart. Use left and right arrows to explore bins; Enter pins, Escape clears."});
-  const x = 29, y = 9, w = 381, h = 101, n = 20, bw = w / n;
+  const x = 29, y = 35, w = 381, h = 175, n = 20, bw = w / n;
+  const stageIndex = i => i < 7 ? 0 : i < 13 ? 1 : 2;
+  const stages = [
+    {name:"Detail (Clean)", range:"0–350", start:0, end:350},
+    {name:"Structure (Mid)", range:"350–650", start:350, end:650},
+    {name:"Composition (Noisy)", range:"650–1000", start:650, end:1000}
+  ];
+  stages.forEach((stage,i) => {
+    const left=x+w*stage.start/1000, width=w*(stage.end-stage.start)/1000, center=left+width/2;
+    const group=svgNode("g", {"data-tm-stage":i, "aria-hidden":"true"});
+    group.append(svgNode("rect", {x:left,y:3,width,height:y+h-3,class:"tm-stage-band"}),
+      svgNode("text", {x:center,y:14,"text-anchor":"middle",class:"tm-stage-name"},stage.name),
+      svgNode("text", {x:center,y:25,"text-anchor":"middle",class:"tm-stage-range"},stage.range));
+    svg.append(group);
+  });
   const window = svgNode("rect", {x, y, width: w, height: h, class: "tm-window"});
   svg.append(window);
   for (const frac of [0, .5, 1]) svg.append(svgNode("line", {x1: x, x2: x+w, y1: y+h*(1-frac), y2: y+h*(1-frac), class: "tm-grid"}));
   const ticks = [0, .5, 1].map(f => svgNode("text", {x: x-5, y: y+h*(1-f)+3, "text-anchor":"end", class:"tm-tick"}));
   svg.append(...ticks);
-  const bars = Array.from({length:n}, (_,i) => svgNode("rect", {x: x+i*bw+1, y:y+h, width:bw-2, height:0, rx:2, class:"tm-bar"}));
+  const bars = Array.from({length:n}, (_,i) => svgNode("rect", {x: x+i*bw+1, y:y+h, width:bw-2, height:0, rx:2, class:"tm-bar","data-tm-stage":stageIndex(i)}));
   svg.append(...bars);
+  for (const [i,t] of [[0,350],[1,650]]) {
+    const at=x+w*t/1000;
+    svg.append(svgNode("line", {x1:at,x2:at,y1:3,y2:y+h,class:"tm-stage-divider","data-tm-stage":i,"aria-hidden":"true"}));
+  }
   const baseline = svgNode("path", {class:"tm-baseline", fill:"none"});
   const marker = svgNode("rect", {x, y, width:bw, height:h, class:"tm-marker", visibility:"hidden"});
   svg.append(baseline, marker);
-  for (const t of [0,250,500,750,1000]) svg.append(svgNode("text", {x:x+w*t/1000, y:123,
+  for (const t of [0,250,500,750,1000]) svg.append(svgNode("text", {x:x+w*t/1000, y:y+h+13,
     "text-anchor": t === 0 ? "start" : t === 1000 ? "end" : "middle", class:"tm-tick"}, String(t)));
   const legend = el("div", {class:"timestep-map-legend"},
     el("span", {class:"tm-selected-key", text:"Selected focus"}),
@@ -455,7 +1433,7 @@ function buildTimestepMap(spec) {
   const shares = [], zones = el("div", {class:"timestep-map-zones"});
   zoneData.forEach(([name, range, explanation], i) => {
     const share = el("b", {text:"—"}); shares.push(share);
-    const button = el("button", {type:"button", class:"tm-zone", title:explanation,
+    const button = el("button", {type:"button", class:"tm-zone", "data-tm-stage":i, title:explanation,
       "aria-pressed":"false", onclick: () => { pinned = false; inspect([3,9,16][i], true); pinned = true; }},
       el("span", {text:name}), el("span", {class:"tm-zone-metrics"}, share, el("small", {text:range})));
     zones.append(button);
@@ -465,8 +1443,9 @@ function buildTimestepMap(spec) {
   const inspect = (i, announce = false) => {
     if (!data || data.error) return;
     active = Math.max(0, Math.min(n-1, i));
-    const zone = active < 7 ? 0 : active < 13 ? 1 : 2;
+    const zone = stageIndex(active);
     marker.setAttribute("x", x + active*bw);
+    marker.setAttribute("data-tm-stage",zone);
     marker.setAttribute("visibility", "visible");
     [...zones.children].forEach((b, j) => b.setAttribute("aria-pressed", String(j === zone)));
     if (announce) status.setAttribute("aria-live","polite"); else status.removeAttribute("aria-live");
@@ -480,6 +1459,11 @@ function buildTimestepMap(spec) {
     if (data && !data.error) status.textContent = "Explore the chart or select a zone to learn what it tends to affect.";
   };
   const binAt = e => {
+    const matrix=svg.getScreenCTM?.();
+    if(matrix&&typeof svg.createSVGPoint==="function"){
+      const point=svg.createSVGPoint();point.x=e.clientX;point.y=e.clientY;
+      return Math.floor((point.matrixTransform(matrix.inverse()).x-x)/bw);
+    }
     const r = svg.getBoundingClientRect();
     return Math.floor(((e.clientX-r.left)/Math.max(1,r.width)*420-x)/bw);
   };
@@ -525,7 +1509,10 @@ function buildTimestepMap(spec) {
   return root;
 }
 function updateTimestepMap() {
-  document.querySelectorAll(".timestep-map").forEach(map => map._update && map._update(S.values));
+  document.querySelectorAll(".timestep-map").forEach(map => {
+    if (map._update) map._update(S.values);
+    if (typeof trainingMotionWatch === "function") trainingMotionWatch(map,"timestep");
+  });
 }
 
 // Rows the form places outside their card (place): Include sub-folders sits under the Start tab's training folder
@@ -563,15 +1550,73 @@ function advancedInto(body, ownerKey, row) {
   return true;
 }
 
-function renderRow(r) {
+// Compact help across the primary parameter, learning and distribution cards.
+const COMPACT_LEARNING_HELP_KEYS = new Set(TRAINING_CORE_CARDS.filter(card => card.id !== "memory").flatMap(card => card.keys));
+const COMPACT_TRAINING_SECTIONS = new Set(["masks","captions","subjects","memory","optimizer","checkpoint-state"]);
+const COMPACT_SETTING_FALLBACKS = {
+  FAMILY_KIND:"Choose the kind of training to run.",
+  NETWORK_DIM:"Rank controls the capacity of the trainable low-rank adapter. Higher ranks use more parameters and memory.",
+  NETWORK_ALPHA:"Scales the LoRA contribution relative to its rank.",
+  MAX_TRAIN_EPOCHS:"Maximum number of complete passes through the training dataset.",
+  LEARNING_RATE:"Starting learning rate for the optimizer. With Adaptive LR enabled, the rate can adjust during training."
+};
+// Do not show a previously fetched PoLoRA-specific note for a different optimizer.
+function optimizerScopedNote(key, note, optimizer) {
+  if (key === "ADAPTIVE_LR" && note.startsWith("PoLoRA / Polaris-ME adapts its real learning rate") &&
+      !["polora","polaris_me"].includes(String(optimizer || "").trim().toLowerCase())) return "";
+  return note;
+}
+function compactSettingReferenceNote(key, note) {
+  // Only known informational notes move into help; unknown optimizer messages stay visible.
+  if (key === "FAMILY_KIND" || key === "TIMESTEP_SPREAD") return true;
+  if (key === "FAMILY_PEOPLE_MODE") return note === "Fizgig LoRA Isolation is greyed out because it needs two or more subjects. Pick 2 subjects above to use it.";
+  if (key !== "OPTIMIZER_TYPE") return false;
+  return note === "PureSOAP: tested LR 0.00025, EMA 0.98. FP32 matrix factors; no full-model fine-tuning." ||
+    note === "muon orthogonalizes 2D LoRA updates via Newton-Schulz; adjust_lr_fn=match_rms_adamw matches AdamW step sizes so standard learning rates (1e-4 to 2e-4) and schedulers apply.";
+}
+function compactLearningHelpText(r, value, reference = "") {
+  const choice = r.choice_notes?.[String(value ?? r.default)] || r.hint || "";
+  const labelDetail = r.key === "ADAPTIVE_LR" ? r.label.match(/\((.*)\)/)?.[1] : "";
+  return [...new Set([labelDetail ? labelDetail.charAt(0).toUpperCase() + labelDetail.slice(1) + "." : "", choice, r.choice_tips?.[String(value ?? r.default)], r.tip, r.explain, reference, !choice && !r.tip && !reference ? COMPACT_SETTING_FALLBACKS[r.key] : ""].filter(Boolean))].join("\n\n");
+}
+function compactLearningHelp(r) {
+  const label = r.key === "ADAPTIVE_LR" ? "Adaptive LR" : r.label;
+  const copy = el("div", {class:"compact-setting-help-copy"});
+  const box = el("div", {class:"row-explain compact-setting-help-box", id:"help_" + r.key, hidden:true}, copy);
+  if (r.link) box.append(el("a", {class:"inline-link compact-help-link", href:r.link.href, target:"_blank", rel:"noopener", text:r.link.text + " →"}));
+  const btn = el("button", {type:"button", class:"explain-btn compact-setting-help", "aria-label":"Help: " + label,
+    "aria-controls":box.id, "aria-expanded":"false"}, el("i", {"aria-hidden":"true"}));
+  const refresh = () => {
+    const note = S.state?.notes?.[r.key] || "";
+    const reference = compactSettingReferenceNote(r.key, note) ? note : "";
+    const disabledReason = S.state?.tips?.[r.key] || "";
+    const description = [...new Set([compactLearningHelpText(r, S.values[r.key], reference), disabledReason].filter(Boolean))].join("\n\n");
+    btn.title = description;
+    if (copy.textContent !== description) copy.textContent = description;
+  };
+  btn.addEventListener("pointerenter", refresh);
+  btn.addEventListener("focus", refresh);
+  btn.addEventListener("click", () => {
+    refresh(); box.hidden = !box.hidden;
+    btn.setAttribute("aria-expanded", String(!box.hidden));
+  });
+  refresh();
+  return {label, btn, box, refresh};
+}
+
+function renderRow(r, compactSection = false) {
   // its kind sets its layout (style.css): boxes in the grid, switches as tiles, a choice of pills, files and notes
   // across the card - from the schema's row kind, so every model's form lays out the same way
   const kind = {check: "check", radio: "radio", note: "note", text: "wide", path: "wide", folder: "wide", shown: "wide",
     cadence: "cadence", split: "cadence", valpick: "wide", heading: "heading", valevery: "cadence"}[r.kind] || "field";
   const wrap = el("div", {class: "form-row kind-" + kind + (r.featured ? " row-featured" : "") +
     (r.boxed ? " row-boxed" : "") + (r.full ? " row-full" : ""), "data-key": r.key});
+  const compactHelp = (COMPACT_LEARNING_HELP_KEYS.has(r.key) || (compactSection && (r.hint || r.tip || r.explain || r.link || r.key === "FAMILY_PEOPLE_MODE"))) && !["note","heading","folders","blocks","cadence","split","valpick","valevery"].includes(r.kind) && !r.lines ? compactLearningHelp(r) : null;
+  if (compactHelp) wrap._compactHelp = compactHelp;
   if (r.kind === "shown") {                       // a value from elsewhere (the Start tab's folder), read-only here
-    const shownRow = el("div", {class: "field-row"}, el("span", {class: "field-label", text: r.label + ":"}),
+    const lab = el("span", {class: "field-label" + (compactHelp ? " compact-setting-label" : ""), text: compactHelp ? "" : r.label + ":"});
+    if (compactHelp) lab.append(el("span", {class:"compact-setting-label-text", text:compactHelp.label + ":"}), compactHelp.btn);
+    const shownRow = el("div", {class: "field-row"}, lab,
       el("input", {type: "text", class: "w-path", id: "note_" + r.key, readonly: true, tabindex: -1}));
     if (r.sets_training_folder) {                 // the training folder itself (an edit's Edited folder, #217): choosing
       shownRow.append(el("button", {class: "btn", text: "Choose…",          // it here sets the Start tab's
@@ -580,7 +1625,8 @@ function renderRow(r) {
           $("imageFolder").value = p; $("imageFolder").dispatchEvent(new Event("change")); })}));
     }
     wrap.append(shownRow);
-    if (r.hint) wrap.append(el("div", {class: "field-hint", text: r.hint}));
+    if (compactHelp) wrap.append(compactHelp.box);
+    else if (r.hint) wrap.append(el("div", {class: "field-hint", text: r.hint}));
     return wrap;
   }
   if (r.kind === "heading") {                     // a small sub-heading grouping the rows after it
@@ -589,7 +1635,9 @@ function renderRow(r) {
     return wrap;
   }
   if (r.kind === "note") {                        // its own text, and any the form's state writes (RefMod's tokens)
-    if (r.label) wrap.append(el("div", {class: r.hint_labels ? "field-label" : "field-hint", text: r.label}));
+    if (compactSection && r.key === "_subjects_intro") {
+      wrap.append(el("details", {class:"compact-subject-intro"}, el("summary", {text:"About subject isolation"}), el("p", {text:r.label})));
+    } else if (r.label) wrap.append(el("div", {class: r.hint_labels ? "field-label" : "field-hint", text: r.label}));
     wrap.append(el("div", {class: "field-hint row-note" + (r.hint_labels ? " hint-lines note-lines" : ""),
       id: "note_" + r.key}));
     return wrap;
@@ -609,24 +1657,50 @@ function renderRow(r) {
   if (r.kind === "split") return splitRow(r, wrap);
   if (r.kind === "valpick") return valPickRow(r, wrap);
   if (r.kind === "valevery") return valEveryRow(r, wrap);
-  const explain = r.explain ? explainParts(r.explain) : null;
+  const explain = !compactHelp && r.explain ? explainParts(r.explain) : null;
   if (r.kind === "check") {
     input = el("input", {type: "checkbox", id: "f_" + r.key, onchange: (e) => set(e.target.checked)});
     input.checked = !!v;
-    const lab = el("label", {class: "checkbox-label"}, input, " " + r.label);
-    if (r.tip) {                  // its explanation on hover (the ⓘ shows there is one), not a line under it
+    const lab = el("label", {class: "checkbox-label"}, input, " " + (compactHelp?.label || r.label));
+    if (r.tip && !compactHelp) {                  // its explanation on hover (the ⓘ shows there is one), not a line under it
       lab.title = r.tip;
       lab.append(el("span", {class: "tip-mark", text: " ⓘ", "aria-label": r.tip}));
     }
-    wrap.append(explain ? el("div", {class: "explain-line"}, lab, explain.btn) : lab);
+    const helpButton = compactHelp?.btn || explain?.btn;
+    wrap.append(helpButton ? el("div", {class: "explain-line"}, lab, helpButton) : lab);
+  } else if (r.kind === "radio" && r.key === "FAMILY_KIND") {
+    // A compact sideways page stack, backed by the original schema radios.
+    // Native checked/disabled state keeps presets, queue, resume and keyboard navigation in sync.
+    const box = el("div",{class:"training-mode-pages",role:"radiogroup","aria-label":r.label});
+    const modes = [
+      [/^standard/i,"Standard LoRA","Subject, style or concept"],
+      [/^edit/i,"Edit","Original + edited photo pairs"],
+      [/^slider/i,"Slider","A dial between two looks"],
+      [/^fine.?tune/i,"Fine-tune","Train the whole model"]
+    ];
+    for(const c of r.choices){
+      const mode=modes.find(m=>m[0].test(c));
+      const name=mode?.[1] || c, description=mode?.[2] || "";
+      const rb=el("input",{type:"radio",name:"f_"+r.key,value:c,"aria-label":c,onchange:()=>{set(c);compactHelp?.refresh();}});
+      rb.checked=String(v)===c;
+      const lab=el("label",{class:"training-mode-page",title:c,"data-choice-help":c},
+        rb,el("span",{class:"training-mode-edge","aria-hidden":"true",text:name}),
+        el("span",{class:"training-mode-face","aria-hidden":"true"},
+          el("strong",{text:name}),el("span",{class:"training-mode-description",text:description})));
+      box.append(lab);
+    }
+    wrap.append(box);
+    input=box;
   } else if (r.kind === "radio") {
     const box = el("div", {class: "radio-row"});
     for (const c of r.choices) {
-      const rb = el("input", {type: "radio", name: "f_" + r.key, value: c, onchange: () => set(c)});
+      const rb = el("input", {type: "radio", name: "f_" + r.key, value: c, onchange: () => { set(c); compactHelp?.refresh(); }});
       rb.checked = String(v) === c;
       box.append(el("label", {class: "checkbox-label"}, rb, " " + c));
     }
-    wrap.append(el("span", {class: "field-label", text: r.label + ":"}), box);
+    const lab = el("span", {class: "field-label" + (compactHelp ? " compact-setting-label" : ""), text: compactHelp ? "" : r.label + ":"});
+    if (compactHelp) lab.append(el("span", {class:"compact-setting-label-text", text:compactHelp.label + ":"}), compactHelp.btn);
+    wrap.append(lab, box);
     input = box;
   } else {
     if (r.kind === "choice") {
@@ -634,6 +1708,7 @@ function renderRow(r) {
         set(e.target.value);
         // a per-choice description replaces the hint while that choice is picked
         if (r.choice_notes) { const h = wrap.querySelector(".row-hint, .choice-note"); if (h) h.textContent = r.choice_notes[e.target.value] || r.hint || ""; }
+        compactHelp?.refresh();
       }});
       // a choice since renamed (FamilyOption.choice_renamed): the saved value reads as its new label
       const cv = r.renamed && v != null && r.renamed[v] ? r.renamed[v] : v;
@@ -642,14 +1717,16 @@ function renderRow(r) {
       const same = cv != null && (choiceAlias(r, cv) || r.choices.find((c) => c.toLowerCase() === String(cv).toLowerCase()));
       const val = same || cv;
       if (same && same !== v) S.values[r.key] = same;
-      const opts = r.choices.includes(String(val)) || !val ? r.choices : [String(val), ...r.choices];
+      const opts = r.choices.includes(String(val)) || !val ? [...r.choices] : [String(val), ...r.choices];
+      if (r.key === "OPTIMIZER_TYPE" && S.family === "krea2" && opts.includes("lora_tsd"))
+        opts.splice(opts.indexOf("lora_tsd")+1, 0, "vesper_me");
       for (const c of opts) {
-        const o = el("option", {value: c, text: choiceText(r, c)});
-        const tip = choiceTip(r, c);
+        const o = el("option", {value: c, text: c === "vesper_me" ? "Vesper-ME" : choiceText(r, c)});
+        const tip = c === "vesper_me" ? "Validated compact Round 13 + accelerated Selective Global Replay. Selecting it sets the staged WIP recipe, LR .005, EMA .98 and disables incompatible LR/early-stop features. Choose before resuming." : choiceTip(r, c);
         if (tip) o.title = tip;
         input.append(o);
       }
-      input.value = String(val ?? "");
+      input.value = r.key === "OPTIMIZER_TYPE" && isVesper(S.values) && opts.includes("vesper_me") ? "vesper_me" : String(val ?? "");
     } else if (r.kind === "text") {
       input = el("textarea", {id: "f_" + r.key, rows: 4, spellcheck: "false", oninput: (e) => { set(e.target.value); if (input._pairs) pairRows(input._pairs, e.target.value); }});
       input.value = v ?? "";
@@ -671,8 +1748,13 @@ function renderRow(r) {
       input = el("input", {type: "text", id: "f_" + r.key, oninput: (e) => set(e.target.value)});
       input.value = v ?? "";
     }
-    const lab = el("span", {class: "field-label", text: r.label + ":"});
-    if (r.tip) {                  // its explanation on hover (the ⓘ shows there is one), as with a tick
+    const lab = el("span", {class: "field-label", text: compactHelp ? "" : r.label + ":"});
+    if (compactHelp) {
+      lab.classList.add("compact-setting-label");
+      lab.append(el("span", {class:"compact-setting-label-text", text:compactHelp.label + ":"}), compactHelp.btn);
+      input.setAttribute("aria-label", compactHelp.label);
+    }
+    if (r.tip && !compactHelp) {                  // its explanation on hover (the ⓘ shows there is one), as with a tick
       lab.title = r.tip;
       lab.append(el("span", {class: "tip-mark", text: " ⓘ", "aria-label": r.tip}));
     }
@@ -717,7 +1799,7 @@ function renderRow(r) {
   wrap.append(el("div", {class: "field-hint row-note", id: "note_" + r.key}));
   const link = r.link ? el("a", {class: "inline-link", target: "_blank", rel: "noopener", href: r.link.href,
     text: r.link.text + " →"}) : null;      // a row's guide on GitHub, under its hint
-  if (r.hint && r.hint_labels) {                  // one spaced line per choice, "Name: what it does" with the name bold
+  if (!compactHelp && r.hint && r.hint_labels) {                  // one spaced line per choice, "Name: what it does" with the name bold
     const h = el("div", {class: "field-hint hint-lines"});
     for (const line of r.hint.split("\n")) {
       const at = line.indexOf(": ");
@@ -725,7 +1807,7 @@ function renderRow(r) {
                       : el("div", {text: line}));
     }
     wrap.append(h);
-  } else if (r.hint) {                            // a hint of several lines keeps its line breaks
+  } else if (!compactHelp && r.hint) {             // a hint of several lines keeps its line breaks
     // a row with a hover tip already has the longer explanation there, so the short line under it
     // is shown in full (no two-line clamp, no click to expand)
     const clamp = !r.tip;
@@ -736,9 +1818,10 @@ function renderRow(r) {
     wrap.append(h);
   }
   if (r.bold) wrap.append(el("div", {class: "field-hint"}, el("b", {text: r.bold})));   // a line the row stresses
-  if (link) wrap.append(el("div", {class: "field-hint"}, link));
+  if (link && !compactHelp) wrap.append(el("div", {class: "field-hint"}, link));
   if (r.warn) wrap.append(el("div", {class: "field-hint tc-warn"}, r.warn, r.warn_link ? el("a", {class: "inline-link",
     target: "_blank", rel: "noopener", href: r.warn_link, text: " Best values: the Reddit discussion →"}) : ""));
+  if (compactHelp) wrap.append(compactHelp.box);
   if (explain) wrap.append(explain.box);
   return wrap;
 }
@@ -1169,7 +2252,32 @@ function setOptArg(raw, key, val) {      // key=val in place of the word already
 // SOAP's and LoRA-TSD's own args (optimizers.py SOAP_ONLY_KEYS / LORA_TSD_ONLY_KEYS); LoRA-TSD starts at LR 5e-3
 const SOAP_ONLY_KEYS = new Set(["shampoo_beta", "precondition_frequency", "max_precond_dim", "merge_dims",
   "precondition_1d", "normalize_grads", "data_format", "correct_bias", "memory_mode", "chunk_rows", "compact_rank", "variance_transport"]);
-const TSD_ONLY_KEYS = new Set(["ball_iters", "max_delta_norm", "ridge_eps", "balance", "zero_eps", "log_every"]);
+const TSD_ONLY_KEYS = new Set(["ball_iters", "max_delta_norm", "ridge_eps", "balance", "zero_eps", "log_every",
+  "research_r13", "tangent_lr_scale", "budget", "tangent_clip", "tangent_steps", "tangent_floor", "budget_min", "budget_beta", "budget_fast_beta"]);
+const VESPER_ARGS = "magnitude_scale=3 balance=False max_delta_norm=0.1 ball_iters=1 tangent_lr_scale=2 budget=snr_inv tangent_clip=1.0 research_r13=compact";
+function isVesper(values) {
+  return String(values.OPTIMIZER_TYPE || "").toLowerCase() === "lora_tsd" &&
+    /(?:^|\s)research_r13=compact(?:\s|$)/.test(String(values.OPTIMIZER_ARGS || ""));
+}
+function optimizerDisplayValue(values) {
+  return isVesper(values) ? "vesper_me" : String(values.OPTIMIZER_TYPE ?? "");
+}
+function pickVesper() {
+  // Preserve the canonical WIP recipe for existing checkpoints, planner, queue and CLI.
+  // Select only the validated Vesper settings; do not change unrelated model/rank/seed settings.
+  if (String(S.values.RESUME_TRAINING || "").trim()) {
+    syncInputs(["OPTIMIZER_TYPE"]); return;
+  }
+  const values = {OPTIMIZER_TYPE:"lora_tsd", OPTIMIZER_ARGS:VESPER_ARGS, LEARNING_RATE:"0.005",
+    FAMILY_EMA:"0.98 (recommended)", KREA2_TRAINING_METHOD:"Global replay",
+    KREA2_SELECTIVE_BLOCK_CHECK:true, KREA2_SELECTIVE_COMPENSATION:false,
+    ADAPTIVE_LR:false, KREA2_PER_IMAGE_LR:false, KREA2_WARMUP_LOOK:false,
+    KREA2_AUTO_RECAPTION:false, VALIDATION_EARLY_STOP:false, STAGE_MP:"Off",
+    GRADIENT_ACCUMULATION:"1", MAX_GRAD_NORM:"0", LR_SCHEDULER:"constant", LR_WARMUP_STEPS:"0"};
+  Object.assign(S.values, values);
+  syncInputs(Object.keys(values));
+  refreshStateSoon(); saveStateSoon();
+}
 const TSD_DEFAULT_ARGS = {magnitude_scale: "3"};   // filled in Optimizer Args when picked (as PoLoRA's)
 
 function familyDefaultLr() {
@@ -1203,7 +2311,27 @@ function startResumeNote(live) {
       S.values.RESUME_TRAINING = ""; syncInputs(["RESUME_TRAINING"]); saveStateSoon(); startResumeNote(false); }}));
 }
 
+// Default only on deliberate fresh-draft mode changes, not form refresh,
+// preset loads, queue edits or resume. The ordinary checkbox remains the saved override.
+function selectiveCompensationDefault(values, changed, previous, fresh) {
+  if(!fresh || !["KREA2_SELECTIVE_BLOCK_CHECK","OPTIMIZER_TYPE"].includes(changed) ||
+      values[changed]===previous || String(values.RESUME_TRAINING||"").trim() ||
+      !Object.hasOwn(values,"KREA2_SELECTIVE_COMPENSATION"))return undefined;
+  const enabled=v=>v===true||v===1||/^(1|true|on|yes)$/i.test(String(v||""));
+  if(!enabled(values.KREA2_SELECTIVE_BLOCK_CHECK))return undefined;
+  if(String(values.KREA2_TRAINING_METHOD||"")!=="Global replay")return undefined;
+  const opt=String(values.OPTIMIZER_TYPE||"").trim().toLowerCase();
+  const kind=String(values.FAMILY_KIND||"Standard LoRA");
+  const network=String(values.NETWORK_TYPE||"LoRA (standard)");
+  const args=String(values.OPTIMIZER_ARGS||"").trim().split(/\s+/);
+  const adjustment=args.filter(a=>a.startsWith("adjust_lr_fn=")).at(-1);
+  return opt==="muon" && /^standard\b/i.test(kind) && /^lora\b/i.test(network) &&
+    !enabled(values.KREA2_DIRECTION_EDIT) &&
+    (!adjustment || /^adjust_lr_fn=(?:match_rms_adamw|"match_rms_adamw"|'match_rms_adamw')$/.test(adjustment));
+}
 function onValue(r, val) {
+  if (r.key === "OPTIMIZER_TYPE" && val === "vesper_me") { pickVesper(); return; }
+  const wasVesper = r.key === "OPTIMIZER_TYPE" && isVesper(S.values);
   const prev = S.values[r.key];
   S.values[r.key] = val;
   if (r.key === "FAMILY_PREVIEW_SMALL") S.values._chosen_FAMILY_PREVIEW_SMALL = true;   // the person's own choice: kept
@@ -1221,7 +2349,7 @@ function onValue(r, val) {
     const opt = String(val || "").trim().toLowerCase();
     const prevOpt = String(prev || "").trim().toLowerCase();
     const wasProdigy = prevOpt === "prodigy", wasMuon = ["muon", "muon_me"].includes(prevOpt);
-    let curArgs = String(S.values.OPTIMIZER_ARGS || "").trim();
+    let curArgs = wasVesper ? "" : String(S.values.OPTIMIZER_ARGS || "").trim();
     if (opt !== "prodigy") curArgs = stripProdigyArgs(curArgs);
     if (!["muon", "muon_me"].includes(opt)) curArgs = stripMuonArgs(curArgs);
     if (!["muon_me", "polaris_me"].includes(opt)) curArgs = _stripOptKeys(curArgs, "", new Set(["chunk_memory_mib"]));
@@ -1235,6 +2363,13 @@ function onValue(r, val) {
       S.values.KREA2_WARMUP_LOOK = false;               // per-image LR stays as it was: a loss weight with Prodigy
       S.values.OPTIMIZER_ARGS = curArgs || PRODIGY_DEFAULT_ARGS;
       syncInputs(["LEARNING_RATE", "ADAPTIVE_LR", "KREA2_WARMUP_LOOK", "OPTIMIZER_ARGS"]);
+    } else if (["adamw_me","lion_me","ademamix_me"].includes(opt)) {
+      if(prevOpt!==opt){
+        const v = {LEARNING_RATE: opt==="lion_me" ? "0.000025" : "0.00025", OPTIMIZER_ARGS:"weight_decay=0.01"};
+        v.COMPILE_BLOCKS="Off";
+        Object.assign(S.values,v);
+        syncInputs(Object.keys(v));
+      }
     } else if (opt === "puresoap") {
       if (prevOpt !== "puresoap") {
         S.values.LEARNING_RATE = "0.00025";
@@ -1266,7 +2401,7 @@ function onValue(r, val) {
       // LoRA-TSD: starts at LR 5e-3 (its reference setting) with magnitude_scale=3 (unless the args already say);
       // Adaptive LR starts from the configured real rate.
       const touched = ["OPTIMIZER_ARGS"];
-      if (prevOpt !== "lora_tsd") { S.values.LEARNING_RATE = "5e-3"; touched.push("LEARNING_RATE"); }
+      if (prevOpt !== "lora_tsd" || wasVesper) { S.values.LEARNING_RATE = "5e-3"; touched.push("LEARNING_RATE"); }
       let a = (wasProdigy || wasMuon) ? "" : curArgs;
       for (const [k, v] of Object.entries(TSD_DEFAULT_ARGS)) {
         if (!new RegExp(`(^|[\\s,])${k}\\s*=`).test(a)) a = (a ? a + " " : "") + `${k}=${v}`;
@@ -1293,20 +2428,42 @@ function onValue(r, val) {
       ["SAMPLE_PROMPT", "SAMPLE_SEED", "SAMPLE_WIDTH", "SAMPLE_HEIGHT", "SAMPLE_STEPS", "SAMPLE_CFG_SCALE",
        "FAMILY_TURBO_STRENGTH", "FAMILY_TURBO_ON", "SAMPLE_EVERY_N_EPOCHS", "SAMPLE_LATER", "SAMPLE_UNTIL_EPOCH",
        "SAMPLE_EVERY_AFTER", "FAMILY_PREVIEW_LOOK", "SAMPLE_CHECKPOINT"].includes(r.key))) sampleLiveSoon();
+  if (r.key === "OPTIMIZER_ARGS" || r.key === "OPTIMIZER_TYPE") syncInputs(["OPTIMIZER_TYPE"]);
   if (r.key === "CAPTION_TRIGGER_WORD") { S.trigger = String(val).trim(); $("capTrigger").value = S.trigger; saveTriggerSoon(S.trigger); }
   const extra = r.sets && r.sets[val];            // a kind of training that also sets others (Fine-tune's LR)
-  // Fine-tune sets Adafactor (#312): the LoRA optimizer is kept, and comes back when another kind is picked
+  // Fine-tune sets Adafactor (#312). Keep the complete LoRA optimizer recipe,
+  // including its rate and adaptive toggle, when moving between training kinds.
   const ftOpt = (k) => !!(r.sets && r.sets[k] && "OPTIMIZER_TYPE" in r.sets[k]);
-  if (r.sets && prev !== val && ftOpt(val) && !ftOpt(prev)) S.values._LORA_OPTIMIZER = S.values.OPTIMIZER_TYPE;
+  if (r.sets && prev !== val && ftOpt(val) && !ftOpt(prev)) {
+    const keys = ["OPTIMIZER_TYPE", "OPTIMIZER_ARGS", "LEARNING_RATE", "ADAPTIVE_LR"];
+    S.values._LORA_OPTIMIZER = Object.fromEntries(keys.filter(k => S.values[k] !== undefined).map(k => [k,S.values[k]]));
+  }
   if (extra) { Object.assign(S.values, extra); syncInputs(Object.keys(extra)); }
   if (r.sets && prev !== val && ftOpt(prev) && !ftOpt(val) && S.values._LORA_OPTIMIZER) {
     const back = S.values._LORA_OPTIMIZER;
     delete S.values._LORA_OPTIMIZER;
-    S.values.OPTIMIZER_TYPE = back; optimizerPicked("adafactor", back); syncInputs(["OPTIMIZER_TYPE"]);
+    if (typeof back === "string") {
+      // Older saved forms only kept the optimizer name; reconstruct a safe
+      // starting rate using the normal optimizer selection path.
+      S.values.OPTIMIZER_TYPE = "adafactor";
+      S.values.LEARNING_RATE = familyDefaultLr();
+      syncInputs(["LEARNING_RATE"]);
+      onValue({key:"OPTIMIZER_TYPE"}, back);
+    } else {
+      const keys = ["OPTIMIZER_TYPE", "OPTIMIZER_ARGS", "LEARNING_RATE", "ADAPTIVE_LR"];
+      const restored = Object.fromEntries(keys.filter(k => Object.hasOwn(back,k)).map(k => [k,back[k]]));
+      Object.assign(S.values, restored);
+      syncInputs(Object.keys(restored));
+    }
   }
   if (r.timesteps && r.timesteps[val]) {           // a Model Area with its own timestep window
     [S.values.MIN_TIMESTEP, S.values.MAX_TIMESTEP] = r.timesteps[val];
     syncInputs(["MIN_TIMESTEP", "MAX_TIMESTEP"]);
+  }
+  const compensation=selectiveCompensationDefault(S.values,r.key,prev,ctxKind()==="draft"&&!ctxIsLiveRun());
+  if(compensation!==undefined && S.values.KREA2_SELECTIVE_COMPENSATION!==compensation){
+    S.values.KREA2_SELECTIVE_COMPENSATION=compensation;
+    syncInputs(["KREA2_SELECTIVE_COMPENSATION"]);
   }
   if (timestepMapKeys.includes(r.key)) updateTimestepMap();
   refreshStateSoon();
@@ -1352,6 +2509,10 @@ function syncInputs(keys) {
       if (i._other) i._other.style.display = "none";   // a redrawn value (a preset, Last Train) is in the list now
       continue;
     }
+    if (k === "OPTIMIZER_TYPE" && i.tagName === "SELECT") {
+      const v = optimizerDisplayValue(S.values);
+      if ([...i.options].some(o=>o.value===v)) { i.value=v; continue; }
+    }
     if (i._sync) { i._sync(); continue; }         // a control that draws itself from the value (splitRow)
     if (i.tagName === "SELECT") {                 // a redrawn older name (Last Train's "Default") as its choice
       const row = S.fam.form.sections.flatMap((s) => s.rows).find((r) => r && r.key === k);
@@ -1360,75 +2521,118 @@ function syncInputs(keys) {
     }
     if (i.type === "checkbox") i.checked = !!S.values[k]; else i.value = S.values[k] ?? "";
   }
+  if (keys.includes("OPTIMIZER_ARGS") && !keys.includes("OPTIMIZER_TYPE")) {
+    const i=$("f_OPTIMIZER_TYPE"), v=optimizerDisplayValue(S.values);
+    if (i && [...i.options].some(o=>o.value===v)) i.value=v;
+  }
+  syncChoicePicker();
   if (typeof updateTimestepMap === "function" && keys.some(k => timestepMapKeys.includes(k))) updateTimestepMap();
 }
 
+// Compact block-swap summary. The dedicated Memory & Precision visualizer
+// owns the capacity bar; this disclosure distinguishes peak use from launch policy.
+function blockSwapMemorySummary(plan) {
+  const fmt = n => Number(n).toFixed(2);
+  const c = vramCapacityBreakdown(plan);
+  const free = Number.isFinite(plan.free_gb) ? plan.free_gb : null;
+  const budget = Number.isFinite(plan.total_gb) ? plan.total_gb : null;
+  const peak = c && Number.isFinite(c.total) ? c.total : null;
+  const hostPeak = Number.isFinite(plan.host_peak_gib) ? plan.host_peak_gib : null;
+  const hostFree = Number.isFinite(plan.host_available_gib) ? plan.host_available_gib : null;
+  const headroom = peak !== null && free !== null ? free-peak : null;
+  const launchOver = budget !== null && free !== null ? Math.max(0,budget-free) : null;
+  const rows = [];
+  const warnings = [];
+  const add = (label, value, tone = "") => rows.push({label,value,tone});
+  const warn = (text,tone = "caution") => warnings.push({text,tone});
+  if (peak !== null && free !== null) {
+    add("Training VRAM",fmt(peak)+" / "+fmt(free)+" GiB free");
+    if (headroom < -1e-8) warn(fmt(-headroom)+" GiB estimated VRAM spill","danger");
+    else if (plan.gpu_storage_fit === false) warn("Model weights exceed free VRAM","danger");
+    else add("VRAM headroom",fmt(Math.max(0,headroom))+" GiB",headroom < .5 ? "caution":"good");
+  } else if (peak !== null) add("Training VRAM",fmt(peak)+" GiB · free unknown");
+  else add("Training VRAM",free !== null ? "Uncalibrated · "+fmt(free)+" GiB free":"Estimate unavailable");
+  if (hostPeak !== null && hostFree !== null) {
+    add("System RAM",fmt(hostPeak)+" / "+fmt(hostFree)+" GiB free",plan.host_fit===false?"danger":"");
+  } else if (hostFree !== null) add("System RAM","Peak unknown · "+fmt(hostFree)+" GiB free");
+  else if (hostPeak !== null) add("System RAM",fmt(hostPeak)+" GiB · free unknown");
+  if (plan.host_fit === false) warn("Insufficient system RAM","danger");
+  if (plan.gpu_storage_fit === false && !(peak !== null && free !== null)) warn("Model weights exceed free VRAM","danger");
+  if (plan.eligibility_reason) warn(plan.eligibility_reason,"danger");
+  if (plan.conditional_preview) warn("Global replay preview only — current settings incompatible","danger");
+  if (plan.optimizer_unqualified) warn("Optimizer memory model not supported for Refined INT4","danger");
+  if (!plan.exact_targets) warn("Target map unverified");
+  if (plan.auto_no_fit) warn("Auto: no fitting configuration within the launch budget");
+  if (launchOver !== null && launchOver > 1e-8)
+    warn("Launch safety budget: "+fmt(launchOver)+" GiB short"+(plan.manual_vram_advisory?" · manual launch allowed":""));
+  else if (plan.fits === false && !warnings.length) warn("Launch requirements not met");
+  if (headroom !== null && headroom >= 0 && headroom < .5 && !warnings.length)
+    warn("Tight VRAM fit — usage may vary");
+  return {rows,warnings,peak,free,budget,hostPeak,hostFree,launchOver};
+}
+
 function showVramPlan(note, plan) {
-  // Replace only the estimate, not the surrounding form hints.
-  note.querySelector(".vram-plan-live")?.remove();
-  if (!plan || plan.optimizer_only) return;
+  // The core visualizer owns the complete planner display; retain the inline
+  // fallback for any form without an active visualizer (including fine-tunes).
+  const target = note;
+  const previous = target.querySelector(".vram-plan-live");
+  const wasOpen = previous?.querySelector("details")?.open ?? !!S._vramDetailsOpen;
+  previous?.remove();
+  const consolidated = !!note.closest("#sec-core-memory") && !!$("trainingMemoryVisualizer") && S.state?.kind !== "finetune";
+  const visible = !!plan && !plan.optimizer_only && !consolidated;
+  note.classList.toggle("block-swap-memory-note",visible);
+  if (!visible) return;
   const live = el("div",{class:"vram-plan-live"});
-  note.append(live);
-  note = live;
-  if (plan.pending) { note.append(el("div", {text: "Estimating memory…"})); return; }
-  if (plan.unavailable) { note.append(el("div",{text:plan.reason || "Memory estimate unavailable."})); return; }
-  const fmt = (n) => Number(n).toFixed(2) + " GiB";
-  const panel = el("div", {class: "row-note"});
-  const knownVram = Number.isFinite(plan.total_gb) && Number.isFinite(plan.free_gb);
-  if (knownVram) {
-    panel.append(el("div", {}, el("b", {text: "Launch VRAM budget: " + fmt(plan.total_gb)}),
-      " / " + fmt(plan.free_gb) + " free (includes allowances)"));
-    const bar = el("progress", {max: Math.max(plan.free_gb, 0.01), value: Math.max(0, plan.total_gb)});
-    bar.style.width = "100%";
-    bar.setAttribute("aria-label", "Conservative launch VRAM budget relative to available memory");
-    panel.append(bar);
-  } else {
-    panel.append(el("div", {text: "Estimated VRAM: not calibrated" +
-      (Number.isFinite(plan.free_gb) ? " / " + fmt(plan.free_gb) + " free" : "")}));
+  target.append(live);
+  if (plan.pending) { live.append(el("div",{class:"block-memory-pending",text:"Estimating memory…"})); return; }
+  if (plan.unavailable) { live.append(el("div",{class:"block-memory-pending",text:plan.reason || "Memory estimate unavailable."})); return; }
+  const summary = blockSwapMemorySummary(plan);
+  const panel = el("div",{class:"block-memory-summary","aria-label":"Block swap memory estimate"});
+  const title = el("div",{class:"block-memory-title",text:"Memory estimate"});
+  panel.append(title);
+  const rows = el("div",{class:"block-memory-rows"});
+  for (const row of summary.rows) rows.append(el("div",{class:"block-memory-row"},
+    el("span",{text:row.label}),el("b",{class:row.tone?"block-memory-"+row.tone:"",text:row.value})));
+  panel.append(rows);
+  for (const warning of summary.warnings) panel.append(el("div",{
+    class:"block-memory-warning block-memory-"+warning.tone,text:warning.text}));
+  const detail = el("details",{class:"block-memory-details"});
+  detail.open = wasOpen;
+  detail.addEventListener("toggle",()=>{S._vramDetailsOpen=detail.open;});
+  detail.append(el("summary",{text:"Memory details"}));
+  detail.append(memoryPlannerDetails(plan,summary)); panel.append(detail); live.append(panel);
+}
+
+// Shared planner disclosure, with unmodified source quantities. These values
+// are not additive allocations; launch policy is separate from display peak.
+function memoryPlannerDetails(plan, summary, {consolidated=false}={}) {
+  const fmt = n => Number(n).toFixed(2)+" GiB";
+  const body = el("div",{class:"block-memory-detail-body"});
+  const line = (label,value,tone="") => body.append(el("div",{class:"block-memory-row"},el("span",{text:label}),el("b",{class:tone?"block-memory-"+tone:"",text:value})));
+  if(consolidated) for(const row of summary.rows) line(row.label,row.value,row.tone);
+  if(!consolidated) line("Configuration",vramPlanLabel(plan));
+  if (summary.budget !== null) line("Launch budget (with allowances)",fmt(summary.budget));
+  if (summary.free !== null) line("Free VRAM",fmt(summary.free));
+  if (Number.isFinite(plan.card_gb)) line("Dedicated VRAM",fmt(plan.card_gb));
+  if (Number.isFinite(plan.host_total_gib)) line("Total system RAM",fmt(plan.host_total_gib));
+  if (plan.reason) body.append(el("div",{class:"field-hint",text:plan.reason}));
+  const breakdown=(plan.breakdown || []).filter(r=>Array.isArray(r)&&Number.isFinite(r[1]));
+  if (breakdown.length) {
+    body.append(el("div",{class:"block-memory-detail-title",text:"Launch budget breakdown"}));
+    for (const [label,value] of breakdown) line(label,fmt(value));
   }
-  const precisionName = plan.precision === "refined_int4" ? "Refined INT4" : String(plan.precision).toUpperCase();
-  const fitText = plan.host_fit === false ? "system RAM shortfall" :
-    plan.gpu_storage_fit === false ? "GPU weight-storage shortfall" :
-    !plan.exact_targets ? "target map unverified" : !knownVram ? "peak fit unknown" :
-    plan.fits ? (plan.provisional ? "estimated RAM and VRAM fit" : "estimated VRAM fit") :
-    plan.manual_vram_advisory ? "manual · conservative VRAM warning" : "launch budget not met";
-  panel.append(el("div", {text: vramPlanLabel(plan) + " · " + fitText}));
-  if (plan.conditional_preview) panel.append(el("div",{text:"Global replay preview only — current settings are incompatible."}));
-  if (plan.optimizer_unqualified) panel.append(el("div",{text:"Optimizer estimate only — Refined INT4 optimizer has no supported LoRA memory model."}));
-  if (Number.isFinite(plan.display_peak_gb) && Number.isFinite(plan.free_gb)) {
-    const c=vramCapacityBreakdown(plan);
-    if (c) panel.append(el("div",{class:"field-hint",text:"Training estimate: "+fmt(c.total)+" · "+vramSpillStatus(plan,c).text}));
-  }
-  if (Number.isFinite(plan.host_available_gib) && Number.isFinite(plan.host_total_gib)) {
-    const estimate = Number.isFinite(plan.host_peak_gib) ? "Estimated RAM: " + fmt(plan.host_peak_gib) + " · " : "";
-    panel.append(el("div", {text: estimate + "System RAM: " + fmt(plan.host_available_gib) +
-      " available / " + fmt(plan.host_total_gib) + " total" +
-      (plan.host_fit === true ? " · estimated fit" : plan.host_fit === false ? (plan.provisional ? " · estimated RAM shortfall" : " · insufficient for known weights") : " · peak estimate unavailable")}));
-  }
-  if ((plan.precision === "refined_int4" || plan.provisional) && plan.reason) panel.append(el("div", {class: "field-hint", text: plan.reason}));
-  const detail = el("details", {});
-  detail.open = !!S._vramDetailsOpen;
-  detail.addEventListener("toggle", () => { S._vramDetailsOpen = detail.open; });
-  detail.append(el("summary", {text: "Memory breakdown"}));
-  if (knownVram) {
-    for (const [label, value] of plan.breakdown || []) {
-      if (Number.isFinite(value)) detail.append(el("div", {text: label + ": " + fmt(value)}));
-    }
-    detail.append(el("div", {class: "field-hint", text: plan.provisional ? "Provisional estimates from research measurements, exact block sizes and engineering allowances. Actual peaks may vary." : "Measured baseline plus configuration adjustments; actual peak may vary."}));
-  }
-  const storage = plan.storage_components;
+  const storage=plan.storage_components;
   if (storage) {
-    for (const [label, key] of [
-      ["Main weights on GPU", "gpu_main_weights_gib"], ["CPU master weights", "host_masters_gib"],
-      ["Maximum staged transfer pool", "host_staging_max_gib"],
-      ["Modeled CPU replay snapshots", "host_replay_modeled_gib"]
-    ]) {
-      if (Number.isFinite(storage[key])) detail.append(el("div", {text: label + ": " + fmt(storage[key])}));
-    }
-    detail.append(el("div", {class: "field-hint", text: "Storage components only, not total peak RAM or VRAM. Do not sum with the measured baseline."}));
+    body.append(el("div",{class:"block-memory-detail-title",text:"Weight storage"}));
+    for (const [label,key] of [["Main weights on GPU","gpu_main_weights_gib"],["CPU master weights","host_masters_gib"],
+      ["Maximum staged transfer pool","host_staging_max_gib"],["Modeled CPU replay snapshots","host_replay_modeled_gib"]])
+      if (Number.isFinite(storage[key])) line(label,fmt(storage[key]));
+    body.append(el("div",{class:"field-hint",text:"Storage components are already included where applicable; do not add them to the peak estimate."}));
   }
-  panel.append(detail);
-  note.append(panel);
+  body.append(el("div",{class:"field-hint",text:plan.provisional?
+    "Provisional research-based estimate, including engineering allowances. Actual peaks may vary.":
+    "Estimated from a measured baseline and configuration adjustments. Actual peaks may vary."}));
+  return body;
 }
 
 // VRAM_CAPACITY_MATH_BEGIN
@@ -1525,7 +2729,7 @@ function vramCapacityBreakdown(plan) {
 // VRAM_CAPACITY_MATH_END
 
 function buildVramVisualizer() {
-  const panel = el("section",{class:"optimizer-vram","aria-label":"VRAM estimates"});
+  const panel = el("section",{class:"optimizer-vram",id:"trainingMemoryVisualizer","aria-label":"Memory visualizer"});
   const total = el("div",{class:"total-vram-content"});
   const optimizer = el("div",{class:"optimizer-vram-content"});
   const ram = el("div",{class:"system-ram-content"});
@@ -1538,8 +2742,19 @@ function buildVramVisualizer() {
     ram.hidden = page !== "ram";
     for (const [key,button] of Object.entries(buttons)) button.setAttribute("aria-pressed", String(key === page));
   };
+  // Keep the hover illumination local to the memory-view switch.
+  // CSS fades the fill; only its center follows the pointer.
+  const moveGlow = e => {
+    if (e.pointerType === "touch") return;
+    const button = e.currentTarget;
+    const r = button.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    button.style.setProperty("--vram-hover-x", ((e.clientX-r.left)/r.width*100)+"%");
+    button.style.setProperty("--vram-hover-y", ((e.clientY-r.top)/r.height*100)+"%");
+  };
   for (const [key,label] of [["total","Total VRAM"],["optimizer","Optimizer"],["ram","System RAM"]]) {
-    buttons[key] = el("button",{type:"button",text:label,onclick:()=>select(key)});
+    buttons[key] = el("button",{type:"button",text:label,onclick:()=>select(key),
+      onpointerenter:moveGlow,onpointermove:moveGlow});
     tabs.append(buttons[key]);
   }
   panel.append(tabs,total,optimizer,ram);
@@ -1747,7 +2962,7 @@ function renderTotalVram(host, plan) {
     host._view = {notice,summary,bar,barFrame,residency,lower};
   }
   const {notice,summary,bar,barFrame,residency,lower} = host._view;
-  const wasOpen = lower.querySelector("details")?.open || false;
+  const wasOpen = lower.querySelector("details")?.open ?? !!S._vramDetailsOpen;
   const c = vramCapacityBreakdown(plan);
   const fmt = n => n.toFixed(2) + " GiB";
   if (!c) {
@@ -1771,10 +2986,27 @@ function renderTotalVram(host, plan) {
     if (!previous) residency.hidden = true;
     host.classList.toggle("vram-updating",previous);
     if (!previous) { summary.replaceChildren(); lower.replaceChildren(); if (!pending) bar._valid = false; }
+    // Even without a calibrated GPU capacity bar, retain any known launch
+    // and host requirements for a resolved, non-optimizer-only plan.
+    if (!pending && plan && !plan.unavailable && !plan.optimizer_only) {
+      const info = blockSwapMemorySummary(plan);
+      for (const warning of info.warnings) {
+        if (plan.auto_no_fit && warning.text === "Auto: no fitting configuration within the launch budget") continue;
+        notice.append(el("div",{class:"block-memory-warning block-memory-"+warning.tone,text:warning.text}));
+      }
+      const detail = el("details",{class:"total-vram-detail"},el("summary",{text:"Launch & memory details"}));
+      detail.open = !!S._vramDetailsOpen;
+      detail.addEventListener("toggle",()=>{S._vramDetailsOpen=detail.open;});
+      detail.append(memoryPlannerDetails(plan,info,{consolidated:true}));
+      if (plan.auto_no_fit) detail.append(el("div",{class:"optimizer-vram-sub",text:"Auto: no fitting configuration within the launch budget."}));
+      lower.append(detail); lower.hidden=false;
+    }
     return;
   }
   const launchWarning = vramLaunchWarning(plan,c);
-  notice.hidden = !(plan.conditional_preview || plan.optimizer_unqualified || plan.eligibility_reason);
+  const plannerSummary = blockSwapMemorySummary(plan);
+  notice.hidden = !(plan.conditional_preview || plan.optimizer_unqualified || plan.eligibility_reason ||
+    plan.host_fit === false || plan.gpu_storage_fit === false || (plan.fits === false && !plannerSummary.warnings.length));
   notice.replaceChildren();
   if (plan.conditional_preview) {
     notice.append(el("div",{text:"Preview with Global replay — current training method is incompatible."}));
@@ -1784,19 +3016,27 @@ function renderTotalVram(host, plan) {
   }
   if (plan.eligibility_reason) notice.append(el("div",{class:"total-vram-over",text:plan.eligibility_reason}));
   else if (plan.optimizer_unqualified) notice.append(el("div",{class:"total-vram-over",text:"Optimizer estimate only — Refined INT4 optimizer has no supported LoRA memory model to train."}));
+  if (plan.host_fit === false) notice.append(el("div",{class:"total-vram-over",text:"Insufficient system RAM"}));
+  if (plan.gpu_storage_fit === false) notice.append(el("div",{class:"total-vram-over",text:"Model weights exceed free VRAM"}));
+  if (plan.fits === false && plannerSummary.warnings.some(w=>w.text==="Launch requirements not met")) {
+    notice.hidden=false;
+    notice.append(el("div",{class:"total-vram-over",text:"Launch requirements not met"}));
+  }
   summary.hidden = barFrame.hidden = lower.hidden = false;
   host.classList.remove("vram-updating");
   summary.replaceChildren();
   lower.replaceChildren();
   const budget = c.card !== null ? "/ "+fmt(c.card) : "capacity unknown";
   const spill = vramSpillStatus(plan,c);
+  const compact=!!host.closest(".training-core-card"), secondary=[];
+  const diagnostic=node=>{if(compact)secondary.push(node);else summary.append(node);};
   summary.append(el("div",{class:"total-vram-summary"},
     el("b",{text:fmt(c.combined)}),el("span",{text:budget})));
-  summary.append(el("div",{class:"optimizer-vram-sub",text:"Training: "+fmt(c.total)+
+  if(!compact) diagnostic(el("div",{class:"optimizer-vram-sub",text:"Training: "+fmt(c.total)+
     (c.occupied===null?" · existing GPU use unknown":" · existing use: "+fmt(c.occupied))}));
   summary.append(el("div",{class:"vram-spill-status vram-spill-"+spill.tone,text:spill.text}));
-  if (c.launchFree !== null) {
-    summary.append(el("div",{class:"total-vram-status"},
+  if (c.launchFree !== null && (!compact || c.freeHeadroom<0)) {
+    (c.freeHeadroom<0?node=>summary.append(node):diagnostic)(el("div",{class:"total-vram-status"},
       el("span",{text:fmt(c.launchFree)+" currently free"}),
       el("b",{text:fmt(Math.abs(c.freeHeadroom))+(c.freeHeadroom>=0?" headroom":" short")})));
   }
@@ -1807,12 +3047,12 @@ function renderTotalVram(host, plan) {
     (plan.auto_no_fit?" · candidate only":"")}));
   if (Number.isInteger(plan.pictures) && plan.pictures >= 1) {
     const batch = plan.batch_auto ? "Auto ("+plan.pictures+")" : String(plan.pictures);
-    summary.append(el("div",{class:"optimizer-vram-sub",text:"Batch size: "+batch+
+    (plan.pictures>1&&plan.batch_memory_calibrated===false?node=>summary.append(node):diagnostic)(el("div",{class:"optimizer-vram-sub",text:"Batch size: "+batch+
       (plan.pictures > 1 && plan.batch_memory_calibrated === false ? " · batch memory not calibrated" : "")}));
   }
   const adapter = plan.optimizer_components;
   if (adapter && !c.partitioned && Number.isFinite(adapter.weights_gib) && adapter.weights_gib >= 0) {
-    summary.append(el("div",{class:"total-vram-status",title:"Absolute LoRA weights, already included in the training estimate; not an additional charge."},
+    diagnostic(el("div",{class:"total-vram-status",title:"Absolute LoRA weights, already included in the training estimate; not an additional charge."},
       el("span",{class:"optimizer-vram-name"},el("span",{class:"total-vram-swatch vram-color-weights","aria-hidden":"true"}),
         el("span",{text:"Rank "+adapter.rank+" · LoRA weights"+(adapter.exact_targets ? "" : " (approx.)")})),
       el("b",{text:fmt(adapter.weights_gib)})));
@@ -1839,8 +3079,10 @@ function renderTotalVram(host, plan) {
   lower.append(legend);
   const detail = el("details",{class:"total-vram-detail"},el("summary",{text:"Launch & memory details"}));
   detail.open = wasOpen;
+  detail.addEventListener("toggle",()=>{S._vramDetailsOpen=detail.open;});
+  detail.append(...secondary);
+  detail.append(memoryPlannerDetails(plan,plannerSummary,{consolidated:true}));
   if (c.launchFree !== null) {
-    detail.append(el("div",{class:"optimizer-vram-sub",text:"Launch budget: "+fmt(c.launchRequired)+" required / "+fmt(c.launchFree)+" free."}));
     detail.append(el("div",{class:"optimizer-vram-sub",text:"Configured safety margin: "+fmt(plan.margin_gb || 0)+
       " · additional conservative difference: "+fmt(Math.max(0,c.launchRequired-c.total-(plan.margin_gb || 0)))}));
   }
@@ -1878,88 +3120,146 @@ function renderTotalVram(host, plan) {
       el("span",{text:"−","aria-hidden":"true"}),el("span",{text:label}),el("b",{text:"−"+fmt(-value)})));
   }
   const weights = vramWeightResidency(plan);
-  if (weights && weights.hostMasters !== null) detail.append(el("div",{class:"optimizer-vram-sub",
+  if (weights && weights.hostMasters !== null && !Number.isFinite(plan.storage_components?.host_masters_gib)) detail.append(el("div",{class:"optimizer-vram-sub",
     text:"CPU master weight copies: "+fmt(weights.hostMasters)+" (includes overlapping ring copies; not additive to GPU storage)."}));
   detail.append(el("div",{class:"optimizer-vram-sub",text:"Block swap is already included in the training peak. Main-block GPU storage is partitioned out of the reference segment where possible; other training memory is a combined residual, not individually measured allocations. Offloaded weights are not added to the GPU total."}));
   detail.append(el("div",{class:"optimizer-vram-sub",text:"Capacity bar includes device-wide existing VRAM use (installed minus free), not a per-app measurement. Explicit launch margin is separate. The fixed track represents installed GPU capacity; black is unused estimated capacity, and a red extension beyond its right edge indicates estimated overflow. Spill risk compares training to currently free VRAM. Other memory is a residual, not measured activation/CUDA allocations. Optimizer workspace is a transient peak shown separately in Optimizer. Actual training peaks and Windows shared-memory behavior may differ."}));
   lower.append(detail);
 }
 
-function renderSystemRam(host, plan) {
-  if (!host) return;
-  if (!host._view) {
-    const note = el("div",{class:"vram-refresh-note",role:"status"});
-    const summary = el("div",{class:"vram-summary-slot"});
-    const rows = el("div",{class:"vram-optimizer-rows"});
-    host.append(note,summary,rows);
-    host._view = {note,summary,rows,items:{},valid:false};
+// SYSTEM_RAM_BUDGET_BEGIN
+function systemRamBudget(plan) {
+  const finite=n=>Number.isFinite(n)&&n>=0;
+  const total=finite(plan?.host_total_gib)&&plan.host_total_gib>0?plan.host_total_gib:null;
+  const available=finite(plan?.host_available_gib)?Math.min(plan.host_available_gib,total??Infinity):null;
+  const phases=[];
+  const p=plan?.phase_peaks;
+  const requiredKeys=plan?.preview_enabled?["load","train","preview"]:["load","train"];
+  if(p&&requiredKeys.every(k=>finite(p[k]?.host_gib))){
+    for(const [key,label] of [["load","Load"],["train","Training"],["preview","Preview"]])
+      if(requiredKeys.includes(key))phases.push({key,label,value:p[key].host_gib});
   }
-  const v = host._view;
-  if (plan?.pending) {
-    v.note.hidden = false;
-    v.note.textContent = v.valid ? "Updating · previous RAM estimate" : "Estimating system RAM…";
+  const peak=phases.length?Math.max(...phases.map(r=>r.value)):null;
+  const budget=finite(plan?.host_peak_gib)?plan.host_peak_gib:null;
+  // The backend launch budget is authoritative. Never infer a fit from a partial phase estimate.
+  const margin=finite(plan?.host_margin_gib)?plan.host_margin_gib:null;
+  const occupied=total!==null&&available!==null?total-available:null;
+  const remaining=available!==null&&budget!==null?available-budget:null;
+  const phaseConsistent=peak!==null&&budget!==null&&margin!==null&&Math.abs(peak+margin-budget)<.001;
+  const fit=plan?.host_fit===false||remaining!==null&&remaining<0?false:
+    plan?.host_fit===true&&remaining!==null?true:null;
+  return {total,available,occupied,peak,budget,margin,remaining,phases,phaseConsistent,fit};
+}
+// SYSTEM_RAM_BUDGET_END
+
+function renderSystemRam(host, plan) {
+  if(!host)return;
+  if(!host._view){
+    const note=el("div",{class:"vram-refresh-note",role:"status"});
+    const summary=el("div",{class:"vram-summary-slot"});
+    const rows=el("div",{class:"vram-optimizer-rows"});
+    const detail=el("details",{class:"system-ram-details"},el("summary",{text:"Phase estimates & assumptions"}),rows);
+    host.append(note,summary,detail);
+    host._view={note,summary,rows,detail,items:{},valid:false};
+  }
+  const v=host._view;
+  if(plan?.pending){
+    v.note.hidden=false;
+    v.note.textContent=v.valid?"Updating · previous RAM estimate":"Estimating system RAM…";
     return;
   }
-  v.note.hidden = true;
+  v.note.hidden=true;
   v.summary.replaceChildren();
-  const fmt = n => n.toFixed(2)+" GiB";
-  const finite = n => Number.isFinite(n) && n >= 0;
-  const capacity = finite(plan?.host_total_gib) && plan.host_total_gib > 0 ? plan.host_total_gib : null;
-  const phases = plan?.phase_peaks;
-  const values = [];
-  if (phases && ["load","train","preview"].every(k=>finite(phases[k]?.host_gib))) {
-    for (const [key,label] of [["load","Load"],["train","Training"],["preview","Preview"]]) {
-      if (key !== "preview" || plan.preview_enabled)
-        values.push({key,label,value:phases[key].host_gib});
+  const fmt=n=>n.toFixed(2)+" GiB";
+  const finite=n=>Number.isFinite(n)&&n>=0;
+  const c=systemRamBudget(plan);
+  const values=[];
+  const line=(label,value)=>el("div",{class:"system-ram-line"},el("span",{text:label}),el("b",{text:value}));
+  if(c.budget!==null){
+    v.summary.append(el("div",{class:"total-vram-summary"},
+      el("b",{text:fmt(c.budget)}),el("span",{text:"Additional launch budget · estimated"})));
+    const status=c.fit===false?"Insufficient RAM":c.fit===true?"Within RAM budget":"RAM fit unverified";
+    const statusRow=el("div",{class:"system-ram-status"+(c.fit===false?" system-ram-warning":"")},
+      el("span",{text:status}),el("span",{text:c.total===null?"Capacity unknown":fmt(c.total)+" usable RAM"}));
+    v.summary.append(statusRow);
+    if(c.total!==null&&c.occupied!==null){
+      // Model demand and margin occupy the same physical RAM track as unavailable memory.
+      // Cap segment widths at remaining capacity; explicitly report any overflow below.
+      const track=el("div",{class:"system-ram-track",role:"img",
+        "aria-label":fmt(c.occupied)+" currently unavailable, "+fmt(c.budget)+" additional launch budget"});
+      let room=c.total;
+      const add=(cls,n)=>{
+        const width=Math.min(room,Math.max(0,n));
+        room-=width;
+        if(width>0)track.append(el("span",{class:cls,style:"width:"+(100*width/c.total)+"%"}));
+      };
+      add("vram-color-existing",c.occupied);
+      if(c.phaseConsistent){add("vram-color-adapter",c.peak);add("vram-color-margin",c.margin);}
+      else add("vram-color-adapter",c.budget);
+      v.summary.append(track);
+      const breakdown=el("div",{class:"system-ram-breakdown"});
+      breakdown.append(line("Currently unavailable",fmt(c.occupied)));
+      if(c.phaseConsistent){
+        breakdown.append(line("Modeled peak (incl. allowances)",fmt(c.peak)),line("Launch safety margin",fmt(c.margin)));
+      }else breakdown.append(line("Additional launch budget",fmt(c.budget)));
+      if(c.remaining!==null)breakdown.append(line(c.remaining<0?"Over budget":"Available after launch budget",fmt(Math.abs(c.remaining))));
+      v.summary.append(breakdown);
+    }else if(c.available!==null){
+      v.summary.append(line("Currently available",fmt(c.available)));
+      if(c.remaining!==null)v.summary.append(line(c.remaining<0?"Over budget":"Available after launch budget",fmt(Math.abs(c.remaining))));
     }
-    const peak = Math.max(...values.map(r=>r.value));
-    v.summary.append(el("div",{class:"total-vram-summary"},el("b",{text:fmt(peak)}),
-      el("span",{text:capacity===null?"capacity unknown":fmt(capacity)+" RAM"})));
-    v.summary.append(el("div",{class:"optimizer-vram-sub",text:"Estimated peak across phases · not additive"}));
-    if (finite(plan.host_peak_gib) && finite(plan.host_available_gib)) {
-      v.summary.append(el("div",{class:"optimizer-vram-sub",text:"Launch budget: "+fmt(plan.host_peak_gib)+" / "+fmt(plan.host_available_gib)+" available"+(plan.host_fit===false?" · over budget":"")}));
-    }
-    v.summary.append(el("div",{class:"optimizer-vram-sub",text:"Provisional estimates; explicit launch margin is not included in the phase bars."}));
-  } else if (plan?.host_components) {
-    const c = plan.host_components;
-    for (const [key,label] of [["offloaded_weights_gib","Offloaded main-block weights"],["cpu_master_gib","CPU master copies"],
+    if(!c.phaseConsistent&&c.phases.length)
+      v.summary.append(el("div",{class:"optimizer-vram-sub system-ram-warning",text:"Phase estimates do not reconcile with the launch budget."}));
+    values.push(...c.phases);
+  }else if(plan?.host_components){
+    const h=plan.host_components;
+    for(const [key,label] of [["offloaded_weights_gib","Offloaded main-block weights"],["cpu_master_gib","CPU master copies"],
       ["staging_max_gib","Staging maximum"],["replay_snapshots_gib","Replay snapshots (modeled)"],
-      ["selective_anchor_gib","Selective anchors"],["selective_probe_cpu_gib","Selective probe buffers (modeled)"]]) {
-      if (finite(c[key])) values.push({key,label,value:c[key]});
-    }
-    v.summary.append(el("div",{class:"total-vram-summary"},el("b",{text:"Partial estimate"}),
-      el("span",{text:capacity===null?"capacity unknown":fmt(capacity)+" RAM"})));
-    v.summary.append(el("div",{class:"optimizer-vram-sub",text:"Known or modeled components only; these may overlap. Complete phase peaks are not calibrated."}));
-  } else {
-    v.note.hidden = false;
-    v.note.textContent = plan?.reason || "System RAM estimate unavailable for this configuration.";
+      ["selective_anchor_gib","Selective anchors"],["selective_probe_cpu_gib","Selective probe buffers (modeled)"]])
+      if(finite(h[key]))values.push({key,label,value:h[key]});
+    v.summary.append(el("div",{class:"total-vram-summary"},el("b",{text:"Peak unknown"}),
+      el("span",{text:c.total===null?"Capacity unknown":fmt(c.total)+" usable RAM"})));
+    if(c.available!==null)v.summary.append(line("Currently available",fmt(c.available)));
+    if(c.fit===false)v.summary.append(el("div",{class:"system-ram-warning",text:"Insufficient RAM for known requirements"}));
+    v.summary.append(el("div",{class:"optimizer-vram-sub",text:"Partial storage estimates only. No complete RAM peak is calibrated."}));
+  }else{
+    v.note.hidden=false;
+    v.note.textContent=plan?.reason||"System RAM estimate unavailable for this configuration.";
   }
-  const method = {standard:"Standard",global_replay:"Global replay",selective_global_replay:"Selective Global Replay"}[plan?.training_method];
-  if (method && values.length) v.summary.append(el("div",{class:"optimizer-vram-sub",text:method+" · "+vramPlanLabel(plan)}));
-  const scale = Math.max(1,capacity || 0,...values.map(r=>r.value));
-  for (const item of Object.values(v.items)) item.line.hidden = true;
-  for (const r of values) {
-    let item = v.items[r.key];
-    if (!item) {
-      const fill = el("div",{class:"optimizer-vram-fill vram-color-adapter"});
-      fill.style.width = "0%";
-      const value = el("b");
-      const line = el("div",{class:"optimizer-vram-line"},
-        el("div",{class:"optimizer-vram-label"},el("span",{text:r.label}),value),
-        el("div",{class:"optimizer-vram-track"},fill));
-      v.rows.append(line);
-      item = v.items[r.key] = {line,fill,value};
+  const method={standard:"Standard",global_replay:"Global replay",selective_global_replay:"Selective Global Replay"}[plan?.training_method];
+  if(method&&values.length)v.summary.append(el("div",{class:"optimizer-vram-sub",text:method+" · "+vramPlanLabel(plan)}));
+  for(const item of Object.values(v.items))item.line.hidden=true;
+  // The capacity track is the overview. Phase values are separate alternatives, never additive.
+  for(const r of values){
+    let item=v.items[r.key];
+    if(!item){
+      const value=el("b");
+      const row=el("div",{class:"system-ram-line"},el("span",{text:r.label}),value);
+      v.rows.append(row);
+      item=v.items[r.key]={line:row,value};
     }
-    item.line.hidden = false;
-    item.value.textContent = fmt(r.value);
-    item.fill.style.width = (100*r.value/scale)+"%";
+    item.line.hidden=false;
+    item.value.textContent=fmt(r.value);
   }
-  v.valid = values.length > 0;
-  v.summary.hidden = v.rows.hidden = !v.valid;
+  if(!v.assumptions){
+    v.assumptions=el("div",{class:"optimizer-vram-sub system-ram-assumptions"});
+    v.detail.append(v.assumptions);
+  }
+  const assumptions=[];
+  if(c.phases.length){
+    assumptions.push("Conservative additional RAM requirements, not measured process peaks. Phases are alternatives, not additive.");
+    if(finite(plan?.host_allowance_gib))assumptions.push("Training includes a "+fmt(plan.host_allowance_gib)+" engineering allowance; loading can include the offloader reserve.");
+    if(c.margin!==null)assumptions.push("The separate "+fmt(c.margin)+" launch margin is not included in phase values.");
+    assumptions.push("Actual RAM use may differ; phase-specific host measurements are not calibrated.");
+  }else if(values.length)assumptions.push("Known or modeled storage components can overlap. Do not add them to estimate total RAM.");
+  v.assumptions.textContent=assumptions.join(" ");
+  v.valid=c.budget!==null||values.length>0;
+  v.summary.hidden=!v.valid;
+  v.detail.hidden=!values.length;
 }
 
 function renderOptimizerVram(plan, kind) {
-  const panel = document.querySelector(".optimizer-vram");
+  const panel = document.querySelector("#trainingMemoryVisualizer");
   if (!panel) return;
   panel.hidden = kind === "finetune";
   const views = panel._memoryViews;
@@ -2010,7 +3310,7 @@ function renderOptimizerVram(plan, kind) {
   const largest = Math.max(1,...Object.values(values));
   view.scale = Math.max(view.scale || 1, 2**Math.ceil(Math.log2(largest)));
   const max = view.scale;
-  const optName = c.optimizer_variant || ({muon_me:"Muon-ME",polaris_me:"Polaris-ME",puresoap:"PureSOAP",lora_tsd:"LoRA-TSD",
+  const optName = c.optimizer_variant || ({muon_me:"Muon-ME",polaris_me:"Polaris-ME",puresoap:"PureSOAP",lora_tsd:"LoRA-TSD",adamw_me:"AdamW-ME",adamw8bit_me:"AdamW8bit",lion_me:"Lion-ME",ademamix_me:"AdEMAMix-ME",
     adamw:"AdamW",adamw8bit:"AdamW8bit",pagedadamw8bit:"Paged AdamW8bit"})[c.optimizer] || c.optimizer || "Optimizer";
   view.subtitle.textContent = optName+" · Rank "+c.rank+" · "+(c.exact_targets?"Matched targets":"Approximate targets")+" · 0–"+max+" GiB scale";
   for (const [color,value] of Object.entries(values)) {
@@ -2072,9 +3372,14 @@ async function refreshState() {
     // its own label (not one of the advanced rows inside it)
     const lab = row.querySelector(":scope > .field-row > .field-label"), rowDef = (S.fam.form.sections.flatMap((s) => s.rows)
       .find((r) => r && r.key === k));
-    if (lab && rowDef) lab.textContent = ((S.state.labels || {})[k] || rowDef.label) + ":";
+    if (lab && rowDef) {
+      const target = lab.querySelector(".compact-setting-label-text") || lab;
+      target.textContent = ((S.state.labels || {})[k] || rowDef.label) + ":";
+    }
     // a control of several values greys and hides each of its parts by its own key
-    row.querySelectorAll("input,select,textarea,button").forEach((i) => { i.disabled = disabled.has(i.dataset.field || k); });
+    row.querySelectorAll("input,select,textarea,button").forEach((i) => {
+      if (!i.classList.contains("compact-setting-help")) i.disabled = disabled.has(i.dataset.field || k);
+    });
     row.title = (S.state.tips || {})[k] || "";      // a greyed row's why, on hover (Batch Size above 1)
     row.querySelectorAll("[data-part]").forEach((p) => { p.style.display = hidden.has(p.dataset.part) ? "none" : ""; });
     // single choices greyed in a row of pills (Fizgig LoRA Isolation with one subject)
@@ -2083,7 +3388,7 @@ async function refreshState() {
       if (rb.value in off) rb.disabled = true;
       const lab = rb.closest("label");
       lab.classList.toggle("choice-off", rb.disabled);
-      lab.title = off[rb.value] || "";
+      lab.title = off[rb.value] || lab.dataset.choiceHelp || "";
     });
     // a greyed box shows what that run will really use (the Distilled's steps / CFG), the form's own value kept
     const shown = (S.state.shown || {})[k], box = $("f_" + k);
@@ -2093,6 +3398,7 @@ async function refreshState() {
       box.dataset.shown = "1";
     }
     else if (box && box.dataset.shown) { delete box.dataset.shown; syncInputs([k]); }
+    row._compactHelp?.refresh();
     const n = $("note_" + k);
     if (n && k === "__SAMPLE_LIVE") {          // its note follows the run (liveNote), not the form's state
       S._liveNoteFor = undefined;
@@ -2107,7 +3413,10 @@ async function refreshState() {
           return at > 0 ? el("div", {}, el("b", {text: line.slice(0, at) + ": "}), line.slice(at + 2))
                         : el("div", {text: line});
         }));
-      } else n.textContent = S.state.notes[k] || "";
+      } else {
+        const note = optimizerScopedNote(k,S.state.notes[k] || "",S.values.OPTIMIZER_TYPE);
+        n.textContent = row._compactHelp && compactSettingReferenceNote(k, note) && !(S.state.actions || {})[k] ? "" : note;
+      }
       if (k === "BLOCKS_SWAP") showVramPlan(n, S.state.vram_plan);
       if (k === "FAMILY_PRECISION" && refinedInt4NeedsSetup(S.family,S.values,S.prefs,S.state.vram_plan)) {
         n.append(el("div",{class:"field-hint",text:"First use: Refined INT4 needs its verified 6.46 GB archive, in addition to the RAW model."}),
@@ -2118,6 +3427,7 @@ async function refreshState() {
         Object.assign(S.values, act.values); syncInputs(Object.keys(act.values)); refreshStateSoon(); saveStateSoon(); }}));
     }
   });
+  syncChoicePicker();
   renderOptimizerVram(S.state.vram_plan, S.state.kind);
   // BEST_CHECKPOINT_MODE now has one inline control in How often to save.
   const bestNote = $("note_BEST_CHECKPOINT_MODE");
@@ -2137,6 +3447,10 @@ async function refreshState() {
   document.querySelectorAll(".section-card[data-section]").forEach((c) => {
     c.style.display = hidden.has(c.dataset.section) ? "none" : "";
   });
+  trainingCoreSync();
+  trainingSettingsLinks();
+  if (!$("trainingSearchResults").contains(document.activeElement)) trainingSearch();
+  trainingMotionScan();
   document.querySelectorAll(".extras-divider").forEach((d) => {    // no divider over nothing
     const extras = [...d.parentNode.querySelectorAll(".section-card.sec-extra")];
     d.style.display = extras.some((c) => c.style.display !== "none") ? "" : "none";
@@ -2283,6 +3597,10 @@ function setFolderOpt(rel, key, val) {
 
 const refreshFormDebounced = debounce(refreshState, 85);
 function refreshStateSoon() {
+  // Clear stale optimizer-specific guidance immediately, while the next form response is pending.
+  const adaptiveNote = $("note_ADAPTIVE_LR");
+  if(adaptiveNote && !optimizerScopedNote("ADAPTIVE_LR",adaptiveNote.textContent,S.values.OPTIMIZER_TYPE))
+    adaptiveNote.textContent="";
   // Invalidate any older form/estimate immediately, even during debounce.
   S._formRequestId = (S._formRequestId || 0) + 1;
   refreshFormDebounced();
@@ -2669,6 +3987,7 @@ function refinedInt4DownloadButton(f) {
         await api("/api/fetch",{family:f.key,refined:true});
         S.fetchError = null;
         S.fetch = {family:f.key,refined:true,state:"running"};
+        paintFetch();
         watchFetch();
       } catch(e) {
         S.fetchError = {family:key,text:e.message};
@@ -2741,14 +4060,39 @@ function fetchRow(f) {
 }
 
 // a download's line (#327): the file, how much of it is here, its speed and the time left once it's measured
+function fetchBytes(n) {
+  n = Math.max(0, Number(n) || 0);
+  if (n >= 1024 ** 3) return (n / 1024 ** 3).toFixed(1) + " GiB";
+  if (n >= 1024 ** 2) return (n / 1024 ** 2).toFixed(1) + " MiB";
+  if (n > 0) return Math.max(1, Math.round(n / 1024)) + " KiB";
+  return "0 MiB";
+}
 function fetchLine(st) {
-  const gb = (n) => (n / 1024 ** 3).toFixed(1);
   const left = (t) => t >= 3600 ? `about ${Math.floor(t / 3600)} h ${Math.floor(t % 3600 / 60)} min` :
     t >= 90 ? `about ${Math.round(t / 60)} min` : `about ${Math.max(1, Math.round(t))} s`;
-  let line = `${st.file}: ${gb(st.done)} of ${gb(st.total)} GB`;
-  if (st.rate > 0) line += ` · ${(st.rate / 1024 ** 2).toFixed(0)} MB/s`;
-  if (st.eta != null && st.rate > 0) line += ` · ${left(st.eta)} left`;
+  let line = `${st.file}: ${fetchBytes(st.done)}` + (st.total > 0 ? ` of ${fetchBytes(st.total)}` : "");
+  if (st.rate > 0) {
+    line += ` · ${fetchBytes(st.rate)}/s`;
+    if (st.eta != null) line += ` · ${left(st.eta)} left`;
+  } else if (st.done > 0) line += " · Measuring speed…";
+  else line += " · Waiting for first data…";
   return line;
+}
+function fetchPresentation(st) {
+  const last = (st.lines || []).at(-1) || "";
+  const check = /^\s*\[check\]\s*(.*)$/.exec(last);
+  if (check) return {text:check[1], percent:null};
+  const connecting = /^\s*\[connect\]\s*(.*)$/.exec(last);
+  if (connecting && (!st.file || !(st.done > 0)))
+    return {text:connecting[1], percent:null};
+  if (!st.file) return {text:last || "Connecting to download server…", percent:null};
+  return {text:fetchLine(st), percent:st.total > 0 && st.done > 0 ? Math.min(100,100*st.done/st.total) : null};
+}
+function fetchProgressBar(percent) {
+  const unknown = percent == null;
+  return el("div", {class:"fetch-bar" + (unknown ? " fetch-indeterminate" : ""),
+    role:"progressbar", "aria-label":"Model download progress", ...(unknown ? {} : {"aria-valuenow":String(percent)})},
+    el("div", {style:`width:${unknown ? 30 : percent.toFixed(3)}%`}));
 }
 
 function paintFetch() {
@@ -2761,16 +4105,16 @@ function paintFetch() {
     const box = $("problems"), name = (S.schema?.families || []).find((f) => f.key === st.family)?.display_name || "The model";
     box.classList.remove("ok");
     if (busy && st.then_start) {
-      const pct = st.total ? Math.min(100, (100 * st.done) / st.total) : 0;
+      const presentation = fetchPresentation(st);
       box.replaceChildren(
         el("div", {text: `${name}'s model files aren't downloaded yet: downloading them now, then training starts by itself.`}),
-        el("div", {class: "fetch-msg", text: st.file ? fetchLine(st) :
-          ((st.lines || []).slice(-1)[0] || "Starting…")}),
-        el("div", {class: "fetch-bar"}, el("div", {style: `width:${pct.toFixed(1)}%`})),
+        el("div", {class: "fetch-msg", text: presentation.text}),
+        fetchProgressBar(presentation.percent),
         el("button", {class: "btn btn-sm", text: "Cancel download",
           onclick: () => api("/api/fetch/cancel", {}).then(watchFetch)}));
     } else {
       S.fetchStart = false;
+      if (st.state !== "done") S.trainingLeafAwaitStart = false;
       box.replaceChildren(...(st.state === "done" ? [] : [el("div", {text: st.state === "cancelled"
         ? "Download cancelled, so the run didn't start. Press Start again to carry on downloading."
         : "Some files didn't download, so the run didn't start. Press Start again to retry just those (Preferences " +
@@ -2788,12 +4132,10 @@ function paintFetch() {
     }
     if (!ownStatus) continue;
     if (busy) {
-      const pct = st.total ? Math.min(100, (100 * st.done) / st.total) : 0;
+      const presentation = fetchPresentation(st);
       r.status.append(
-        el("div", {class: "fetch-msg", text: key === "krea2_refined_int4" && (st.lines || []).slice(-1)[0]?.includes("[check]")
-          ? (st.lines || []).slice(-1)[0].replace(/^\s*\[check\]\s*/, "") : st.file ? fetchLine(st) :
-          ((st.lines || []).slice(-1)[0] || "Starting…")}),
-        el("div", {class: "fetch-bar"}, el("div", {style: `width:${pct.toFixed(1)}%`})),
+        el("div", {class: "fetch-msg", text: presentation.text}),
+        fetchProgressBar(presentation.percent),
         el("button", {class: "btn", text: "Cancel", onclick: () => api("/api/fetch/cancel", {}).then(watchFetch)}));
     } else {
       const text = (key === "krea2_refined_int4"
@@ -2809,7 +4151,10 @@ function paintFetch() {
 async function watchFetch() {
   clearTimeout(S.fetchTimer);
   const was = S.fetch && S.fetch.state;
-  try { S.fetch = await api("/api/fetch"); } catch (e) { return; }
+  try { S.fetch = await api("/api/fetch"); } catch (e) {
+    if (was === "running") S.fetchTimer = setTimeout(watchFetch, 3000);
+    return;
+  }
   if (was === "running" && S.fetch.state !== "running") {
     S.prefs = (await api("/api/prefs")).models || {};    // the fetcher wrote the new paths
     if (S.prefsOpen && S.fetch.family) S.prefsOpen.add(S.fetch.family);   // its card open, showing how it ended
@@ -2862,13 +4207,16 @@ function showUploadRoot() {
   }).catch(() => {});
 }
 
-// the default LoRA output folder: where a model's LoRAs go until you pick its own on the Training tab
+// Global output default and the selected model's optional override both live in Preferences.
 function outputFolderCard() {
   const input = el("input", {type: "text", class: "w-path", value: S.outputPref || "",
     placeholder: "output_loras inside Fizgig"});
-  const hint = el("div", {class: "field-hint", text: "Where a model's LoRAs and checkpoints go until you pick a " +
-    "folder for it on the Training tab (that one is kept for that model; Reset to default comes back here). Leave " +
-    "it empty for output_loras inside Fizgig."});
+  const hint = el("div", {class: "field-hint", text: "Default location for LoRAs, checkpoints and previews. Leave it empty for output_loras inside Fizgig."});
+  const modelOutput=el("div",{id:"prefsModelOutput",class:"prefs-model-output"});
+  if(S.outputDirectoryRow)modelOutput.append(S.outputDirectoryRow);
+  const modelLabel=el("div",{class:"field-label",text:"Override for "+(S.fam?.display_name||S.family||"this model")});
+  modelOutput.prepend(modelLabel);
+  modelOutput.inert=ctxKind()==="run";
   const save = async () => {
     try {
       await api("/api/prefs", {changes: {lora_output_dir: input.value.trim()}});
@@ -2885,7 +4233,7 @@ function outputFolderCard() {
     el("div", {class: "card-content"},
       el("div", {class: "field-row"}, el("span", {class: "field-label", text: "Folder:"}), input,
         el("button", {class: "btn", text: "Choose…", title: "Pick from what is on the machine running Fizgig", onclick: () =>
-          pick(input.value || S.outputDefault, true, (p) => { input.value = p; save(); })})), hint));
+          pick(input.value || S.outputDefault, true, (p) => { input.value = p; save(); })})), hint,modelOutput));
 }
 
 function dataFolderCard() {
@@ -3026,13 +4374,26 @@ function qtGpuCard() {
     } catch (e) { on.checked = G.saved; say.textContent = e.message; }
   });
   paint();
+  const mode = el("select");
+  for (const [value, text] of [["desktop", "Desktop window"], ["browser", "Web browser"], ["headless", "Headless server"]])
+    mode.append(el("option", {value, text}));
+  mode.value = S.launchMode;
+  const modeHint = el("div", {class: "field-hint", text: "Used on the next launch from the native Fizgig executable."});
+  mode.addEventListener("change", async () => {
+    try {
+      await api("/api/prefs", {changes: {launch_mode: mode.value}});
+      S.launchMode = mode.value;
+      modeHint.textContent = "Saved for the next native launch.";
+    } catch (e) { mode.value = S.launchMode; modeHint.textContent = e.message; }
+  });
   return el("div", {class: "section-card"},
     el("div", {class: "card-title"}, el("span", {text: "App window"})),
     el("div", {class: "card-desc", text: "The Fizgig desktop window (WebView2 on Windows, Qt WebEngine on Linux)."}),
     el("div", {class: "card-content"},
       el("div", {class: "field-row"},
         el("label", {class: "checkbox-label"}, on, " Disable GPU for the app window")),
-      say));
+      say,
+      el("div", {class: "field-row"}, el("label", {text: "Launch mode"}), mode), modeHint));
 }
 
 // the web UI's password (prefs web_password, the desktop's): empty = this machine only; set = other devices log in
@@ -3242,10 +4603,11 @@ async function start(path, body) {
   try {
     const r = await api(path, path === "/api/start" ? {...runBody(), ...(body || {})} : (body || {}));
     if (r.warnings && r.warnings.length) { showWarnings(r.warnings, body || {}); return; }
-    if (r.fetching) { S.fetchStart = true; watchFetch(); return; }    // the model isn't here yet: it downloads first
+    if (r.fetching) { S.fetchStart = true; S.trainingLeafAwaitStart = true; watchFetch(); return; }    // the model isn't here yet: it downloads first
     showProblems(r.problems || (r.error ? [r.error] : []));    // stays up: the run line below refreshes itself
     // the form went to a run that started: it isn't the queued run being edited any more (Save to queue would have
     // put this run's settings in its place)
+    if (r.ok && path === "/api/start") trainingLeaf("training",{restore:false});
     if (r.ok && S.viewJob && !S.editQueue) viewJob(null);   // a run started: the gallery follows it
     if (r.ok && S.editQueue) {
       queueEditing(null);
@@ -3315,8 +4677,15 @@ function stopConfirmReset() {
 const RUN_LABELS = {idle: "Idle", starting: "Starting", running: "Running", pausing: "Pausing", paused: "Paused",
                     completed: "Finished", failed: "Failed", stopped: "Stopped", moved: "Moved"};
 
+function trainingLiveIndicator() {
+  const r = S.run || {}, live = !!(r.running || r.state === "starting");
+  for (const id of ["trainingTabLive","trainingLeafLive"]) {
+    const node=$(id); if(node) node.hidden=!live;
+  }
+}
 async function pollRun() {
   try { S.run = await api("/api/run"); } catch (e) { return; }
+  trainingLiveIndicator();
   startupOffer();
   resumeMarks();
   jobPillShow();
@@ -3330,6 +4699,7 @@ async function pollRun() {
   $("podStopKeep").textContent = ps.counting ? "Keep the pod running" : "OK";      // a result note: dismissed
   $("podStopText").textContent = ps.counting ? `Stopping this pod in ${ps.left} s so it stops billing.` : ps.note || "";
   const r = S.run, live = r.running || r.state === "starting";
+  if (S.trainingLeafAwaitStart && live) { S.trainingLeafAwaitStart = false; trainingLeaf("training",{restore:false}); }
   liveNote(live && ctxIsLiveRun());
   $("runPodNote").style.display = S.onPod && live ? "" : "none";     // a pod's run doesn't need this page open
   const label = RUN_LABELS[r.state] || r.state;
@@ -3600,31 +4970,38 @@ function held(btn, fn) {
 const IL_ON_TIP = "Each training image's loss by epoch, against the rest of the dataset: which images are still being learned, which are done, and what the loss watch decided about each";
 const IL_OFF_TIP = "Each training image's loss by epoch, and what the loss watch decided about each. To use it, tick one of these on the Training tab before you press Start: Track how each image trains, per-image LR, the look warm-up or auto-recaption.";
 
-// the queue at a glance, from every tab (the sidebar, under the run, always there) and at the top of the Run card:
+// The queue and view selector share the sidebar card; idle queues take no space.
 // what's next, or that it's held and why, with Start queue right there; the queue itself is on Runs & outputs
 function toQueue() {
   showTab("outputs");
   setTimeout(() => $("webQueueCard").scrollIntoView({behavior: "smooth", block: "start"}), 50);
 }
 
+function sideQueueVisible(q, r) {
+  return !!((q?.items || []).length || (r?.state === "paused" && r.lora));
+}
 function queueSummary(q, r) {
   const items = q.items || [], n = items.length;
   const side = $("sideQueue"), up = $("runUpNext");
+  const hasPause = r?.state === "paused" && !!r.lora;
+  side.hidden = !sideQueueVisible(q,r);
+  if(side.hidden) jobPillMenu(false);
   up.style.display = n ? "" : "none";
   if (!n) {
-    if (S.queueSumSig === "empty") return;
-    S.queueSumSig = "empty";
+    const sig = hasPause ? "paused-only" : "empty";
+    if (S.queueSumSig === sig) return;
+    S.queueSumSig = sig;
     side.classList.remove("held");
-    $("sideQueueBadge").textContent = "Empty";
-    $("sideQueueBadge").dataset.state = "idle";
-    $("sideQueueList").replaceChildren(el("div", {class: "side-queue-empty", text: "Nothing queued"}));
+    $("sideQueueBadge").textContent = hasPause ? "Paused" : "";
+    $("sideQueueBadge").dataset.state = hasPause ? "paused" : "idle";
+    $("sideQueueList").replaceChildren();
     $("sideQueueHeld").textContent = "";
     $("sideQueueStart").style.display = "none";
     return;
   }
   const text = q.held ? `Queue held: ${q.reason || "press Start queue to carry on"}` :
     q.waiting ? `Queue waiting: ${q.waiting}` : q.failed || "";
-  const sig = JSON.stringify([text, q.held, q.reason, q.waiting, q.failed, items.map((it) => [it.id, it.lora])]);
+  const sig = JSON.stringify([text, q.held, q.reason, q.waiting, q.failed, hasPause, items.map((it) => [it.id, it.lora])]);
   if (sig === S.queueSumSig) return;              // as renderWebQueue: a rebuild mid-click drops Start queue's click
   S.queueSumSig = sig;
   side.classList.toggle("held", !!q.held);
@@ -3679,7 +5056,7 @@ function renderWebQueue(q) {
         onclick: async () => {
           try {
             await ctxSwitch({kind: "queue", id: it.id});
-            showTab("training");
+            showTab("training"); trainingLeaf("settings",{restore:false});
             $("runStatus").textContent = `Editing queued run ${i + 1} (${it.lora}): change what you like, then Save to queue.` +
               (it.continues ? " It still continues from its last save, so keep its LoRA name and output folder." : "");
           } catch (e) { $("runStatus").textContent = e.message; }
@@ -3831,7 +5208,12 @@ async function pollStats() {
 // ---- the Training tab's Run summary: time, learning and the run's own setup (its values, not the form's)
 function runSummary() {
   const box = $("runSummary"), r = S.run || {};
-  if (!r.lora || !r.values || r.stage === undefined && !r.started_at) { box.style.display = "none"; return; }
+  if (!r.lora || !r.values || r.stage === undefined && !r.started_at) {
+    box.style.display = "none";
+    if($("trainingSummaryEmpty"))$("trainingSummaryEmpty").hidden=false;
+    return;
+  }
+  if($("trainingSummaryEmpty"))$("trainingSummaryEmpty").hidden=true;
   const v = r.values, p = r.progress || {}, s = S.stats || {};
   const live = r.running || ["starting", "running", "pausing"].includes(r.state);
   const dur = (sec) => { sec = Math.max(0, Math.round(sec)); const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60);
@@ -3896,6 +5278,7 @@ function runSummary() {
   box.replaceChildren(el("div", {class: "card-title"}, el("span", {text: `Run summary: ${r.lora}`})),
     el("div", {class: "card-content rs-body"}, time, learning, setup, ...(full ? [full] : [])));
   box.style.display = "";
+  trainingMotionWatch(box,"card");
 }
 
 // the sidebar run card's loss line: the run card's own loss, smoothed, about 60 points
@@ -3942,20 +5325,41 @@ function showProgress(p, state, name, extraNote) {
   for (const id of ["runBar", "sideRunBar"]) $(id).style.width = pct.toFixed(1) + "%";
   for (const id of ["runBar", "sideRunBar"]) $(id).parentElement.dataset.state = state;
   $("runName").textContent = name || "";
+  const progress = ["running","starting","pausing","paused"].includes(state) ? Math.round(pct)+"%" : "";
+  const flat = $("trainingFlatProgress");
+  if (flat) {
+    const percent = Number.isFinite(pct) ? Math.min(100,Math.max(0,pct)) : 0;
+    const display = Math.round(percent)+"%";
+    flat.dataset.percent = String(percent);
+    flat.setAttribute("aria-valuenow",String(percent));
+    $("trainingProgressPercent").textContent=display;
+    trainingMotionWatch(flat,"progress");
+  }
+  if ($("trainingTabProgress")) $("trainingTabProgress").textContent = progress;
+  if ($("trainingEdgeProgress")) $("trainingEdgeProgress").textContent = progress;
+  if ($("trainingLeafEdge")) {
+    $("trainingLeafEdge").style.setProperty("--edge-progress",Math.min(100,Math.max(0,Number(pct)||0))+"%");
+    $("trainingLeafEdge").classList.toggle("has-progress",!!progress);
+  }
   $("sideRunName").textContent = name || "No run yet";
-  const tiles = $("runTiles");
-  tiles.innerHTML = "";
-  const tile = (k, v, title) => v ? tiles.append(el("div", {class: "run-tile", title: title || ""},
-    el("span", {text: k}), el("b", {text: v}))) : null;
-  if (p) {
-    tile("Epoch", p.epoch ? `${p.epoch} / ${p.total_epochs}` : "");
-    tile("Step", p.total_steps ? `${p.step} / ${p.total_steps}` : "");
+  const tiles = $("runTiles"), tileRows = [];
+  const awaitingProgress = ["starting", "running", "pausing", "paused"].includes(state);
+  const tile = (k,v,title) => {
+    const available = v !== null && v !== undefined && v !== "";
+    if (available || awaitingProgress) tileRows.push([k,available ? v : "—",
+      available ? title : [title,"Not reported by this run yet."].filter(Boolean).join(" ")]);
+  };
+  if (p || awaitingProgress) {
+    const q = p || {};
+    tile("Epoch", q.epoch != null && q.total_epochs ? `${q.epoch} / ${q.total_epochs}` : "");
+    tile("Step", q.step != null && q.total_steps ? `${q.step} / ${q.total_steps}` : "");
     tile("Steps left", epochStepsLeft(p),
       "Steps left in this epoch, out of the epoch's length. It keeps counting when a run goes past its planned total.");
-    tile("Speed", p.speed);
-    tile("Loss", p.loss);
-    tile("Time left", p.eta);
+    tile("Speed", q.speed);
+    tile("Loss", q.loss);
+    tile("Time left", q.eta);
   }
+  trainingKeyedTiles(tiles,tileRows);
   const live = ["running", "starting", "pausing"].includes(state);
   // the epoch and time left once training shows them; the stage (caching, a preview) until then
   $("sideRunText").textContent = (p && p.note) ||
@@ -3971,11 +5375,25 @@ const perfLevel = (w) => w == null ? "" : w >= PERF_WAIT_SLOW ? "bad" : w >= PER
 function runPerf(perf, live) {
   const box = $("runPerf");
   if (!box) return;
-  box.innerHTML = "";
   const sm = !live && perf && perf.summary, v = sm || (live && perf && perf.live) || null;
-  if (!v || !Object.keys(v).length) return;
-  const chip = (label, value, level, title) => value == null ? null :
-    box.append(el("span", {class: "perf-chip" + (level ? " " + level : ""), title}, label + " ", el("b", {text: value})));
+  const cache = box._perfChips || (box._perfChips = new Map());
+  if (!v || !Object.keys(v).length) {box.replaceChildren();cache.clear();return;}
+  const wanted = new Set();
+  let index=0;
+  const chip = (label,value,level,title) => {
+    if(value == null) return;
+    wanted.add(label);
+    let node=cache.get(label);
+    if(!node){
+      node=el("span",{class:"perf-chip"},label+" ",el("b",{text:String(value)}));
+      cache.set(label,node);
+    }
+    node.className="perf-chip"+(level?" "+level:"");
+    node.title=title||"";
+    trainingValue(node.lastElementChild,value);
+    if(box.children[index]!==node)box.insertBefore(node,box.children[index]||null);
+    index++;
+  };
   const pct = (x) => x == null ? null : `${Math.round(x)}%`;
   const wait = sm ? v.wait_share : (v.wait_share != null ? v.wait_share : v.wait_share_run);
   chip(sm ? "Data wait (run)" : "Data wait", wait == null ? null : pct(100 * wait), perfLevel(wait),
@@ -3996,7 +5414,12 @@ function runPerf(perf, live) {
   chip(sm ? "Disk avg" : "Disk", v.disk_mb_s == null ? null : `${Math.round(v.disk_mb_s)} MB/s`, "",
     "How fast the drives were read (all programs)");
   const held = perfLevel(sm && sm.wait_share) === "ok" && sm.gpu_util != null && sm.gpu_util < PERF_GPU_LOW;
-  if (sm && sm.hint) box.append(el("div", {class: "perf-hint " + (held ? "warn" : perfLevel(sm.wait_share)), text: sm.hint}));
+  for(const [label,node] of cache)if(!wanted.has(label)){node.remove();cache.delete(label);}
+  let hint=box.querySelector(":scope > .perf-hint");
+  if(sm && sm.hint){
+    if(!hint){hint=el("div",{class:"perf-hint"});box.append(hint);}
+    hint.className="perf-hint "+(held?"warn":perfLevel(sm.wait_share));hint.textContent=sm.hint;
+  } else hint?.remove();
 }
 
 // the run on show: the one training, else the LoRA name in the form
@@ -4208,8 +5631,12 @@ function ctxLock() {
   const on = ctxKind() === "run" && training();
   const parts = [$("trainingForm"), $("datasetsCard"), $("imageFolder").closest(".section-card"),
     ...document.querySelectorAll(".preset-row"), ...[...document.querySelectorAll(".family-pick")].map((x) => x.parentElement)];
+  if(on)$("trainingModelDialog")?.close();
+  if(on)$("trainingDataDialog")?.close();
   for (const p of parts) if (p) p.inert = on;
+  if($("prefsModelOutput"))$("prefsModelOutput").inert=ctxKind()==="run";
   $("btnQueue").disabled = on;        // (the Check settings button is gone from the Start tab)
+  trainingSettingsLinks(); trainingSearch();
   document.body.classList.toggle("ctx-view", ctxKind() !== "draft");
 }
 
@@ -4318,12 +5745,10 @@ function jobPillShow() {
   ctxLock();                                   // a run that paused (or resumed) while on show: its form opens (or locks)
   const c = S.ctx, live = jobAlive() && S.run && S.run.lora;
   const items = (S.run && S.run.web_queue && S.run.web_queue.items) || [];
-  const show = !!live || items.length > 0 || c.kind !== "draft" || !!c.ended;
-  p.style.display = show ? "" : "none";
-  if (!show) { jobPillMenu(false); return; }
-  if (S.pillPlace && !p.classList.contains("dragging")) S.pillPlace();
-  // Always "Viewing: <what the tabs show>": a job's name, or "not yet queued" (the form is no job yet). After it,
-  // what that is doing (training, paused, queued 2, finished) - or, when it is no job yet, what is going on meanwhile
+  const show = sideQueueVisible({items},S.run);
+  $("sideQueue").hidden = !show;
+  if (!show) jobPillMenu(false);
+  // The selector names the current view; the queue header describes the queue itself.
   const same = ctxSetupIsRun(), doing = paused() ? "paused" : "training";
   const [name, state] = c.ended ? [c.lora, "finished"] :
     c.kind === "run" ? [c.lora, doing] :
@@ -4333,13 +5758,21 @@ function jobPillShow() {
     ["not yet queued", [live ? `${paused() ? "Paused" : "Training"}: ${S.run.lora}` : "",
       items.length ? `${items.length} queued` : ""].filter(Boolean).join(" · ")];
   p.classList.toggle("attention", !!c.ended);
-  $("jobPillText").replaceChildren(el("span", {class: "job-pill-label"}, el("b", {text: "Viewing: "}), name || "",
-    el("span", {class: "job-pill-state", text: " · " + state})), el("span", {class: "job-pill-caret", text: "▾"}));
-  $("jobPillText").title = c.ended
-    ? `${c.lora} is finished` + (c.next ? `, and ${c.next} is training. Press to switch.` : ".")
-    : (c.kind === "draft" && !same ? "These tabs show a run that is not yet queued or started. Press to look at a job instead."
-    : "The job these tabs show. Press to switch to another, or back to the normal view.") +
-      (window.innerWidth > 900 ? " Drag it to move it; double-click puts it back." : "");
+  const button=$("jobPillText"), draft=c.kind==="draft"&&!same;
+  const displayName=draft?"New run setup":name || "Current run";
+  // The paused-only queue already has a Paused badge: don't repeat it in the selector.
+  // A queued or finished view is distinct from the queue status and keeps its own label.
+  const displayState=draft?"Not queued":state==="paused"&&!items.length?"":state;
+  const signature=JSON.stringify([displayName,displayState]);
+  if(button.dataset.viewSig!==signature){
+    button.dataset.viewSig=signature;
+    button.replaceChildren(el("span",{class:"job-pill-label"},
+      el("span",{class:"job-pill-name",text:displayName}),
+      displayState?el("span",{class:"job-pill-state",text:displayState}):null),
+      el("span",{class:"job-pill-caret","aria-hidden":"true",text:"⌄"}));
+  }
+  button.setAttribute("aria-label","Viewing "+displayName+(state?", "+state:"")+". Switch run view");
+  button.title="Viewing "+displayName+(state?" · "+state:"")+". Press to switch views.";
   // the line at the top of each tab saying whose content it is, while it is another job's than your own setup
   const say = c.kind === "run" ? (c.ended ? `${c.lora} is finished` + (c.next ? `, and ${c.next} is training now.` : ".") +
       " These tabs still show it until you change tab or switch with the pill."
@@ -4354,21 +5787,29 @@ function jobPillShow() {
     let line = panel.querySelector(":scope > .ctx-line");
     if (!line) { line = el("div", {class: "ctx-line"}); panel.prepend(line); }
     line.textContent = say;
+    // When the queue disappears while viewing an active/finished run, keep a way back to the draft.
+    if (!show && c.kind === "run") line.append(" ", el("button",{type:"button",class:"btn btn-sm",
+      text:"Back to setup",onclick:()=>ctxSwitch({kind:"draft"})}));
     line.style.display = say ? "" : "none";
   }
   if (!$("jobPillMenu").hidden) jobPillMenu(true);         // open: its rows follow what changed
 }
 
 function jobPillMenu(open) {
-  const menu = $("jobPillMenu"), shade = $("jobPillShade");
+  const menu = $("jobPillMenu");
   if (!menu) return;
-  menu.hidden = shade.hidden = !open;
-  if (!open) return;
+  open = !!open && !$("sideQueue").hidden;
+  menu.hidden = !open;
+  $("jobPillText").setAttribute("aria-expanded",String(open));
+  if (!open) { S.jobPillMenuSig = null; return; }
   const c = S.ctx || {kind: "draft"}, live = jobAlive() && S.run && S.run.lora;
   const items = (S.run && S.run.web_queue && S.run.web_queue.items) || [];
   const row = (label, name, on, go, strong) => el("button", {class: "job-pill-row" + (on ? " on" : "") + (strong ? " strong" : ""),
-    type: "button", onclick: on ? () => jobPillMenu(false) : go},
-    el("span", {class: "job-pill-row-k", text: label}), el("span", {class: "job-pill-row-v", text: name || ""}));
+    type: "button", "aria-current": on?"true":null, onclick: on ? () => { jobPillMenu(false); $("jobPillText").focus(); } : go},
+    el("span",{class:"job-pill-row-copy"},
+      el("span", {class: "job-pill-row-v", text: name || label, title: name || label}),
+      name?el("span", {class: "job-pill-row-k", text: label}):null),
+    on?el("span",{class:"job-pill-check","aria-hidden":"true",text:"✓"}):null);
   const rows = [], same = ctxSetupIsRun();
   if (c.ended && live) rows.push(row("Switch this tab to", S.run.lora, false, () => ctxSwitch({kind: "run"}), true));
   if (c.ended) rows.push(row("Finished", c.lora, true));
@@ -4383,12 +5824,10 @@ function jobPillMenu(open) {
   // defaults, no name). There unless the form is that clean start already
   const clean = c.kind === "draft" && !S.imageFolder && !String((S.values || {}).LORA_NAME || "").trim();
   if (!clean) rows.push(row("Back to the normal view", "", false, ctxNormal));
-  menu.replaceChildren(...rows);
-  menu.classList.remove("up", "left");
-  if (window.innerWidth > 900) {                // the pill may have been dragged near an edge
-    const b = $("jobPill").getBoundingClientRect();
-    menu.classList.toggle("up", b.bottom + menu.offsetHeight + 12 > window.innerHeight && b.top > menu.offsetHeight + 12);
-    menu.classList.toggle("left", b.right - menu.offsetWidth < 8);
+  const sig = JSON.stringify([c.kind,c.id,c.key,c.ended,c.next,live,paused(),same,clean,activeTab(),items.map(it=>[it.id,it.lora])]);
+  if (sig !== S.jobPillMenuSig) {
+    S.jobPillMenuSig = sig;
+    menu.replaceChildren(...rows);
   }
 }
 
@@ -4445,7 +5884,7 @@ async function startupChoose(choice) {
     // whichever was chosen, the form is left as a clean start (no training folder, the model's defaults, no name):
     // what it held came from the session before, and is neither the run now going nor anything queued
     if (choice === "fresh") await ctxNormal();
-    else { await ctxNormal(true); showTab("training"); }
+    else { await ctxNormal(true); showTab("training"); trainingLeaf("training",{restore:false}); }
     if (r && r.form && choice === "continue") $("runStatus").textContent = "Carrying on from its last save.";
     pollRun();
   } catch (e) {
@@ -4528,6 +5967,7 @@ async function ctxNewLike() {
     jobPillShow();
     // to the top of the Training tab: the new run's settings start there, and the press came from the run card at
     // the bottom
+    trainingLeaf("settings",{restore:false});
     if (S.tabScroll) delete S.tabScroll["tab-training"];
     const pane = document.querySelector(".notebook-pane");
     if (pane) pane.scrollTop = 0;
@@ -5385,7 +6825,7 @@ async function loadRuns() {
         pollRun();
         if (!x.queued) {                    // to the run card itself, as the sidebar's run opens it
           showTab("training");
-          setTimeout(() => document.querySelector(".run-card").scrollIntoView({behavior: "smooth", block: "start"}), 50);
+          trainingLeaf("training",{restore:false});
         } else loadRuns();
       } catch (e) { alertRow.textContent = e.message; } finally { contGoing = false; }
     };
@@ -6927,7 +8367,7 @@ function lossChart(curve) {
 // ---- the loss graph: a run's loss at every step (the trainer's .fizgig_loss_<name>.jsonl), with smoothing, a log
 // scale and outliers clipped - its settings kept in this browser
 const LG_KEY = "fizgig_lossgraph";
-const LG_DEF = {smooth: 0.9, log: false, clip: true, lr: true, emean: false, ravg: false, val: false, vg: true};
+const LG_DEF = {smooth: 0.9, log: false, clip: true, lr: true, emean: false, ravg: false, val: false, vg: true, snapEpochs: true};
 const lgSet = () => { try { const s = {...LG_DEF, ...JSON.parse(localStorage.getItem(LG_KEY) || "{}")}; delete s.vgband; return s; } catch (e) { return {...LG_DEF}; } };
 const lgSave = (s) => { try { localStorage.setItem(LG_KEY, JSON.stringify(s)); } catch (e) { /* private window */ } };
 
@@ -7039,7 +8479,39 @@ function vgSwatch(gi) {
 const polFactorHidden = (line) => typeof line === "string" && line.includes("[polora] step ") && lgSet().pf === false;
 
 let lgClipN = 0;
-function lossGraph(data) {
+
+/* TRAINING_LOSS_UX_BEGIN */
+// Keep the display options attached to the original graph settings object.
+function trainingLossLegendButton(label,swatch,description,input,redraw) {
+  const button = el("button",{type:"button",class:"lg-series-button",title:description,
+    "aria-pressed":String(input.checked)},swatch,el("span",{text:label}));
+  button._sync = () => button.setAttribute("aria-pressed",String(input.checked));
+  button.addEventListener("click",()=>{input.checked=!input.checked;redraw();});
+  return button;
+}
+function trainingLossStats(data,pts,sm,em,val,vgRows,nGroups) {
+  const latest=pts[pts.length-1], best=em.reduce((a,b)=>!a||b[2]<a[2]?b:a,null);
+  const v=val[val.length-1], vb=val.reduce((a,b)=>!a||b[2]<a[2]?b:a,null);
+  const group=v&&nGroups>1?vgRows.find(g=>(g[3]||0)===(v[4]||0)&&g[0]===v[0]):null;
+  const rows=[["Latest step loss",latest[2].toFixed(4),"Step "+latest[0],"raw"],
+    ["Smoothed loss",sm[sm.length-1].toFixed(4),"Step "+latest[0],"smooth"]];
+  if(best)rows.push(["Best epoch mean",best[2].toFixed(4),"Epoch "+best[1],"best"]);
+  if(v)rows.push(["Validation loss",v[2].toFixed(4),"Epoch "+v[1]+" · best "+vb[2].toFixed(4),"val"]);
+  if(latest[3]!=null&&Number.isFinite(Number(latest[3])))rows.push(["Learning rate",Number(latest[3]).toExponential(2),"Step "+latest[0],"lr"]);
+  return {rows,groups:group?group[2].map((x,i)=>["Group "+(i+1),x==null?"—":Number(x).toFixed(4)]):[],
+    detail:String(data.steps??latest[0])+" steps"+(data.stride>1?" · every "+data.stride+"th step drawn":""),
+    stopped:data.stop?"Stopped early at step "+data.stop.step+" · final LoRA: step "+data.stop.best_step+" (epoch "+data.stop.best_epoch+")":""};
+}
+// Epoch axis entries are [epoch, end step], not equally spaced screen indices.
+function trainingEpochHover(ends, step, enabled) {
+  if (!enabled || !ends.length) return {step, epoch:null};
+  let best = ends[0];
+  for (const end of ends) if (Math.abs(end[1] - step) < Math.abs(best[1] - step)) best = end;
+  return {step:best[1], epoch:best[0]};
+}
+/* TRAINING_LOSS_UX_END */
+
+function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChange = null} = {}) {
   const box = el("div", {class: "loss-graph"});
   const pts = (data && data.points || []).filter((p) => isFinite(p[2]));
   if (pts.length < 2) {
@@ -7063,6 +8535,10 @@ function lossGraph(data) {
   const tog = (k) => { const i = el("input", {type: "checkbox"}); i.checked = !!set[k]; return i; };
   const emOn = tog("emean"), raOn = tog("ravg"), valOn = tog("val");
   const vgOn = el("input", {type: "checkbox"}); vgOn.checked = set.vg !== false;
+  const snapOn = el("input",{type:"checkbox"}); snapOn.checked=set.snapEpochs!==false;
+  snapOn.title="Snap the smaller training graphs to completed epoch boundaries. The combined graph stays step-based.";
+  const rawOn = el("input",{type:"checkbox"}); rawOn.checked=set.trainingRaw!==false;
+  const smoothOn = el("input",{type:"checkbox"}); smoothOn.checked=set.trainingSmooth!==false;
   const em = (data.epoch_mean || []).filter((p) => isFinite(p[2]));
   const ra = (data.running_avg || []).filter((p) => isFinite(p[1]));
   const val = (data.val || []).filter((p) => isFinite(p[2]));
@@ -7076,15 +8552,25 @@ function lossGraph(data) {
   const redraw = () => {
     Object.assign(set, {smooth: Number(smooth.value), log: log.checked, clip: clip.checked, lr: lrOn.checked, pf: pfOn.checked,
       emean: emOn.checked, ravg: raOn.checked, val: valOn.checked, vg: vgOn.checked});
+    if(trainingMotion) Object.assign(set,{trainingRaw:rawOn.checked,trainingSmooth:smoothOn.checked,snapEpochs:snapOn.checked});
     lgSave(set);
     legendFill();
     draw();
+    onSettingsChange?.();
   };
-  for (const i of [smooth, log, clip, lrOn, pfOn, emOn, raOn, valOn, vgOn]) i.addEventListener("input", redraw);
+  for (const i of [smooth, log, clip, lrOn, pfOn, emOn, raOn, valOn, vgOn, rawOn, smoothOn]) i.addEventListener("input", redraw);
+  // Snapping changes only the category charts, not the combined chart or its reveal.
+  snapOn.addEventListener("input",()=>{set.snapEpochs=snapOn.checked;lgSave(set);onSettingsChange?.();});
   // what each line and mark is
   const key = (cls, text) => el("span", {class: "lg-key"}, el("i", {class: "lg-sw " + cls}), text);
   const legend = el("div", {class: "lg-legend"});
-  const legendFill = () => legend.replaceChildren(...[
+  let seriesButtons=[], settingsPanel=null, dismissSettings=null, metrics=null, groupMetrics=null, metadata=null;
+  const legendFill = () => {
+    if(trainingMotion) {
+      seriesButtons.forEach(b=>b._sync());
+      return;
+    }
+    legend.replaceChildren(...[
     key("lg-sw-raw", "loss at each step"), key("lg-sw-smooth", "smoothed loss"),
     hasLr && set.lr ? key("lg-sw-lr", "learning rate (right-hand scale)") : null,
     hasPf && pfOn.checked ? key("lg-sw-pf", "PoLoRA factor size (its own right-hand scale, green)") : null,
@@ -7097,9 +8583,64 @@ function lossGraph(data) {
     ...(set.val && hasVal && set.vg && hasGroups ? Array.from({length: nGroups}, (_x, gi) =>
       el("span", {class: "lg-key"}, vgSwatch(gi), `validation group ${gi + 1}`)) : []),
     em.length ? key("lg-sw-best", "lowest epoch loss") : null, key("lg-sw-epoch", "end of an epoch (e1 is the end of epoch 1)")].filter(Boolean));
+  };
   legendFill();
   const tip = (node, text) => { node.title = text; return node; };
-  box.append(el("div", {class: "field-row loss-graph-ctl"},
+  if(trainingMotion) {
+    box.classList.add("training-loss-compact");
+    const definitions=[
+      ["Smoothed","lg-sw-smooth","Exponential moving average of step loss. Adjust smoothing in graph settings.",smoothOn,true],
+      ["Epoch avg","lg-sw-emean","Mean loss of every step in an epoch.",emOn,em.length>0],
+      ["Running avg","lg-sw-ravg","Kohya-style running mean, which can drift down without improvement.",raOn,ra.length>0],
+      ["Validation","lg-sw-val","Fixed validation loss, using the same images, noise and seed. May have its own teal axis.",valOn,hasVal],
+      ["LR","lg-sw-lr","Learning rate on the right-hand scale.",lrOn,hasLr],
+      ["PoLoRA factor","lg-sw-pf","Factor size on its own right-hand scale; also controls its log lines.",pfOn,hasPf],
+      ["Val. groups","lg-sw-val","Show each validation group's offset trend alongside the validation mean. Exact group values are in the readout.",vgOn,hasGroups]
+    ];
+    for(const [label,cls,description,input,available] of definitions)if(available){
+      const swatch=label==="Val. groups"?vgSwatch(0):el("i",{class:"lg-sw "+cls,"aria-hidden":"true"});
+      const b=trainingLossLegendButton(label,swatch,description,input,redraw);
+      seriesButtons.push(b);legend.append(b);
+    }
+    if(em.length)legend.append(el("span",{class:"lg-static-key",title:"Lowest completed epoch mean, not the best saved checkpoint."},el("i",{class:"lg-sw lg-sw-best"}),"Best epoch"));
+    const groupsButton=hasGroups?seriesButtons[seriesButtons.length-1]:null;
+    if(groupsButton){
+      const sync=groupsButton._sync;
+      groupsButton._sync=()=>{sync();groupsButton.disabled=!valOn.checked;};
+    }
+    legendFill();
+    const smoothingValue=el("output",{text:Number(smooth.value).toFixed(2)});
+    smooth.setAttribute("aria-label","Loss smoothing");
+    smooth.addEventListener("input",()=>smoothingValue.textContent=Number(smooth.value).toFixed(2));
+    settingsPanel=el("details",{class:"lg-settings"},
+      el("summary",{class:"lg-settings-trigger",title:"Graph display options"},
+        el("span",{class:"lg-settings-symbol","aria-hidden":"true",text:"≡"}),"Graph settings"),
+      el("div",{class:"lg-settings-glass"},
+        el("div",{class:"lg-settings-head"},el("span",{text:"Graph settings"}),el("button",{type:"button",class:"lg-settings-close","aria-label":"Close graph settings",text:"×",
+          onclick:()=>{settingsPanel.open=false;settingsPanel.querySelector("summary").focus();}})),
+        el("div",{class:"lg-settings-body"},
+          el("div",{class:"lg-smoothing-head"},el("span",{text:"Smoothing"}),smoothingValue),smooth,
+          tip(ctl("Step loss",rawOn),"Show individual training steps. Hiding this line does not change the graph scale."),
+          ctl("Log scale",log),ctl("Clip outliers",clip),
+          ctl("Snap to epochs",snapOn),
+          el("div",{class:"lg-settings-note",text:"Display only. Training data and saved checkpoints are not changed."})),
+        el("div",{class:"lg-settings-footer"},el("span",{text:"Escape to close"}))));
+    dismissSettings=e=>{
+      if(settingsPanel.open&&!settingsPanel.contains(e.target))settingsPanel.open=false;
+    };
+    document.addEventListener("pointerdown",dismissSettings,true);
+    settingsPanel.addEventListener("keydown",e=>{
+      if(e.key==="Escape"&&settingsPanel.open){e.preventDefault();e.stopPropagation();settingsPanel.open=false;settingsPanel.querySelector("summary").focus();}
+    });
+    metrics=el("div",{class:"lg-metrics"});
+    groupMetrics=el("div",{class:"lg-group-metrics"});
+    metadata=el("div",{class:"lg-metadata"});
+    read.classList.add("lg-header-inspector");
+    legend.setAttribute("role","group");
+    legend.setAttribute("aria-label","Training loss series");
+    box.append(el("div",{class:"lg-compact-header"},legend,read,settingsPanel),
+      svgHost,metrics,el("div",{class:"lg-summary-row"},groupMetrics,metadata));
+  } else box.append(el("div", {class: "field-row loss-graph-ctl"},
     el("span", {class: "field-label", text: "Smoothing:"}), smooth, ctl("Log scale", log), ctl("Clip outliers", clip),
     hasLr ? ctl("Learning rate", lrOn) : null, hasPf ? tip(ctl("PoLoRA factor size", pfOn), "PoLoRA's factor size, on the graph and in the log (its " +
       "\"[polora] step\" lines): one switch for both") : null),
@@ -7215,8 +8756,8 @@ function lossGraph(data) {
       steps = mk("g", {"clip-path": `url(#${id})`, class: "lg-steps-fit"});   // faded: the trends lead
       svg.append(steps);
     }
-    steps.append(mk("polyline", {class: "lg-raw", points: pts.map((p) => `${X(p[0]).toFixed(1)},${YS(p[2]).toFixed(1)}`).join(" ")}));
-    steps.append(mk("polyline", {class: "lg-smooth", points: pts.map((p, i) => `${X(p[0]).toFixed(1)},${YS(sm[i]).toFixed(1)}`).join(" ")}));
+    if(!trainingMotion||rawOn.checked)steps.append(mk("polyline", {class: "lg-raw", points: pts.map((p) => `${X(p[0]).toFixed(1)},${YS(p[2]).toFixed(1)}`).join(" ")}));
+    if(!trainingMotion||smoothOn.checked)steps.append(mk("polyline", {class: "lg-smooth", points: pts.map((p, i) => `${X(p[0]).toFixed(1)},${YS(sm[i]).toFixed(1)}`).join(" ")}));
     const line = (cls, sp, yi, y = Y) => { if (sp.length > 1) svg.append(mk("polyline", {class: cls,
       points: sp.map((p) => `${X(p[0]).toFixed(1)},${y(p[yi]).toFixed(1)}`).join(" ")})); };
     const dots = (cls, sp, yi, label, y = Y) => sp.forEach((p) => {
@@ -7311,14 +8852,41 @@ function lossGraph(data) {
     if (hasLr && set.lr && lrPts.length > 1) axisT(W - 4, "LR", "lg-axis-title lg-lr-axis", "end");
     const cursor = mk("line", {y1: T, y2: H - B, class: "lg-cursor", style: "display:none"});
     svg.append(cursor);
-    const say = (i) => read.textContent = `Step ${pts[i][0]} · epoch ${pts[i][1]} · loss ${pts[i][2].toFixed(4)} ` +
+    const say = (i) => {
+      if(trainingMotion){
+        const p=pts[i], v=val.find(v=>v[0]===p[0]&&v[1]===p[1]);
+        const g=v?gAt.get(`${v[4]||0}:${v[0]}`):null;
+        const fields=[["Step",String(p[0])],["Epoch",String(p[1])],["Loss",p[2].toFixed(4)]];
+        if(p[3]!=null)fields.push(["LR",Number(p[3]).toExponential(2)]);
+        if(v)fields.push(["Validation",v[2].toFixed(4)]);
+        if(g)g.forEach((x,j)=>fields.push(["Group "+(j+1),x==null?"—":Number(x).toFixed(4)]));
+        read.replaceChildren(...fields.map(([k,v])=>el("span",{class:"lg-inspector-value"},el("span",{text:k}),el("b",{text:v}))));
+        return;
+      }
+      read.textContent = `Step ${pts[i][0]} · epoch ${pts[i][1]} · loss ${pts[i][2].toFixed(4)} ` +
       `(smoothed ${sm[i].toFixed(4)})` + (pts[i][3] != null ? ` · LR ${Number(pts[i][3]).toExponential(2)}` : "");
-    const base = () => read.textContent = `${data.steps} steps` +
+    };
+    const base = () => {
+      if(trainingMotion){
+        read.replaceChildren();
+        return;
+      }
+      read.textContent = `${data.steps} steps` +
       (bi >= 0 ? ` · lowest epoch loss ${em[bi][2].toFixed(4)} (epoch ${em[bi][1]})` : "") + (data.stride > 1 ? ` · every ${data.stride}th step drawn` : "") +
       (set.val && hasVal ? ` · validation ${val[val.length - 1][2].toFixed(4)} (best ${Math.min(...val.map((p) => p[2])).toFixed(4)})` : "") +
       (set.val && hasVal && set.vg && hasGroups && gAt.get(`${val[val.length - 1][4] || 0}:${val[val.length - 1][0]}`)
         ? ` · groups ${gAt.get(`${val[val.length - 1][4] || 0}:${val[val.length - 1][0]}`).map((x) => (x == null ? "-" : x.toFixed(4))).join(" / ")}` : "") +
       (data.stop ? ` · stopped early at step ${data.stop.step}, final LoRA = step ${data.stop.best_step} (epoch ${data.stop.best_epoch})` : "");
+    };
+    if(trainingMotion){
+      const stats=trainingLossStats(data,pts,sm,em,val,vgRows,nGroups);
+      metrics.replaceChildren(...stats.rows.map(([label,value,detail,tone])=>el("div",{class:"lg-metric lg-metric-"+tone},
+        el("span",{text:label}),el("b",{text:value}),el("small",{text:detail}))));
+      groupMetrics.hidden=!stats.groups.length;
+      groupMetrics.replaceChildren(...(stats.groups.length?[el("span",{class:"lg-group-label",text:"Latest validation groups"}),...stats.groups.map(([label,value],i)=>
+        el("span",{class:"lg-group-value"},vgSwatch(i),el("span",{text:label}),el("b",{text:value})))]:[]));
+      metadata.replaceChildren(el("span",{text:stats.detail}),...(stats.stopped?[el("span",{class:"lg-stop-note",text:stats.stopped})]:[]));
+    }
     svg.addEventListener("pointermove", (ev) => {
       const r = svg.getBoundingClientRect(), x = x0 + (x1 - x0) * Math.min(1, Math.max(0, ((ev.clientX - r.left) / r.width * W - L) / (W - L - R)));
       let i = 0;
@@ -7327,28 +8895,386 @@ function lossGraph(data) {
       say(i);
     });
     svg.addEventListener("pointerleave", () => { cursor.style.display = "none"; base(); });
+    const firstDraw = !svgHost.firstChild;
     svgHost.replaceChildren(svg);
+    if (trainingMotion) {
+      svgHost.dataset.trainingMotion="loss";
+      if(svgHost._trainingReveal) trainingLossRevealPaint(svgHost,performance.now());
+      else if(firstDraw && !reveal) {
+        svgHost._trainingEntered=true;
+        trainingAnimate(svg,[{opacity:.72},{opacity:1}],{duration:260});
+      } else if(!svgHost._trainingEntered) trainingMotionWatch(svgHost,"loss");
+    }
     base();
   }
-  requestAnimationFrame(draw);               // once it is on the page and has a width
+  let disposed = false;
   let lastW = 0;
-  new ResizeObserver(() => { const w = svgHost.clientWidth; if (w && Math.abs(w - lastW) > 8) { lastW = w; draw(); } })
-    .observe(svgHost);
+  const drawIfMounted = () => { if (!disposed && box.isConnected && !svgHost.firstChild) { lastW=svgHost.clientWidth; draw(); } };
+  requestAnimationFrame(drawIfMounted);     // once it is on the page and has a width
+  const observer = new ResizeObserver(() => {
+    if (!box.isConnected) { if(disposed) observer.disconnect(); return; }
+    const w = svgHost.clientWidth;
+    if (w && Math.abs(w-lastW)>8) { lastW=w; draw(); }
+  });
+  observer.observe(svgHost);
+  box._disposeLoss = () => {
+    disposed=true; observer.disconnect();
+    if(dismissSettings)document.removeEventListener("pointerdown",dismissSettings,true);
+    if (trainingMotion) { trainingLossRevealStop(svgHost); trainingMotionObserver?.unobserve(svgHost); }
+  };
   return box;
 }
 
+// One top-layer dialog, independent of the layered workspace's clipping and stacking contexts.
+let fgGraphDialog = null;
+function fgExpandButton(title, state, data) {
+  const btn = el("button",{type:"button",class:"btn btn-sm fg-graph-expand",text:"↗",
+    title:"Expand "+title,"aria-label":"Expand "+title,"aria-haspopup":"dialog"});
+  btn.addEventListener("click",()=>openTrainingGraph(title,state,data,btn));
+  return btn;
+}
+function closeTrainingGraph() {
+  if (fgGraphDialog?.dialog.open) fgGraphDialog.dialog.close();
+}
+function openTrainingGraph(title,state,data,trigger) {
+  if (fgGraphDialog?.dialog.open) return;
+  const dialog=el("dialog",{class:"fg-graph-dialog","aria-label":title});
+  const close=el("button",{type:"button",class:"btn fg-graph-dialog-close",text:"↙",
+    title:"Restore graph (Esc)","aria-label":"Restore graph"});
+  const content=el("div",{class:"fg-graph-dialog-content"});
+  dialog.append(el("div",{class:"fg-graph-dialog-header"},
+    el("div",{class:"fg-graph-dialog-title"},el("span",{text:"Training  /  Graphs"}),el("strong",{text:title})),close),content,
+    el("div",{class:"fg-graph-dialog-footer",text:"Move across the graph to inspect values · Esc to restore"}));
+  const current={dialog,content,title,state,trigger,grid:null,close};
+  fgGraphDialog=current;
+  close.addEventListener("click",()=>dialog.close());
+  dialog.addEventListener("click",ev=>{if(ev.target===dialog)dialog.close();});
+  dialog.addEventListener("close",()=>{
+    current.grid?._disposeExpanded?.();
+    dialog.remove();
+    if(fgGraphDialog===current)fgGraphDialog=null;
+    const replacement=[...document.querySelectorAll(".fg-graph-expand")].find(b=>b.title==="Expand "+title);
+    (trigger.isConnected?trigger:replacement)?.focus({preventScroll:true});
+  },{once:true});
+  document.body.append(dialog);
+  dialog.showModal();
+  updateTrainingGraph(state,data);
+  close.focus({preventScroll:true});
+}
+function updateTrainingGraph(state,data) {
+  const current=fgGraphDialog;
+  if(!current?.dialog.open)return;
+  if(current.state!==state){closeTrainingGraph();return;}
+  // Recreate the selected view from the same fresh samples and saved view settings.
+  const focused=current.content.contains(document.activeElement)?document.activeElement:null;
+  const selected=focused?.closest(".fg-segmented")?focused.textContent:null;
+  current.grid?._disposeExpanded?.();
+  current.grid=splitTrainingGraphs(data,state,current.title);
+  current.content.replaceChildren(current.grid);
+  if(!current.grid.querySelector(".fg-category-card")){closeTrainingGraph();return;}
+  if(selected)[...current.content.querySelectorAll(".fg-segmented button")].find(b=>b.textContent===selected)?.focus({preventScroll:true});
+}
+const TRAIN_VALIDATION_MODE = "fizgig_training_validation_mode";
+
+function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
+  const grid = el("div", {class:"fg-category-grid" + (onlyTitle ? " fg-category-fullscreen" : "")});
+  grid._disposeExpanded = () => grid.querySelectorAll(".loss-graph-plot").forEach(p=>p._fgResizeObserver?.disconnect());
+  const valid = (v) => v != null && Number.isFinite(Number(v));
+  const rows = (a, i) => (a || []).filter(p => valid(p[0]) && valid(p[i]));
+  const pts = rows(data.points, 2), em = rows(data.epoch_mean, 2), ra = rows(data.running_avg, 1);
+  const val = rows(data.val, 2), lr = rows(pts, 3), pf = rows(data.polora, 1);
+  if (pts.length < 2) return el("div", {class: "field-hint", text: "The graphs fill in as the run trains."});
+  const settings = lgSet();
+  const x0 = Math.min(pts[0][0], val.length ? val[0][0] : pts[0][0]);
+  const x1 = Math.max(pts[pts.length - 1][0], val.length ? val[val.length - 1][0] : x0);
+  const starts = data.epochs || [], emAt = new Map(em.map(p => [p[1], p[0]]));
+  const ends = starts.map((p, i) => [p[0], emAt.get(p[0]) ?? (i + 1 < starts.length ? starts[i + 1][1] - 1 : null)])
+    .filter(p => p[1] != null && p[1] >= x0 && p[1] <= x1);
+  const series = (name, cls, source, yi, dots = false, parts = null) => ({
+    name, cls, dots, parts: (parts || [source]).map(part => part.map(p => [Number(p[0]), Number(p[yi])]))
+  });
+  const lowest = (a) => a.reduce((best, p) => !best || p[2] < best[2] ? p : best, null);
+  const ns = "http://www.w3.org/2000/svg";
+  const mk = (tag, attrs) => {
+    const node = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+    return node;
+  };
+  const fmt = (v, rate) => rate ? Number(v).toExponential(2) : Number(v).toPrecision(4);
+  function chart(title, lines, options = {}, target = grid) {
+    if (onlyTitle && title !== onlyTitle) return;
+    const panel = el("div", {class:"fg-dashboard-card fg-category-card"});
+    if (!onlyTitle && options.externalHeading) panel.classList.add("fg-category-no-heading");
+    const legend = el("div", {class: "lg-legend"});
+    const read = el("div", {class: "field-hint loss-graph-read"});
+    const host = el("div", {class: "loss-graph-plot"});
+    if (!options.externalHeading || onlyTitle)
+      panel.append(el("div", {class:"fg-card-heading"}, el("span",{text:title}), ...(onlyTitle ? [] : [fgExpandButton(title,dashboard,data)])));
+    panel.append(host, legend, read);
+    target.append(panel);
+    if (!lines.some(s => s.parts.some(p => p.length))) {
+      host.append(el("div", {class: "field-hint", text: options.empty || "Waiting for data."}));
+      host.classList.add("fg-category-empty");
+      return;
+    }
+    let lastSize = "";
+    const draw = () => {
+    // Match the actual content box in both dashboard and popup; avoid letterboxing.
+    const W = host.clientWidth, H = host.clientHeight;
+    if(W<100 || H<100)return; // hidden disclosure / tab, observed again when shown
+    const size = W + ":" + H;
+    if(size===lastSize)return;
+    const firstDraw = !lastSize;
+    lastSize=size;
+    legend.replaceChildren();
+    const L = 62, R = 14, T = 12, B = 27;
+    const log = !!options.log;
+    const tf = v => log ? Math.log10(Math.max(v, 1e-8)) : v;
+    const values = lines.flatMap(s => s.parts.flatMap(p => p.map(q => q[1])));
+    let range = options.range || trendRange(options.fit || values, log, options.minFrac || 0.05);
+    if (!range) range = [0, 1];
+    const [lo, hi] = range;
+    const X = x => L + (W - L - R) * (x1 === x0 ? .5 : (x - x0) / (x1 - x0));
+    const Y = v => T + (H - T - B) * (1 - (tf(v) - lo) / (hi - lo));
+    const svg = mk("svg", {viewBox: `0 0 ${W} ${H}`, class: "loss-graph-svg", role: "img", "aria-label": title});
+    const addText = (x, y, label, anchor = "end") => {
+      const n = mk("text", {x, y, class: "lg-axis", "text-anchor": anchor});
+      n.textContent = label; svg.append(n);
+    };
+    for (const f of [0, .5, 1]) {
+      const v = lo + (hi - lo) * f, y = T + (H - T - B) * (1 - f);
+      svg.append(mk("line", {x1: L, x2: W - R, y1: y, y2: y, class: "lg-grid"}));
+      addText(L - 6, y + 4, fmt(log ? 10 ** v : v, options.rate));
+    }
+    const every = Math.max(1, Math.ceil(ends.length / 8));
+    ends.forEach(([ep, step], i) => {
+      svg.append(mk("line", {x1: X(step), x2: X(step), y1: T, y2: H - B, class: "lg-epoch"}));
+      if (i % every === 0) addText(X(step) - 2, H - 8, "e" + ep);
+    });
+    if (!ends.length) { addText(L, H - 8, String(x0), "start"); addText(W - R, H - 8, String(x1)); }
+    const id = "lg-clip-" + (++lgClipN), cp = mk("clipPath", {id});
+    cp.append(mk("rect", {x: L, y: T, width: W - L - R, height: H - T - B}));
+    svg.append(cp);
+    const plot = mk("g", {"clip-path": "url(#" + id + ")", class:"fg-category-series"}); svg.append(plot);
+    const entries = [];
+    for (const s of lines) {
+      const all = s.parts.flat().sort((a,b)=>a[0]-b[0]);
+      if (!all.length) continue;
+      legend.append(el("span", {class: "lg-key"}, s.group != null ? vgSwatch(s.group) :
+        el("i", {class: "lg-sw lg-sw-" + s.cls.replace("lg-", "")}), s.name));
+      entries.push([s, all]);
+      for (const part of s.parts) {
+        if (part.length > 1) plot.append(mk("polyline", {class: s.cls,
+          points: part.map(p => X(p[0]).toFixed(1) + "," + Y(p[1]).toFixed(1)).join(" ")}));
+        if (s.dots || part.length === 1) for (const p of part) {
+          const dot = s.group != null ? vgMark(mk, s.group, X(p[0]), Y(p[1]), "lg-vg-dot lg-vg-dot-" + (s.group + 1)) :
+            mk("circle", {cx: X(p[0]), cy: Y(p[1]), r: 3, class: s.cls + "-dot", fill: "var(--accent)"});
+          const t = mk("title", {}); t.textContent = s.name + " · step " + p[0] + ": " + fmt(p[1], options.rate);
+          dot.append(t); plot.append(dot);
+        }
+      }
+    }
+    if (options.best) {
+      const p = options.best;
+      const dot = mk("circle", {cx: X(p[0]), cy: Y(p[2]), r: 5, class: "lg-best"});
+      const t = mk("title", {}); t.textContent = "Best · step " + p[0] + ": " + fmt(p[2]);
+      dot.append(t); plot.append(dot);
+    }
+    if (data.stop && data.stop.step >= x0 && data.stop.step <= x1) {
+      const x = X(data.stop.step);
+      const mark = mk("line", {x1: x, x2: x, y1: T, y2: H - B, class: "lg-stop"});
+      const t = mk("title", {}); t.textContent = "Early stop at step " + data.stop.step; mark.append(t); svg.append(mark);
+    }
+    const cursor = mk("line", {y1: T, y2: H - B, class: "lg-cursor", style: "display:none"});
+    const epochLabel = mk("g", {style:"display:none;pointer-events:none", "aria-hidden":"true"});
+    const epochBg = mk("rect", {rx:5, height:22, fill:"var(--bg-raised)", stroke:"var(--border)"});
+    const epochText = mk("text", {y:15, fill:"var(--text-primary)", "font-size":11, "font-weight":600});
+    epochLabel.append(epochBg,epochText);
+    svg.append(cursor,epochLabel); host.replaceChildren(svg);
+    host._categoryKey = title;
+    if (host._trainingReveal) trainingLossRevealPaint(host,performance.now());
+    if (onlyTitle || dashboard.seen.has(title) || options.modeChange) host._trainingEntered = true;
+    else host.dataset.trainingMotion = "loss";
+    if (!onlyTitle && options.modeChange && firstDraw) requestAnimationFrame(()=>trainingAnimate(svg,[{opacity:.45},{opacity:1}],{duration:180}));
+    else if (!host._trainingEntered) requestAnimationFrame(()=>trainingMotionWatch(host,"loss"));
+    const base = () => { read.textContent = entries.map(([s, a]) => s.name + " " + fmt(a[a.length - 1][1], options.rate)).join(" · "); };
+    const nearest = (a, step) => {
+      let l = 0, h = a.length - 1;
+      while (l < h) { const m = Math.floor((l + h) / 2); if (a[m][0] < step) l = m + 1; else h = m; }
+      return l > 0 && Math.abs(a[l-1][0] - step) <= Math.abs(a[l][0] - step) ? a[l-1] : a[l];
+    };
+    svg.addEventListener("pointermove", ev => {
+      const r = svg.getBoundingClientRect();
+      if (!r.width) return;
+      const pointerX = (ev.clientX-r.left)/r.width*W;
+      const rawStep = x0 + (x1 - x0) * Math.max(0, Math.min(1, (pointerX-L)/(W-L-R)));
+      const {step,epoch} = trainingEpochHover(ends,rawStep,settings.snapEpochs!==false);
+      const cx = X(step);
+      cursor.setAttribute("x1", cx); cursor.setAttribute("x2", cx); cursor.style.display = "";
+      epochLabel.style.display = epoch == null ? "none" : "";
+      if (epoch != null) {
+        epochText.textContent = "Epoch " + epoch;
+        epochText.setAttribute("x",8);
+        const width = Math.ceil(epochText.getComputedTextLength())+16;
+        epochBg.setAttribute("width",width);
+        const px = Math.max(L,Math.min(W-R-width,cx+9+width<=W-R ? cx+9 : cx-width-9));
+        const py = Math.max(T,Math.min(H-B-22,(ev.clientY-r.top)/(r.height||H)*H-28));
+        epochLabel.setAttribute("transform","translate("+px+" "+py+")");
+      }
+      read.textContent = entries.map(([s, a]) => { const p = nearest(a, step); return s.name + " " + fmt(p[1], options.rate) + " (step " + p[0] + ")"; }).join(" · ");
+    });
+    svg.addEventListener("pointerleave", () => { cursor.style.display = "none"; epochLabel.style.display = "none"; base(); });
+    base();
+    };
+    const observer=new ResizeObserver(()=>{if(host.isConnected)draw();});
+    host._fgResizeObserver=observer;
+    observer.observe(host);
+    requestAnimationFrame(()=>{if(host.isConnected)draw();});
+  }
+  let avg = null;
+  const smooth = pts.map(p => [p[0], avg = avg == null ? Number(p[2]) : settings.smooth * avg + (1 - settings.smooth) * Number(p[2])]);
+  let fit = pts.map(p => Number(p[2])).concat(smooth.map(p => p[1]));
+  if (settings.clip && pts.length > 20) {
+    const sorted = pts.map(p => Number(p[2])).sort((a,b) => a-b);
+    fit = [sorted[Math.floor(sorted.length*.01)], sorted[Math.ceil(sorted.length*.99)-1]].concat(smooth.map(p => p[1]));
+  }
+
+  // One validation category, with separately fitted views of real loss values.
+  // Keep sections separate if a resume changes the validation configuration.
+  const sections = valSections(val);
+  const average = series("Average", "lg-val", val, 2, true, sections);
+  const vgRows = (data.val_groups || []).filter(g => Array.isArray(g[2]));
+  const nGroups = vgRows.reduce((m,g) => Math.max(m,g[2].length),0);
+  const groups = nGroups > 1 && val.length ? Array.from({length: nGroups}, (_,gi) => ({
+    ...series("Group " + (gi+1), "lg-vg lg-vg-" + (gi+1), [], 2, true, valGroupParts(val,vgRows,gi)), group: gi
+  })).filter(s => s.parts.some(p => p.length)) : [];
+  const validationPanel = el("div", {class:"fg-validation-card"});
+  const validationBody = el("div", {class:"fg-validation-body"});
+  const modes = [["all", "All"], ["average", "Avg. validation"], ["groups", "Groups"]];
+  const toolbar = el("div", {class:"fg-segmented"});
+  toolbar.setAttribute("aria-label", "Validation graph view");
+  const indicator = el("span",{class:"fg-segment-indicator","aria-hidden":"true"});
+  toolbar.append(indicator);
+  const buttons = modes.map(([id, label]) => {
+    const btn = el("button", {class: "btn btn-sm", type: "button", text: label});
+    if (id === "groups" && !groups.length) { btn.disabled = true; btn.title = "No validation group data"; }
+    toolbar.append(btn);
+    btn.addEventListener("click", () => showValidation(id, true));
+    return [id, btn];
+  });
+  let mode = "all";
+  try {
+    const saved = localStorage.getItem(TRAIN_VALIDATION_MODE);
+    if (modes.some(([id]) => id === saved)) mode = saved;
+  } catch (_) {}
+  function showValidation(next, persist = false) {
+    if (next === "groups" && !groups.length) next = "all";
+    if (persist) try { localStorage.setItem(TRAIN_VALIDATION_MODE, next); } catch (_) {}
+    for (const [id, btn] of buttons) {
+      btn.setAttribute("aria-pressed", String(id === next));
+      btn.style.fontWeight = id === next ? "600" : "";
+    }
+    indicator.style.transform = "translateX(" + (100 * modes.findIndex(([id])=>id===next)) + "%)";
+    const lines = next === "average" ? [average] : next === "groups" ? groups : [average, ...groups];
+    for (const old of validationBody.querySelectorAll(".loss-graph-plot")) {
+      trainingLossRevealStop(old); trainingMotionObserver?.unobserve(old); old._fgResizeObserver?.disconnect();
+    }
+    if (persist) dashboard.seen.add("Validation loss");
+    validationBody.replaceChildren();
+    chart("Validation loss", lines, {log: settings.log, minFrac: .01,
+      best: next === "groups" ? null : lowest(sections[sections.length - 1] || []),
+      empty: "No validation checks recorded yet.", modeChange:persist, externalHeading:!onlyTitle}, validationBody);
+    if(onlyTitle && persist) dashboard.refreshCategories?.();
+  }
+  if(!onlyTitle || onlyTitle==="Validation loss"){
+    if(onlyTitle)validationPanel.append(toolbar, validationBody);
+    else validationPanel.append(el("div",{class:"fg-card-heading fg-validation-heading"},
+      el("span",{text:"Validation loss"}),toolbar,fgExpandButton("Validation loss",dashboard,data)),validationBody);
+    grid.append(validationPanel);
+    showValidation(mode);
+  }
+  chart("Epoch & running averages", [series("Epoch average", "lg-emean", em, 2, true), series("Running average", "lg-ravg", ra, 1)],
+    {fit: em.map(p => p[2]).concat(raFit(ra, starts).map(p => p[1])), log: settings.log, best: lowest(em), empty: "Waiting for epoch averages."});
+  chart("Training loss", [series("Step loss", "lg-raw", pts, 2), series("Smoothed", "lg-smooth", smooth, 1)], {fit, log: settings.log});
+  if (lr.length) chart("Learning rate", [series("Learning rate", "lg-lr", lr, 3)], {range: [0, lrAxis(lr.map(p => p[3])).top], rate: true});
+  if (pf.length) chart("PoLoRA factor size", [series("Factor size", "lg-pf", pf, 1)], {range: [0, Math.max(...pf.map(p => p[1])) * 1.1 || 1]});
+  return grid;
+}
+
+// Category charts are supplementary; the existing compact combined chart remains authoritative.
+function trainingLossDashboard(data, {reveal = false, state}) {
+  const root = el("div",{class:"fg-training-dashboard"});
+  const categories = el("div",{class:"fg-category-area"});
+  const remember = () => {
+    for (const plot of categories.querySelectorAll(".loss-graph-plot")) {
+      if (plot._trainingEntered && plot._categoryKey) state.seen.add(plot._categoryKey);
+      trainingLossRevealStop(plot);
+      plot._fgResizeObserver?.disconnect();
+      trainingMotionObserver?.unobserve(plot);
+    }
+  };
+  const refresh = () => {
+    remember();
+    categories.replaceChildren(splitTrainingGraphs(data,state));
+    requestAnimationFrame(trainingMotionScan);
+  };
+  state.refreshCategories=refresh;
+  const combined = lossGraph(data,{trainingMotion:true,reveal,onSettingsChange:refresh});
+  root.append(combined,categories);
+  refresh();
+  root._disposeLoss = () => { combined._disposeLoss?.(); remember(); };
+  return root;
+}
+
 // the run card's graph: the run training now (here or in the desktop app), every 10 s while it trains
+function drawTrainingLoss(d) {
+  if (activeTab() !== "training" || document.hidden) return;
+  const host = $("runLoss");
+  const graph = host.firstElementChild;
+  const runKey = String(S.run?.lora || "") + ":" + String(S.run?.started_at || "");
+  const sameRun = host._categoryState?.runKey === runKey;
+  if (sameRun && (host._lossData === d && graph)) return;
+  // Don't replace a graph control while the user is adjusting it.
+  if (graph?.querySelector(".lg-settings[open]") || graph?.contains(document.activeElement) || graph?.matches(":hover")) return;
+  if (!d || !d.points || d.points.length < 2) {
+    closeTrainingGraph();
+    graph?._disposeLoss?.(); host.replaceChildren(); host._lossSignature = null; host._lossData=null; host._lossRevealed=false; return;
+  }
+  const signature = JSON.stringify(d);
+  if (sameRun && (host._lossSignature === signature && graph)) {host._lossData=d;return;}
+  // Keep an in-progress entrance intact; the next poll can use the newer cached data.
+  if (sameRun && graph && [...graph.querySelectorAll(".loss-graph-plot")].some(plot=>plot._trainingReveal)) return;
+  // The new series is rendered using its own real axes. Do not tween data
+  // coordinates across a changed scale or fabricate intermediate loss values.
+  const newRun = !sameRun || host._categoryState.step > d.points[d.points.length-1][0];
+  if (newRun) {
+    closeTrainingGraph();
+    host._categoryState = {runKey,seen:new Set()};
+    host._lossRevealed = false;
+  }
+  host._categoryState.step = d.points[d.points.length-1][0];
+  const oldPlot = graph?.querySelector(".loss-graph-plot");
+  if (!newRun && oldPlot?._trainingEntered) host._lossRevealed = true;
+  const reveal = !host._lossRevealed;
+  graph?._disposeLoss?.();
+  host.replaceChildren(trainingLossDashboard(d,{reveal,state:host._categoryState}));
+  host._lossSignature = signature;
+  host._lossData = d;
+  updateTrainingGraph(host._categoryState,d);
+}
 async function runLossTick(training) {
   const now = Date.now();
-  if (!training && S.lossDone) return;
-  if (training && now - (S.lossAt || 0) < 10000) return;
+  // Render cached results on return even for a completed run or throttled poll.
+  if ((!training && S.lossDone) || (training && now - (S.lossAt || 0) < 10000)) {
+    if (S.trainingLossData) drawTrainingLoss(S.trainingLossData);
+    return;
+  }
   S.lossAt = now; S.lossDone = !training;
   const d = await api("/api/runs/loss?live=1").catch(() => null);
   sideSpark(d); // the sidebar sparkline stays current even when Training is not open
-  if (activeTab() !== "training" || document.hidden) return;
-  const host = $("runLoss");
-  if (!d || !d.points || d.points.length < 2) { host.replaceChildren(); return; }
-  host.replaceChildren(lossGraph(d));
+  if (!d) return; // keep the last valid chart through a transient network failure
+  S.trainingLossData = d;
+  drawTrainingLoss(d);
 }
 
 // a form value as the tab shows it: the row's default while it's never been set
@@ -7414,7 +9340,7 @@ async function loadIntoForm(s) {
   saveState();
   // the Samples gallery follows this job (its previews and likeness scores) until Back or a run starts
   viewJob({lora: S.values.LORA_NAME || "", output_dir: S.values.LORA_OUTPUT_DIR || S.outputDefault || ""});
-  showTab("training");
+  showTab("training"); trainingLeaf("settings",{restore:false});
 }
 
 // a queued run being edited: Add to queue saves it back in its place
@@ -7618,6 +9544,7 @@ async function loadPrep() {
   pollPrep();
   lookPoll();
   maskInfo();
+  detectorResume();
 }
 
 // Image Prep's Make masks (fizgig/dataset/automask.py through prep_jobs.start_masks): the same job and log as a prep run
@@ -7679,18 +9606,22 @@ async function maskInfo() {
     $("maskSamDrawn").addEventListener("change", () => { maskSamDrawnWords(S.prep.maskOpts || r); maskSamSave();
       maskShow(S.prep.maskOpts || r); });
     $("maskSamPreview").addEventListener("click", maskSamPreview);
-    // Just hide the watermarks: its own radio, beside the finder's kinds (quick) or the words (SAM 3.1)
+    // Explicit subject/watermark mode; keep the stored subject method when switching.
     $("maskWmOnly").checked = !!sv.maskWmOnly;
-    $("maskWmTrace").checked = sv.maskWmTrace !== false;
+    $("maskWmTrace").checked = sv.maskWmTrace === true || (sv.maskWmTrace == null && !!r.sam?.path);
     if (sv.maskWmScore != null) $("maskWmScore").value = sv.maskWmScore;
     $("maskWmScoreVal").textContent = Number($("maskWmScore").value).toFixed(2);
     $("maskWmScore").addEventListener("input", () => {
       $("maskWmScoreVal").textContent = Number($("maskWmScore").value).toFixed(2); });
     $("maskWmScore").addEventListener("change", () => { S.prepSaved = {...(S.prepSaved || {}),
       maskWmScore: Number($("maskWmScore").value)}; api("/api/state", {prep: S.prepSaved}).catch(() => {}); });          // on unless turned off (needs SAM 3.1)
-    $("maskWmTrace").addEventListener("change", () => { S.prepSaved = {...(S.prepSaved || {}),
-      maskWmTrace: $("maskWmTrace").checked}; api("/api/state", {prep: S.prepSaved}).catch(() => {}); });
+    $("maskWmMethod").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => {
+      $("maskWmTrace").checked = b.dataset.trace === "1";
+      S.prepSaved = {...(S.prepSaved || {}), maskWmTrace: $("maskWmTrace").checked};
+      api("/api/state", {prep: S.prepSaved}).catch(() => {}); maskShow(S.prep.maskOpts || r);
+    }));
     $("maskWatermarks").addEventListener("change", () => maskShow(S.prep.maskOpts || r));
+    $("maskSubject").addEventListener("change", () => maskShow(S.prep.maskOpts || r));
     const wmPick = (on) => { $("maskWmOnly").checked = on;
       if (on) document.querySelectorAll('input[name="maskKind"]').forEach((i) => { i.checked = false; });
       else if (!document.querySelector('input[name="maskKind"]:checked')) {
@@ -7699,14 +9630,24 @@ async function maskInfo() {
       }
       S.prepSaved = {...(S.prepSaved || {}), maskWmOnly: on};
       api("/api/state", {prep: S.prepSaved}).catch(() => {}); maskShow(S.prep.maskOpts || r); };
-    $("maskWmOnly").addEventListener("change", () => wmPick(true));
+    $("maskWmMode").addEventListener("click", () => wmPick(true));
+    $("maskWmBack").addEventListener("click", () => wmPick(false));
+    $("maskWmInstall").addEventListener("click", maskWatermarkInstall);
+    $("maskWmConfirm").addEventListener("change", () => maskWatermarkInstallShow(S.prep.maskOpts || r));
+    $("maskWmConfigure").addEventListener("click", async () => {
+      const opts=await api("/api/prep/options").catch(()=>null);
+      if(opts?.face_settings)faceSettingsShow(opts.face_settings);
+      $("prepChars").style.display="";
+      $("prepChars").open = true; $("prepDetectorsBox").open = true;
+      $("prepDetectorsBox").scrollIntoView({block:"center",behavior:"smooth"});
+    });
     $("maskSamWords").addEventListener("change", () => wmPick(false));
     const saved = (S.prepSaved || {}).maskKind || "person";
     for (const [k, label] of Object.entries(r.kinds)) {
       $("maskKinds").append(el("label", {class: "radio-label"}, el("input", {type: "radio", name: "maskKind", value: k,
         checked: k === saved && !sv.maskWmOnly, onchange: () => { $("maskWmOnly").checked = false;
           S.prepSaved = {...(S.prepSaved || {}), maskKind: k, maskWmOnly: false};
-          api("/api/state", {prep: S.prepSaved}).catch(() => {}); maskShow(r); }}), " ",
+          api("/api/state", {prep: S.prepSaved}).catch(() => {}); maskShow(S.prep.maskOpts || r); }}), " ",
         el("span", {class: "mask-kind-label", "data-kind": k, text: label})),
         el("div", {class: "field-hint radio-hint", "data-kind-hint": k, text: MASK_HINTS[k] || ""}));
     }
@@ -7730,13 +9671,24 @@ function maskSamDrawnWords(r) {
 function maskSamShow(r) {
   const on = $("maskSam").checked, sam = r.sam || {}, f = sam.fetch || {}, wm = $("maskWmOnly").checked;
   $("maskSamBox").style.display = on && !wm ? "" : "none";
-  $("maskSamWordsRow").style.display = on ? "" : "none";
+  $("maskSamWordsRow").style.display = on && !wm ? "" : "none";
+  $("maskMethodStep").style.display = wm ? "none" : "";
+  $("maskMethod").style.display = wm ? "none" : "";
+  $("maskTargetStep").style.display = wm ? "none" : "";
+  $("maskOptionsStep").style.display = wm ? "none" : "";
+  for (const [id, active] of [["maskWmBack", !wm], ["maskWmMode", wm]]) {
+    $(id).classList.toggle("active", active);
+    $(id).setAttribute("aria-pressed", String(active));
+  }
   $("maskSamWords").checked = on && !wm;
   const rb = $("maskRmbg").checked;
-  $("maskKinds").style.display = on || rb ? "none" : "";
+  $("maskKinds").style.display = on || rb || wm ? "none" : "";
   $("maskWhoBox").style.display = on || wm || rb ? "none" : "";
-  $("maskMethod").querySelectorAll("button").forEach((b) => b.classList.toggle("active",
-    b.dataset.sam === (rb ? "2" : on ? "1" : "0")));
+  $("maskMethod").querySelectorAll("button").forEach((b) => {
+    const active = b.dataset.sam === (rb ? "2" : on ? "1" : "0");
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-pressed", String(active));
+  });
   const who = maskWho();
   $("maskMethodHint").textContent = rb ? "Bria's RMBG-3.0: a Fibo 2.0 edit that paints a soft alpha matte, the " +
     "best at fur, hair and whiskers. No typing; it masks the whole subject. An 8B model: about 17 GB of downloads " +
@@ -7746,8 +9698,15 @@ function maskSamShow(r) {
     "\"the dog\") and it finds it, with sharper edges. A 1.75 GB download, once; it runs on the GPU." :
     "Finds the person or character for you, no typing: pick who's in your pictures, then what the masks show. " +
     "Small and quick, on the CPU." + (wm ? " Just hide the watermarks uses only the watermark detectors, either way." : "");
+  const help = $("maskMethodHint");
+  help.title = help.textContent;
+  help.textContent = wm ? "Existing masks are preserved unless Replace masks is enabled." :
+    rb ? "Soft foreground or background mattes · NVIDIA GPU · non-commercial weights" :
+    on ? "Specify what to learn or exclude using words." : "Automatic person or character masks.";
+  help.style.display = wm ? "none" : "";
   $("maskWhoHint").textContent = MASK_WHO_HINTS[who] || "";
-  $("maskRunHint").textContent = wm ? "It runs the watermark detectors on the CPU, a fraction of a second a picture." :
+  $("maskRunHint").textContent = wm ? ($("maskWmTrace").checked ?
+    "YOLO finds the watermarks; SAM refines their shapes." : "YOLO runs on the CPU, a fraction of a second per picture.") :
     rb ? ($("maskRmbgRefinish").checked ? "It remakes the masks from the saved mattes on the CPU, no model." :
       "It runs on the GPU: the text encoder reads every picture first, then RMBG-3.0 paints the mattes, several " +
       "seconds a picture (INT8 with some blocks streamed from RAM on a 12 GB card; loading it needs about 20 GB " +
@@ -7761,8 +9720,11 @@ function maskSamShow(r) {
   $("maskSamDrawnHint").textContent = "SAM then keeps finds it's 40% sure of instead of 50%, and Only my subject " +
     "outlines each figure as a character instead of a person. Ticked while Mask these says \"person\", it fills in \"" +
     (sam.drawn_words || []).join(", ") + "\".";
-  const st = $("maskSamState");
-  st.style.display = on && !wm ? "" : "none";
+  const st = $("maskSamState"), subjectSam = on && !wm;
+  const watermarkSam = (wm || $("maskWatermarks").checked) && $("maskWmTrace").checked;
+  const mount = $(subjectSam ? "maskSamSubjectMount" : "maskSamWatermarkMount");
+  if (st.parentElement !== mount) mount.append(st);
+  st.style.display = subjectSam || watermarkSam ? "" : "none";
   if (f.state === "running") {
     st.replaceChildren(`Downloading SAM 3.1: ${f.gb} of ${f.of} GB …`);
     clearTimeout(S.prep.samTimer);
@@ -7778,7 +9740,7 @@ function maskSamShow(r) {
   }
   maskCharShow(r);
   maskRmbgShow(r);
-  $("maskSamPreview").disabled = !!maskBlocked(r) || S.prep.running || (rb && $("maskRmbgRefinish").checked);
+  $("maskSamPreview").disabled = !!maskBlocked(r) || S.prep.running || !!S.prep.previewBusy || (rb && !wm && $("maskRmbgRefinish").checked);
 }
 // the character finder's file (drawn and furry pictures): downloaded from here, like SAM 3.1
 function maskCharShow(r) {
@@ -7875,7 +9837,7 @@ function maskRmbgBlocked(r) {
 function maskRmbgShow(r) {
   const rb = $("maskRmbg").checked, wm = $("maskWmOnly").checked, rm = r.rmbg || {}, f = rm.fetch || {};
   $("maskRmbgModelBox").style.display = rb && !wm ? "" : "none";
-  $("maskRmbgBox").style.display = rb ? "" : "none";
+  $("maskRmbgBox").style.display = rb && !wm ? "" : "none";
   $("maskRmbgEdges").style.display = wm ? "none" : "";
   if (!rb) return;
   const kinds = [...document.querySelectorAll('input[name="maskRmbgKind"]')];
@@ -7908,9 +9870,55 @@ function maskRmbgShow(r) {
         (v.gated ? " Bria's repo is gated: accept its form on Hugging Face and log in first." : "")}));
   }
 }
+// Watermark installation stays on Image Prep. Credentials are one-time only.
+function maskWatermarkInstallShow(r) {
+  const w=r.watermark||{}, f=w.fetch||{}, models=w.models||[];
+  detectorLog("Watermark detectors", f);
+  const want=$("maskWmOnly").checked||$("maskWatermarks").checked, running=f.state==="running"||!!S.prep.wmInstalling;
+  const built=models.filter(m=>!m.custom), missing=built.some(m=>!m.installed);
+  const needs=built.some(m=>!m.installed||!m.on);
+  $("maskWmSetup").style.display=want||running?"":"none";
+  const ready=models.filter(m=>m.usable&&m.on).map(m=>m.label).join(", ");
+  const invalid=models.filter(m=>m.installed&&!m.usable).map(m=>m.label).join(", ");
+  const result=(ready?"Ready: "+ready:"No enabled, usable watermark detector.")+(invalid?" · Unreadable: "+invalid:"");
+  $("maskWmInstallStatus").textContent=running?(f.message||"Starting installation…")+
+    (f.total?" · "+(f.done/1048576).toFixed(1)+" / "+(f.total/1048576).toFixed(1)+" MiB":""):
+    [result,S.prep.wmError||(f.state==="failed"?f.message:"")].filter(Boolean).join(" · ");
+  $("maskWmInstallForm").style.display=needs&&!running?"":"none";
+  $("maskWmDownloadConsent").style.display=missing?"":"none";
+  $("maskWmInstall").textContent=missing?"Download watermark detectors":"Enable watermark detectors";
+  $("maskWmInstall").disabled=running||S.prep.running||(missing&&!$("maskWmConfirm").checked);
+  if(running){
+    clearTimeout(S.prep.wmTimer);
+    S.prep.wmTimer=setTimeout(maskInfo,1500);
+  }
+}
+async function maskWatermarkInstall(){
+  if(S.prep.wmInstalling)return;
+  S.prep.wmInstalling=true;
+  S.prep.wmError="";
+  const token=$("maskWmToken").value, confirmed=$("maskWmConfirm").checked;
+  $("maskWmToken").value="";
+  maskShow(S.prep.maskOpts||{});
+  try{
+    const ans=await api("/api/masks/watermark_fetch",{token,confirmed});
+    if(S.prep.maskOpts?.watermark)S.prep.maskOpts.watermark.fetch=ans.fetch;
+  }catch(e){S.prep.wmError=e.message;}
+  finally{
+    S.prep.wmInstalling=false;
+    await maskInfo();
+    if(S.prep.maskOpts)maskShow(S.prep.maskOpts);
+  }
+}
 // why Make masks / Preview can't go yet ("" when they can)
 function maskBlocked(r) {
   if (!r.pictures) return "No pictures in the training folder.";
+  if ($("maskWmOnly").checked || $("maskWatermarks").checked) {
+    const w=r.watermark||{};
+    if (S.prep.wmInstalling || w.fetch?.state==="running") return "Installing watermark detectors…";
+    if (!w.ready) return "Install or enable a watermark detector first.";
+    if ($("maskWmTrace").checked && !(r.sam || {}).path) return "Download SAM 3.1 first, or choose YOLO.";
+  }
   if ($("maskWmOnly").checked) return "";
   if ($("maskRmbg").checked) return maskRmbgBlocked(r);
   if ($("maskSam").checked) return (r.sam || {}).path ? "" : "Download SAM 3.1 first.";
@@ -7921,7 +9929,14 @@ function maskBlocked(r) {
   return "";
 }
 async function maskSamPreview() {
+  if (S.prep.previewBusy || S.prep.running || !S.imageFolder) return;
+  S.prep.previewBusy = true;
+  const folder = S.imageFolder;
   const wm = $("maskWmOnly").checked, sam = $("maskSam").checked && !wm, rb = $("maskRmbg").checked && !wm;
+  const combined = !wm && $("maskWatermarks").checked;
+  const subjectOnly = !wm && $("maskSubject").checked;
+  const previewScope = combined || subjectOnly ? " Subject preview only; extra exclusions are applied when making masks." : "";
+  $("maskRun").disabled = true;
   $("maskSamPrevState").textContent = wm ? "Finding watermarks …" : rb ? "Making two mattes (it loads the text " +
     "encoder, then RMBG-3.0: a minute or two) …" : sam ? "Finding them (the first time loads SAM 3.1, a few seconds) …" :
     "Finding them …";
@@ -7935,15 +9950,23 @@ async function maskSamPreview() {
       exclude: $("maskSamExclude").value, drawn: $("maskSamDrawn").checked, shown: S.prep.samShown}) :
       await api("/api/masks/quick_preview", {folder: S.imageFolder, kind, who: maskWho(), shown: S.prep.samShown,
         wm_only: wm, overwrite: $("maskReplace").checked, wm_trace: wmTrace(), wm_score: Number($("maskWmScore").value)});
+    if (folder !== S.imageFolder || wm !== $("maskWmOnly").checked ||
+        (!wm && (sam !== $("maskSam").checked || rb !== $("maskRmbg").checked))) {
+      $("maskSamPrevState").textContent = "Settings changed. Preview again.";
+      return;
+    }
     S.prep.samShown = r.fresh ? r.fresh : [...S.prep.samShown, ...r.pictures.map((p) => p.name)];
     const by = (p) => !sam && !wm && maskWho() === "auto" ? (p.by === "photo" ? " · photo" : " · character") : "";
     $("maskSamPreviews").replaceChildren(...r.pictures.map((p) => el("figure", {class: "mask-sam-shot"},
       el("img", {src: p.src, alt: p.name}),
       el("figcaption", {text: maskShotCaption(p, wm) + by(p)}))));
     $("maskSamPrevState").textContent = "Blue is what the LoRA learns; nothing is saved yet. Press again for two " +
-      `more (${Math.min(S.prep.samShown.length, r.of)} of ${r.of} seen).`;
+      `more (${Math.min(S.prep.samShown.length, r.of)} of ${r.of} seen).` + previewScope;
   } catch (e) { $("maskSamPrevState").textContent = e.message; }
-  $("maskSamPreview").disabled = false;
+  finally {
+    S.prep.previewBusy = false;
+    if (S.prep.maskOpts) maskShow(S.prep.maskOpts);
+  }
 }
 // a preview's caption: p.cover is the share the LoRA learns (blue). Watermarks: the share left out, or just the note
 // when none was found (never "100% masked" for a picture with no mask).
@@ -7985,7 +10008,6 @@ function maskShow(r) {
   if (!$("maskSam").checked) maskKindsShow(r);
   if (wm) document.querySelectorAll('input[name="maskKind"]').forEach((i) => { i.checked = false; });
   const kind = (document.querySelector('input[name="maskKind"]:checked') || {}).value || "person";
-  maskSamShow(r);
   const sam = $("maskSam").checked, who = maskWho(), rb = $("maskRmbg").checked;
   $("maskInfo").textContent = !r.available && !sam && !rb && !wm && who !== "drawn" ? "Making masks needs an update: run update_fizgig to add its one new " +
     "package (ai-edge-litert)." : r.pictures ? `${r.with_mask} of ${r.pictures} pictures have a mask.` : "";
@@ -7993,24 +10015,33 @@ function maskShow(r) {
   subj.disabled = wm || rb || !r.baselines || !r.faces || (!sam && (kind === "not_faces" || kind === "background"));
   if (subj.disabled) subj.checked = false;
   const chars = (sam ? $("maskSamDrawn").checked : who !== "photo") ? " For characters, also set the face finder and " +
-    "look match to Anime/furry/drawn (under 1 · What to do, Anime/furry/drawn characters)." : "";
+    "look match to Anime/furry/drawn under Detection settings." : "";
   const wmBox = $("maskWatermarks"), wmHint = $("maskWmHint");
   wmHint.dataset.text = wmHint.dataset.text || wmHint.textContent;
   // Just hide the watermarks ticks it and locks it on; any other choice gives back what it was before
   if (wm && wmBox.dataset.before == null) { wmBox.dataset.before = wmBox.checked ? "1" : ""; wmBox.checked = true; }
   else if (!wm && wmBox.dataset.before != null) { wmBox.checked = wmBox.dataset.before === "1"; delete wmBox.dataset.before; }
   wmBox.disabled = wm;
+  maskSamShow(r);
   wmHint.textContent = wm ? "On, as part of Just hide the watermarks." : wmHint.dataset.text;
+  wmBox.closest("label").style.display = wm ? "none" : "";
+  wmHint.style.display = wm ? "none" : "";
+  subj.closest("label").style.display = wm ? "none" : "";
+  $("maskSubjectHint").style.display = wm ? "none" : "";
+  maskWatermarkInstallShow(r);
   // Trace watermark shape: for either watermark choice, when SAM 3.1 is downloaded
   const samHere = !!(r.sam || {}).path, tr = $("maskWmTrace");
   $("maskWmTraceBox").style.display = wm || wmBox.checked ? "" : "none";
   tr.disabled = !samHere;
-  if (!samHere) tr.checked = false;
-  else if (tr.dataset.seen == null) { tr.checked = (S.prepSaved || {}).maskWmTrace !== false; tr.dataset.seen = "1"; }
-  $("maskWmTraceHint").textContent = samHere ? "SAM 3.1 outlines the watermark inside each box the detectors find, " +
-    "so only the letters or logo are blacked out, not the whole box. Off, or where SAM finds nothing: the whole box. " +
-    "Fast on a GPU, a few seconds a picture on the CPU." :
-    "Needs SAM 3.1: choose SAM 3.1 under 1 and press Download. Until then the whole box is blacked out.";
+  $("maskWmMethod").querySelectorAll("button").forEach((b) => {
+    const active = b.dataset.trace === (tr.checked ? "1" : "0");
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-pressed", String(active));
+  });
+  const traceHint = $("maskWmTraceHint");
+  traceHint.textContent = tr.checked ? (samHere ? "Refines the detected boxes into outlines." :
+    "Download SAM 3.1 here, or select YOLO to continue without it.") : "Blacks out the full detected rectangle.";
+  traceHint.title = "SAM traces the letters or logo inside each YOLO box. If SAM finds nothing, the full box is used.";
   $("maskSubjectHint").textContent = wm ? "Not for Just hide the watermarks: nobody is looked for." :
     rb ? "Not for RMBG-3.0: it masks every subject in the picture. Paint out anyone else in the mask editor." : (sam ? (!r.faces ? "Needs face detection, which isn't installed here (run install_fizgig.py)." :
     r.baselines ? "Finds your subject by their face, with the Look Filter's 3 baselines, and keeps only what's on them." :
@@ -8021,7 +10052,12 @@ function maskShow(r) {
     r.baselines ? "Finds your subject by their face, with the Look Filter's 3 baselines; everyone else counts as background." :
     "Needs the Look Filter's 3 baselines: choose them and scan the folder (the last card on this tab), then come back.") +
     (r.faces && r.baselines && !subj.disabled ? chars : "");
-  $("maskRun").disabled = !!maskBlocked(r) || S.prep.running;
+  const blocked=maskBlocked(r);
+  $("maskRun").disabled = !!blocked || S.prep.running || !!S.prep.previewBusy;
+  $("maskSamPreview").disabled=!!blocked||S.prep.running||!!S.prep.previewBusy||(!wm&&rb&&$("maskRmbgRefinish").checked);
+  $("maskSamPreview").textContent = !wm && ($("maskWatermarks").checked || subj.checked) ? "Preview subject masks" : "Preview masks";
+  $("maskRun").title=blocked;
+  $("maskSamPreview").title=blocked;
 }
 // Make masks' Stop asks twice, like the training Stop: the first press turns it into "Confirm stop" for 30 s
 const MASK_STOP = {timer: null};
@@ -8042,6 +10078,7 @@ function maskStopClick() {
   $("maskState").textContent = "Stopping after this picture…";
 }
 async function maskRun() {
+  if (S.prep.previewBusy || S.prep.running || S.prep.detectorConverting || S.prep.wmInstalling) return;
   if (!S.imageFolder) { $("maskState").textContent = "Choose the training folder on the Start tab first."; return; }
   const kind = (document.querySelector('input[name="maskKind"]:checked') || {}).value || "person";
   try {
@@ -9584,6 +11621,8 @@ function prepTaggerShow() {
 }
 
 async function prepSummary() {
+  const request = S.prep.summaryRequest = (S.prep.summaryRequest || 0) + 1;
+  const folder = S.imageFolder;
   const p = prepSettings(), faceOn = ["Auto Prep (Face Crops)", "Face Crop Only"].includes(p.mode);
   document.querySelectorAll(".prep-face select, .prep-face input").forEach((i) => {
     i.disabled = !faceOn || (!S.prep.opts.face_tools && !(i.id === "prepFind" || (i.id === "prepFace" && prepOther()))); });
@@ -9601,39 +11640,94 @@ async function prepSummary() {
   if (crops) $("prepNoFaces").style.display = "none";
   else $("prepNoFaces").style.display = S.prep.opts.face_tools ? "none" : "";
   $("prepMpHint").textContent = crops ? "MP" : "MP (larger images shrink to fit; smaller are left alone)";
-  $("prepRunTitle").textContent = crops ? "2 · Run it" : "3 · Run it";
-  if (!S.imageFolder) { $("prepSummary").textContent = ""; return; }
-  const r = await api(`/api/prep/summary?folder=${encodeURIComponent(S.imageFolder)}&mode=${encodeURIComponent(p.mode)}` +
+  $("prepRunTitle").textContent = crops ? "Run detail crops" : "Run preparation";
+  if (!folder) {
+    $("prepSummary").textContent = "Choose a training folder to see the preparation summary.";
+    $("prepMain").style.display = "";
+    $("prepAudioOnly").style.display = "none";
+    $("prepNav").hidden = false;
+    return;
+  }
+  const r = await api(`/api/prep/summary?folder=${encodeURIComponent(folder)}&mode=${encodeURIComponent(p.mode)}` +
     `&face=${encodeURIComponent(p.face)}&find=${encodeURIComponent(p.find)}` +
     `&mp=${p.mp}&replace=${p.replace ? 1 : 0}&crops_only=${p.crops_only ? 1 : 0}&min_face=${encodeURIComponent(p.min_face)}&train_mp=${encodeURIComponent(S.values.DATASET_MEGAPIXELS || "")}`).catch(() => null);
-  if (!r) return;
+  if (!r || request !== S.prep.summaryRequest || folder !== S.imageFolder) return;
   $("prepAudioOnly").style.display = r.audio_only ? "" : "none";
   $("prepMain").style.display = r.audio_only ? "none" : "";
+  $("prepNav").hidden = !!r.audio_only;
   $("prepSummary").replaceChildren(...r.lines.map((t) => el("div", {text: t})));
   $("prepMpWarn").textContent = r.warn || "";
-  if (!S.prep.running) $("prepRun").textContent = crops ? "✨ Make Detail Crops Now" :
-    r.count ? `✨ Prepare ${r.count} Image${r.count === 1 ? "" : "s"} Now` : "✨ Prepare Images Now";
+  if (!S.prep.running) $("prepRun").textContent = crops ? "Make detail crops" :
+    r.count ? `Prepare ${r.count} image${r.count === 1 ? "" : "s"}` : "Prepare images";
 }
 
+function prepProgressRender(id, label, count, percent) {
+  $(id).hidden = false;
+  $(id+"Label").textContent = label;
+  $(id+"Count").textContent = count;
+  const bar = $(id+"Bar");
+  if (percent == null) bar.removeAttribute("value");
+  else bar.value = Math.max(0, Math.min(100, percent));
+}
+function prepJobProgress(r) {
+  if (!r.kind || r.state === "idle") return;
+  const p = r.progress || {};
+  const known = p.total != null;
+  const done = (p.offset || 0) + (p.done || 0);
+  const total = known ? (p.offset || 0) + p.total + (p.extra || 0) : null;
+  const percent = known && total > 0 ? Math.min(100, 100*done/total) : r.state === "done" ? 100 :
+    r.state === "failed" || r.state === "stopped" ? 0 : null;
+  const state = r.state === "done" ? "Complete" : r.state === "failed" ? "Failed" :
+    r.state === "stopped" ? "Stopped" : known && done === total ? "Finalizing…" : p.label || "Preparing…";
+  const count = known ? `${done} / ${total} ${p.extra || p.offset ? "image passes" : "images"} · ${Math.floor(percent || 0)}%` : "";
+  prepProgressRender("prepJobProgress", state, count, percent);
+  if (r.kind === "mask") prepProgressRender("maskJobProgress", state, count, percent);
+  else $("maskJobProgress").hidden = true;
+}
 async function pollPrep() {
   clearTimeout(S.prep.timer);
   const r = await api("/api/prep/status?since=" + S.prep.logSize).catch(() => null);
   if (r) {
-    if (r.size < S.prep.logSize) { $("prepLog").textContent = ""; S.prep.logSize = 0; }
+    if (r.started && S.prep.logStarted !== r.started) {
+      const oldOffset = S.prep.logSize;
+      S.prep.logStarted = r.started;
+      $("prepLog").textContent = ""; $("maskLog").textContent = ""; S.prep.logSize = 0;
+      if (oldOffset) {
+        // A new job began elsewhere: fetch its complete log before using offsets.
+        S.prep.timer = setTimeout(pollPrep, 0);
+        return;
+      }
+    }
+    if (r.size < S.prep.logSize) {
+      $("prepLog").textContent = ""; $("maskLog").textContent = ""; S.prep.logSize = 0;
+      S.prep.timer = setTimeout(pollPrep, 0);
+      return;
+    }
     if (r.log) { $("prepLog").textContent += r.log; $("prepLog").scrollTop = $("prepLog").scrollHeight; }
+    if (r.kind === "mask") { S.prep.masking = true; $("maskLog").style.display = ""; }
+    else if (r.kind === "prep") { S.prep.masking = false; $("maskLog").style.display = "none"; }
     if (r.log && S.prep.masking) { $("maskLog").textContent += r.log; $("maskLog").scrollTop = $("maskLog").scrollHeight; }
     S.prep.logSize = r.size;
     const was = S.prep.running;
     S.prep.running = r.state === "running";
+    prepJobProgress(r);
+    $("prepLogState").textContent = S.prep.running ? "Working…" : r.state === "done" ? "Done" : r.state === "failed" ? "Error" : r.state === "stopped" ? "Stopped" : "";
+    if (!S.prep.masking && ((!was && S.prep.running) || r.state === "failed")) $("prepOutputDetails").open = true;
     $("prepRun").disabled = S.prep.running || !!prepBlocked();
     $("prepRun").title = S.prep.running ? "" : prepBlocked();
-    if (S.prep.running) $("prepRun").textContent = "Preparing…";
+    if (S.prep.maskOpts) {
+      const blocked = !!maskBlocked(S.prep.maskOpts);
+      $("maskRun").disabled = blocked || S.prep.running || !!S.prep.previewBusy;
+      $("maskSamPreview").disabled = blocked || S.prep.running || !!S.prep.previewBusy ||
+        (!$("maskWmOnly").checked && $("maskRmbg").checked && $("maskRmbgRefinish").checked);
+    }
+    if (S.prep.running) $("prepRun").textContent = S.prep.masking ? "Masking…" : "Preparing…";
     $("prepState").textContent = S.prep.running ? "Working on the Fizgig computer: you can leave this page." :
-      r.state === "done" ? "Done." : r.state === "failed" ? "It stopped with an error: see the log." : "";
+      r.state === "done" ? "Done." : r.state === "stopped" ? "Stopped." : r.state === "failed" ? "It stopped with an error: see the log." : "";
     if (S.prep.masking) {
       $("maskState").textContent = S.prep.running ? "Making masks on the Fizgig computer: you can leave this page." :
-        r.state === "done" ? "Done." : r.state === "failed" ? "It stopped with an error: see below." : "";
-      $("maskRun").disabled = S.prep.running;
+        r.state === "done" ? "Done." : r.state === "stopped" ? "Stopped." : r.state === "failed" ? "It stopped with an error: see below." : "";
+      $("maskRun").disabled = S.prep.running || !!S.prep.previewBusy || !!(S.prep.maskOpts && maskBlocked(S.prep.maskOpts));
       $("maskStop").style.display = S.prep.running ? "" : "none";
       if (!S.prep.running) maskStopReset();
     }
@@ -9643,6 +11737,7 @@ async function pollPrep() {
 }
 
 async function prepRun() {
+  if (S.prep.previewBusy || S.prep.running || S.prep.detectorConverting || S.prep.wmInstalling) return;
   if (!S.imageFolder) { $("prepState").textContent = "Choose the training folder on the Start tab first."; return; }
   const p = prepSettings(), block = prepBlocked();
   if (block) { $("prepState").textContent = block; return; }
@@ -9696,6 +11791,88 @@ function faceSettingsShow(f, msg) {
 }
 // Body-part and watermark detectors: one compact row per model (name, what it finds, Installed / Missing, buttons);
 // Choose… and Upload… set the file; the saved path is kept in prefs (no path box shown)
+// User-selected .pt imports start directly; .onnx continues through normal settings.
+const detectorPt = p => /\.pt$/i.test(String(p||"").trim().replace(/"$/,""));
+const detectorAccept = () => pageIsElsewhere() ? ".onnx" : ".onnx,.pt";
+function detectorUploadName(name){
+  const ext=name.slice(name.lastIndexOf(".")), stem=name.slice(0,-ext.length).slice(0,80);
+  const nonce=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,"0")).join("");
+  return `${stem}-${nonce}${ext}`;
+}
+// Keep detector history separate from the preparation job's offset-based log.
+function detectorLog(kind, st) {
+  if (!st || !st.id) return;
+  const logs = S.prep.detectorLogs ||= {};
+  const previous = logs[kind];
+  const lines = st.history?.length ? st.history : [st.message].filter(Boolean);
+  const tail = st.total && st.state === "running" ? ` (${(st.done/1048576).toFixed(1)} / ${(st.total/1048576).toFixed(1)} MiB)` : "";
+  const changed = !previous || previous.id !== st.id || previous.state !== st.state || previous.message !== st.message;
+  logs[kind] = {id: st.id, state: st.state, lines, tail, message: st.message, done: st.done, total: st.total,
+    updated: changed ? (S.prep.detectorLogSequence = (S.prep.detectorLogSequence || 0) + 1) : previous.updated};
+  const active = Object.values(logs).sort((a,b) => Number(b.state === "running") - Number(a.state === "running") || b.updated - a.updated)[0];
+  const byteProgress = active.state === "running" && active.total > 0;
+  prepProgressRender("prepConversionProgress", active.message || active.lines.at(-1) || "Converting…",
+    byteProgress ? active.tail.trim() : active.state === "running" ? "Working…" : active.state === "done" ? "Complete" : "Failed",
+    byteProgress ? 100*active.done/active.total : active.state === "done" ? 100 : active.state === "failed" ? 0 : null);
+  const box = $("prepDetectorLogBox"), log = $("prepDetectorLog");
+  box.hidden = false;
+  const content = Object.entries(logs).map(([name, entry]) =>
+    "[" + name + "] " + entry.lines.join("\n[" + name + "] ") + entry.tail).join("\n");
+  if (log.textContent !== content) {
+    log.textContent = content;
+    log.scrollTop = log.scrollHeight;
+  }
+  if ((st.state === "running" && previous?.id !== st.id) || (st.state === "failed" && (previous?.id !== st.id || previous?.state !== "failed")))
+    $("prepOutputDetails").open = true;
+}
+async function detectorFollow(job){
+  const msg=$("prepFaceMsg");
+  S.prep.detectorConverting=true;
+  try{
+    for(;;){
+      const st=await api("/api/prep/detector_import_status");
+      if(st.id!==job.id)throw new Error("Detector conversion status changed. Reopen Image Prep.");
+      msg.textContent=st.message;
+      detectorLog("Local YOLO", st);
+      if(st.state==="failed")throw new Error(st.message);
+      if(st.state==="done"){
+        const opts=await api("/api/prep/options");
+        if(document.activeElement?.blur)document.activeElement.blur();
+        faceSettingsShow(opts.face_settings,st.message);
+        prepSummary();maskInfo();return true;
+      }
+      await new Promise(resolve=>setTimeout(resolve,1200));
+    }
+  }catch(e){msg.textContent=e.message;return false;}
+  finally{S.prep.detectorConverting=false;}
+}
+async function detectorResume(){
+  if(S.prep.detectorConverting)return;
+  const st=await api("/api/prep/detector_import_status").catch(()=>null);
+  if(S.prep.detectorConverting||!st||!st.id)return;
+  if(st.state==="running")return detectorFollow(st);
+  if(st.state==="done"||st.state==="failed"){
+    $("prepFaceMsg").textContent=st.message;
+    detectorLog("Local YOLO", st);
+  }
+}
+async function detectorImport(path,target,saveOnnx){
+  if(S.prep.detectorConverting){
+    $("prepFaceMsg").textContent="A detector conversion is in progress. Try again when it finishes.";
+    return false;
+  }
+  if(!detectorPt(path))return saveOnnx(path);
+  S.prep.detectorConverting=true;
+  const msg=$("prepFaceMsg");
+  msg.textContent="Preparing detector conversion…";
+  try{
+    const job=await api("/api/prep/detector_import",{path,target});
+    detectorLog("Local YOLO", {...job, message:"Preparing detector conversion"});
+    return await detectorFollow(job);
+  }catch(e){msg.textContent=e.message;return false;}
+  finally{S.prep.detectorConverting=false;}
+}
+
 function detectorsShow(models) {
   const box = $("prepDetectors");
   if (box.contains(document.activeElement)) return;          // never redraw under the typing
@@ -9709,8 +11886,8 @@ function detectorsShow(models) {
       `${m.label} switched ${tog.checked ? "on" : "off"}.`));
     // hidden holder for the saved path: Choose… starts there and Upload… writes into it
     const input = el("input", {type: "hidden", value: m.saved || ""});
-    const set = (p) => faceSettingsSave({detectors: {[m.key]: p}});
-    const up = uploadButton({kind: "path", key: `DETECTOR_${m.key}`, accept: ".onnx"}, input, set);
+    const set = (p) => detectorImport(p,{type:"builtin",key:m.key},q=>faceSettingsSave({detectors:{[m.key]:q},detector_on:{[m.key]:true}}));
+    const up = uploadButton({kind:"path",key:`DETECTOR_${m.key}`,accept:detectorAccept(),detector:true},input,set);
     if (m.custom) {
       // Remove asks twice, like Stop: the first click turns it into "Confirm remove" for 5 s
       const rm = el("button", {class: "btn btn-sm det-remove", text: "Remove",
@@ -9733,7 +11910,7 @@ function detectorsShow(models) {
       continue;
     }
     const acts = el("td", {class: "det-acts"},
-      el("button", {class: "btn btn-sm", text: "Choose…", title: "Pick the .onnx on the machine running Fizgig",
+      el("button", {class: "btn btn-sm", text: "Choose…", title: "Choose an ONNX or YOLO .pt detector",
         onclick: () => pick(input.value || m.default.replace(/[\\/][^\\/]*$/, ""), false, (p) => { input.value = p; set(p); })}),
       up.btn, up.status);
     if (m.download && !m.installed) acts.append(el("button", {class: "btn btn-sm", text: "Download",
@@ -9744,30 +11921,50 @@ function detectorsShow(models) {
         catch (e) { $("prepFaceMsg").textContent = e.message; }
       }}));
     else if (!m.installed) acts.append(el("a", {href: m.page, target: "_blank", rel: "noopener", text: "Get it",
-      title: "The model's page: download the .pt, convert it once, then Choose… or Upload…"}));
+      title: "The model's page: download the .pt, then Choose… or Upload…"}));
     table.append(el("tr", {class: m.on === false ? "det-off" : ""}, el("td", {}, tog),
       el("td", {class: "det-name", text: m.label, title: m.saved || m.default}),
       el("td", {class: "field-hint", text: m.finds}),
       el("td", {class: "det-state", text: m.installed ? "✓ Installed" : "– Missing"}), acts));
   }
   // Add model: your own YOLO / ADetailer .onnx (a file or a folder holding one), body parts or watermarks
-  const addPath = el("input", {type: "text", class: "w-path", placeholder: "Your model's .onnx, or its folder"});
+  const addPath = el("input", {type: "text", class: "w-path", placeholder: "Your .onnx, .pt or model folder"});
   const addName = el("input", {type: "text", placeholder: "Name (optional)"});
-  const addKind = el("select", {}, el("option", {value: "body", text: "Body parts"}),
+  const addKind = el("select", {}, el("option", {value: "", text: "Choose detector type…"}), el("option", {value: "body", text: "Body parts"}),
     el("option", {value: "watermark", text: "Watermarks"}));
+  const captureCustom = () => ({kind:addKind.value,label:addName.value.trim()});
+  const addModel = (p,original,destination=captureCustom()) => {
+    const kind=destination.kind;
+    if(!kind){$("prepFaceMsg").textContent="Choose Body parts or Watermarks first.";return false;}
+    const label=destination.label||(original?original.replace(/\.(pt|onnx)$/i,""):"");
+    return detectorImport(p,{type:"custom",kind,label},
+      q=>faceSettingsSave({detector_add:{path:q,label,kind}},"Model added to the list."));
+  };
+  const addUpload=uploadButton({kind:"path",key:"CUSTOM_DETECTOR",accept:detectorAccept(),detector:true,captureDestination:captureCustom},addPath,addModel);
   const add = el("div", {class: "field-row prep-opts det-add"}, el("span", {class: "field-label", text: "Add model:"}),
-    addPath, el("button", {class: "btn btn-sm", text: "Choose…", title: "Pick the .onnx on the machine running Fizgig",
-      onclick: () => pick(addPath.value, false, (p) => { addPath.value = p; })}),
-    addName, addKind, el("button", {class: "btn btn-sm", text: "Add model", onclick: () => {
+    addKind, addName, addPath, el("button", {class: "btn btn-sm", text: "Choose…", title: "Choose an ONNX or YOLO .pt detector",
+      onclick: () => {
+        const destination=captureCustom();
+        pick(addPath.value, false, (p) => { addPath.value = p; if(detectorPt(p))addModel(p,undefined,destination); });
+      }}),
+    addUpload.btn, addUpload.status, el("button", {class: "btn btn-sm", text: "Add model", onclick: () => {
       if (!addPath.value.trim()) { $("prepFaceMsg").textContent = "Pick a model file or folder first."; return; }
-      faceSettingsSave({detector_add: {path: addPath.value.trim(), label: addName.value.trim(), kind: addKind.value}},
-        "Model added to the list.");
+      addModel(addPath.value.trim());
     }}));
+  const customPicker=addUpload.btn.querySelector("input");
+  const syncCustomDestination=()=>{
+    const disabled=!addKind.value;
+    for(const button of add.querySelectorAll("button"))button.disabled=disabled;
+    customPicker.disabled=disabled;
+    addUpload.btn.setAttribute("aria-disabled",String(disabled));
+  };
+  addKind.addEventListener("change",syncCustomDestination);
+  syncCustomDestination();
   box.append(table, add);
 }
 async function faceSettingsSave(changes, msg) {
-  try { faceSettingsShow(await api("/api/prep/face_settings", changes), msg); prepSummary(); }
-  catch (e) { $("prepFaceMsg").textContent = e.message; }
+  try { faceSettingsShow(await api("/api/prep/face_settings", changes), msg); prepSummary(); maskInfo(); return true; }
+  catch (e) { $("prepFaceMsg").textContent = e.message; return false; }
 }
 function faceSettingsWire() {
   // the YOLO detectors section remembers whether it was open (closed the first time)
@@ -9786,13 +11983,13 @@ function faceSettingsWire() {
   });
   $("prepIdentity").addEventListener("change", () => faceSettingsSave({identity: $("prepIdentity").value}));
   // the YOLO face model: the standard path row (type, Choose… on the Fizgig machine, or Upload… from this device)
-  const input = $("prepYolo"), set = (p) => faceSettingsSave({yolo_model: p});
+  const input = $("prepYolo"), set = (p) => detectorImport(p,{type:"face"},q=>faceSettingsSave({yolo_model:q}));
   input.addEventListener("change", () => set(input.value.trim()));
   const row = $("prepYoloPick");
   row.append(el("button", {class: "btn", text: "Choose…", title: "Pick from what is on the machine running Fizgig",
     onclick: () => pick(input.value || ((S.prep.face || {}).local_model || "").replace(/[\\/][^\\/]*$/, ""), false,
       (p) => { input.value = p; set(p); })}));
-  const up = uploadButton({kind: "path", key: "FACE_YOLO_MODEL", accept: ".onnx"}, input, set);
+  const up = uploadButton({kind:"path",key:"FACE_YOLO_MODEL",accept:detectorAccept(),detector:true},input,set);
   row.append(up.btn);
   $("prepYoloRow").append(up.status);
 }
@@ -10000,6 +12197,13 @@ function presetSaveOpen() {
 }
 
 function wirePrep() {
+  $("prepNav").querySelectorAll("[data-prep-jump]").forEach((button) => button.addEventListener("click", () => {
+    const target = $(button.dataset.prepJump);
+    if (!target) return;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    target.scrollIntoView({block: "start", behavior: reduced ? "instant" : "smooth"});
+    if (target.id === "maskEdit") void meDialogShow();
+  }));
   document.querySelectorAll('input[name="prepMode"], input[name="prepReplace"]').forEach((r) =>
     r.addEventListener("change", () => { prepSummary(); savePrepSoon(); }));
   for (const id of ["prepMp", "prepFace", "prepPadding", "prepMinFace", "prepCropsOnly"]) $(id).addEventListener("change", () => { prepSummary(); savePrepSoon(); });
@@ -18937,7 +21141,7 @@ function tabsMenu(open) {
 }
 
 // while a run trains, the Training tab opens at its Run card (the loss graph) and the Samples tab at Previews so far
-const TAB_RUN_SPOT = {training: "#tab-training .run-card", samples: "#galleryCard"};
+const TAB_RUN_SPOT = {samples: "#galleryCard"};
 function tabRunScroll(name) {
   if (name === "outputs") { S.runsToCurrent = true; return false; }   // loadRuns scrolls once the list is drawn
   const live = S.run && (S.run.running || S.run.state === "starting");
@@ -18946,6 +21150,7 @@ function tabRunScroll(name) {
   return !!spot;
 }
 function showTab(name) {
+  if(name!==activeTab())closeChoicePicker({immediate:true});
   if(name!=="prep"&&meDialogVisible()){
     if(meDialogDismissing)return;
     void meDialogDismiss().then(ok=>{if(ok)showTab(name);});
@@ -18960,6 +21165,7 @@ function showTab(name) {
     return;
   }
   if (name !== "prep" && S.me && S.me.dirty) meSave();      // leaving Image Prep saves the mask being edited
+  if(name!=="training"){ $("trainingModelDialog")?.close(); $("trainingDataDialog")?.close(); }
   if (name !== activeTab()) ctxOnTab();                     // the job on show finished: the view moves on now
   // each tab keeps its own scroll place: back on Training, the loss chart is where you left it (the tabs share one
   // scrolling pane; a phone scrolls the page itself). Read before anything below scrolls (the tab button's
@@ -19001,7 +21207,11 @@ function showTab(name) {
   if (name === "refmod") refmodOpen();
   if (name === "metadata") mdWire();
   if (name === "samples") loadGallery();
-  if (name === "training") { runSummary(); runLossTick(!!(S.run && (S.run.running || S.run.state === "starting"))); loadCheckpoints(); }
+  if (name === "training") {
+    if (was?.id !== "tab-training") trainingMotionVisit();
+    runSummary(); runLossTick(!!(S.run && (S.run.running || S.run.state === "starting"))); loadCheckpoints();
+    requestAnimationFrame(trainingMotionScan);
+  }
   if (name === "outputs") { loadRuns(); if (S.outputsOpen) loadOutputs(); }
   if (S.pods.confirmDel) { S.pods.confirmDel = null; podsDraw(); }   // a Delete pod left open: gone, not waiting
   if (name === "pods") { podsLoad(); pickLoad(); }
@@ -19329,9 +21539,19 @@ function uploadButton(r, input, set) {
     const f = files[0];
     const mb = (n) => (n / 2 ** 20).toFixed(n < 10 * 2 ** 20 ? 1 : 0);
     try {
-      const res = await uploadResumable({single: 1, folder: "", name: tidyName(f.name)}, f,
+      const original = tidyName(f.name);
+      const destination = r.captureDestination?.(); // snapshot before the first asynchronous upload step
+      const uploadName = r.detector ? detectorUploadName(original) : original;
+      const res = await uploadResumable({single: 1, folder: "", name: uploadName}, f,
         (sent, note) => say(`Uploading ${f.name}: ${mb(sent)} of ${mb(f.size)} MB` + (note ? ` (${note})` : "")));
       if (!res.ok) return say(res.data.error || "Upload failed.", true);
+      if(r.detector){
+        input.value=res.data.path;
+        say(detectorPt(res.data.path)?"Uploaded · converting to ONNX…":"Uploaded · registering detector…");
+        const ok=await set(res.data.path,original,destination);
+        say(ok===true?"Detector ready.":"Detector registration or conversion failed. See Image Prep status.",ok!==true);
+        return;
+      }
       if (res.skipped) {                     // the same file is already there: use it, nothing to send
         input.value = res.data.path;
         set(res.data.path);
@@ -19563,6 +21783,7 @@ async function catchUp() {
 function wire() {
   if (wired) return;
   wired = true;
+  wireTrainingWorkspace();
   document.addEventListener("visibilitychange", catchUp);
   window.addEventListener("focus", catchUp);
   wireLightbox();
@@ -19576,7 +21797,13 @@ function wire() {
   $("btnTrainMaps").addEventListener("click", async () => {      // the same view as Runs & outputs, for the run going now
     const box = $("runTrainMaps"), id = S.run && S.run.history_id;
     if (!id) return;
-    if (box.style.display !== "none") { box.style.display = "none"; return; }
+    const wasSetup = $("trainingLeaves").dataset.leaf === "settings";
+    if(wasSetup) trainingLeaf("training",{restore:false});
+    if (box.style.display !== "none") {
+      if(!wasSetup) box.style.display = "none";
+      else box.scrollIntoView({block:"nearest"});
+      return;
+    }
     box.style.display = ""; box.textContent = "Loading…";
     try { const load = trainMapsLoad(id); trainMapsPanel(box, await load(), {...S.run, id}, load); }
     catch (e) { box.replaceChildren(el("div", {class: "problems", text: e.message})); }
@@ -19584,7 +21811,13 @@ function wire() {
   $("btnImageLoss").addEventListener("click", async () => {      // the same view as Runs & outputs, for the run going now
     const box = $("runImageLoss"), id = S.run && S.run.history_id;
     if (!id || $("btnImageLoss").classList.contains("is-off")) return;
-    if (box.style.display !== "none") { box.style.display = "none"; return; }
+    const wasSetup = $("trainingLeaves").dataset.leaf === "settings";
+    if(wasSetup) trainingLeaf("training",{restore:false});
+    if (box.style.display !== "none") {
+      if(!wasSetup) box.style.display = "none";
+      else box.scrollIntoView({block:"nearest"});
+      return;
+    }
     box.style.display = ""; box.textContent = "Loading…";
     try { const load = imageLossLoad(id); imageLossPanel(box, await load(), {...S.run, id}, load); }
     catch (e) { box.replaceChildren(el("div", {class: "problems", text: e.message})); }
@@ -19594,8 +21827,10 @@ function wire() {
   }));
   document.querySelectorAll("[data-goto]").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.goto)));
   // the sidebar's run opens the run card itself (it sits under the Training form)
-  $("sideRun").addEventListener("click", () => setTimeout(() =>
-    document.querySelector(".run-card").scrollIntoView({behavior: "smooth", block: "start"}), 50));
+  $("sideRun").addEventListener("click", () => {
+    trainingLeaf("training",{restore:false});
+    if ($("sideQueue").hidden && jobAlive() && !ctxSetupIsRun() && ctxKind()==="draft") ctxSwitch({kind:"run"});
+  });
   document.querySelectorAll("[data-close]").forEach((b) =>
     b.addEventListener("click", () => $(b.dataset.close).classList.remove("active")));
   for (const sel of document.querySelectorAll(".family-pick"))
@@ -19718,62 +21953,19 @@ function wire() {
   $("galleryRun").addEventListener("change", () => { S.galleryRun = $("galleryRun").value; loadGallery(); });
   LIK_TITLE = $("likBtn").title;
   $("likBtn").addEventListener("click", () => likenessPicker());
-  // the pill can be dragged anywhere on a wide window (kept in this browser; a double-click puts it back). A press
-  // that didn't move it opens its list. A narrow window or a phone keeps it where it is
-  {
-    const pill = $("jobPill"), KEY = "fizgig.pill", wide = () => window.innerWidth > 900;
-    const place = (x, y) => {
-      const b = pill.getBoundingClientRect();
-      pill.style.left = Math.max(4, Math.min(window.innerWidth - b.width - 4, x)) + "px";
-      pill.style.top = Math.max(4, Math.min(window.innerHeight - b.height - 4, y)) + "px";
-      pill.style.right = "auto";
-    };
-    const home = () => { pill.style.left = pill.style.top = pill.style.right = ""; };
-    const saved = () => { try { return JSON.parse(localStorage.getItem(KEY) || "null"); } catch (e) { return null; } };
-    S.pillPlace = () => { const at = saved(); if (at && wide() && pill.style.display !== "none") place(at[0], at[1]); };
-    window.addEventListener("resize", () => S.pillPlace());
-    let drag = null;
-    const grab = (e) => {
-      if (!wide() || e.button) return;
-      const b = pill.getBoundingClientRect();
-      drag = {x: e.clientX, y: e.clientY, l: b.left, t: b.top, moved: false};
-      e.currentTarget.setPointerCapture(e.pointerId);
-    };
-    const move = (e) => {
-      if (!drag) return;
-      const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-      if (!drag.moved && Math.hypot(dx, dy) < 5) return;
-      if (!drag.moved) { drag.moved = true; pill.classList.add("dragging"); jobPillMenu(false); }
-      place(drag.l + dx, drag.t + dy);
-    };
-    const drop = () => {
-      if (drag && drag.moved) {
-        const b = pill.getBoundingClientRect();
-        try { localStorage.setItem(KEY, JSON.stringify([Math.round(b.left), Math.round(b.top)])); } catch (e) { /* private window */ }
-        S.pillDragged = true;                       // the click that ends a drag opens nothing
-      }
-      pill.classList.remove("dragging");
-      drag = null;
-    };
-    for (const part of [$("jobPillText"), $("jobPillGrip")]) {     // the grip is the handle; the text drags too
-      part.addEventListener("pointerdown", grab);
-      part.addEventListener("pointermove", move);
-      part.addEventListener("pointerup", drop);
-      part.addEventListener("pointercancel", drop);
-      part.addEventListener("dblclick", () => {
-        try { localStorage.removeItem(KEY); } catch (e) { /* private window */ }
-        home(); jobPillMenu(false);
-      });
-    }
-    $("jobPillGrip").addEventListener("pointerup", () => { S.pillDragged = false; });   // no click follows a grip drag
-  }
-  $("jobPillText").addEventListener("click", () => {
-    if (S.pillDragged) { S.pillDragged = false; return; }
-    jobPillMenu($("jobPillMenu").hidden);
+  // The selector is anchored inside Queue; the menu expands inline and cannot float over the workspace.
+  $("jobPillText").addEventListener("click", () => jobPillMenu($("jobPillMenu").hidden));
+  document.addEventListener("pointerdown", e => {
+    if (!$("jobPill").contains(e.target)) jobPillMenu(false);
   });
-  $("jobPillShade").addEventListener("click", () => jobPillMenu(false));
   $("startupLater").addEventListener("click", () => { $("startupCard").style.display = "none"; });
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") jobPillMenu(false); });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !$("jobPillMenu").hidden) {
+      const restore=$("jobPill").contains(document.activeElement);
+      jobPillMenu(false);
+      if(restore)$("jobPillText").focus();
+    }
+  });
   $("styBtn").addEventListener("click", async () => {       // the Style score on or off for the shown run's folder
     const dir = S.lik && S.lik.dir;
     if (!dir) return;
@@ -19875,8 +22067,7 @@ function wire() {
     for (const id of ids) await api("/api/queue/remove", {id}).catch(() => {});
     pollRun();
   });
-  $("sideQueue").addEventListener("click", toQueue);
-  $("sideQueue").addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toQueue(); } });
+  $("sideQueueOpen").addEventListener("click", toQueue);
   $("sideQueueStart").addEventListener("click", (e) => {
     e.stopPropagation();                          // starts it; the panel's own click opens the queue
     api("/api/queue/start", {}).then(pollRun).catch((er) => showProblems([er.message]));
@@ -19971,4 +22162,6 @@ boot().catch((e) => {             // a start that fails says so, rather than sit
   $("bootCoverText").textContent = "Fizgig didn't finish starting: " + (e && e.message || e) +
     ". Reload the page; if it happens again, the console window says why.";
   document.querySelector("#bootCover .boot-spin").style.display = "none";
+  const pigeon = document.querySelector("#bootCover .boot-pigeon");
+  if (pigeon) pigeon.style.display = "none";
 });

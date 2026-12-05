@@ -86,6 +86,10 @@ OPTIMIZER_TYPE_TIP = ("How the LoRA's weights are updated each step. Some types 
 OPTIMIZER_TYPE_TIPS = {
     "adamw8bit": "AdamW with 8-bit optimizer state. Fizgig's default and the usual recipe.",
     "adamw": "AdamW with full-precision state. Uses more VRAM than the 8-bit version.",
+    "adamw_me": "Experimental Matrix recipe: 32 MiB bounded foreach groups. Rank64 isolated workspace 907.72 to 32 MiB versus unbounded foreach; fused AdamW measured zero warm extra allocation.",
+    "adamw8bit_me": "Legacy selection: uses native AdamW8bit. No separate ME implementation.",
+    "lion_me": "Experimental FP32 Lion bounded dispatch, 128 MiB gradient staging; starting LR 0.000025. Faster than the native FP32 control in the isolated rank64 benchmark, not necessarily less resident memory.",
+    "ademamix_me": "Experimental FP32 AdEMAMix bounded dispatch, 32 MiB gradient staging; starting LR 0.00025. Additional moment packing and FP32 state are charged in the planner.",
     "adafactor": "Factored state, much smaller than AdamW's. The default for full fine-tunes. Uses the Learning Rate box.",
     "pagedadamw8bit": "AdamW 8-bit that can page optimizer state to RAM if VRAM gets tight.",
     "ademamix8bit": "Like AdamW 8-bit, with a second slow average, aimed at longer runs.",
@@ -229,10 +233,32 @@ def _recaption_key(label, default):
 VALIDATION_N_DEFAULT = 500          # How often to check > Every N steps: the box's first value
 
 
+# UI labels only: preserve the optimizer keys used by presets, queues and resumes.
+OPTIMIZER_CHOICE_LABELS = {
+    "adamw8bit": "AdamW8bit", "adamw": "AdamW",
+    "muon_me": "Muon-ME", "muon": "Muon",
+    "polaris_me": "Polaris-ME", "polora": POLORA_CHOICE_LABEL,
+    "lora_tsd": "LoRA-TSD", "puresoap": "PureSOAP",
+    "adafactor": "Adafactor", "pagedadamw8bit": "Paged AdamW8bit",
+    "ademamix8bit": "AdEMAMix8bit", "pagedademamix8bit": "Paged AdEMAMix8bit",
+    "lion8bit": "Lion8bit", "prodigy": "Prodigy",
+    "automagic4": "Automagic v4", "automagic3": "Automagic v3",
+    "adamw_me": "AdamW-ME (experimental)",
+    "adamw8bit_me": "AdamW8bit (legacy selection)",
+    "lion_me": "Lion-ME (experimental)", "ademamix_me": "AdEMAMix-ME (experimental)",
+    "soap": "SOAP (legacy run)",
+}
+
+# Common choices first, related implementations adjacent, experimental variants last.
+_OPTIMIZER_UI_ORDER = tuple(OPTIMIZER_CHOICE_LABELS)
+
+
 def _optimizers():
     from fizgig.training.optimizers import available_optimizers
     try:
-        return [name for name in available_optimizers(probe=False) if name != "soap"]
+        names = [name for name in available_optimizers(probe=False) if name != "soap"]
+        order = {name: i for i, name in enumerate(_OPTIMIZER_UI_ORDER)}
+        return sorted(names, key=lambda name: order.get(name, len(order)))
     except Exception:
         return ["adamw8bit", "adamw"]
 
@@ -835,8 +861,8 @@ def form(desc):
         _row("KEEP_LAST_N_STATES", "Keep last N states", hint="States are big (a LoRA plus its optimizer)."),
     ])
     add("optimizer", "Optimizer", "training", [
-        _row("OPTIMIZER_TYPE", "Optimizer Type", "choice", tip=OPTIMIZER_TYPE_TIP, choices=_optimizers(),
-             choice_labels={"polora": POLORA_CHOICE_LABEL, "muon_me": "Muon-ME", "polaris_me": "Polaris-ME", "puresoap": "PureSOAP", "soap": "SOAP (legacy run)"}, choice_tips=OPTIMIZER_TYPE_TIPS),
+        _row("OPTIMIZER_TYPE", "Optimizer Type", "choice", tip=OPTIMIZER_TYPE_TIP, choices=[o for o in _optimizers() if desc.key == "krea2" or o not in ("adamw_me", "lion_me", "ademamix_me")],
+             choice_labels=OPTIMIZER_CHOICE_LABELS, choice_tips=OPTIMIZER_TYPE_TIPS),
         _row("OPTIMIZER_ARGS", "Optimizer Args", tip=OPTIMIZER_ARGS_TIP),
         _row("PURESOAP_BOUND", "Preconditioning cap", "combo", choices=("256", "512", "1024", "1536", "2048", "3072"),
              hint="512 recommended. Larger caps can sharply increase VRAM and training time.",
@@ -1615,6 +1641,10 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
                                    "rates (1e-4 to 2e-4) and schedulers apply.")
         notes["OPTIMIZER_ARGS"] = ("Muon defaults: adjust_lr_fn=match_rms_adamw weight_decay=0.01 "
                                    "momentum=0.95 nesterov=True ns_steps=5.")
+    elif opt in ("adamw_me", "lion_me", "ademamix_me"):
+        notes["OPTIMIZER_TYPE"] = OPTIMIZER_TYPE_TIPS[opt] + " Initial integration: standard Krea 2 FP32 LoRA, explicit BF16/INT8 and block swap, compile off; no replay or dynamic placement."
+    elif opt == "adamw8bit_me":
+        notes["OPTIMIZER_TYPE"] = OPTIMIZER_TYPE_TIPS[opt]
     elif opt == "puresoap":
         from fizgig.training.optimizers import PURESOAP_DEFAULT_ARGS, puresoap_kwargs
         if not raw_args:
@@ -2115,15 +2145,16 @@ def _default_lr(desc) -> str:
 
 
 def _lr_hint(desc, values, kind, image_folder):
-    """The desktop's large-dataset hint: a standard LoRA whose learning rate (starting rate) is at or above the
+    """The original AdamW8bit large-dataset hint: a standard LoRA whose starting rate is at or above the
     family's lr_hint rate, on more steps an epoch than its count (one picture a step), moves a long way each epoch -
     the best point can fall between two saves. -> (the box it goes under, the text) or None."""
     hint = getattr(desc, "lr_hint", (2e-4, 125))
     if not hint or kind != "standard" or not image_folder:
         return None
-    if str(values.get("OPTIMIZER_TYPE") or "").strip().lower() in ("prodigy", "automagic3", "automagic4", "polora", "polaris_me",
-                                                                    "lora_tsd"):
-        return None                              # their own rate scales (PoLoRA ~2e-2, LoRA-TSD ~5e-3)
+    # This recommendation belongs to the original AdamW8bit recipe, not to other optimizers.
+    # Opt in explicitly rather than inheriting an uncalibrated rate recommendation.
+    if str(values.get("OPTIMIZER_TYPE") or "").strip().lower() != "adamw8bit":
+        return None
     key = "LEARNING_RATE"
     raw = str(values.get(key) or "").split(" ")[0].strip()
     try:
@@ -2135,7 +2166,7 @@ def _lr_hint(desc, values, kind, image_folder):
     if n is None or n <= hint[1]:
         return None
     return key, (f"💡 Hint: a large dataset. With {n} images, a learning rate of {raw} moves the LoRA a long way each "
-                 "epoch, so the best point can fall between two saves. 1e-4 suits a dataset this size.")
+                 "epoch, so the best point can fall between two saves. For AdamW8bit, consider 1e-4.")
 
 
 def _option_values(desc, values):

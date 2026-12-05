@@ -1,0 +1,81 @@
+const assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path");
+const app=fs.readFileSync(path.resolve(__dirname,"../src/fizgig/web/static/app.js"),"utf8");
+const css=fs.readFileSync(path.resolve(__dirname,"../src/fizgig/web/static/style.css"),"utf8");
+new Function(app);
+const start=app.indexOf("/* TRAINING_LOSS_UX_BEGIN"),end=app.indexOf("/* TRAINING_LOSS_UX_END");
+function el(tag,props={},...children){return {tag,props,children,attrs:{...props},setAttribute(k,v){this.attrs[k]=v},addEventListener(k,fn){this[k]=fn}}}
+const api=new Function("el",app.slice(start,end)+"\nreturn {trainingLossLegendButton,trainingLossStats,trainingEpochHover};")(el);
+const input={checked:true}; let redraws=0;
+const button=api.trainingLossLegendButton("Validation",{},"Fixed validation loss",input,()=>{redraws++;button._sync()});
+assert.equal(button.attrs["aria-pressed"],"true");
+button.click();assert.equal(input.checked,false);assert.equal(redraws,1);assert.equal(button.attrs["aria-pressed"],"false");
+button.click();assert.equal(input.checked,true);assert.equal(redraws,2);
+const stats=api.trainingLossStats({steps:120,stride:2,stop:{step:120,best_step:100,best_epoch:2}},[[100,2,.0922,9.77e-5],[120,3,.0911,8e-5]],[.094,.093],[[50,1,.095],[100,2,.0908]],[[50,1,.123],[100,2,.1225,null,1]],[[100,2,[.1253,.1165,.1257],0],[100,2,[.1254,.1166,null],1]],3);
+assert.deepEqual(stats.rows.map(r=>r[1]),["0.0911","0.0930","0.0908","0.1225","8.00e-5"]);
+assert.deepEqual(stats.groups,[["Group 1","0.1254"],["Group 2","0.1166"],["Group 3","—"]]);
+assert.ok(stats.detail.includes("every 2th step"));
+assert.ok(stats.stopped.includes("final LoRA: step 100"));
+assert.equal(api.trainingLossStats({},[[1,1,.1]],[.1],[],[],[],0).rows.length,2);
+for(const anchor of ['rawOn.checked','smoothOn.checked','settingsPanel.open=false','document.removeEventListener("pointerdown",dismissSettings,true)','graph?.querySelector(".lg-settings[open]")','vgSwatch(i)','else box.append(el("div", {class: "field-row loss-graph-ctl"}'])assert.ok(app.includes(anchor),anchor);
+assert.ok(css.includes("backdrop-filter:blur(14px)"));assert.ok(css.includes("prefers-reduced-motion:reduce"));
+console.log("Loss graph UX: legend toggles, accurate metric values, validation group segment matching, optional series, settings cleanup and legacy layout checks passed.");
+
+// Full-screen graph uses native top layer, shared data and per-view responsive axes.
+for(const anchor of ['dialog.showModal()','aria-haspopup','updateTrainingGraph(host._categoryState,d)','splitTrainingGraphs(data,state,current.title)','host._fgResizeObserver=observer','current.grid?._disposeExpanded?.()','dashboard.refreshCategories?.()','if (onlyTitle && title !== onlyTitle) return'])assert.ok(app.includes(anchor),anchor);
+for(const anchor of ['.fg-graph-dialog::backdrop','width:min(calc(100vw - 24px),max(65vw,520px))','height:min(calc(100dvh - 24px),max(65dvh,360px))','max-height:none','position:absolute; inset:0; width:100%; height:100%'])assert.ok(css.includes(anchor),anchor);
+assert.ok(!app.includes('classList.toggle("fg-chart-expanded"'));
+
+// Graph dialogs leave the workspace visible at desktop sizes, with a viewport-safe minimum on small windows.
+{
+  const size=(viewport,floor)=>Math.min(viewport-24,Math.max(viewport*.65,floor));
+  assert.equal(size(1920,520),1248);
+  assert.equal(size(1080,360),702);
+  assert.equal(size(1280,520),832);
+  assert.equal(size(720,360),468);
+  assert.equal(size(480,520),456);
+  assert.equal(size(320,360),296);
+  assert.ok(!css.includes('.fg-graph-dialog { width:calc(100vw - 12px)'));
+}
+
+ // Equal-size dashboard plots, with responsive redraws and observer cleanup.
+assert.ok(css.includes('.fg-category-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); grid-auto-rows:1fr;'));
+assert.ok(!css.includes('.fg-chart-wide'));
+assert.ok(!app.includes('fg-validation-card fg-chart-wide'));
+assert.ok(css.includes('height:var(--fg-category-plot-height)'));
+assert.ok(css.includes('.fg-category-grid:not(.fg-category-fullscreen) .loss-graph-svg { position:absolute; inset:0; width:100%; height:100%; max-height:none; }'));
+assert.ok(app.includes('const W = host.clientWidth, H = host.clientHeight;'));
+assert.ok(app.includes('if(W<100 || H<100)return;'));
+assert.ok(app.includes('plot._fgResizeObserver?.disconnect()'));
+assert.ok(app.includes('old._fgResizeObserver?.disconnect()'));
+assert.ok(app.includes('externalHeading:!onlyTitle'));
+assert.ok(app.includes('fg-card-heading fg-validation-heading'));
+assert.ok(css.includes('@container training-leaf (max-width:560px) { #tab-training .fg-category-grid { grid-template-columns:minmax(0,1fr); } }'));
+
+// Remove idle instructional chrome without removing the live step inspector.
+assert.ok(!app.includes("Move across the graph to inspect a step. Validation markers show their exact values."));
+assert.ok(app.includes('read.replaceChildren(...fields.map'));
+assert.ok(css.includes('.training-loss-compact .loss-graph-read:empty { display:none; }'));
+assert.ok(app.includes('class:"lg-summary-row"},groupMetrics,metadata'));
+assert.ok(css.includes('.lg-summary-row { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap;'));
+
+// Category graphs snap to actual completed epoch ends, even when epoch sizes differ.
+// Disabled snapping and the pre-first-epoch view retain continuous step inspection.
+{
+  const ends=[[1,110],[2,290],[3,345]];
+  assert.deepEqual(api.trainingEpochHover(ends,195,true),{step:110,epoch:1});
+  assert.deepEqual(api.trainingEpochHover(ends,200,true),{step:110,epoch:1});
+  assert.deepEqual(api.trainingEpochHover(ends,201,true),{step:290,epoch:2});
+  assert.deepEqual(api.trainingEpochHover(ends,340,true),{step:345,epoch:3});
+  assert.deepEqual(api.trainingEpochHover(ends,0,true),{step:110,epoch:1});
+  assert.deepEqual(api.trainingEpochHover(ends,500,true),{step:345,epoch:3});
+  assert.deepEqual(api.trainingEpochHover(ends,201,false),{step:201,epoch:null});
+  assert.deepEqual(api.trainingEpochHover([],20,true),{step:20,epoch:null});
+  const combined=app.slice(app.indexOf("function lossGraph("),app.indexOf("function splitTrainingGraphs("));
+  const categories=app.slice(app.indexOf("function splitTrainingGraphs("),app.indexOf("function trainingLossDashboard("));
+  assert.ok(!combined.includes("trainingEpochHover("));
+  assert.ok(combined.includes('ctl("Snap to epochs",snapOn)'));
+  assert.ok(combined.includes('set.snapEpochs=snapOn.checked;lgSave(set);onSettingsChange?.();'));
+  assert.ok(categories.includes("trainingEpochHover(ends,rawStep,settings.snapEpochs!==false)"));
+  assert.ok(categories.includes('epochLabel.style.display = "none"; base();'));
+  assert.ok(categories.includes("nearest(a, step)"));
+}

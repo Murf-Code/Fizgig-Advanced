@@ -1,0 +1,17 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const js = fs.readFileSync(path.join(__dirname, "../src/fizgig/web/static/app.js"), "utf8");
+const ctx = vm.createContext({});
+vm.runInContext(js.slice(js.indexOf("function fetchBytes("), js.indexOf("function fetchProgressBar(")), ctx);
+const mb = 1024 ** 2, gb = 1024 ** 3;
+const base = {file:"model.safetensors",total:6*gb,done:0,rate:0};
+assert.match(ctx.fetchLine(base), /0 MiB of 6.0 GiB.*Waiting for first data/);
+assert.match(ctx.fetchLine({...base,done:4*mb}), /4.0 MiB of 6.0 GiB.*Measuring speed/);
+assert.match(ctx.fetchLine({...base,done:512*1024,rate:256*1024}), /512 KiB.*256 KiB\/s/);
+assert.match(ctx.fetchLine({...base,done:gb,rate:mb,eta:3600}), /1.0 GiB of 6.0 GiB.*1.0 MiB\/s.*1 h/);
+assert.equal(ctx.fetchPresentation({...base,lines:["[check] Verifying SHA256…"],done:6*gb}).percent,null);
+assert.equal(ctx.fetchPresentation(base).percent,null);
+assert.equal(ctx.fetchPresentation({...base,done:3*gb}).percent,50);
+console.log("Download display regressions passed");

@@ -427,8 +427,9 @@ def make(folder, mp, log=print, ext=".txt"):
                 except OSError:
                     pass
         man.pop(stem, None)
+    from fizgig.dataset.prep_progress import tracked
     made = skipped = 0
-    for n in pics:
+    for n in tracked(pics):
         stem = os.path.splitext(n)[0]
         if stem in gone:
             continue

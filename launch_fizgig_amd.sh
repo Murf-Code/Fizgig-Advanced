@@ -114,5 +114,8 @@ else
     echo "[AMD-ROCm] BNB_ROCM_VERSION unset (bitsandbytes selects lib)  ROCM_PATH=${ROCM_PATH:-}"
 fi
 
+if [[ -n "${FIZGIG_NATIVE_ARGS:-}" ]]; then
+    exec python launch_native.py --prepared
+fi
 python fizgig.py &
 disown

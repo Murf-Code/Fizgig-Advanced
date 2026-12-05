@@ -1501,7 +1501,11 @@ def train_command(desc, inputs, plan):
                                                                                                     "off"):
             cmd += ["--validation_early_stop", "--validation_patience",
                     str(max(1, int(_vi("VALIDATION_PATIENCE", "3"))))]
-    cmd += reclaim_flags(st.get("vram_reclaim"))
+    from fizgig.training.optimizer_me import BOUNDED_ME
+    if _s(st.get("OPTIMIZER_TYPE")).lower() in BOUNDED_ME:
+        cmd += ["--no-auto_reclaim_vram"]  # only this run; preserve the user's preference
+    else:
+        cmd += reclaim_flags(st.get("vram_reclaim"))
     cmd += send_only_flags(st.get("vram_reclaim"))
     cmd += vram_margin_flags(st.get("vram_reclaim"))
     cmd += background_loading_flags(st.get("vram_reclaim"))
@@ -2451,6 +2455,21 @@ def start_problems(desc, inputs):
     from fizgig.families import checks
     v = inputs
     out = checks.learning_rate(v)
+    from fizgig.training.optimizer_me import BOUNDED_ME
+    if _s(v.get("OPTIMIZER_TYPE")).lower() in BOUNDED_ME:
+        if (desc.key != "krea2" or ft_on(desc, v) or slider_on(desc, v) or edit_on(desc, v)
+                or getattr(desc, "trainable_dtype", "fp32") != "fp32"
+                or str(v.get("NETWORK_TYPE") or "").lower().startswith("lokr")
+                or precision_key(desc, v.get("FAMILY_PRECISION")) not in ("bf16", "int8")
+                or not 0 <= swap_blocks(v.get("blocks_swap", v.get("BLOCKS_SWAP"))) <= 26
+                or str(v.get("COMPILE_BLOCKS") or "").lower() != "off"
+                or batch_auto(desc, v) or v.get("INT8_ROTATED_BACKWARD")
+                or str(v.get("STAGE_MP") or "Off").lower() != "off"
+                or v.get("KREA2_AUTO_RECAPTION")
+                or str(v.get("KREA2_TRAINING_METHOD") or "Standard").lower() != "standard"
+                or v.get("FAMILY_FAST_ID") or (desc.train_areas and area_blocks(desc, v))
+                or dop_on(desc, v)):
+            out.append("Bounded ME candidate: use standard Krea 2 LoRA, explicit BF16/INT8, fixed block swap 0–26, compile off, no auto batch, staged data, replay, custom blocks or auto-recaption.")
     if not ft_on(desc, v) and _s(v.get("OPTIMIZER_TYPE")).lower() == "puresoap":
         from fizgig.training.optimizers import puresoap_kwargs
         if getattr(desc, "trainable_dtype", "fp32") != "fp32":

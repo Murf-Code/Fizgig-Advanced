@@ -301,7 +301,11 @@ def test_slow_steps_warn_once_and_the_warmup_line_tells_the_truth():
     w.set_pass(64.1, 60)
     msgs = [w.observe(66.0) for _ in range(20)]
     said = [m for m in msgs if m]
-    assert len(said) == 1 and "Shared GPU memory" in said[0] and "try 20" in said[0]
+    assert len(said) == 1
+    assert "shared GPU memory" in said[0] and "try 20" in said[0]
+    assert "can indicate VRAM paging" in said[0]
+    assert "shared allocations alone are not proof of paging" in said[0]
+    assert "If memory pressure is sustained" in said[0]
     assert warmup_line(66.02, 66.0) == "[warm-up] Not faster yet: 66.02 s/step now, 66.0 s at the start."
     assert warmup_line(4.0, 9.0).startswith("[warm-up] Still speeding up: 4.00 s/step now")
 

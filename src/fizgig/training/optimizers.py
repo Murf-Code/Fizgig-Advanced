@@ -96,7 +96,7 @@ def strip_polora_args(raw: str, to: str = "") -> str:
 PURESOAP_DEFAULT_ARGS = "max_precond_dim=512 precondition_frequency=10 weight_decay=0.01"
 PURESOAP_DEFAULT_LR = "0.00025"
 PURESOAP_MAX_PRECOND = 3072
-NEW_OPTIMIZERS = ("prodigy", "muon", "muon_me", "automagic4", "polora", "polaris_me", "soap", "puresoap", "lora_tsd")
+NEW_OPTIMIZERS = ("prodigy", "muon", "muon_me", "automagic4", "polora", "polaris_me", "soap", "puresoap", "lora_tsd", "adamw_me", "lion_me", "ademamix_me", "adamw8bit_me")
 PAIR_OPTIMIZERS = ("polora", "polaris_me", "lora_tsd")     # trained as (down, up) pairs: polora_pairs(net), plain LoRA only
 
 # name -> (import to test, one-line description shown in the GUI/CLI help)
@@ -112,6 +112,9 @@ PAIR_OPTIMIZERS = ("polora", "polaris_me", "lora_tsd")     # trained as (down, u
 _CATALOG = {
     "adamw8bit":          ("bitsandbytes", "AdamW, 8-bit state (default — the validated recipe)"),
     "adamw":              (None,           "AdamW, fp32 state, CUDA-fused where available"),
+    "adamw_me":           (None, "AdamW-ME — experimental bounded non-fused foreach groups (32 MiB); not a memory improvement over native fused AdamW"),
+    "lion_me":            ("bitsandbytes", "Lion-ME — experimental FP32 bounded packed dispatch (128 MiB), LR 0.000025"),
+    "ademamix_me":        ("bitsandbytes", "AdEMAMix-ME — experimental FP32 bounded packed dispatch (32 MiB), LR 0.00025"),
     # Back 9 Nov 2026 (#312) at a FIXED rate (relative_step off, the rate is the Learning Rate box), so Adaptive LR
     # and the scheduler drive it like any other: the old bugs came from relative_step's lr=None. Every full
     # fine-tune trains on it by default.
@@ -359,7 +362,10 @@ def owns_its_rate(optimizer) -> bool:
 
 
 def describe(name: str) -> str:
-    return _CATALOG.get(name.lower(), (None, "custom optimizer"))[1]
+    key = name.lower()
+    if key == "adamw8bit_me":  # legacy saved runs only; not a selectable optimizer
+        key = "adamw8bit"
+    return _CATALOG.get(key, (None, "custom optimizer"))[1]
 
 
 def parse_optimizer_args(raw: str) -> dict:
@@ -523,7 +529,10 @@ def create_optimizer(name: str, params, lr: float, args_str: str = "",
 
     params_list = list(params)
     try:
-        if key == "adamw8bit":
+        if key in ("adamw_me", "lion_me", "ademamix_me"):
+            from fizgig.training.optimizer_me import create_me_optimizer
+            opt = create_me_optimizer(key, params_list, lr, kwargs)
+        elif key in ("adamw8bit", "adamw8bit_me"):
             opt = _bnb("AdamW8bit")(params_list, lr=lr, **kwargs)
         elif key == "pagedadamw8bit":
             opt = _bnb("PagedAdamW8bit")(params_list, lr=lr, **kwargs)

@@ -54,7 +54,10 @@
     </div>
   </header>
   <!-- over the page until its forms are built: a slow start looks like a start, not a broken page (#249) -->
-  <div class="boot-cover" id="bootCover"><span class="me-spin boot-spin"></span>
+  <div class="boot-cover" id="bootCover"><span class="me-spin boot-spin" aria-hidden="true"></span>
+    <img class="boot-pigeon" src="/startup-pigeon.gif" alt="" hidden
+      onload="this.hidden=false;this.parentElement.classList.add('has-pigeon');this.previousElementSibling.hidden=true"
+      onerror="this.hidden=true;this.parentElement.classList.remove('has-pigeon');this.previousElementSibling.hidden=false">
     <span id="bootCoverText">Starting Fizgig…</span>
     <p class="boot-tip"><b>Tip</b><span id="bootTip"></span></p></div>
   <script>
@@ -97,7 +100,7 @@
           <button class="tab-item" data-tab="prep"><i></i><span>2. Image Prep</span></button>
           <button class="tab-item" data-tab="captions"><i></i><span>3. Captions</span></button>
           <button class="tab-item" data-tab="samples"><i></i><span>4. Samples</span></button>
-          <button class="tab-item" data-tab="training"><i></i><span>5. Training</span></button>
+          <button class="tab-item" data-tab="training"><i></i><span>5. Training</span><span id="trainingTabLive" class="fg-tab-live" hidden><span class="fg-live-dot" aria-hidden="true"></span>Live</span></button>
             </div>
           </details>
           <details class="side-section" data-side-section="after" open>
@@ -146,12 +149,16 @@
           <span class="side-run-spark" id="sideRunSpark" style="display:none"></span>
           <span class="side-run-text" id="sideRunText"></span>
         </button>
-        <div class="side-queue" id="sideQueue" role="button" tabindex="0" title="The queue - open it on Runs &amp; outputs">
+        <div class="side-queue" id="sideQueue" role="region" aria-label="Queue and run view" hidden>
           <div class="side-queue-head"><span class="side-queue-title">Queue</span><span class="run-badge" id="sideQueueBadge"></span></div>
+          <div class="job-pill" id="jobPill">
+            <button class="job-pill-text" id="jobPillText" type="button" aria-expanded="false" aria-controls="jobPillMenu"></button>
+            <div class="job-pill-menu" id="jobPillMenu" hidden></div>
+          </div>
           <div class="side-queue-list" id="sideQueueList"></div>
           <div class="side-queue-held" id="sideQueueHeld"></div>
           <button class="btn btn-sm btn-primary" id="sideQueueStart" style="display:none">Start queue</button>
-          <span class="side-queue-open">Manage the queue ›</span>
+          <button type="button" class="side-queue-open" id="sideQueueOpen"><span>Manage queue</span><span aria-hidden="true">›</span></button>
         </div>
         <div class="gpu-monitor" id="statusBar"></div>
         <a class="runpod-btn" id="sideDeploy" href="https://console.runpod.io/deploy?type=GPU&amp;gpu=RTX+5090&amp;count=1&amp;template=bdrdew7hxw&amp;ref=vkb387ep"
@@ -309,11 +316,18 @@
         </section>
 
         <section id="tab-prep" class="tab-panel">
-          <div class="tab-banner">
-            <h1>Image Prep</h1>
-            <p>Resize, convert to PNG, and optionally face-crop your training images. Optional: skip straight to
-              Captions if your images are already prepared.</p>
+          <div class="tab-banner prep-workspace-header">
+            <div><h1>Image Prep</h1><p>Prepare, mask and review your training images.</p></div>
+            <div class="prep-folder-pill" title="Change the training folder on the Start tab. Prepared images are saved in that folder.">
+              <span>Training folder</span><div id="prepFolder"></div>
+            </div>
           </div>
+          <nav class="prep-workspace-nav" id="prepNav" aria-label="Image Prep tools">
+            <button type="button" class="btn" data-prep-jump="prepPrepareCard" aria-controls="prepPrepareCard">Prepare images</button>
+            <button type="button" class="btn" data-prep-jump="maskCard" aria-controls="maskCard">Masks</button>
+            <button type="button" class="btn" data-prep-jump="maskEdit" aria-controls="maskEdit">Image editor</button>
+            <button type="button" class="btn" data-prep-jump="lookCard" aria-controls="lookCard">Look consistency</button>
+          </nav>
           <div class="section-card" id="gizmoCard" style="display:none">
             <div class="card-title">Working from video or audio?</div>
             <div class="card-desc">Gizmo cuts training clips, voice segments and song sections. Video: scrub to a moment, pick a
@@ -324,12 +338,6 @@
               <div class="field-row"><button class="btn btn-primary" id="gizmoOpen">🎬🎙 Open Gizmo</button>
                 <span class="field-hint" id="gizmoNote">opens in its own window on this computer - Fizgig keeps running</span></div>
             </div>
-          </div>
-          <div class="section-card">
-            <div class="card-title">Training folder</div>
-            <div class="card-desc">Everything below happens inside the training folder from the Start tab: prepared
-              images land there, ready for the Captions tab and training.</div>
-            <div class="card-content"><div class="field-hint" id="prepFolder"></div></div>
           </div>
           <div class="section-card" id="gizmoAway" style="display:none">
             <div class="card-title">Working from video or audio?</div>
@@ -344,32 +352,25 @@
               already ready to train.</div>
           </div>
           <div id="prepMain">
-            <div class="section-card">
-              <div class="card-title">1 · What to do</div>
+            <div class="prep-workspace-grid">
+            <div class="section-card" id="prepPrepareCard">
+              <div class="card-title">Prepare images</div>
               <div class="card-content">
-                <label class="radio-label"><input type="radio" name="prepMode" value="Auto Prep (Face Crops)">
-                  Resize + close-up crops (recommended for people and characters)</label>
-                <div class="field-hint radio-hint">Every picture is resized and saved as PNG, plus a zoomed-in crop of
-                  what you picked under Crop to (a face, or anything you type) saved beside it (FaceCrop_001.png,
-                  Crop_paw_001.png and on): more detail shots for better likeness. 💡 Works best on high-res originals: if your pictures are already shrunk to
-                  training size, the crops come out soft. Start from the biggest versions you have.</div>
-                <label class="radio-label"><input type="radio" name="prepMode" value="Resize Only"> Resize only</label>
-                <div class="field-hint radio-hint">Just resize and convert to PNG. Use for styles, objects, or
-                  already-cropped sets.</div>
-                <label class="radio-label"><input type="radio" name="prepMode" value="Face Crop Only">
-                  Close-up crops only</label>
-                <div class="field-hint radio-hint">Add a crop of each picture (a face, or whatever you picked under
-                  Crop to) beside it, named like the crops above: FaceCrop_001.png for faces, Crop_paw_001.png for
-                  what you type, each with its own caption. The full picture and its caption stay in the dataset
-                  untouched. A picture where nothing is found is just resized.</div>
-                <label class="radio-label"><input type="radio" name="prepMode" value="Detail Crops (Style)">
-                  Detail crops — for a style</label>
-                <div class="field-hint radio-hint">Each picture also trains as one square crop
-                  at its own scale, so brushwork and texture aren't shrunk away. The crop is at a random spot, moved off
-                  flat areas, and the same spot at every size. It makes the crops at the Target megapixels picked
-                  below; Start makes any other size a run trains at. Each size's crops get their own captions: the
-                  picture's caption when "Copy the picture's caption to its crops" is ticked, else the Captions tab's
-                  model, captioning each crop as it looks at that size.</div>
+                <div class="prep-mode-grid" role="group" aria-label="Preparation method">
+                  <label class="prep-mode-choice"><input type="radio" name="prepMode" value="Auto Prep (Face Crops)"><span><strong>Resize + close-ups</strong><small>People and characters</small></span></label>
+                  <label class="prep-mode-choice"><input type="radio" name="prepMode" value="Resize Only"><span><strong>Resize only</strong><small>Styles, objects or prepared sets</small></span></label>
+                  <label class="prep-mode-choice"><input type="radio" name="prepMode" value="Face Crop Only"><span><strong>Close-ups only</strong><small>Keep full-size originals</small></span></label>
+                  <label class="prep-mode-choice"><input type="radio" name="prepMode" value="Detail Crops (Style)"><span><strong>Detail crops</strong><small>Preserve brushwork and texture</small></span></label>
+                </div>
+                <details class="prep-help-details"><summary>How the preparation methods work</summary>
+                  <div class="field-hint prep-help-body">
+                    <div><strong>Resize + close-ups:</strong> Every picture is resized and saved as PNG, plus a zoomed-in crop of what you picked under Crop to (a face, or anything you type) saved beside it (FaceCrop_001.png, Crop_paw_001.png and on): more detail shots for better likeness. 💡 Works best on high-res originals: if your pictures are already shrunk to training size, the crops come out soft. Start from the biggest versions you have.</div>
+                    <div><strong>Resize only:</strong> Just resize and convert to PNG. Use for styles, objects, or already-cropped sets.</div>
+                    <div><strong>Close-ups only:</strong> Add a crop of each picture (a face, or whatever you picked under Crop to) beside it, named like the crops above: FaceCrop_001.png for faces, Crop_paw_001.png for what you type, each with its own caption. The full picture and its caption stay in the dataset untouched. A picture where nothing is found is just resized.</div>
+                    <div><strong>Detail crops:</strong> Each picture also trains as one square crop at its own scale, so brushwork and texture aren't shrunk away. The crop is at a random spot, moved off flat areas, and the same spot at every size. It makes the crops at the Target megapixels picked below; Start makes any other size a run trains at. Each size's crops get their own captions: the picture's caption when "Copy the picture's caption to its crops" is ticked, else the Captions tab's model, captioning each crop as it looks at that size.</div>
+                  </div>
+                </details>
+                <div class="prep-control-heading">Sizing and crops</div>
                 <label class="checkbox-label radio-hint" id="prepCropsOnlyRow"><input type="checkbox" id="prepCropsOnly">
                   Train on the crops only</label>
                 <div class="field-hint radio-hint" id="prepCropsOnlyHint">Moves the full pictures, with their captions
@@ -394,6 +395,7 @@
                 <div class="field-hint" id="prepFindHint" style="display:none"></div>
                 <div class="field-hint" id="prepFinderNow"></div>
                 <div class="prep-opts prep-caps">
+                  <div class="prep-control-heading">Crop captions</div>
                   <div><label class="checkbox-label"><input type="checkbox" id="prepCapCopy" checked>
                     Copy the picture's caption to its crops</label></div>
                   <div><label class="checkbox-label"><input type="checkbox" id="prepCapCloseup" checked>
@@ -433,7 +435,7 @@
                     close-up, so that photo gets none (0: every face)</span>
                 </div>
                 <details class="tc-box prep-chars" id="prepChars">
-                  <summary>Anime/furry/drawn characters</summary>
+                  <summary>Detection settings <span class="prep-summary-note">Face finder · YOLO · character matching</span></summary>
                   <div class="field-hint">Face close-ups, the Look Filter and likeness scores are made for people's
                     faces. For anime, furry or drawn characters (fursuits too), pick Anime/furry/drawn for both
                     choices here. People's sets need nothing changed. More in docs/FACE_BACKENDS.md.</div>
@@ -456,10 +458,8 @@
                   <details class="tc-box det-box" id="prepDetectorsBox">
                     <summary class="field-label">YOLO detectors (body parts and watermarks)</summary>
                     <div class="field-hint">Other… tries these in order (after your YOLO face model), SAM 3.1 last;
-                      a missing one is skipped. Civitai's .pt files need converting once:
-                      tools/convert_detector_to_onnx.py (docs/FACE_BACKENDS.md).</div>
-                    <div class="field-hint">Switch a model off to leave it out. Add model puts your own YOLO or
-                      ADetailer .onnx in the list; Remove only takes it off the list (your file stays put).</div>
+                      a missing one is skipped. Choose or upload .onnx or .pt detectors. Local .pt files are converted automatically.</div>
+                    <div class="field-hint">Switch a model off to leave it out. Choose the detector type and optional name before adding a custom YOLO or ADetailer model; Remove only takes it off the list (your file stays put).</div>
                     <div id="prepDetectors"></div>
                   </details>
                 </details>
@@ -471,8 +471,13 @@
                 <div class="problems" id="prepMpWarn"></div>
               </div>
             </div>
+            <div class="prep-workspace-side">
+            <div class="section-card accent-card">
+              <div class="card-title">Preparation summary</div>
+              <div class="card-content"><div class="prep-summary" id="prepSummary" aria-live="polite"></div></div>
+            </div>
             <div class="section-card" id="prepOriginals">
-              <div class="card-title">2 · Your originals</div>
+              <div class="card-title">Original files</div>
               <div class="card-content">
                 <div class="field-hint">Your pictures and captions are never changed. Resized copies go in a
                   'resized' sub-folder, close-ups in 'crops', and pictures the cropping skipped are copied to
@@ -484,52 +489,59 @@
                 </div>
               </div>
             </div>
-            <div class="section-card accent-card">
-              <div class="card-title">📋 What will happen</div>
-              <div class="card-content"><div class="prep-summary" id="prepSummary"></div></div>
-            </div>
             <div class="section-card">
-              <div class="card-title" id="prepRunTitle">3 · Run it</div>
+              <div class="card-title" id="prepRunTitle">Run preparation</div>
               <div class="card-content">
-                <div class="field-row"><button class="btn btn-primary" id="prepRun">✨ Prepare Images Now</button>
+                <div class="field-row prep-run-actions"><button class="btn btn-primary" id="prepRun">Prepare images</button>
                   <span class="field-hint" id="prepState"></span></div>
-                <div class="field-row" id="prepTestRow"><span class="field-hint">Want to check first?</span>
-                  <button class="btn btn-sm" id="prepTest">Test the crop on one photo…</button>
-                  <span class="field-hint">optional and safe: shows the crop, writes nothing</span></div>
+                <div class="field-row" id="prepTestRow">
+                  <button class="btn" id="prepTest" title="Preview a crop without saving any changes">Test crop…</button>
+                  <span class="field-hint">Preview only · nothing saved</span></div>
                 <div id="prepTestResult"></div>
               </div>
             </div>
-            <div class="section-card">
-              <div class="card-title">Output log</div>
-              <div class="card-content"><pre class="console-terminal prep-log" id="prepLog"></pre></div>
+            </div>
+            <details class="section-card prep-output-card" id="prepOutputDetails">
+              <summary class="card-title">Output log <span id="prepLogState" class="prep-summary-note" role="status"></span></summary>
+              <div class="card-content">
+                <div id="prepDetectorLogBox" hidden><div class="field-label">YOLO detector conversion</div><div class="prep-job-progress" id="prepConversionProgress" hidden><div class="prep-progress-label"><strong id="prepConversionProgressLabel">Preparing…</strong><span id="prepConversionProgressCount"></span></div><progress id="prepConversionProgressBar" max="100" aria-label="Job progress"></progress></div><pre class="console-terminal prep-log" id="prepDetectorLog" role="log" aria-live="polite"></pre></div>
+                <div class="prep-job-progress" id="prepJobProgress" hidden><div class="prep-progress-label"><strong id="prepJobProgressLabel">Preparing…</strong><span id="prepJobProgressCount"></span></div><progress id="prepJobProgressBar" max="100" aria-label="Job progress"></progress></div><pre class="console-terminal prep-log" id="prepLog"></pre>
+              </div>
+            </details>
             </div>
             <div class="section-card" id="maskCard">
-              <div class="card-title">Masks for masked training (optional)</div>
-              <div class="card-desc">Makes a black-and-white mask for each picture, for the Training tab's Masked
-                training: what you want the LoRA to learn is white, the rest black. Each is saved beside its picture as
-                photo-masklabel.png; the pictures themselves don't change.</div>
+              <div class="card-title">Masked training (optional)</div>
+              <div class="card-desc" title="Masks are saved beside each picture as photo-masklabel.png. The original pictures are unchanged.">White is learned; black is ignored. Choose what to mask.</div>
               <div class="card-content">
                 <div class="field-hint" id="maskInfo"></div>
-                <div class="mask-step">1. How the masks are made</div>
+                <div class="mask-step">Masking mode</div>
+                <input type="checkbox" id="maskWmOnly" hidden>
+                <div class="mask-choice-grid" id="maskMode" role="group" aria-label="Masking mode">
+                  <button type="button" class="btn mask-choice active" id="maskWmBack" aria-pressed="true"><strong>Subject masking</strong><span>Learn selected subjects or areas</span></button>
+                  <button type="button" class="btn mask-choice" id="maskWmMode" aria-pressed="false" title="Existing masks are kept and watermarks blacked out on top unless Replace masks is enabled. Images with no watermark or existing mask train normally."><strong>Watermark masking</strong><span>Learn the image, exclude watermarks</span></button>
+                </div>
+                <div class="mask-step" id="maskMethodStep">Subject detection method</div>
                 <input type="checkbox" id="maskSam" hidden>
                 <input type="checkbox" id="maskRmbg" hidden>
-                <span class="seg" id="maskMethod"><button class="btn" data-sam="0">Quick finder</button><button
-                  class="btn" data-sam="1">SAM 3.1: from words</button><button
-                  class="btn" data-sam="2">RMBG-3.0: soft mattes</button></span>
-                <div class="field-hint" id="maskMethodHint"></div>
+                <div class="mask-choice-grid" id="maskMethod" role="group" aria-label="Subject detection method">
+                  <button type="button" class="btn mask-choice" data-sam="0" aria-pressed="false"><strong>Quick finder</strong><span>Automatic · CPU</span></button>
+                  <button type="button" class="btn mask-choice" data-sam="1" aria-pressed="false"><strong>SAM 3.1</strong><span>Text-guided · Precise</span></button>
+                  <button type="button" class="btn mask-choice" data-sam="2" aria-pressed="false"><strong>RMBG-3.0</strong><span>Soft mattes · Hair and fur</span></button>
+                </div>
+                <div class="field-hint mask-method-help" id="maskMethodHint"></div>
                 <div id="maskWhoBox">
                   <div class="field-row"><span class="field-label">Who's in your pictures:</span>
                     <span class="seg" id="maskWho"></span></div>
                   <div class="field-hint" id="maskWhoHint"></div>
                   <div class="mask-sam-state" id="maskCharState" style="display:none"></div>
                 </div>
-                <div class="mask-sam-state" id="maskSamState" style="display:none"></div>
+                <div id="maskSamSubjectMount"><div class="mask-sam-state" id="maskSamState" style="display:none"></div></div>
                 <div id="maskRmbgModelBox" style="display:none">
                   <div class="field-row"><span class="field-label">Model file:</span>
                     <select id="maskRmbgVariant"></select></div>
                   <div class="mask-sam-state" id="maskRmbgState"></div>
                 </div>
-                <div class="mask-step">2. What the masks show</div>
+                <div class="mask-step" id="maskTargetStep">What to learn</div>
                 <div id="maskRmbgBox" style="display:none">
                   <label class="radio-label"><input type="radio" name="maskRmbgKind" value="subject" checked>
                     The subject (the character, fur and all)</label>
@@ -580,26 +592,24 @@
                   <div class="field-hint radio-hint" id="maskSamDrawnHint"></div>
                 </div>
                 <div id="maskKinds"></div>
-                <label class="radio-label"><input type="radio" id="maskWmOnly"> Just hide the watermarks</label>
-                <div class="field-hint radio-hint">Everything is learned except watermarks, signatures and text, which
-                  are blacked out. No character finder needed. A picture that already has a mask (from a character run, say) keeps
-                  it, with the watermarks blacked out on top. With Replace masks already there ticked, old masks are
-                  ignored. A picture with no mask and no watermark found gets none, so it trains as normal.</div>
-                <div class="field-row"><button class="btn" id="maskSamPreview">Preview on 2 random pictures</button>
-                  <span class="field-hint" id="maskSamPrevState"></span></div>
-                <div class="mask-sam-previews" id="maskSamPreviews"></div>
-                <div class="mask-step">3. Options</div>
+                <div class="mask-step" id="maskOptionsStep">Options</div>
                 <label class="checkbox-label"><input type="checkbox" id="maskSubject">
                   Only my subject, when there are several people</label>
                 <div class="field-hint radio-hint" id="maskSubjectHint">Finds your subject by their face, with the
                   Look Filter's 3 baselines (the last card on this tab); everyone else counts as background.</div>
-                <label class="checkbox-label"><input type="checkbox" id="maskWatermarks"> Mask watermarks too</label>
+                <label class="checkbox-label"><input type="checkbox" id="maskWatermarks"> Also exclude watermarks</label>
                 <div class="field-hint radio-hint" id="maskWmHint">Finds watermarks and signatures with the two watermark detectors
                   (Anime/furry/drawn characters, Body-part and watermark detectors) and blacks them out of each mask,
-                  so training ignores them.</div>
+                  so training ignores them. Subject previews show only the subject mask; extra exclusions are applied when making masks.</div>
                 <div id="maskWmTraceBox" style="display:none">
-                  <label class="checkbox-label"><input type="checkbox" id="maskWmTrace"> Trace watermark shape with SAM 3.1</label>
-                  <div class="field-hint radio-hint" id="maskWmTraceHint"></div>
+                  <div class="mask-step">Watermark detection method</div>
+                  <input type="checkbox" id="maskWmTrace" hidden>
+                  <div class="mask-choice-grid" id="maskWmMethod" role="group" aria-label="Watermark detection method">
+                    <button type="button" class="btn mask-choice" data-trace="0" aria-pressed="false"><strong>YOLO</strong><span>Fast · Rectangular masks</span></button>
+                    <button type="button" class="btn mask-choice" data-trace="1" aria-pressed="false"><strong>YOLO + SAM 3.1</strong><span>Precise · Watermark outlines</span></button>
+                  </div>
+                  <div id="maskSamWatermarkMount"></div>
+                  <div class="field-hint" id="maskWmTraceHint"></div>
                   <div class="field-row"><span class="field-label">Watermark detector sureness:</span>
                     <input type="range" id="maskWmScore" min="0.1" max="0.9" step="0.05" value="0.5"
                       style="width: 66%; max-width: 66%; flex: 0 1 auto; vertical-align: middle">
@@ -608,19 +618,39 @@
                     Lower finds faint signatures but also blacks out things that aren't watermarks; 0.50 suits most
                     sets.</div>
                 </div>
+                <div id="maskWmSetup" class="tc-box" style="display:none">
+                  <div class="field-label">Watermark detectors</div>
+                  <div class="field-hint" id="maskWmInstallStatus" role="status" aria-live="polite"></div>
+                  <div id="maskWmInstallForm">
+                    <div id="maskWmDownloadConsent">
+                      <div class="field-hint">Downloads the two documented Civitai models:
+                        <a href="https://civitai.com/models/311866?modelVersionId=350000" target="_blank" rel="noopener">Watermark (s)</a> and
+                        <a href="https://civitai.com/models/311869?modelVersionId=350003" target="_blank" rel="noopener">NSFW Watermark (s)</a>.
+                        Review their terms before continuing. Conversion installs temporary dependencies.
+                        A .pt is executable pickle; the temporary environment is not a security sandbox.</div>
+                      <label class="checkbox-label"><input type="checkbox" id="maskWmConfirm"> I trust these sources and agree to their model terms and local conversion.</label>
+                      <div class="field-row"><label for="maskWmToken">Civitai API key (if required)</label>
+                        <input type="password" id="maskWmToken" autocomplete="off" placeholder="Optional · not saved"></div>
+                    </div>
+                    <button class="btn btn-primary" id="maskWmInstall">Download watermark detectors</button>
+                  </div>
+                  <button class="btn btn-sm" id="maskWmConfigure">Manage YOLO detectors</button>
+                </div>
                 <label class="checkbox-label"><input type="checkbox" id="maskReplace"> Replace masks already there</label>
                 <div class="field-hint radio-hint">Off: masks already in the folder, including any you painted
                   yourself, are kept.</div>
-                <div class="field-row" style="margin-top: 16px"><button class="btn btn-primary" id="maskRun">Make masks</button>
+                <div class="field-row" style="margin-top: 16px"><button class="btn" id="maskSamPreview">Preview masks</button><button class="btn btn-primary" id="maskRun">Make masks</button>
                   <button class="btn" id="maskStop" style="display:none">Stop</button>
                   <span class="field-hint" id="maskState"></span></div>
+                <div class="field-hint" id="maskSamPrevState"></div>
+                <div class="mask-sam-previews" id="maskSamPreviews"></div>
                 <div class="field-hint"><span id="maskRunHint">It runs on the CPU, a fraction of a second a picture.
                   The first time, it downloads Google's person finder (16 MB).</span><br><br>Check the masks on the Captions tab: a picture
                   with a mask has a Show mask button. A mask that's wrong can be painted over in any editor, or
                   deleted (the picture then trains as normal).</div>
-                <pre class="console-terminal prep-log" id="maskLog" style="display:none"></pre>
+                <div class="prep-job-progress" id="maskJobProgress" hidden><div class="prep-progress-label"><strong id="maskJobProgressLabel">Preparing…</strong><span id="maskJobProgressCount"></span></div><progress id="maskJobProgressBar" max="100" aria-label="Job progress"></progress></div><pre class="console-terminal prep-log" id="maskLog" style="display:none"></pre>
                 <details class="mask-edit" id="maskEdit">
-                  <summary title="Launch the Image Prep editor in a floating glass workspace"><span class="me-sum-title">4. Open Image Editor</span><span class="me-sum-sub">Launch the glass workspace to edit masks, remove watermarks or crop images</span><span class="me-launch-icon" aria-hidden="true">↗</span></summary>
+                  <summary title="Launch the Image Prep editor in a floating glass workspace"><span class="me-sum-title">Open Image Editor</span><span class="me-sum-sub">Launch the glass workspace to edit masks, remove watermarks or crop images</span><span class="me-launch-icon" aria-hidden="true">↗</span></summary>
                   <div class="me-dialog-backdrop" id="meDialogBackdrop">
                     <section class="me-dialog-window" id="meDialogWindow" role="dialog" aria-modal="true" aria-labelledby="meDialogTitle" tabindex="-1">
                       <header class="me-dialog-heading">
@@ -716,17 +746,10 @@
             </div>
           </div>
           <div class="section-card" id="lookCard">
-            <div class="card-title">Final step: Look Consistency Filter (faces)</div>
-            <div class="card-desc">For a person or character LoRA: it scores faces, so skip it for a style, object or
-              place. Run it last, after every other prep stage: it scores the finished training folder. Pick three
-              baseline pictures that best show the face you're training; every picture's face is scored against
-              all three and averaged (face similarity; for anime, furry or drawn characters see "Anime/furry/drawn
-              characters" in step 1), so no one photo's angle, expression or light sets the bar.
-              It finds pictures that drifted off-look, the near-misses a loss curve can't see. Click pictures to mark
-              them, or let Auto-Suggest flag the outliers, then move the marked ones out in one go (to an
-              excluded_by_look subfolder; nothing is deleted). The scores are saved with the dataset, so low scorers
-              you keep can ease in with the Training tab's "Warm up look outliers".</div>
+            <div class="card-title">Look consistency <span class="prep-summary-note">Optional · run after preparation</span></div>
+            <div class="card-desc">Choose three representative faces, then scan the finished dataset for likeness outliers.</div>
             <div class="card-content">
+              <details class="prep-help-details"><summary>How likeness filtering works</summary><div class="field-hint prep-help-body">For person and character LoRAs, not styles or objects. Each face is scored against all three baselines. Configure anime or furry face matching in Detection settings. Mark outliers or use Auto-Suggest, then move marked files into excluded_by_look (nothing is deleted). Saved scores can also drive Training's Warm up look outliers.</div></details>
               <div class="field-row">
                 <button class="btn" id="lookPick">Choose 3 baselines…</button>
                 <span class="look-bases" id="lookBases"></span>
@@ -1024,10 +1047,48 @@
         </section>
 
         <section id="tab-training" class="tab-panel">
-          <div class="tab-banner">
-            <h1>Training</h1>
-            <p>Pick a preset, adjust what you need, and start the run. Settings are read at launch.</p>
-          </div>
+          <header class="training-workspace-header">
+            <div class="training-control-heading">
+              <div class="training-workspace-heading"><h1>Training</h1></div>
+              <span id="trainingLeafLive" class="fg-tab-live" hidden><span class="fg-live-dot" aria-hidden="true"></span>Live</span>
+              <span id="trainingTabProgress" class="training-control-progress"></span>
+              <div class="training-workspace-status field-hint" id="runStatus"></div>
+            </div>
+            <div class="training-control-row">
+              <div class="run-perf" id="runPerf"></div>
+              <div class="field-row training-live-actions">
+                <button class="btn btn-primary" id="btnStart">Start Training</button>
+                <button class="btn" id="btnQueue" title="Checked like Start, then lined up: it starts when the runs before it finish">Add to queue</button>
+                <button class="btn btn-warning" id="btnPause">Pause</button>
+                <button class="btn" id="btnSampleNow" style="display:none" title="Make the previews now, after the current training step, without waiting for the epoch to end">Sample now</button>
+                <button class="btn btn-lilac is-off" id="btnImageLoss" style="display:none" title="Each training image's loss by epoch, against the rest of the dataset: which images are still being learned, which are done, and what the loss watch decided about each">Per-image loss</button>
+                <button class="btn btn-lilac" id="btnTrainMaps" style="display:none" title="A few of your pictures, checked before training and after every epoch: where the model is still wrong, what it has learned, and where the LoRA is acting">Training maps</button>
+                <button class="btn" id="btnSaveNow" style="display:none" title="Save the LoRA as it is now, after the current training step (as name-stepNNNNNNN.safetensors)">Save now</button>
+                <button class="btn" id="btnReclaimNow" style="display:none" title="Training slowed down after another app used the graphics card? Close that app, then click: after the current step the run's memory moves back from system RAM into VRAM. Training results don't change.">Reclaim VRAM</button>
+                <button class="btn btn-primary" id="btnResume">Resume</button>
+                <button class="btn" id="btnMove" style="display:none" title="Carry on training this run on another computer running Fizgig (a pod, a laptop) while you use this one: it pauses here and resumes there, and comes back the same way">Move to…</button>
+                <button class="btn btn-danger" id="btnStop">Stop</button>
+              </div>
+            </div>
+              <div class="field-row resume-choice" id="resumeChoice" style="display:none"></div>
+              <div class="field-hint" id="runNowSay"></div>
+          </header>
+          <div class="run-move training-shared-move" id="runMove" style="display:none"></div>
+          <div id="problems" class="problems training-workspace-notice" role="status"></div>
+          <div id="trainingLeaves" class="training-leaves" data-leaf="settings">
+            <div class="training-leaf training-settings-leaf" id="trainingSettingsLeaf" aria-labelledby="trainingSettingsHeading">
+              <div class="training-leaf-heading">
+                <div><h2 id="trainingSettingsHeading">Setup</h2></div><div class="training-search">
+                <label for="trainingSettingSearch">Search</label>
+                <div class="training-search-input"><svg class="training-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true" focusable="false"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg><input id="trainingSettingSearch" type="search" placeholder="Search settings…" autocomplete="off" aria-controls="trainingSearchResults"><kbd>Ctrl K</kbd></div>
+                <div id="trainingSearchResults" class="training-search-results" hidden></div>
+              </div>
+                
+              </div>
+              <div class="field-hint start-resume" id="startResumeNote" style="display:none"></div>
+              
+              <nav id="trainingSectionLinks" class="training-section-links" aria-label="Setup sections"></nav>
+              <div class="training-model-preset">
           <div class="section-card model-strip">
             <div class="card-content"><div class="field-row"><span class="field-label">Model:</span>
               <select class="w-combo-lg family-pick"></select>
@@ -1045,40 +1106,31 @@
                 the form below.</span>
             </div><div id="presetSaveRow"></div></div>
           </div>
-          <div id="trainingForm"></div>
+              </div>
+              <div id="trainingForm"></div>
+            </div>
+            <div class="training-leaf training-monitor-leaf" id="trainingMonitorLeaf" aria-labelledby="trainingMonitorHeading" aria-hidden="true" inert>
+              <div class="training-leaf-heading"><div><h2 id="trainingMonitorHeading">Training</h2></div><div class="run-tiles" id="runTiles" role="group" aria-label="Live training statistics"></div></div>
+              <div class="training-monitor-grid">
           <div class="section-card accent-card run-card">
-            <div class="card-title"><span>Run</span><span class="run-badge" id="runCardBadge"></span></div>
+            <div class="card-title training-run-heading">
+              <span class="run-name" id="runName"></span>
+              <div class="training-flat-progress-row">
+                <div class="run-bar run-bar-lg" id="trainingFlatProgress" role="progressbar" aria-label="Run progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="runBar"></span></div>
+                <span id="trainingProgressPercent" class="training-progress-percent" aria-hidden="true">0%</span>
+              </div>
+              <span class="run-badge" id="runCardBadge"></span>
+            </div>
             <div class="card-content">
-              <div class="run-head"><span class="run-name" id="runName"></span>
-                <span class="field-hint" id="runWhen"></span></div>
-              <div class="run-bar run-bar-lg"><span id="runBar"></span></div>
-              <div class="run-tiles" id="runTiles"></div>
-              <div class="run-perf" id="runPerf"></div>
+              <div class="field-hint training-run-note" id="runWhen"></div>
               <div class="run-helper" id="runHelper" style="display:none"></div>
               <div class="field-hint" id="runPodNote" style="display:none">This run trains on the pod: close this
                 window or switch off your computer and it keeps going. Open the pod again to see it. Stopping the pod
                 itself mid-run loses what it trained since its last save: press Pause first.</div>
+              
               <div id="runLoss"></div>
               <div class="il-box" id="runImageLoss" style="display:none"></div>
               <div class="tm-box" id="runTrainMaps" style="display:none"></div>
-              <div class="field-hint start-resume" id="startResumeNote" style="display:none"></div>
-              <div class="field-row">
-                <button class="btn btn-primary" id="btnStart">Start Training</button>
-                <button class="btn" id="btnQueue" title="Checked like Start, then lined up: it starts when the runs before it finish">Add to queue</button>
-                <button class="btn btn-warning" id="btnPause">Pause</button>
-                <button class="btn" id="btnSampleNow" style="display:none" title="Make the previews now, after the current training step, without waiting for the epoch to end">Sample now</button>
-                <button class="btn btn-lilac is-off" id="btnImageLoss" style="display:none" title="Each training image's loss by epoch, against the rest of the dataset: which images are still being learned, which are done, and what the loss watch decided about each">Per-image loss</button>
-                <button class="btn btn-lilac" id="btnTrainMaps" style="display:none" title="A few of your pictures, checked before training and after every epoch: where the model is still wrong, what it has learned, and where the LoRA is acting">Training maps</button>
-                <button class="btn" id="btnSaveNow" style="display:none" title="Save the LoRA as it is now, after the current training step (as name-stepNNNNNNN.safetensors)">Save now</button>
-                <button class="btn" id="btnReclaimNow" style="display:none" title="Training slowed down after another app used the graphics card? Close that app, then click: after the current step the run's memory moves back from system RAM into VRAM. Training results don't change.">Reclaim VRAM</button>
-                <button class="btn btn-primary" id="btnResume">Resume</button>
-                <button class="btn" id="btnMove" style="display:none" title="Carry on training this run on another computer running Fizgig (a pod, a laptop) while you use this one: it pauses here and resumes there, and comes back the same way">Move to…</button>
-                <button class="btn btn-danger" id="btnStop">Stop</button>
-                <span class="field-hint" id="runStatus"></span>
-              </div>
-              <div class="field-row resume-choice" id="resumeChoice" style="display:none"></div>
-              <div class="run-move" id="runMove" style="display:none"></div>
-              <div class="field-hint" id="runNowSay"></div>
               <div class="slider-live" id="sliderLive" style="display:none">
                 <div class="slider-live-head"><b>Slider prompts</b><span class="field-hint">Steer the slider while it
                   trains: new prompts take over at the next epoch, from where it has got to.</span></div>
@@ -1094,22 +1146,35 @@
                   <button class="btn btn-sm" id="slReset" title="Put back what the slider is training on now">Undo edits</button>
                   <span class="field-hint" id="slSay"></span></div></div>
               </div>
-              <div id="problems" class="problems"></div>
               <div class="run-upnext" id="runUpNext" style="display:none"></div>
-              <pre class="console-terminal" id="console"></pre>
             </div>
           </div>
-          <div class="section-card run-summary" id="runSummary" style="display:none"></div>
-          <div class="section-card">
+          <div class="training-monitor-secondary" id="trainingMonitorSecondary">
+            <div class="training-monitor-tabs" role="group" aria-label="Run details">
+              <button type="button" class="training-monitor-tab" aria-controls="trainingLogDetail" aria-expanded="false">Training log</button>
+              <button type="button" class="training-monitor-tab" aria-controls="trainingSummaryDetail" aria-expanded="false">Run summary</button>
+              <button type="button" class="training-monitor-tab" aria-controls="trainingCheckpointsDetail" aria-expanded="false">Checkpoints</button>
+              <button type="button" class="training-monitor-tab" aria-controls="trainingPreviewsDetail" aria-expanded="false">Previews</button>
+            </div>
+            <div class="training-monitor-panel" id="trainingMonitorPanel" hidden>
+            <div role="region" class="training-monitor-detail" id="trainingLogDetail" aria-label="Training log" hidden><div class="training-monitor-detail-body"><div class="section-card training-log-card"><div class="card-title">Training log</div><div class="card-content"><pre class="console-terminal" id="console"></pre></div></div></div></div>
+            <div role="region" class="training-monitor-detail" id="trainingSummaryDetail" aria-label="Run summary" hidden><div class="training-monitor-detail-body"><div class="field-hint" id="trainingSummaryEmpty">Run summary will be available when training starts.</div><div class="section-card run-summary" id="runSummary" style="display:none"></div></div></div>
+            <div role="region" class="training-monitor-detail" id="trainingCheckpointsDetail" aria-label="Checkpoints" hidden><div class="training-monitor-detail-body"><div class="section-card">
             <div class="card-title">Checkpoints</div>
             <div class="card-desc" id="checkpointsInfo">The LoRAs and checkpoints this run has saved, newest first.
               Download any of them to this computer.</div>
             <div class="card-content"><div id="checkpoints" class="checkpoint-list"></div></div>
-          </div>
-          <div class="section-card">
+          </div></div></div>
+            <div role="region" class="training-monitor-detail" id="trainingPreviewsDetail" aria-label="Previews" hidden><div class="training-monitor-detail-body"><div class="section-card">
             <div class="card-title">Previews</div>
             <div class="card-desc">The previews this run makes, epoch by epoch, are on the Samples tab.</div>
             <div class="card-content"><button class="btn btn-primary" id="btnViewPreviews">View the previews →</button></div>
+          </div></div></div>
+            </div>
+          </div>
+              </div>
+            </div>
+            <button type="button" id="trainingLeafEdge" class="training-leaf-edge" aria-controls="trainingMonitorLeaf" aria-label="Bring Training forward"><span class="training-edge-handle"><span class="training-edge-arrow" aria-hidden="true">›</span><span id="trainingEdgeLabel">Training</span><span id="trainingEdgeProgress"></span><span class="training-edge-track" aria-hidden="true"><span></span></span></span></button>
           </div>
         </section>
 
@@ -1795,7 +1860,7 @@
             <div class="card-content">
               <div class="field-row" id="rmFamRow"><span class="field-label">Model:</span><select id="rmFamily" class="w-combo"></select></div>
               <div class="field-row"><span class="field-label">RefMod folder:</span><input type="text" id="rmFolder" class="w-path"
-                title="ComfyUI reads models/refmods; Fizgig writes new mods to the RefMod model's Output folder on the Training tab - point both at the same place.">
+                title="ComfyUI reads models/refmods; Fizgig writes new mods to the RefMod model's Output folder in Preferences - point both at the same place.">
                 <button class="btn" id="rmFolderPick">Choose…</button>
                 <button class="btn" id="rmRescan" title="Look for new mods (one you have just made, say)">↻ Refresh</button></div>
               <div class="field-hint rm-hint" id="rmScanNote"></div>
@@ -2504,14 +2569,6 @@
       </div>
     </div>
   </div>
-
-  <!-- the job the tabs show (app.js jobPillShow): top right, clear of the app window's bar in the top middle -->
-  <div class="job-pill" id="jobPill" style="display:none">
-    <span class="job-pill-grip" id="jobPillGrip" aria-hidden="true" title="Drag to move it; double-click puts it back"><i></i><i></i><i></i><i></i><i></i><i></i></span>
-    <button class="job-pill-text" id="jobPillText" aria-haspopup="true"></button>
-    <div class="job-pill-menu" id="jobPillMenu" role="menu" hidden></div>
-  </div>
-  <div class="job-pill-shade" id="jobPillShade" hidden></div>
 
   <div class="modal-backdrop" id="loginModal">
     <div class="modal-window" style="width: 380px;">

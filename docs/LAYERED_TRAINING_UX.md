@@ -1,0 +1,70 @@
+# Layered Training workspace — experimental UI
+
+Base: WIP `9dac2c2b490ec8e3022483cf1b8e08d3244823ca`. Scope: Training tab only; existing right sidebar and backend are untouched.
+
+## Control inventory / placement
+
+| Existing schema section | Home |
+|---|---|
+| Model, output and presets | Settings, model/output cards |
+| Training parameters, edit pairs, slider, fine-tune | Settings, expanded applicable cards |
+| Memory & Precision | Settings, existing precision/swap controls and real VRAM / optimizer / system RAM estimator |
+| Optimizer | Settings, expanded optimizer card with contextual advanced controls |
+| Other Options | Settings, searchable card |
+| Masked training, caption shuffle & dropout, Subjects, other model-specific extras | Settings, searchable cards; existing conditional visibility |
+| Timestep spread | Settings, existing Training Step Distribution graph beside its control |
+| Start, Add to queue, saved presets, preflight/download/warnings | Settings / shared status area |
+| Existing run, loss, per-image loss, training maps, live slider prompts, run actions, queue, run summary, checkpoints, previews, console | Training leaf; original elements and handlers |
+
+No schema row or value is replaced. The existing renderSections/renderRow/renderPlaced pipeline is retained; dynamic sections and placed controls keep their original ownership. Settings search respects server visibility and opens nested folds/advanced controls. Settings is initially forward; explicit launch success and existing sidebar Run shortcut bring Training forward. Both leaves stay mounted; inactive leaf is inert. Existing context and resume rules are authoritative. Reduced motion and small screens have non-overlapping fallback.
+
+## Verification checklist
+
+- [ ] Browser: Krea 2 and all model families, switch presets, compare every visible control and placed setting against WIP.
+- [ ] Change rank/precision/swap/optimizer and timestep settings: real planner and distribution update.
+- [ ] Ctrl+K, search, focus, nested folds, conditional controls, keyboard navigation, reduced motion, narrow desktop and mobile.
+- [ ] Start failure/warning/download stays visible; successful start opens Training; pause/save/resume/stop/queue/continue, checkpoint and preview controls work.
+- [ ] Settings retain values and scroll position when flipping leaves; job context lock still works; loss chart and live log continue polling.
+- [ ] Right sidebar and other tabs are unchanged; test local WebView2 and browser.
+
+Initial implementation validated by whole-file JavaScript parsing and static original-ID inventory. `checks/test_layered_training_workspace.cjs` verifies placement of all original IDs, initial leaf, focus, scroll restoration, and retention of state. A branch-specific Node-only workflow also runs the existing VRAM and timestep UI regressions. Interactive browser and trainer checks still required before merging.
+
+## Information motion
+
+Inspired by the supplied partnership-dashboard animation: visible-only staggered bar entrance, progressive loss reveal, compact circular run-progress indicator, eased VRAM geometry and progress updates, stable metric tiles and one-time summary/log entrances. The exact figures, chart axes, sampler distribution and memory planner remain authoritative. Numeric updates use a brief emphasis rather than inventing intermediate loss or memory measurements. The live chart avoids replacing focused/hovered controls and skips identical payloads; its old ResizeObserver is disconnected when replaced. Reduced motion disables motion. No sidebar styling or trainer code changed.
+
+## Loss graph UX
+
+Training leaf only: short clickable legend chips for all available series, a small anchored glass-style settings disclosure for smoothing/log scale/outlier clipping, and separate metric cards for latest step loss, smoothed loss, lowest epoch mean, validation and LR. Validation groups retain exact readouts and their existing offset trends. Raw/smoothed visibility is an additional presentation preference, not a change to axis mathematics. Existing historical chart layout and numerical calculations remain unchanged. Settings close on outside click or Escape; live redraw defers while options are open or controls are being used. No new popup elsewhere.
+
+## Compact desktop workspace (Bento v2)
+The actual schema controls are moved, never duplicated, into identity, parameters, learning, memory and timestep cards. Original section ownership is recorded for conditional visibility and search. Every remaining schema row lives in the expandable More settings area, including output directory, checkpoint cadence, advanced optimizer parameters, additional model options and extras. This targets a one-screen default view at typical desktop sizes without hiding planner warnings or forcing small text; more settings, large notices and narrow windows can scroll naturally. The complete exposed rear-leaf strip is a single native button. Search opens collapsed sections, scrolls to the original control, focuses it and pulses the outline three times. No training backend or sidebar changes.
+
+Monitoring also keeps run controls and the live chart above a row of optional log, summary, checkpoint and preview disclosures. Opening a detail expands it in place; no pause/stop popup or new confirmation behavior. Non-warning duplicate memory readouts are available under the existing Launch & memory details; capacity, spill, planner selection and actual warnings remain visible. The one-screen target is responsive, not a fixed-height clip.
+
+## Training & model popup
+The remaining model-specific and advanced training controls move from the folder row into a native dialog launched from the Optimizer & learning rate card. Core fields, model selection and presets remain visible in Setup. Data & captions, Optimizer & memory, and Files & metadata remain file-folder disclosures. The dialog contains the original schema cards inside the Training form, so conditional visibility, value persistence, search reveal, and context locking retain their existing paths. Done, Escape and backdrop dismissal close the dialog without resetting edits. Browser/WebView2 visual verification remains required.
+
+Expanded graph popups use a centered 65% viewport width and height on normal desktop windows, rather than nearly full-window coverage. A 520px width and 360px height floor (capped to the available viewport with 12px edge clearance) preserves usability on smaller windows. Graph layout and data are unchanged.
+
+The Training & model dialog uses the same 65% viewport sizing policy with the small-window floors and edge clearance, additionally capped at 820px wide and 850px high. Its height follows its contents up to that limit; only the settings body scrolls, leaving Done visible. It does not expand merely to fill the available height.
+
+Category graphs now use equal-width, equal-height 2-column tracks with a shared responsive plot height, falling back to one column in narrow windows. Validation switches live in the card heading rather than creating a wide card. All category SVGs redraw from measured plot dimensions on resize, including after a hidden disclosure becomes visible; observers are disconnected during graph replacement/disposal. Optional optimizer-specific graphs retain their own equally sized tile. The combined chart and popup sizing are unchanged.
+
+The Training run header is compact: name and status share a line, the original flat progress bar has a percentage at its right, empty stage notes collapse, and the loss header has no separate instructional subtitle. The original run-bar status colors and width transitions remain; per-visit progress entrance now animates the flat fill without modifying its real width. Sidebar and historical chart layouts are unchanged.
+
+The compact run header now places the name, flat progress bar, percentage, and run status on the same horizontal line; very narrow Training leaves place the progress bar on a second line for readability.
+
+The combined training graph no longer displays idle instructional text; its step inspector appears only while inspecting data. Validation group values and sampling metadata share one wrapping horizontal summary row.
+
+Start Training and Add to queue now live with Pause, Resume and Stop in the shared top control bar, outside both leaves. Existing IDs, click handlers, job-context checks and button-state logic are preserved; the former setup footer and redundant monitor subtitle are removed.
+
+The shared sidebar Queue card uses a compact selected-run button, a single paused badge when the queue is empty, no empty list spacing, and a full-width Manage queue action. Selected menu rows are marked with a check; full run names and view status remain accessible. Polling avoids rebuilding an unchanged selector. Queue visibility, switching, editing and hold/start behavior remain unchanged.
+
+Queue run names and dropdown labels remain single-line at every sidebar width, truncating with an ellipsis when necessary. Full run names remain accessible via hover titles and the underlying accessible button text.
+
+System RAM now uses the authoritative additional launch budget and reconciles it against the physical available/usable RAM snapshot. Current unavailable RAM, modeled phase peak, separate safety margin and post-budget available memory are distinguished; individual phases and engineering allowances live in an optional detail disclosure. Partial storage estimates never claim a complete peak. No host launch policy or Auto selection math was changed; real incremental per-phase host measurements are still uncalibrated.
+
+The colored VRAM / Optimizer / System RAM visualizer is mounted directly and exactly once in the core Memory & precision card, independently of the optimizer argument schema and folder visibility. On wide layouts it occupies the central column; on stacked layouts it precedes the optional text summary. The existing colored capacity bar, palette, legend, overflow and planner math are unchanged. The active memory view remains a user choice.
+
+The Training & model launcher is now a prominent full-width settings entry at the top of Optimizer & learning rate, with a gear, navigation chevron, and count of applicable additional schema fields. The count follows model visibility. The existing native popup, compact size, search routing and context locks are unchanged.

@@ -1,0 +1,67 @@
+// Exercise actual UI source in Chromium, without a running trainer.
+// Minimal fixture, real picker, graph renderer and stylesheet.
+const assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path");
+const {chromium}=require("playwright");
+const dir=path.resolve(__dirname,"../src/fizgig/web/static");
+const source=fs.readFileSync(path.join(dir,"app.js"),"utf8");
+const css=fs.readFileSync(path.join(dir,"style.css"),"utf8");
+const slice=(a,b)=>{const start=source.indexOf(a),end=source.indexOf(b,start+1);assert.ok(start>=0&&end>start,a);return source.slice(start,end);};
+const picker=slice("const el = (tag","const S = {");
+const graph=slice("// TIMESTEP_MAP_MATH_BEGIN","function updateTimestepMap(");
+const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default:1,detail:.4,balanced:1,composition:2.5},width:{default:1,detail:1,balanced:1.6,composition:1}};
+(async()=>{
+ const browser=await chromium.launch({headless:true});
+ try{
+  const page=await browser.newPage({viewport:{width:900,height:800},reducedMotion:"reduce"});
+  page.setDefaultTimeout(5000);
+  const errors=[];page.on("pageerror",e=>errors.push(e.message));
+  await page.setContent('<style>'+css+'</style><style>body{display:block!important;padding:24px;overflow:auto!important;height:auto!important} #fixture{display:block!important;width:340px} #fixture select{width:300px;height:34px;display:block;margin:8px 0} #graph{width:340px} #tab-captions{display:block!important}</style><main id="fixture"><label for="method">Training method</label><select id="method"><option value="standard">Standard</option><option value="replay">Global replay</option><option value="off" disabled>Disabled</option></select><label for="f_OPTIMIZER_TYPE">Optimizer</label><select id="f_OPTIMIZER_TYPE"><option value="adamw8bit">AdamW8bit</option><option value="muon">Muon</option><option value="muon_me">Muon-ME</option><option value="vesper_me">Vesper-ME</option></select><button id="next">Next</button><select id="multiple" multiple><option>One</option><option>Two</option></select><section id="tab-captions"><select id="captionChoice"><option>Original</option><option>Other</option></select></section><div id="graph"></div></main>');
+  await page.addScriptTag({content:picker+'\nconst S={values:{TIMESTEP_SPREAD:"default"}};\n'+graph+'\nwindow.mountGraph=(spec)=>document.getElementById("graph").append(buildTimestepMap(spec));window.syncPicker=syncChoicePicker;window.testEligibility=choicePickerEligible;'});
+  await page.evaluate(()=>{window.changes=[];document.querySelectorAll("select").forEach(s=>s.addEventListener("change",()=>window.changes.push([s.id,s.value])));});
+  const panel=page.locator(".fg-choice-panel");
+  const closed=()=>page.waitForFunction(()=>!document.querySelector(".fg-choice-panel"));
+  const value=id=>page.locator(id).inputValue();
+  await page.locator("#method").click();await panel.waitFor();
+  assert.equal(await panel.locator(".fg-choice-option").count(),3);
+  assert.equal(await panel.locator(".fg-choice-search").count(),0);
+  assert.equal(await panel.locator('[aria-selected="true"] .fg-choice-check').textContent(),"✓");
+  await panel.getByRole("option",{name:"Global replay"}).click();await closed();
+  assert.equal(await value("#method"),"replay");
+  assert.deepEqual(await page.evaluate(()=>window.changes),[["method","replay"]]);
+  await page.locator("#method").focus();await page.keyboard.press("Enter");
+  await panel.waitFor();await page.keyboard.press("Home");await page.keyboard.press("Escape");await closed();
+  assert.equal(await value("#method"),"replay");
+  await page.keyboard.press("s");await panel.waitFor();await page.keyboard.press("Enter");await closed();
+  assert.equal(await value("#method"),"standard");
+  await page.locator("#f_OPTIMIZER_TYPE").click();await panel.waitFor();
+  const search=panel.locator(".fg-choice-search");
+  assert.equal(await search.evaluate(el=>el===document.activeElement),true);
+  await search.fill("round 13");
+  assert.equal(await panel.locator(".fg-choice-option").count(),1);
+  assert.match(await panel.locator(".fg-choice-option").textContent(),/Vesper-ME/);
+  await page.keyboard.press("Enter");await closed();
+  assert.equal(await value("#f_OPTIMIZER_TYPE"),"vesper_me");
+  await page.locator("#f_OPTIMIZER_TYPE").click();await panel.waitFor();
+  await search.fill("nonexistent");assert.equal(await panel.locator(".fg-choice-option").count(),0);
+  await page.keyboard.press("Escape");await closed();
+  assert.equal(await value("#f_OPTIMIZER_TYPE"),"vesper_me");
+  await page.locator("#method").click();await panel.waitFor();
+  await page.evaluate(()=>{document.getElementById("method").value="replay";window.syncPicker();});await closed();
+  assert.equal(await value("#method"),"replay");
+  assert.equal(await page.locator("#captionChoice").evaluate(s=>window.testEligibility(s)),false);
+  assert.equal(await page.locator("#multiple").evaluate(s=>window.testEligibility(s)),false);
+  await page.evaluate(spec=>window.mountGraph(spec),spec);
+  const bars=page.locator(".tm-bar");
+  assert.equal(await bars.count(),20);
+  for(const [stage,count] of [[0,7],[1,6],[2,7]])assert.equal(await page.locator('.tm-bar[data-tm-stage="'+stage+'"]').count(),count);
+  assert.equal(await page.locator(".tm-stage-divider").count(),2);
+  const shares=await page.locator(".tm-zone b").allTextContents();
+  assert.ok(Math.abs(shares.reduce((sum,x)=>sum+parseFloat(x),0)-100)<.2);
+  const colors=await bars.evaluateAll(nodes=>[0,7,13].map(i=>getComputedStyle(nodes[i]).fill));
+  assert.equal(new Set(colors).size,3);
+  await page.locator(".tm-zone").nth(1).click();
+  assert.equal(await page.locator(".tm-zone").nth(1).getAttribute("aria-pressed"),"true");
+  assert.deepEqual(errors,[]);
+  console.log("Chromium: picker mouse/keyboard, filter aliases, Escape, native exclusions, restored values, three-zone graph and computed colors passed.");
+ }finally{await browser.close();}
+})().catch(e=>{console.error(e);process.exitCode=1;});
