@@ -7452,7 +7452,7 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 /* Periods follow the original preview frame rates at 30% speed (20% faster than the previous quarter-speed version).
    Phase offsets make each cell move independently without a JS timer. */
 #tab-training .fg-signal-field.is-live .fg-signal-column > span {
-  animation-delay:var(--signal-delay); animation-timing-function:linear; animation-iteration-count:infinite;
+  animation-delay:var(--signal-delay); animation-timing-function:linear; animation-iteration-count:infinite; animation-direction:reverse;
 }
 #tab-training .fg-signal-field.is-live[data-signal-style="matrix-breathing"] .fg-signal-column > span {
   animation-name:fg-matrix-breathe; animation-duration:24.43s;
