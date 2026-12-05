@@ -6424,3 +6424,10 @@ body:has(.caption-removal-backdrop){overflow:hidden}
   .fg-section-enter,.fg-graph-enter .lg-grid,.fg-graph-enter .lg-epoch,.fg-graph-enter .lg-axis,.fg-draw-rect,.fg-graph-settings[open]>.fg-graph-controls,.modal-backdrop.active>.modal-window { animation:none!important; transform:none!important; opacity:1!important; }
   .fg-segment-indicator { transition:none!important; }
 }
+
+.fg-stat-strip { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,135px),1fr)); gap:8px; }
+.fg-stat-card { padding:9px 12px; }
+.fg-stat-label { color:var(--text-secondary); font-size:11px; margin-bottom:3px; }
+.fg-stat-value { font-family:var(--font-mono); font-size:clamp(15px,1.3vw,21px); font-weight:600; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.fg-stat-card .field-hint { font-size:10px; margin-top:3px; }
+@media(max-width:580px){ .fg-stat-strip{grid-template-columns:repeat(2,minmax(0,1fr));} }
