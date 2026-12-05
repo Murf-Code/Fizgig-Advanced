@@ -8,6 +8,7 @@ writes the log, so it never has charts."""
 import json
 import os
 import re
+import stat
 import threading
 
 LOG = os.path.join("loss_log", "per_image_loss.jsonl")
@@ -271,14 +272,23 @@ def image_paths(run, keys):
 def owner_runs(runs):
     """{run id: True} for the run each log belongs to: a fresh run rotates the log away, so a folder's log is the
     newest run there that started before the log was last written."""
+    # Group before touching the filesystem: many runs share the same output
+    # folder. A log may also be rotated or removed while history is loading.
     by_dir = {}
     for r in runs:
-        p = log_path(r.get("output_dir"))
-        if p:
+        folder = r.get("output_dir")
+        if folder:
+            p = os.path.join(folder, LOG)
             by_dir.setdefault(os.path.normcase(os.path.abspath(p)), (p, []))[1].append(r)
     owners = {}
     for p, rs in by_dir.values():
-        written = os.path.getmtime(p)
+        try:
+            st = os.stat(p)
+        except OSError:
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        written = st.st_mtime
         fits = [r for r in rs if float(r.get("started_at") or 0) <= written + 60]
         if fits:
             owners[max(fits, key=lambda r: float(r.get("started_at") or 0))["id"]] = True

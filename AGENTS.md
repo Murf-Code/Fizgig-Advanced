@@ -141,7 +141,9 @@ For particularly complex research, follow an iterative cycle of implementation, 
 - `fizgig-advanced` is the production branch.
 - Use `WIP` for integration and development.
 - Use dedicated branches for substantial experimental changes.
-- Verify the current branch before editing or pushing.
+- Verify the repository, current branch and intended destination before editing or pushing.
+- Small, tested fixes may be committed directly to the active work branch. Substantial maintenance, integration and research changes use a dedicated branch and pull request; merge only after relevant checks pass.
+- Port applicable fixes from research branches to WIP without unrelated experimental code. Do not leave a completed applicable fix stranded on a temporary branch.
 - Do not overwrite unrelated changes.
 - Check whether upstream improvements already exist locally before merging them.
 - Retain the better implementation when upstream and Advanced offer competing solutions.
@@ -150,6 +152,8 @@ For particularly complex research, follow an iterative cycle of implementation, 
 
 ## 8. Testing and reporting
 
+- In conservative maintenance audits, preserve existing features, UI behavior, supported configurations, saved settings, checkpoints and runs. Investigate history before changing apparently redundant or unusual code.
+- Fix root causes, demonstrate equivalent behavior for efficiency/cleanup changes, and add regressions for confirmed defects and uncommon interactions. Re-read the resulting changes adversarially. Seek user approval separately for risky redesigns or reversals of settled research/design decisions.
 - Test changes before declaring them complete whenever the required environment is available.
 - Add regression tests for discovered bugs.
 - Report exactly what was tested and what remains unverified.
@@ -159,7 +163,7 @@ For particularly complex research, follow an iterative cycle of implementation, 
 
 ## 9. Project continuity
 
-- Read [RESEARCH_STATUS.md](RESEARCH_STATUS.md) and the linked experiment records before proposing, repeating or changing research. Check the canonical WIP ledger for newer entries when working on a research branch.
+- Read [RESEARCH_STATUS.md](RESEARCH_STATUS.md), the [consolidated memory bank](docs/memory-bank/README.md), and the linked experiment records before proposing, repeating or changing research. Check the canonical WIP ledger for newer entries when working on a research branch.
 - Update the canonical WIP research ledger after substantive findings, including negative results, evidence provenance, remaining gates and branch ownership. Synchronize active branch copies without merging unrelated code. Do not silently reopen closed research.
 
 - Consult existing research reports before repeating experiments.

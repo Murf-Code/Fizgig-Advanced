@@ -970,3 +970,135 @@ def test_memory_preview_preserves_subprocess_failure_reason(monkeypatch):
     monkeypatch.setattr(bp, "_preview_requests", {"token": (key, SimpleNamespace(key="test"),
         ("auto", -1, .25, 1), {}, {}, False, None, None)})
     assert bp.poll_preview("token") == problem
+
+
+def test_memory_preview_rejects_nonfinite_resolution(monkeypatch):
+    from types import SimpleNamespace
+    from fizgig.web import batch_plan as bp
+    from fizgig.families import launch
+    monkeypatch.setattr(launch, "batch_size", lambda *a: 1)
+    monkeypatch.setattr(launch, "ft_on", lambda *a: False)
+    monkeypatch.setattr(launch, "swap_blocks", lambda *a: 0)
+    desc = SimpleNamespace(train_memory=True, own_plan=False, precisions=("bf16",))
+    for mp in ("NaN", "inf", "-inf", "0", "-1", "invalid", ""):
+        assert bp.request(desc, {"DATASET_MEGAPIXELS": mp}, preview=True) is None
+
+
+def test_memory_preview_cache_isolated_by_training_lifecycle(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from fizgig.web import batch_plan as bp
+    from fizgig.families import launch
+    raw = tmp_path / "model.safetensors"
+    raw.touch()
+    desc = SimpleNamespace(key="test", own_plan=False)
+    monkeypatch.setattr(bp, "_preview_requests", {})
+    monkeypatch.setattr(bp, "request", lambda *a, **k: ("int8", 0, 1., 1))
+    monkeypatch.setattr(bp, "run_for", lambda *a, **k: {"dit_path": str(raw), "network_type": "lora"})
+    monkeypatch.setattr(bp, "refined_preview_issue", lambda *a, **k: None)
+    monkeypatch.setattr(launch, "batch_auto", lambda *a: False)
+    monkeypatch.setattr(bp, "_preview_result", lambda token: ({"preview_token": token}, True))
+    first, _ = bp.preview(desc, {}, {}, cache_epoch=None)
+    same, _ = bp.preview(desc, {}, {}, cache_epoch=None)
+    later, _ = bp.preview(desc, {}, {}, cache_epoch=123.0)
+    assert first == same
+    assert first != later
+    assert len(bp._preview_requests) == 2
+
+
+def test_memory_preview_cache_device_and_file_identity(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from fizgig.web import batch_plan as bp
+    import os
+    import time
+
+    desc = SimpleNamespace(key="krea2")
+    raw = tmp_path / "raw.safetensors"
+    archive = tmp_path / "archive.safetensors"
+    raw.write_bytes(b"raw")
+    run = {"dit_path": str(raw), "refined_archive": str(archive)}
+    req = ("auto", -1, 1., 2)
+    def key(prefix="preview", env=None, epoch=1):
+        return bp._cache_key(prefix, desc, req, run, env or {}, epoch)
+    initial = key()
+    assert initial == key()
+    assert initial != key("batch")
+    assert initial != key(env={"CUDA_VISIBLE_DEVICES": "1"})
+    assert initial != key(epoch=2)
+    archive.write_bytes(b"packed")
+    present = key()
+    assert present != initial
+    previous = archive.stat()
+    replacement = tmp_path / "other"
+    replacement.write_bytes(b"PACKED")
+    os.utime(replacement, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+    replacement.replace(archive)
+    assert present != key()
+    archive.unlink()
+    assert initial == key()
+
+    now = time.time()
+    entries = {("expired",): (now - bp.KEEP_S - 1, {}),
+               ("running",): (now - bp.KEEP_S - 1, "running")}
+    entries.update({("entry", n): (now, {"n": n}) for n in range(bp._CACHE_LIMIT + 10)})
+    monkeypatch.setattr(bp, "_cache", entries)
+    with bp._lock:
+        bp._prune_cache()
+    assert ("expired",) not in entries
+    assert entries[("running",)][1] == "running"
+    assert len(entries) == bp._CACHE_LIMIT
+
+
+def test_memory_preview_batch_note_cache_isolation(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from fizgig.web import batch_plan as bp
+    import time
+
+    path = tmp_path / "model"
+    path.write_bytes(b"test")
+    desc = SimpleNamespace(key="test")
+    req = ("auto", -1, 1., 2)
+    run = {"dit_path": str(path)}
+    monkeypatch.setattr(bp, "request", lambda *a, **k: req)
+    monkeypatch.setattr(bp, "run_for", lambda *a, **k: run)
+    calls = []
+    class Thread:
+        def __init__(self, *, target, args, daemon):
+            self.args = args
+        def start(self):
+            calls.append(self.args)
+    monkeypatch.setattr(bp.threading, "Thread", Thread)
+    monkeypatch.setattr(bp, "_cache", {})
+    env = {"CUDA_VISIBLE_DEVICES": "0"}
+    assert bp.line(desc, {}, env, busy=True) == ("", False)
+    assert not calls
+    first = bp.line(desc, {}, env, cache_epoch=1)
+    assert first[1] and len(calls) == 1
+    key = calls[-1][0]
+    bp._cache[key] = (time.time(), [["int8", 0, 12], ["int8", 0, 12, True]])
+    assert not bp.line(desc, {}, env, cache_epoch=1)[1]
+    assert len(calls) == 1
+    assert bp.line(desc, {}, {"CUDA_VISIBLE_DEVICES": "1"}, cache_epoch=1)[1]
+    assert bp.line(desc, {}, env, cache_epoch=2)[1]
+    assert len(calls) == 3
+
+
+def test_memory_preview_invalid_numeric_rank_and_area(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from fizgig.web import batch_plan as bp
+    from fizgig.families import launch
+
+    raw = tmp_path / "raw"
+    raw.touch()
+    desc = SimpleNamespace(model_path=lambda *a: str(raw), ema_default="Off",
+                           network_types=("lora",), training_adapter=None)
+    for field in ("NETWORK_DIM", "LOKR_FACTOR"):
+        for bad in (float("inf"), float("nan"), 3.5, True, False, 0, -1):
+            assert bp.run_for(desc, {field: bad}, {}) is None
+
+    monkeypatch.setattr(launch, "batch_size", lambda *a: 1)
+    monkeypatch.setattr(launch, "ft_on", lambda *a: False)
+    monkeypatch.setattr(launch, "swap_blocks", lambda *a: 0)
+    desc = SimpleNamespace(train_memory=True, own_plan=False, precisions=("bf16",))
+    for mp in ("1e308", "1e-20"):
+        assert bp.request(desc, {"DATASET_MEGAPIXELS": mp}, preview=True) is None
+    assert bp.request(desc, {"DATASET_MEGAPIXELS": "1"}, preview=True)[2] == 0.984064

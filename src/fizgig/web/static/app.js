@@ -393,8 +393,9 @@ async function boot() {
   podLocalInit();                                             // in the app window on a pod: this computer's folders
   welcomeShow(pr);
   sysmemTipShow(pr);
-  pollRun(); pollStats(); followLog();
-  setInterval(pollRun, 2000); setInterval(pollStats, 2000);
+  const runTick = nonOverlappingPoll(pollRun), statsTick = nonOverlappingPoll(pollStats);
+  runTick(); statsTick(); followLog();
+  setInterval(runTick, 2000); setInterval(statsTick, 2000);
   // Sample thumbnails are expensive to fetch and rebuild; refresh only while the Samples view is open.
   setInterval(() => { if (activeTab() === "samples" && !document.hidden) galleryRefresh(); }, 15000);
   // F5 / Ctrl+R reload the page in the app window as in a browser (the window has no reload of its own)
@@ -2743,8 +2744,10 @@ function memoryPlannerDetails(plan, summary, {consolidated=false}={}) {
 function vramCapacityBreakdown(plan) {
   if (!plan || plan.pending || plan.unavailable || plan.optimizer_only || !Number.isFinite(plan.total_gb) || plan.total_gb < 0) return null;
   const budget = plan.total_gb;
-  const free = Number.isFinite(plan.free_gb) && plan.free_gb >= 0 ? plan.free_gb : null;
   const card = Number.isFinite(plan.card_gb) && plan.card_gb > 0 ? plan.card_gb : null;
+  // Contradictory telemetry is unknown, not extra physical capacity.
+  const free = Number.isFinite(plan.free_gb) && plan.free_gb >= 0 &&
+    (card === null || plan.free_gb <= card) ? plan.free_gb : null;
   // Physical capacity is independent of free VRAM and launch-only reserves.
   const excluded = label => /^(?:Safety margin|\d+ GB card reserve)$/i.test(label);
   const category = label => {
@@ -2757,7 +2760,7 @@ function vramCapacityBreakdown(plan) {
     if (/floor|learned upward/i.test(label)) return "reserve";
     return "other";
   };
-  const modeled = Number.isFinite(plan.display_peak_gb) && plan.display_peak_gb >= 0 && Array.isArray(plan.display_breakdown);
+  const modeled = Number.isFinite(plan.display_peak_gb) && plan.display_peak_gb >= 0;
   const b = modeled ? plan.display_breakdown : plan.breakdown;
   const displayBudget = modeled ? plan.display_peak_gb : budget;
   let rows = [], reductions = [], adjusted = false, aggregate = true;
@@ -2765,7 +2768,7 @@ function vramCapacityBreakdown(plan) {
     Math.abs(b.reduce((sum, r) => sum + r[1], 0) - displayBudget) < 1e-6 && b[0][1] >= 0 && !excluded(b[0][0]);
   const margin = Number.isFinite(plan.margin_gb) && plan.margin_gb >= 0 && plan.margin_gb <= budget ? plan.margin_gb : 0;
   const terms = valid ? b.filter(r => !excluded(r[0])) : [];
-  const total = valid ? Math.max(0, terms.reduce((sum,r)=>sum+r[1],0)) : Math.max(0,budget-margin);
+  const total = valid ? Math.max(0, terms.reduce((sum,r)=>sum+r[1],0)) : modeled ? displayBudget : Math.max(0,budget-margin);
   if (valid) {
     reductions = terms.slice(1).filter(r => r[1] < 0);
     const netBase = terms[0][1] + reductions.reduce((sum, r) => sum + r[1], 0);
@@ -3089,6 +3092,8 @@ function renderTotalVram(host, plan) {
     summary.hidden = barFrame.hidden = lower.hidden = !previous;
     if (!previous) residency.hidden = true;
     host.classList.toggle("vram-updating",previous);
+    // A retained graph is an earlier configuration; its action buttons are stale.
+    if (previous) lower.querySelectorAll("button").forEach(button=>button.disabled=true);
     if (!previous) { summary.replaceChildren(); lower.replaceChildren(); if (!pending) bar._valid = false; }
     // Even without a calibrated GPU capacity bar, retain any known launch
     // and host requirements for a resolved, non-optimizer-only plan.
@@ -3438,7 +3443,17 @@ async function pollMemoryEstimate(token, requestId, snapshot) {
   while (current()) {
     let plan;
     try { plan = await api("/api/form/vram",{token}); }
-    catch (_) { if (current()) setTimeout(refreshStateSoon,500); return; }
+    catch (err) {
+      if (current()) {
+        const failure = {unavailable:true,reason:"Could not refresh memory estimate: "+err.message};
+        S.state.vram_plan = failure;
+        const note = $("note_BLOCKS_SWAP");
+        if (note) showVramPlan(note,failure);
+        renderOptimizerVram(failure,S.state.kind);
+        setTimeout(refreshStateSoon,500);
+      }
+      return;
+    }
     if (!current()) return;
     if (plan.expired) { refreshStateSoon(); return; }
     if (plan.pending) continue;
@@ -3471,18 +3486,26 @@ async function refreshState() {
     const box = $("f_" + k);
     if (box) box.placeholder = ph;
   }
+  // Index the schema once, retaining the first definition for repeated keys.
+  const rowDefs = new Map();
+  for (const section of S.fam.form.sections)
+    for (const def of section.rows)
+      if (def && !rowDefs.has(def.key)) rowDefs.set(def.key, def);
+  const checkedGroups = new Set();
   document.querySelectorAll(".form-row[data-key]").forEach((row) => {
     const k = row.dataset.key;
     row.style.display = hidden.has(k) ? "none" : "";
     if (k === "TIMESTEP_SPREAD" && row.parentElement.classList.contains("timestep-map-row"))
       row.parentElement.hidden = hidden.has(k);
     const grp = row.closest(".form-group");         // a box shows while any of its rows does
-    if (grp) grp.style.display = [...grp.querySelectorAll(".form-row[data-key]")]
-      .some((x) => !hidden.has(x.dataset.key)) ? "" : "none";
+    if (grp && !checkedGroups.has(grp)) {
+      checkedGroups.add(grp);
+      grp.style.display = Array.from(grp.querySelectorAll(".form-row[data-key]"))
+        .some((x) => !hidden.has(x.dataset.key)) ? "" : "none";
+    }
     // a label the state renumbers (the Edit pairs steps when an extra-pictures folder joins), else the form's own
     // its own label (not one of the advanced rows inside it)
-    const lab = row.querySelector(":scope > .field-row > .field-label"), rowDef = (S.fam.form.sections.flatMap((s) => s.rows)
-      .find((r) => r && r.key === k));
+    const lab = row.querySelector(":scope > .field-row > .field-label"), rowDef = rowDefs.get(k);
     if (lab && rowDef) {
       const target = lab.querySelector(".compact-setting-label-text") || lab;
       target.textContent = ((S.state.labels || {})[k] || rowDef.label) + ":";
@@ -4796,8 +4819,42 @@ function trainingLiveIndicator() {
     const node=$(id); if(node) node.hidden=!live;
   }
 }
-async function pollRun() {
-  try { S.run = await api("/api/run"); } catch (e) { return; }
+// Scheduled ticks may be skipped while the previous tick is pending.
+// Explicit refreshes after user actions still request fresh data immediately.
+function nonOverlappingPoll(fn) {
+  let pending = false;
+  return async () => {
+    if (pending) return;
+    pending = true;
+    const controller = new AbortController();
+    const deadline = setTimeout(() => controller.abort(), 30000);
+    try { await fn(controller.signal); } finally {
+      clearTimeout(deadline);
+      pending = false;
+    }
+  };
+}
+
+// Reject late responses only after a newer successful response has been applied.
+function responseOrder() {
+  let issued = 0, applied = 0;
+  return () => {
+    const id = ++issued;
+    return () => {
+      if (id < applied) return false;
+      applied = id;
+      return true;
+    };
+  };
+}
+const runResponse = responseOrder(), statsResponse = responseOrder();
+
+async function pollRun(signal) {
+  const accept = runResponse();
+  let result;
+  try { result = await api("/api/run", undefined, signal); } catch (e) { return; }
+  if (signal?.aborted || !accept()) return;
+  S.run = result;
   trainingLiveIndicator();
   startupOffer();
   resumeMarks();
@@ -5277,9 +5334,11 @@ function showSharedGpuRam(s) {
     s.shared_gpu_bytes >= 512 * 2**20;
 }
 
-async function pollStats() {
+async function pollStats(signal) {
+  const accept = statsResponse();
   let s;
-  try { s = await api("/api/stats"); } catch (e) { return; }     // the server restarts
+  try { s = await api("/api/stats", undefined, signal); } catch (e) { return; }     // the server restarts
+  if (signal?.aborted || !accept()) return;
   S.stats = s;
   const gb = (b) => (b / 2 ** 30).toFixed(1);
   const meter = (label, value, frac, warn) => el("div", {class: "meter" + (warn ? " warn" : "")},
@@ -5635,16 +5694,21 @@ function previewGrid(items, prompts, eager) {
 // the 15 s refresh: a refresh that fails says so under the previews (and in the console) instead of leaving the
 // gallery silently frozen at its last good draw - an app-window gallery once stopped at epoch 36 with no clue why
 async function galleryRefresh() {
+  const request = loadGallery();
+  const requestId = S._galleryRequestId;
   try {
-    await loadGallery();
+    await request;
+    if (requestId !== S._galleryRequestId) return;
     $("galleryError").textContent = "";
   } catch (e) {
+    if (requestId !== S._galleryRequestId) return;
     console.error("[gallery] refresh failed", e);
     $("galleryError").textContent = `Previews couldn't refresh: ${e && e.message || e}. Press F5 to reload the page.`;
   }
 }
 
 async function loadGallery() {
+  const requestId = S._galleryRequestId = (S._galleryRequestId || 0) + 1;
   // a job loaded into the form (Edit on a queued run, Start again) is the one shown, until Back to the run training
   // now or a run starts; otherwise the run training now (or the last one)
   // a loaded job that is the run training now (Continue loads it too) is simply the run now
@@ -5652,7 +5716,7 @@ async function loadGallery() {
   const vj = S.viewJob;
   const out = (vj && vj.output_dir) || S.run.output_dir || S.values.LORA_OUTPUT_DIR || S.outputDefault;   // empty = default
   const host = $("gallery");
-  if (!out) { host.innerHTML = ""; $("galleryControls").style.display = "none"; return; }
+  if (!out) { host.innerHTML = ""; S.gal = null; $("galleryControls").style.display = "none"; return; }
   const sep = out.includes("\\") ? "\\" : "/";
   const dir = out + sep + "sample";
   // the run picked here stays picked until another run starts (or another job is loaded)
@@ -5662,9 +5726,11 @@ async function loadGallery() {
   const get = (run) => api(`/api/samples?dir=${encodeURIComponent(dir)}&run=${encodeURIComponent(run)}`)
     .catch(() => ({items: [], runs: [], prompts: []}));
   let g = await get(want);
+  if (requestId !== S._galleryRequestId) return;
   let run = want;
   // a loaded job with no previews yet shows none, not another run's
   if (!vj && !g.items.length && g.runs.length && !g.runs.includes(want)) { run = g.runs[0]; g = await get(run); }
+  if (requestId !== S._galleryRequestId) return;
   // the shown run's own training folder (its record), for its likeness photos and Style score; a run Fizgig has no
   // record of falls back to the training folder set now, as before
   S.galDataset = g.dataset || (run === currentRunName() ? S.imageFolder || "" : "");
@@ -5684,10 +5750,10 @@ async function loadGallery() {
   // redrawn only when something changed (a new preview, another run or view), and never under a clip or song that
   // is playing - the 15 s refresh used to rebuild the gallery and stop it
   // (with each picture's prompt and the epochs' records: one written after its pictures appear still redraws)
-  const sig = [run, view, training(), ...g.items.map((it) => it.name + "@" + it.time + "@" + (it.prompt || "")),
-    JSON.stringify(g.epoch_prompts || {})].join("|");
+  const sig = JSON.stringify([dir, run, cur, !!vj, view, training(), S.fam && S.fam.key,
+    g.runs, g.items, g.prompts || [], g.epoch_prompts || {}, g.loras || {}, g.preview_labels || {}]);
   const playing = [...host.querySelectorAll("video, audio")].some((m) => !m.paused);
-  if (S.gal && S.gal.sig === sig || (playing && S.gal && S.gal.run === run)) {
+  if (S.gal && S.gal.sig === sig || (playing && S.gal && S.gal.run === run && S.gal.dir === dir)) {
     likenessShow(dir, g.items, run, view); styleShow(dir, g.items, run); return; }
   host.innerHTML = "";
   host.classList.toggle("gallery-as-grid", view === "grid");
@@ -5698,7 +5764,7 @@ async function loadGallery() {
   if (view === "grid" && g.items.length) host.append(previewGrid(g.items, g.prompts || [], eager));
   else for (const it of g.items.slice(0, 120))
     host.append(previewFigure(withLora(it, g.loras, S.fam && S.fam.key), g.prompts || [], eager, g.epoch_prompts));
-  S.gal = {items: g.items, run, sig};
+  S.gal = {items: g.items, run, dir, sig};
   likenessShow(dir, g.items, run, view);
   styleShow(dir, g.items, run);
   const others = g.runs.filter((r) => r !== run).length;
@@ -6734,13 +6800,17 @@ const ckptName = (it) => el("span", {class: "checkpoint-name" + (it.starred ? " 
   title: it.starred ? "You starred this epoch's preview" : ""}, it.starred ? el("span", {class: "ckpt-star", text: " ★",
   "aria-label": "starred"}) : null);
 async function loadCheckpoints() {
+  const requestId = S._checkpointRequestId = (S._checkpointRequestId || 0) + 1;
   const out = S.run.output_dir || S.values.LORA_OUTPUT_DIR;
   const host = $("checkpoints");
-  if (!out) { host.innerHTML = ""; return; }
+  if (!out) { host.innerHTML = ""; delete host._checkpointSignature; return; }
   const r = await api("/api/checkpoints?dir=" + encodeURIComponent(out)).catch(() => ({items: []}));
+  if (requestId !== S._checkpointRequestId || out !== (S.run.output_dir || S.values.LORA_OUTPUT_DIR)) return;
+  const run = currentRunName();
+  const signature = JSON.stringify([out, run, !!S.ckptAll, S.fam && S.fam.key, training(), r.items]);
+  if (host._checkpointSignature === signature) return;
   host.innerHTML = "";
   const size = (b) => b >= 2 ** 30 ? (b / 2 ** 30).toFixed(1) + " GB" : (b / 2 ** 20).toFixed(0) + " MB";
-  const run = currentRunName();
   const mine = r.items.filter((it) => it.run === run);
   const shown = S.ckptAll ? r.items : mine;
   for (const it of shown) {
@@ -6760,6 +6830,7 @@ async function loadCheckpoints() {
     others ? el("a", {href: "#", class: "inline-link", text: S.ckptAll ? `Only ${run}'s` :
       `Show the ${others} from other runs in this folder`,
       onclick: (e) => { e.preventDefault(); S.ckptAll = !S.ckptAll; loadCheckpoints(); }}) : document.createTextNode(""));
+  host._checkpointSignature = signature;
 }
 
 // the Previews so far card: what this run's previews render with (recorded by the trainer when the run started)
@@ -6898,8 +6969,13 @@ const RESULT_LABEL = {running: "Running", finished: "Finished", failed: "Failed"
                       unknown: "Ended"};
 
 async function loadRuns() {
+  const requestId = S._runsRequestId = (S._runsRequestId || 0) + 1;
   let r;
-  try { r = await api("/api/runs"); } catch (e) { S.runsToCurrent = false; return; }
+  try { r = await api("/api/runs"); } catch (e) {
+    if (requestId === S._runsRequestId) S.runsToCurrent = false;
+    return;
+  }
+  if (requestId !== S._runsRequestId) return;
   const toCurrent = S.runsToCurrent;      // read after the fetch: the tab's click sets it just after showTab
   S.runsToCurrent = false;
   const host = $("runsList");
@@ -9523,9 +9599,14 @@ async function runFiles(run) {
 
 // ---- Download your outputs tab ------------------------------------------------------------------------------
 async function loadOutputs() {
+  const requestId = S._outputsRequestId = (S._outputsRequestId || 0) + 1;
   const all = !$("outFizgigOnly").checked;
   let r;
-  try { r = await api("/api/outputs" + (all ? "?all=1" : "")); } catch (e) { $("outSummary").textContent = e.message; return; }
+  try { r = await api("/api/outputs" + (all ? "?all=1" : "")); } catch (e) {
+    if (requestId === S._outputsRequestId) $("outSummary").textContent = e.message;
+    return;
+  }
+  if (requestId !== S._outputsRequestId || all !== !$("outFizgigOnly").checked) return;
   S.outputs = r;
   renderOutputs();
 }

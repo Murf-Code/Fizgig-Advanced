@@ -1,6 +1,6 @@
 # Fizgig Advanced — shared research status
 
-Last reconciled: 2026-11-30 (local). Canonical ledger: [WIP/RESEARCH_STATUS.md](https://github.com/Murf-Code/Fizgig-Advanced/blob/WIP/RESEARCH_STATUS.md). Branch copies are snapshots; consult the canonical ledger and branch-specific records before planning experiments.
+Last reconciled: 2026-12-05 (local). Canonical ledger: [WIP/RESEARCH_STATUS.md](https://github.com/Murf-Code/Fizgig-Advanced/blob/WIP/RESEARCH_STATUS.md). Branch copies are snapshots; consult the canonical ledger and branch-specific records before planning experiments.
 
 **2026-11-30 — Selective branch consolidation:** New active home: [research/selective-global-replay](https://github.com/Murf-Code/Fizgig-Advanced/tree/research/selective-global-replay). See [consolidation register](https://github.com/Murf-Code/Fizgig-Advanced/blob/research/selective-global-replay/docs/experiments/SELECTIVE_CONSOLIDATION.md). It inherits the latest optimizer-support implementation and contains all 16 historical replay/Selective experiment documents. Original test branch refs are retained as historical source snapshots; new Selective work belongs on the new branch. Historical ownership/revision references below identify original evidence, not active branch assignments. Runtime reconciliation with WIP and selective porting of any still-needed legacy harness are pending; do not describe this as a completed code merge. Matrix/optimizer-ME and LittleBit work remain separate.
 
@@ -895,3 +895,10 @@ User explicitly requests Vesper-ME, Lion-ME, AdEMAMix-ME, AdamW-ME and AdamW8bit
 
 ### 2026-12-05 — Vesper-ME WIP integration correctness
 Independent audit at 58cb4158: 208 targeted Python tests and component-level six-update checkpoint continuation passed, but actual trainer resume referenced accumulation before initialization. Fix 11b5cd78 addresses four audit findings; see docs/OPTIMIZER_ME_UI.md. Retain historical compact optimizer hashes and research qualification; runtime accepts complete matched no-score probes only, and does not count them as qualification. WIP dual selector timing is not a speedup result. Full CUDA training/resume verification outstanding.
+
+
+## 2026-12-05 — Consolidated branch memory bank
+
+See [consolidated memory bank](docs/memory-bank/README.md) for commit-pinned, byte-exact Markdown research snapshots: Hybrid INT4, Matrix/optimizer efficiency, Selective Global Replay and the newer parallel `fizgig-wip` optimizer-policy note. Historical records remain evidence, not current WIP implementation or authority to reopen settled experiments. Existing WIP records and user-approved decisions retained. The complete Samples refresh plan is now in [docs/SAMPLES_REFRESH_PLAN.md](docs/SAMPLES_REFRESH_PLAN.md); its Phase16 evidence was already present here. No experimental code, queues or checkpoint formats imported.
+
+Branch cleanup: PR #12 merged at daa2bc5ad0e5624b2f7e739334bda4c1e73901e1. PR #11 and #13 require conflict resolution and integrated CI. PR #13 carries eight unique `fizgig-wip` commits, including the Vesper-ME LR change: .005 remains the tested recommended starting LR; positive finite user rates accepted in that source branch; epoch-level Adaptive LR optional; resume must retain starting LR, adaptive mode and loss signal, and restore controller state. This is a pending integration note, not a change to WIP guards. Preserve other Vesper research-derived restrictions and distinguish CPU coverage from CUDA continuation. Constellation and live research remain separate; retain production/default branch. No branches deleted here.
