@@ -158,6 +158,7 @@ function syncChoicePicker() {
 }
 function positionChoicePicker(p) {
   const r=p.select.getBoundingClientRect(),vw=document.documentElement.clientWidth,vh=window.innerHeight,edge=8,gap=5;
+  p.panel.style.maxHeight="400px";
   const below=vh-r.bottom-edge-gap,above=r.top-edge-gap;
   const width=Math.min(vw-2*edge,Math.max(r.width,p.search?270:0));
   p.panel.style.width=width+"px";
@@ -167,11 +168,18 @@ function positionChoicePicker(p) {
   p.panel.style.maxHeight=Math.max(0,Math.min(400,up?above:below))+"px";
   p.panel.style.top=up?Math.max(edge,r.top-gap-p.panel.offsetHeight)+"px":r.bottom+gap+"px";
 }
+function choicePickerScrollTarget(p) {
+  const row=p.rows[p.index];if(!row)return;
+  const r=row.getBoundingClientRect(),list=p.list.getBoundingClientRect();
+  // Scroll the option list only, never the layered page or its owning modal.
+  if(r.top<list.top)p.list.scrollTop+=r.top-list.top;
+  else if(r.bottom>list.bottom)p.list.scrollTop+=r.bottom-list.bottom;
+}
 function choicePickerHighlight(p,index,scroll=true) {
   p.index=index;
   for(const [i,row] of p.rows.entries())row.classList.toggle("fg-choice-target",i===index);
   const row=p.rows[index],focus=p.search||p.select;
-  if(row){focus.setAttribute("aria-activedescendant",row.id);if(scroll)row.scrollIntoView({block:"nearest"});}
+  if(row){focus.setAttribute("aria-activedescendant",row.id);if(scroll)choicePickerScrollTarget(p);}
   else focus.removeAttribute("aria-activedescendant");
 }
 function choicePickerCommit(p,index) {
@@ -207,8 +215,8 @@ function choicePickerRender(p,query="") {
   const selected=p.items.findIndex(o=>o.index===p.select.selectedIndex&&!o.disabled);
   choicePickerHighlight(p,selected>=0?selected:p.items.findIndex(o=>!o.disabled),false);
   p.list.scrollTop=0;
-  if(p.rows[p.index])p.rows[p.index].scrollIntoView({block:"nearest"});
   positionChoicePicker(p);
+  choicePickerScrollTarget(p);
 }
 function openChoicePicker(s,{keyboard=false,initial=""}={}) {
   if(!choicePickerEligible(s))return false;
@@ -236,7 +244,7 @@ function openChoicePicker(s,{keyboard=false,initial=""}={}) {
   owner.append(panel);
   if(typeof panel.showPopover==="function"){panel.setAttribute("popover","manual");try{panel.showPopover();}catch{panel.removeAttribute("popover");}}
   choicePicker=p;s.classList.add("fg-choice-open");s.setAttribute("aria-expanded","true");s.setAttribute("aria-controls",list.id);s.setAttribute("aria-haspopup","listbox");
-  choicePickerRender(p,initial);
+  choicePickerRender(p,p.search?initial:"");
   if(p.search){p.search.focus({preventScroll:true});s.setAttribute("tabindex","-1");s.setAttribute("aria-hidden","true");s.removeAttribute("aria-activedescendant");}
   else{s.focus({preventScroll:true});if(initial)choicePickerTypeahead(p,initial);}
   p.observer=new MutationObserver(syncChoicePicker);
