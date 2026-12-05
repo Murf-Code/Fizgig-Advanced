@@ -7374,3 +7374,8 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-prep .prep-job-progress progress::-webkit-progress-bar { background:var(--bg-raised); border-radius:4px; }
 #tab-prep .prep-job-progress progress[value]::-webkit-progress-value { background:var(--accent); border-radius:4px; transition:width .2s ease; }
 @media(prefers-reduced-motion:reduce) { #tab-prep .prep-job-progress progress[value]::-webkit-progress-value { transition:none; } }
+
+/* Model downloads: activity without invented byte progress. */
+.fetch-bar.fetch-indeterminate > div { animation: fetch-indeterminate-slide 1.7s ease-in-out infinite !important; transition:none; }
+@keyframes fetch-indeterminate-slide { from { transform:translateX(-100%); } to { transform:translateX(433%); } }
+@media (prefers-reduced-motion: reduce) { .fetch-bar.fetch-indeterminate > div { animation:none !important; transform:translateX(116%); } }

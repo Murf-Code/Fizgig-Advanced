@@ -288,6 +288,7 @@ def _download_with_progress(w, models_dir, token, log):
     import threading
     from fizgig.utils import hf_public
 
+    log(f"  [connect] Connecting to Hugging Face for {w.filename}…")
     total = _remote_size(w, token) or int(w.gb * 1024 ** 3)
     held = {}
 

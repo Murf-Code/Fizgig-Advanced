@@ -3987,6 +3987,7 @@ function refinedInt4DownloadButton(f) {
         await api("/api/fetch",{family:f.key,refined:true});
         S.fetchError = null;
         S.fetch = {family:f.key,refined:true,state:"running"};
+        paintFetch();
         watchFetch();
       } catch(e) {
         S.fetchError = {family:key,text:e.message};
@@ -4059,14 +4060,39 @@ function fetchRow(f) {
 }
 
 // a download's line (#327): the file, how much of it is here, its speed and the time left once it's measured
+function fetchBytes(n) {
+  n = Math.max(0, Number(n) || 0);
+  if (n >= 1024 ** 3) return (n / 1024 ** 3).toFixed(1) + " GiB";
+  if (n >= 1024 ** 2) return (n / 1024 ** 2).toFixed(1) + " MiB";
+  if (n > 0) return Math.max(1, Math.round(n / 1024)) + " KiB";
+  return "0 MiB";
+}
 function fetchLine(st) {
-  const gb = (n) => (n / 1024 ** 3).toFixed(1);
   const left = (t) => t >= 3600 ? `about ${Math.floor(t / 3600)} h ${Math.floor(t % 3600 / 60)} min` :
     t >= 90 ? `about ${Math.round(t / 60)} min` : `about ${Math.max(1, Math.round(t))} s`;
-  let line = `${st.file}: ${gb(st.done)} of ${gb(st.total)} GB`;
-  if (st.rate > 0) line += ` · ${(st.rate / 1024 ** 2).toFixed(0)} MB/s`;
-  if (st.eta != null && st.rate > 0) line += ` · ${left(st.eta)} left`;
+  let line = `${st.file}: ${fetchBytes(st.done)}` + (st.total > 0 ? ` of ${fetchBytes(st.total)}` : "");
+  if (st.rate > 0) {
+    line += ` · ${fetchBytes(st.rate)}/s`;
+    if (st.eta != null) line += ` · ${left(st.eta)} left`;
+  } else if (st.done > 0) line += " · Measuring speed…";
+  else line += " · Waiting for first data…";
   return line;
+}
+function fetchPresentation(st) {
+  const last = (st.lines || []).at(-1) || "";
+  const check = /^\s*\[check\]\s*(.*)$/.exec(last);
+  if (check) return {text:check[1], percent:null};
+  const connecting = /^\s*\[connect\]\s*(.*)$/.exec(last);
+  if (connecting && (!st.file || !(st.done > 0)))
+    return {text:connecting[1], percent:null};
+  if (!st.file) return {text:last || "Connecting to download server…", percent:null};
+  return {text:fetchLine(st), percent:st.total > 0 && st.done > 0 ? Math.min(100,100*st.done/st.total) : null};
+}
+function fetchProgressBar(percent) {
+  const unknown = percent == null;
+  return el("div", {class:"fetch-bar" + (unknown ? " fetch-indeterminate" : ""),
+    role:"progressbar", "aria-label":"Model download progress", ...(unknown ? {} : {"aria-valuenow":String(percent)})},
+    el("div", {style:`width:${unknown ? 30 : percent.toFixed(3)}%`}));
 }
 
 function paintFetch() {
@@ -4079,12 +4105,11 @@ function paintFetch() {
     const box = $("problems"), name = (S.schema?.families || []).find((f) => f.key === st.family)?.display_name || "The model";
     box.classList.remove("ok");
     if (busy && st.then_start) {
-      const pct = st.total ? Math.min(100, (100 * st.done) / st.total) : 0;
+      const presentation = fetchPresentation(st);
       box.replaceChildren(
         el("div", {text: `${name}'s model files aren't downloaded yet: downloading them now, then training starts by itself.`}),
-        el("div", {class: "fetch-msg", text: st.file ? fetchLine(st) :
-          ((st.lines || []).slice(-1)[0] || "Starting…")}),
-        el("div", {class: "fetch-bar"}, el("div", {style: `width:${pct.toFixed(1)}%`})),
+        el("div", {class: "fetch-msg", text: presentation.text}),
+        fetchProgressBar(presentation.percent),
         el("button", {class: "btn btn-sm", text: "Cancel download",
           onclick: () => api("/api/fetch/cancel", {}).then(watchFetch)}));
     } else {
@@ -4107,12 +4132,10 @@ function paintFetch() {
     }
     if (!ownStatus) continue;
     if (busy) {
-      const pct = st.total ? Math.min(100, (100 * st.done) / st.total) : 0;
+      const presentation = fetchPresentation(st);
       r.status.append(
-        el("div", {class: "fetch-msg", text: key === "krea2_refined_int4" && (st.lines || []).slice(-1)[0]?.includes("[check]")
-          ? (st.lines || []).slice(-1)[0].replace(/^\s*\[check\]\s*/, "") : st.file ? fetchLine(st) :
-          ((st.lines || []).slice(-1)[0] || "Starting…")}),
-        el("div", {class: "fetch-bar"}, el("div", {style: `width:${pct.toFixed(1)}%`})),
+        el("div", {class: "fetch-msg", text: presentation.text}),
+        fetchProgressBar(presentation.percent),
         el("button", {class: "btn", text: "Cancel", onclick: () => api("/api/fetch/cancel", {}).then(watchFetch)}));
     } else {
       const text = (key === "krea2_refined_int4"
@@ -4128,7 +4151,10 @@ function paintFetch() {
 async function watchFetch() {
   clearTimeout(S.fetchTimer);
   const was = S.fetch && S.fetch.state;
-  try { S.fetch = await api("/api/fetch"); } catch (e) { return; }
+  try { S.fetch = await api("/api/fetch"); } catch (e) {
+    if (was === "running") S.fetchTimer = setTimeout(watchFetch, 3000);
+    return;
+  }
   if (was === "running" && S.fetch.state !== "running") {
     S.prefs = (await api("/api/prefs")).models || {};    // the fetcher wrote the new paths
     if (S.prefsOpen && S.fetch.family) S.prefsOpen.add(S.fetch.family);   // its card open, showing how it ended

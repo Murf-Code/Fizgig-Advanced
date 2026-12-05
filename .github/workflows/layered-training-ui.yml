@@ -21,6 +21,7 @@ jobs:
       - run: node checks/test_training_bento.cjs
       - run: node checks/test_optimizer_vram_tabs.cjs
       - run: node checks/test_timestep_map.cjs
+      - run: node checks/test_fetch_display.cjs
   browser-regressions:
     # Playwright 1.51.1 supports Ubuntu 24.04, not the newer ubuntu-latest image.
     runs-on: ubuntu-24.04
