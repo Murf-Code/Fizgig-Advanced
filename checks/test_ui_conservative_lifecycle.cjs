@@ -116,3 +116,49 @@ console.log("Form retry coalescing, earlier deadline and stale generation passed
   timers[1]();assert.deepEqual(positions,[100,0,200,200]);
   console.log("Rapid tab revisit cannot reactivate an earlier scroll restoration.");
 })();
+
+
+(async()=>{
+  const S={prep:{logSize:0},imageFolder:"A"},requests=[],nodes={},timers=[];
+  const get=id=>nodes[id]??={textContent:"",style:{}};
+  const api=path=>new Promise(resolve=>requests.push({path,resolve}));
+  const make=new Function("S","$","api","renderDatasets","clearTimeout","setTimeout",
+    cut("function responseOrder()","const runResponse =")+cut("const datasetResponse=responseOrder();","// a dataset's pictures")+
+    cut("async function maskInfo()","// Who's in your pictures")+
+    cut("async function pollPrep()","async function prepRun()")+
+    cut("async function lookPoll()","const LOOK_PAGE =")+"return {loadDatasets,maskInfo,pollPrep,lookPoll};");
+  let draws=0;
+  const f=make(S,get,api,()=>draws++,()=>{},(cb,delay)=>timers.push({cb,delay}));
+  let a=f.loadDatasets(),b=f.loadDatasets();
+  requests[1].resolve({root:"new",total:1});await b;
+  requests[0].resolve({root:"old",total:10});await a;
+  assert.equal(S.datasets.root,"new");assert.equal(draws,1);
+  a=f.maskInfo();S.imageFolder="";await f.maskInfo();
+  requests[2].resolve({kinds:{}});await a;
+  assert.equal(S.prep.maskOpts,undefined);
+  a=f.pollPrep();b=f.pollPrep();
+  requests[4].resolve(null);await b;requests[3].resolve({log:"stale",size:7,state:"running"});await a;
+  assert.equal(S.prep.logSize,0);assert.equal(get("prepLog").textContent,"");assert.equal(timers.length,0);
+  a=f.lookPoll();b=f.lookPoll();
+  requests[6].resolve(null);await b;requests[5].resolve({state:"running"});await a;
+  assert.equal(S.prep.look,undefined);assert.equal(timers.length,0);
+  S.prep.lookRunning=true;const c=f.lookPoll();requests[7].resolve(null);await c;
+  assert.equal(timers.length,1);assert.equal(timers[0].delay,1000);
+  console.log("Dataset, mask, preparation log and look polling reject superseded responses; running look poll retries.");
+})().catch(e=>{console.error(e);process.exitCode=1;});
+(()=>{
+  let observer,disconnected=0;
+  class ResizeObserver {
+    constructor(cb){this.cb=cb;observer=this;}
+    observe(node){this.target=node;}
+    disconnect(){disconnected++;}
+  }
+  const makeNode=(...args)=>{const n=node(...args);n.append=(...c)=>n.children.push(...c);return n;};
+  const f=new Function("el","ResizeObserver",cut("function previewGrid(","// the 15 s refresh")+"return {previewGrid,clearPreviewGallery};")(makeNode,ResizeObserver);
+  const grid=f.previewGrid([],[],new Set()),host=node("div",{},grid);
+  observer.target.scrollWidth=300;grid.children[1].clientWidth=200;observer.cb();
+  assert.equal(grid.children[0].children[0].style.width,"300px");assert.equal(grid.children[0].hidden,false);
+  grid.children[1].clientWidth=400;observer.cb();assert.equal(grid.children[0].hidden,true);
+  f.clearPreviewGallery(host);assert.equal(disconnected,1);assert.equal(host.children.length,0);
+  console.log("Preview grid scrollbar stays responsive and observer disconnects before replacement.");
+})();

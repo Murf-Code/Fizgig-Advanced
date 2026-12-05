@@ -5934,11 +5934,21 @@ function previewGrid(items, prompts, eager) {
   const follow = (from, to) => from.addEventListener("scroll", () => {    // the echo finds them level and stops
     if (to.scrollLeft !== from.scrollLeft) to.scrollLeft = from.scrollLeft; });
   follow(top, wrap); follow(wrap, top);
-  new ResizeObserver(() => {
-    spacer.style.width = table.scrollWidth + "px";
-    top.hidden = table.scrollWidth <= wrap.clientWidth;
-  }).observe(table);
-  return el("div", {}, top, wrap);
+  const grid=el("div", {}, top, wrap);
+  const observer=new ResizeObserver(() => {
+    if (!grid.isConnected) return;
+    const width=table.scrollWidth+"px", hidden=table.scrollWidth<=wrap.clientWidth;
+    if(spacer.style.width!==width)spacer.style.width=width;
+    if(top.hidden!==hidden)top.hidden=hidden;
+  });
+  observer.observe(table);
+  grid._disposePreviewGrid=()=>observer.disconnect();
+  return grid;
+}
+
+function clearPreviewGallery(host) {
+  for(const child of host.children)child._disposePreviewGrid?.();
+  host.replaceChildren();
 }
 
 // the 15 s refresh: a refresh that fails says so under the previews (and in the console) instead of leaving the
@@ -5966,7 +5976,7 @@ async function loadGallery() {
   const vj = S.viewJob;
   const out = (vj && vj.output_dir) || S.run.output_dir || S.values.LORA_OUTPUT_DIR || S.outputDefault;   // empty = default
   const host = $("gallery");
-  if (!out) { host.innerHTML = ""; S.gal = null; $("galleryControls").style.display = "none"; return; }
+  if (!out) { clearPreviewGallery(host); S.gal = null; $("galleryControls").style.display = "none"; return; }
   const sep = out.includes("\\") ? "\\" : "/";
   const dir = out + sep + "sample";
   // the run picked here stays picked until another run starts (or another job is loaded)
@@ -6005,7 +6015,7 @@ async function loadGallery() {
   const playing = [...host.querySelectorAll("video, audio")].some((m) => !m.paused);
   if (S.gal && S.gal.sig === sig || (playing && S.gal && S.gal.run === run && S.gal.dir === dir)) {
     likenessShow(dir, g.items, run, view); styleShow(dir, g.items, run); return; }
-  host.innerHTML = "";
+  clearPreviewGallery(host);
   host.classList.toggle("gallery-as-grid", view === "grid");
   // the newest epoch's clips download at once (the ones you'll play); the rest when the pointer comes to them
   const epochs = g.items.map((it) => it.epoch).filter((e) => e != null);
@@ -7117,8 +7127,13 @@ function newsCard() {
 }
 
 // ---- Start tab: your training data (the folders in the training data folder) ---------------------------------
+const datasetResponse=responseOrder();
 async function loadDatasets() {
-  try { S.datasets = await api("/api/datasets"); } catch (e) { return; }
+  const accept=datasetResponse();
+  let next;
+  try { next=await api("/api/datasets"); } catch (e) { return; }
+  if(!accept())return;
+  S.datasets=next;
   $("datasetsDesc").textContent = `A shortcut: the folders in ${S.datasets.root}, and the ones you've picked from ` +
     "anywhere else (outlined). Click one to make it the training folder above. For a folder that isn't listed " +
     "(another drive, or a subfolder), press Choose… above; to add a new one, upload it below.";
@@ -10156,13 +10171,14 @@ function downloadFailedText(err) {
 }
 
 async function maskInfo() {
-  if (!S.imageFolder) { $("maskInfo").textContent = ""; return; }
+  const revision=S.prep.maskInfoRevision=(S.prep.maskInfoRevision||0)+1, folder=S.imageFolder;
+  if (!folder) { $("maskInfo").textContent = ""; return; }
   // the editor follows the folder, and the masks a run just made
   if ($("maskEdit").open && S.me && !S.me.dirty && (S.me.folder !== (S.me.studioFolder||S.imageFolder) || S.me.wantList)) {
     S.me.wantList = false; meOpen();
   }
-  const r = await api("/api/masks/info?folder=" + encodeURIComponent(S.imageFolder)).catch(() => null);
-  if (!r) return;
+  const r = await api("/api/masks/info?folder=" + encodeURIComponent(folder)).catch(() => null);
+  if (!r || revision!==S.prep.maskInfoRevision || folder!==S.imageFolder) return;
   if (!$("maskKinds").childElementCount) {
     const sv = S.prepSaved || {};
     $("maskSam").checked = !!sv.maskSam;
@@ -12264,7 +12280,11 @@ function prepJobProgress(r) {
 }
 async function pollPrep() {
   clearTimeout(S.prep.timer);
+  const revision=S.prep.pollRevision=(S.prep.pollRevision||0)+1;
   const r = await api("/api/prep/status?since=" + S.prep.logSize).catch(() => null);
+  // Explicit start/stop and tab refreshes supersede older offset reads.
+  // Only the current response may append log text or arm the next timer.
+  if(revision!==S.prep.pollRevision)return;
   if (r) {
     if (r.started && S.prep.logStarted !== r.started) {
       const oldOffset = S.prep.logSize;
@@ -12655,9 +12675,14 @@ async function lookScan() {
 
 async function lookPoll() {
   clearTimeout(S.prep.lookTimer);
+  const revision=S.prep.lookPollRevision=(S.prep.lookPollRevision||0)+1;
   if (S.prep.intro == null) S.prep.intro = $("lookStatus").textContent;    // the card's own words, for a new folder
   const r = await api("/api/look/status").catch(() => null);
-  if (!r) return;
+  if (revision!==S.prep.lookPollRevision) return;
+  if (!r) {
+    if(S.prep.lookRunning)S.prep.lookTimer=setTimeout(lookPoll,1000);
+    return;
+  }
   S.prep.look = r;
   // a scan that just finished saved the 3 baselines: the masks card's Only my subject can be ticked now (#242)
   const wasRunning = S.prep.lookRunning;
