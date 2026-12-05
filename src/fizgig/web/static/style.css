@@ -7093,3 +7093,22 @@ body:has(.caption-removal-backdrop){overflow:hidden}
     flex-basis:100%; border-left:0; border-top:1px solid var(--border); padding:8px 0 2px;
   }
 }
+
+/* Hover values sit beside the graph title, without changing the plot height. */
+#tab-training .training-loss-compact .lg-compact-header { justify-content:flex-start; min-width:0; }
+#tab-training .training-loss-compact .lg-compact-header h3 { flex:none; white-space:nowrap; }
+#tab-training .training-loss-compact .lg-compact-header > .lg-settings { margin-left:auto; flex:none; }
+#tab-training .training-loss-compact .lg-compact-header > .lg-header-inspector {
+  display:flex; flex:0 1 auto; min-width:0; min-height:0; flex-wrap:nowrap; overflow-x:auto; overflow-y:hidden;
+  scrollbar-width:none; white-space:nowrap; gap:5px 12px; margin:0; font-variant-numeric:tabular-nums;
+}
+#tab-training .training-loss-compact .lg-header-inspector:empty { display:none; }
+#tab-training .training-loss-compact .lg-header-inspector::-webkit-scrollbar { display:none; }
+#tab-training .training-loss-compact .lg-header-inspector > .lg-inspector-value { flex:none; white-space:nowrap; }
+@container training-leaf (max-width:560px) {
+  #tab-training .training-loss-compact .lg-compact-header { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:3px 8px; }
+  #tab-training .training-loss-compact .lg-compact-header h3 { grid-column:1; grid-row:1; }
+  #tab-training .training-loss-compact .lg-compact-header > .lg-settings { grid-column:2; grid-row:1; }
+  #tab-training .training-loss-compact .lg-compact-header > .lg-header-inspector { grid-column:1/-1; grid-row:2; min-height:16px; }
+  #tab-training .training-loss-compact .lg-compact-header > .lg-header-inspector:empty { display:flex; }
+}

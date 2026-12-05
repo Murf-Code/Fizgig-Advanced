@@ -229,3 +229,12 @@ assert.ok(app.includes('text: name || label, title: name || label'));
   assert.ok(!body.includes("Category graphs"));
   assert.ok(body.includes("requestAnimationFrame(trainingMotionScan)"));
 }
+
+{
+  const body=app.slice(app.indexOf("function lossGraph("),app.indexOf("function fgExpandButton("));
+  assert.ok(body.includes('read.classList.add("lg-header-inspector")'));
+  assert.ok(body.includes('title:"Click a series to show or hide it"}),read,settingsPanel)'));
+  assert.ok(body.includes("legend,svgHost,metrics,"));
+  assert.ok(body.includes("read.replaceChildren(...fields.map"));
+  assert.ok(css.includes(".lg-compact-header > .lg-settings { margin-left:auto; flex:none; }"));
+}
