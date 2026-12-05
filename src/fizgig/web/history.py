@@ -12,7 +12,7 @@ import os
 import time
 import uuid
 
-from fizgig.user_data import user_file  # noqa: E402  (Fizgig's own files: user_data/)
+from fizgig.user_data import user_file, read_json, write_json  # noqa: E402  (Fizgig's own files: user_data/)
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 HISTORY_FILE = user_file("runs.json")
 KEEP = 300                                  # the newest runs kept
@@ -50,19 +50,11 @@ class _Lock:
 
 
 def _read():
-    try:
-        with open(HISTORY_FILE, encoding="utf-8") as f:
-            d = json.load(f)
-        return d if isinstance(d, list) else []
-    except (OSError, ValueError):
-        return []
+    return read_json(HISTORY_FILE, list, [])
 
 
 def _write(runs):
-    tmp = HISTORY_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(runs[-KEEP:], f, default=str)
-    os.replace(tmp, HISTORY_FILE)
+    write_json(HISTORY_FILE, runs[-KEEP:], default=str)
 
 
 def _same_run(r, lora, output_dir):
