@@ -966,24 +966,24 @@ function trainingSignalField(live=false,variant="signal-field") {
   for(let col=0;col<29;col++){
     const column=el("span",{class:"fg-signal-column"});
     const waveHeight=1+Math.round(6*(.5+.5*Math.sin(col*.42)+.12*Math.sin(col*1.7)));
-    column.style.setProperty("--wave-delay",(-col*.42/tau*23.20)+"s");
+    column.style.setProperty("--wave-delay",(-col*.42/tau*19.33)+"s");
     for(let row=0;row<9;row++){
       const chars=variant==="digital-waveform"?"▪":variant==="digital-waterfall"?"01:¦":variant==="matrix-breathing"?"01":"01·+";
       const glyph=el("span",{text:chars[(col*13+row*7)%chars.length]});
       let delay=0,level=.08;
       if(variant==="matrix-breathing"){
         const phase=col*.26+row*.46;
-        delay=-phase/tau*29.32;
+        delay=-phase/tau*24.43;
         level=.12+.65*Math.pow(.5+.5*Math.sin(phase),3);
       }else if(variant==="digital-waterfall"){
         const phase=(row+Math.floor(9*Math.sin(col*1.9))+9000)%9;
-        delay=-phase*.56;
+        delay=-phase*(4.2/9);
         level=Math.max(.06,1-phase*.19);
         glyph.style.setProperty("--waterfall-strength",String(.5+.5*Math.sin(col*.76)**2));
       }else if(variant==="digital-waveform"){
         level=row>=9-waveHeight?.65:.06;
       }else{
-        delay=-col*.28/tau*29.32;
+        delay=-col*.28/tau*24.43;
         level=Math.max(.07,.9-Math.abs(row-4-3*Math.sin(col*.28))*.28);
       }
       glyph.style.setProperty("--signal-delay",delay+"s");

@@ -7393,7 +7393,10 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training .fg-startup-combined .fg-wait-message { color:var(--text-primary); font-weight:600; font-size:15px; }
 #tab-training .fg-startup-note,#tab-training .fg-startup-detail { color:var(--text-secondary); font-size:11px; overflow-wrap:anywhere; }
 #tab-training .fg-startup-note:empty { display:none; }
-#tab-training .fg-wait-pigeon { width:104px; height:124px; max-height:14vh; object-fit:contain; border-radius:6px; }
+#tab-training .fg-wait-pigeon { width:166.4px; height:198.4px; max-height:22.4vh; min-height:0; object-fit:contain; border-radius:6px; }
+#tab-training .fg-startup-combined .fg-wait-content { width:100%; height:100%; min-height:0; }
+#tab-training .fg-startup-combined .fg-wait-pigeon { flex:0 1 auto; max-height:min(22.4vh,calc(100% - 28px)); }
+#tab-training .fg-startup-combined .fg-wait-message { flex:none; }
 #tab-training .fg-startup-log-link { margin-top:3px; }
 #tab-training .fg-training-placeholder + * { min-width:0; }
 #tab-training #runImageLoss > .fg-wait-plot { min-height:150px; }
@@ -7414,7 +7417,7 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training .training-loss-region { grid-column:1/-1; min-width:0; }
 #tab-training .training-loss-region:empty { display:none; }
 
-/* Matching graph geometry and an ambient ASCII signal field, at quarter preview speed. */
+/* Matching graph geometry and an ambient ASCII signal field, at 30% preview speed. */
 #tab-training .fg-wait-plot { background:var(--bg-deep); }
 #tab-training .fg-wait-plot::before { content:"";position:absolute;inset:12px 14px 27px 62px;pointer-events:none;
   background:linear-gradient(var(--border),var(--border)) top/100% 1px no-repeat,
@@ -7425,28 +7428,36 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training .lg-metric > small { min-height:1.4em; }
 #tab-training .lg-summary-row { min-height:1.4em; }
 #tab-training .fg-category-card .lg-legend { min-height:1.4em; }
-#tab-training .fg-signal-field { display:flex; gap:clamp(1px,.35cqw,4px); justify-content:center; align-items:center;
-  width:min(100%,320px); max-width:100%; height:85px; overflow:hidden; color:var(--accent-text);
-  mask-image:linear-gradient(90deg,transparent,#000 12%,#000 88%,transparent); }
-#tab-training .fg-signal-column { display:flex; flex-direction:column; flex:0 1 8px; min-width:0;
-  text-align:center; font:10px/9px monospace; }
-#tab-training .fg-signal-column > span { opacity:var(--signal-level); }
-/* Periods follow the original preview frame rates at quarter speed (560ms and 480ms).
+/* Expand the existing fixed-size glyph grid across the plot without adding
+   animation nodes. Keep the status in the foreground, not below the field. */
+#tab-training .fg-wait-plot > .fg-wait-content:has(> .fg-signal-field) {
+  position:absolute; inset:12px 14px 27px 62px; width:auto; height:auto;
+  padding:0; gap:0; isolation:isolate; }
+#tab-training .fg-signal-field { position:absolute; inset:0; display:flex; align-items:stretch;
+  overflow:hidden; color:var(--accent-text); pointer-events:none;
+  mask-image:linear-gradient(90deg,transparent,#000 5%,#000 95%,transparent); }
+#tab-training .fg-signal-column { display:flex; flex-direction:column; flex:1 1 0; min-width:0; min-height:0;
+  text-align:center; font:11px/1 monospace; }
+#tab-training .fg-signal-column > span { flex:1 1 0; min-height:0; display:grid; place-items:center; opacity:var(--signal-level); }
+#tab-training .fg-wait-content:has(> .fg-signal-field) > .fg-wait-message {
+  position:relative; z-index:1; padding:5px 12px; max-width:100%; box-sizing:border-box;
+  background:var(--bg-deep); border-radius:5px; color:var(--text-primary); }
+/* Periods follow the original preview frame rates at 30% speed (20% faster than the previous quarter-speed version).
    Phase offsets make each cell move independently without a JS timer. */
 #tab-training .fg-signal-field.is-live .fg-signal-column > span {
   animation-delay:var(--signal-delay); animation-timing-function:linear; animation-iteration-count:infinite;
 }
 #tab-training .fg-signal-field.is-live[data-signal-style="matrix-breathing"] .fg-signal-column > span {
-  animation-name:fg-matrix-breathe; animation-duration:29.32s;
+  animation-name:fg-matrix-breathe; animation-duration:24.43s;
 }
 #tab-training .fg-signal-field.is-live[data-signal-style="digital-waterfall"] .fg-signal-column > span {
-  animation-name:fg-digital-waterfall; animation-duration:5.04s; animation-timing-function:steps(1,end);
+  animation-name:fg-digital-waterfall; animation-duration:4.2s; animation-timing-function:steps(1,end);
 }
 #tab-training .fg-signal-field[data-signal-style="digital-waterfall"] .fg-signal-column { opacity:.85; }
 #tab-training .fg-signal-field.is-live[data-signal-style="digital-waveform"] .fg-signal-column > span {
-  animation-duration:23.20s; animation-delay:var(--wave-delay); animation-timing-function:steps(1,end);
+  animation-duration:19.33s; animation-delay:var(--wave-delay); animation-timing-function:steps(1,end);
 }
-#tab-training .fg-signal-field.is-live[data-signal-style="signal-field"] .fg-signal-column > span { animation-duration:29.32s; }
+#tab-training .fg-signal-field.is-live[data-signal-style="signal-field"] .fg-signal-column > span { animation-duration:24.43s; }
 @keyframes fg-matrix-breathe { 0% { opacity:0.2012; } 6.25% { opacity:0.3348; } 12.5% { opacity:0.5242; } 18.75% { opacity:0.6986; } 25% { opacity:0.77; } 31.25% { opacity:0.6986; } 37.5% { opacity:0.5242; } 43.75% { opacity:0.3348; } 50% { opacity:0.2013; } 56.25% { opacity:0.1391; } 62.5% { opacity:0.122; } 68.75% { opacity:0.12; } 75% { opacity:0.12; } 81.25% { opacity:0.12; } 87.5% { opacity:0.122; } 93.75% { opacity:0.1391; } 100% { opacity:0.2012; } }
 @keyframes fg-digital-waterfall { 0% { opacity:1; } 11.1111% { opacity:0.06; } 22.2222% { opacity:0.06; } 33.3333% { opacity:0.06; } 44.4444% { opacity:0.06; } 55.5556% { opacity:0.24; } 66.6667% { opacity:0.43; } 77.7778% { opacity:0.62; } 88.8889% { opacity:0.81; } 100% { opacity:1; } }
 #tab-training .fg-signal-field.is-live[data-signal-style="signal-field"] .fg-signal-column > span:nth-child(1) { animation-name:fg-signal-row-0; }

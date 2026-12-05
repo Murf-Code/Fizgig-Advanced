@@ -92,7 +92,27 @@ const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default
   assert.equal(await page.locator("#runLoss .fg-signal-column > span").first().evaluate(n=>getComputedStyle(n).animationName),"none","Reduced motion must stop all ASCII loaders");
   await page.emulateMedia({reducedMotion:"no-preference"});
   const periods=await page.locator("#runLoss .fg-signal-field").evaluateAll(nodes=>Object.fromEntries(nodes.map(n=>[n.dataset.signalStyle,getComputedStyle(n.querySelector(".fg-signal-column > span")).animationDuration])));
-  assert.deepEqual(periods,{"matrix-breathing":"29.32s","signal-field":"29.32s","digital-waterfall":"5.04s","digital-waveform":"23.2s"});
+  assert.deepEqual(periods,{"matrix-breathing":"24.43s","signal-field":"24.43s","digital-waterfall":"4.2s","digital-waveform":"19.33s"});
+  // Fill the actual data rectangle and place the text over the animation.
+  for(const width of [800,420]){
+    await page.locator("#tab-training").evaluate((n,w)=>n.style.width=w+"px",width);
+    const geometry=await page.locator("#runLoss .fg-signal-field").evaluateAll(nodes=>nodes.map(field=>{
+      const f=field.getBoundingClientRect(),p=field.closest(".fg-wait-plot").getBoundingClientRect();
+      const label=field.parentElement.querySelector(".fg-wait-message"),l=label.getBoundingClientRect();
+      return {width:f.width,height:f.height,plotWidth:p.width,plotHeight:p.height,
+        centered:Math.abs(l.x+l.width/2-f.x-f.width/2)<2 && Math.abs(l.y+l.height/2-f.y-f.height/2)<2,
+        overlay:getComputedStyle(label).zIndex==="1"};
+    }));
+    for(const g of geometry){
+      assert.ok(Math.abs(g.width-(g.plotWidth-78))<3,JSON.stringify(g));
+      assert.ok(Math.abs(g.height-(g.plotHeight-41))<3,JSON.stringify(g));
+      assert.ok(g.centered&&g.overlay,JSON.stringify(g));
+    }
+  }
+  await page.locator("#tab-training").evaluate(n=>n.style.width="800px");
+  const pigeon=await page.locator("#runLoss .fg-wait-pigeon").evaluate(n=>({width:n.getBoundingClientRect().width,height:n.getBoundingClientRect().height,plotHeight:n.closest(".fg-wait-plot").getBoundingClientRect().height}));
+  assert.ok(Math.abs(pigeon.width-166.4)<1,JSON.stringify(pigeon));
+  assert.ok(pigeon.height>0&&pigeon.height<pigeon.plotHeight,JSON.stringify(pigeon));
   await page.emulateMedia({reducedMotion:"reduce"});
   assert.equal(await page.locator("#runLoss .lg-metric").count(),5);
   assert.deepEqual(await page.locator("#runLoss .lg-metric b").allTextContents(),["","","","",""]);
