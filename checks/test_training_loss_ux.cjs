@@ -130,3 +130,9 @@ console.log("Startup placeholder, real run stages, run identity and log-follow r
   assert.equal(sparks.at(-1),data);
   console.log("In-flight previous-run loss cannot overwrite fresh-run graphs.");
 })().catch(e=>{console.error(e);process.exitCode=1;});
+
+// Placeholder geometry: same cards and controls; decorative glyphs are not data.
+for(const anchor of ["trainingMetricSlots(stats.rows)","...trainingMetricSlots()","fg-signal-field","fg-validation-heading","lg-summary-row"])assert.ok(app.includes(anchor),anchor);
+assert.ok(css.includes("fg-signal-wave 14.66s"));
+assert.ok(!css.includes(".fg-wait-content::before"));
+assert.ok(!css.includes(".fg-wait-content::after"));

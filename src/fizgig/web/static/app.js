@@ -948,28 +948,71 @@ function trainingStartupInfo(r, d) {
     status:live?"Awaiting training data":failed?"Run failed":paused?"Paused":"No data",
     detail:live?"Graphs appear as recorded training steps become available.":"The log contains this run’s last reported activity."};
 }
-function trainingWaitingPlot(message, mascot=false) {
-  const content=el("div",{class:"fg-wait-content"},...(mascot?[
-    el("img",{class:"fg-wait-pigeon",src:"/startup-pigeon.gif",alt:"","aria-hidden":"true"})]:[]),
+// Decorative signal field: CSS-only motion; never draw invented loss values.
+function trainingSignalField(live=false) {
+  const field=el("div",{class:"fg-signal-field"+(live?" is-live":""),"aria-hidden":"true"});
+  for(let col=0;col<29;col++){
+    const column=el("span",{class:"fg-signal-column"});
+    for(let row=0;row<9;row++){
+      const glyph=el("span",{text:"01·+"[(col*13+row*7)%4]});
+      glyph.style.setProperty("--signal-delay",(-0.65*col+0.42*row)+"s");
+      glyph.style.setProperty("--signal-level",String(Math.max(.08,.8-Math.abs(row-4-3*Math.sin(col*.28))*.22)));
+      column.append(glyph);
+    }
+    field.append(column);
+  }
+  return field;
+}
+function trainingWaitingContent(message, mascot=false, live=false, scan=false) {
+  return el("div",{class:"fg-wait-content"},...(mascot?[
+    el("img",{class:"fg-wait-pigeon",src:"/startup-pigeon.gif",alt:"","aria-hidden":"true"})]:scan?[trainingSignalField(live)]:[]),
     el("span",{class:"fg-wait-message",text:message}));
-  return el("div",{class:"loss-graph-plot fg-wait-plot"},content);
+}
+function trainingWaitingPlot(message, mascot=false, live=false, scan=false) {
+  return el("div",{class:"loss-graph-plot fg-wait-plot"},trainingWaitingContent(message,mascot,live,scan));
+}
+function trainingMetricSlots(rows=[]) {
+  const specs=[["Latest step loss","raw"],["Smoothed loss","smooth"],["Best epoch mean","best"],["Validation loss","val"],["Learning rate","lr"]];
+  return specs.map(([label,tone])=>{
+    const row=rows.find(r=>r[3]===tone);
+    return el("div",{class:"lg-metric lg-metric-"+tone},
+      el("span",{text:label}),el("b",{text:row?.[1]??""}),el("small",{text:row?.[2]??""}));
+  });
+}
+function trainingShellKey(label,cls) {
+  return el("span",{class:"lg-key"},el("i",{class:"lg-sw "+cls}),label);
 }
 function trainingStartupPlaceholder(info) {
   const root=el("div",{class:"fg-training-dashboard fg-training-placeholder"});
-  const plot=trainingWaitingPlot(info.title,info.live);
-  const content=plot.firstElementChild;
-  content.append(el("small",{class:"fg-startup-note",text:info.note}),
-    el("small",{class:"fg-startup-detail",text:info.detail}),
-    ...(!info.idle?[el("button",{type:"button",class:"btn btn-sm fg-startup-log-link",text:info.failed?"View error log":"View training log",onclick:()=>trainingOpenLog(true)})]:[]));
-  root.append(el("div",{class:"training-loss-compact fg-startup-combined"},
-    el("div",{class:"fg-card-heading fg-startup-heading"},el("span",{text:"Training loss"}),el("small",{text:info.status})),plot));
-  if(info.live||info.idle) {
-    const grid=el("div",{class:"fg-category-grid"});
-    for(const title of ["Validation loss","Epoch & running averages","Training loss","Learning rate"])
-      grid.append(el("div",{class:"fg-dashboard-card fg-category-card"},
-        el("div",{class:"fg-card-heading",text:title}),trainingWaitingPlot(info.idle?"No training data yet":"Awaiting data")));
-    root.append(grid);
-  }
+  const legend=el("div",{class:"lg-legend"});
+  for(const [label,cls] of [["Smoothed","lg-sw-smooth"],["Epoch avg","lg-sw-emean"],["Running avg","lg-sw-ravg"],["Validation","lg-sw-val"],["LR","lg-sw-lr"],["Val. groups","lg-sw-val"]])
+    legend.append(el("button",{class:"lg-series-button",type:"button",disabled:true,"aria-pressed":"true"},el("i",{class:"lg-sw "+cls}),el("span",{text:label})));
+  legend.append(el("span",{class:"lg-static-key"},el("i",{class:"lg-sw lg-sw-best"}),"Best epoch"));
+  const settings=el("div",{class:"lg-settings"},el("button",{class:"lg-settings-trigger",type:"button",disabled:true},
+    el("span",{class:"lg-settings-symbol","aria-hidden":"true",text:"≡"}),"Graph settings"));
+  const plot=trainingWaitingPlot(info.live?"Waiting for training data":info.title,info.live,info.live);
+  root.append(el("div",{class:"loss-graph training-loss-compact fg-startup-combined"},
+    el("div",{class:"lg-compact-header"},legend,settings),plot,
+    el("div",{class:"lg-metrics"},...trainingMetricSlots()),
+    el("div",{class:"lg-summary-row"})));
+  const grid=el("div",{class:"fg-category-grid"});
+  const waiting=()=>trainingWaitingPlot("Awaiting data",false,info.live,true);
+  const expand=()=>el("button",{class:"btn btn-sm fg-graph-expand",type:"button",disabled:true,text:"↗","aria-label":"Expand graph (waiting for data)"});
+  const footer=(keys)=>[el("div",{class:"lg-legend"},...keys.map(([name,cls])=>trainingShellKey(name,cls))),
+    el("div",{class:"field-hint loss-graph-read"})];
+  const toolbar=el("div",{class:"fg-segmented"},el("span",{class:"fg-segment-indicator","aria-hidden":"true"}),
+    ...["All","Avg. validation","Groups"].map((label,i)=>el("button",{class:"btn btn-sm",type:"button",disabled:true,"aria-pressed":String(i===0),text:label})));
+  grid.append(el("div",{class:"fg-validation-card"},
+    el("div",{class:"fg-card-heading fg-validation-heading"},el("span",{text:"Validation loss"}),toolbar,expand()),
+    el("div",{class:"fg-validation-body"},el("div",{class:"fg-dashboard-card fg-category-card fg-category-no-heading"},
+      waiting(),...footer([["Average","lg-sw-val"]])))));
+  for(const [title,keys] of [
+    ["Epoch & running averages",[["Epoch average","lg-sw-emean"],["Running average","lg-sw-ravg"]]],
+    ["Training loss",[["Step loss","lg-sw-raw"],["Smoothed","lg-sw-smooth"]]],
+    ["Learning rate",[["Learning rate","lg-sw-lr"]]]])
+    grid.append(el("div",{class:"fg-dashboard-card fg-category-card"},
+      el("div",{class:"fg-card-heading"},el("span",{text:title}),expand()),waiting(),...footer(keys)));
+  root.append(el("div",{class:"fg-category-area"},grid));
   return root;
 }
 function trainingLogVisible() {
@@ -8707,16 +8750,17 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
       ["PoLoRA factor","lg-sw-pf","Factor size on its own right-hand scale; also controls its log lines.",pfOn,hasPf],
       ["Val. groups","lg-sw-val","Show each validation group's offset trend alongside the validation mean. Exact group values are in the readout.",vgOn,hasGroups]
     ];
-    for(const [label,cls,description,input,available] of definitions)if(available){
+    for(const [label,cls,description,input,available] of definitions)if(available||label!=="PoLoRA factor"){
       const swatch=label==="Val. groups"?vgSwatch(0):el("i",{class:"lg-sw "+cls,"aria-hidden":"true"});
       const b=trainingLossLegendButton(label,swatch,description,input,redraw);
+      b.disabled=!available;
       seriesButtons.push(b);legend.append(b);
     }
-    if(em.length)legend.append(el("span",{class:"lg-static-key",title:"Lowest completed epoch mean, not the best saved checkpoint."},el("i",{class:"lg-sw lg-sw-best"}),"Best epoch"));
-    const groupsButton=hasGroups?seriesButtons[seriesButtons.length-1]:null;
+    legend.append(el("span",{class:"lg-static-key",title:"Lowest completed epoch mean, not the best saved checkpoint."},el("i",{class:"lg-sw lg-sw-best"}),"Best epoch"));
+    const groupsButton=seriesButtons[seriesButtons.length-1];
     if(groupsButton){
       const sync=groupsButton._sync;
-      groupsButton._sync=()=>{sync();groupsButton.disabled=!valOn.checked;};
+      groupsButton._sync=()=>{sync();groupsButton.disabled=!hasGroups||!valOn.checked;};
     }
     legendFill();
     const smoothingValue=el("output",{text:Number(smooth.value).toFixed(2)});
@@ -8990,8 +9034,7 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
     };
     if(trainingMotion){
       const stats=trainingLossStats(data,pts,sm,em,val,vgRows,nGroups);
-      metrics.replaceChildren(...stats.rows.map(([label,value,detail,tone])=>el("div",{class:"lg-metric lg-metric-"+tone},
-        el("span",{text:label}),el("b",{text:value}),el("small",{text:detail}))));
+      metrics.replaceChildren(...trainingMetricSlots(stats.rows));
       groupMetrics.hidden=!stats.groups.length;
       groupMetrics.replaceChildren(...(stats.groups.length?[el("span",{class:"lg-group-label",text:"Latest validation groups"}),...stats.groups.map(([label,value],i)=>
         el("span",{class:"lg-group-value"},vgSwatch(i),el("span",{text:label}),el("b",{text:value})))]:[]));
@@ -9123,7 +9166,8 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
     panel.append(host, legend, read);
     target.append(panel);
     if (!lines.some(s => s.parts.some(p => p.length))) {
-      host.append(el("div",{class:"fg-wait-content"},el("span",{class:"fg-wait-message",text:options.empty || "Waiting for data."})));
+      host.append(trainingWaitingContent(options.empty || "Awaiting data",false,!!S.run?.running,true));
+      legend.append(...lines.map(s=>trainingShellKey(s.name,"lg-sw-"+s.cls.replace("lg-",""))));
       host.classList.add("fg-category-empty","fg-wait-plot");
       return;
     }
@@ -9306,7 +9350,7 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
   chart("Epoch & running averages", [series("Epoch average", "lg-emean", em, 2, true), series("Running average", "lg-ravg", ra, 1)],
     {fit: em.map(p => p[2]).concat(raFit(ra, starts).map(p => p[1])), log: settings.log, best: lowest(em), empty: "Waiting for epoch averages."});
   chart("Training loss", [series("Step loss", "lg-raw", pts, 2), series("Smoothed", "lg-smooth", smooth, 1)], {fit, log: settings.log});
-  if (lr.length) chart("Learning rate", [series("Learning rate", "lg-lr", lr, 3)], {range: [0, lrAxis(lr.map(p => p[3])).top], rate: true});
+  chart("Learning rate", [series("Learning rate", "lg-lr", lr, 3)], {range: [0, lrAxis(lr.map(p => p[3])).top], rate: true});
   if (pf.length) chart("PoLoRA factor size", [series("Factor size", "lg-pf", pf, 1)], {range: [0, Math.max(...pf.map(p => p[1])) * 1.1 || 1]});
   return grid;
 }
@@ -9348,8 +9392,7 @@ function drawTrainingLoss(d) {
     const info=trainingStartupInfo(S.run,d);
     const signature=JSON.stringify([runKey,info?.idle,info?.live,info?.failed,info?.status]);
     if(placeholder&&host._startupSignature===signature) {
-      graph.querySelector(".fg-wait-message").textContent=info.title;
-      graph.querySelector(".fg-startup-note").textContent=info.note;
+      graph.querySelector(".fg-wait-message").textContent=info.live?"Waiting for training data":info.title;
       return;
     }
     closeTrainingGraph();
