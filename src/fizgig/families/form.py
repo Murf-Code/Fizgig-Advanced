@@ -2115,15 +2115,16 @@ def _default_lr(desc) -> str:
 
 
 def _lr_hint(desc, values, kind, image_folder):
-    """The desktop's large-dataset hint: a standard LoRA whose learning rate (starting rate) is at or above the
+    """The original AdamW8bit large-dataset hint: a standard LoRA whose starting rate is at or above the
     family's lr_hint rate, on more steps an epoch than its count (one picture a step), moves a long way each epoch -
     the best point can fall between two saves. -> (the box it goes under, the text) or None."""
     hint = getattr(desc, "lr_hint", (2e-4, 125))
     if not hint or kind != "standard" or not image_folder:
         return None
-    if str(values.get("OPTIMIZER_TYPE") or "").strip().lower() in ("prodigy", "automagic3", "automagic4", "polora", "polaris_me",
-                                                                    "lora_tsd"):
-        return None                              # their own rate scales (PoLoRA ~2e-2, LoRA-TSD ~5e-3)
+    # This recommendation belongs to the original AdamW8bit recipe, not to other optimizers.
+    # Opt in explicitly rather than inheriting an uncalibrated rate recommendation.
+    if str(values.get("OPTIMIZER_TYPE") or "").strip().lower() != "adamw8bit":
+        return None
     key = "LEARNING_RATE"
     raw = str(values.get(key) or "").split(" ")[0].strip()
     try:
@@ -2135,7 +2136,7 @@ def _lr_hint(desc, values, kind, image_folder):
     if n is None or n <= hint[1]:
         return None
     return key, (f"💡 Hint: a large dataset. With {n} images, a learning rate of {raw} moves the LoRA a long way each "
-                 "epoch, so the best point can fall between two saves. 1e-4 suits a dataset this size.")
+                 "epoch, so the best point can fall between two saves. For AdamW8bit, consider 1e-4.")
 
 
 def _option_values(desc, values):
