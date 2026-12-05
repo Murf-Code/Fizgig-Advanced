@@ -6377,7 +6377,9 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training .training-search { position:relative; display:grid; gap:5px; margin-bottom:12px; }
 #tab-training .training-search > label { font-size:12px; font-weight:600; color:var(--text-secondary); }
 #tab-training .training-search-input { position:relative; display:flex; align-items:center; }
-#tab-training #trainingSettingSearch { width:100%; box-sizing:border-box; height:38px; padding:0 72px 0 12px; color:var(--text-primary); background:var(--bg-inset); border:1px solid var(--border); border-radius:10px; font:inherit; }
+#tab-training .training-search-icon { position:absolute; left:11px; width:16px; height:16px; color:var(--text-secondary); pointer-events:none; }
+#tab-training .training-search-input:focus-within .training-search-icon { color:var(--accent-text); }
+#tab-training #trainingSettingSearch { width:100%; box-sizing:border-box; height:38px; padding:0 72px 0 36px; color:var(--text-primary); background:var(--bg-inset); border:1px solid var(--border); border-radius:10px; font:inherit; }
 #tab-training .training-search-input kbd { position:absolute; right:10px; color:var(--text-secondary); border:1px solid var(--border); border-radius:5px; padding:3px 5px; font-size:11px; pointer-events:none; }
 #tab-training .training-search-results { position:relative; padding:8px; border:1px solid var(--border); border-radius:12px; background:var(--bg-inset); max-height:360px; overflow:auto; }
 #tab-training .training-search-results[hidden] { display:none; }
