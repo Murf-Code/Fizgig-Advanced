@@ -711,9 +711,14 @@ const TRAINING_MORE_FOLDERS=[
 // Web layout only: checkpoint controls are file operations, not model precision settings.
 const TRAINING_CHECKPOINT_KEYS = new Set(["RESUME_TRAINING","SAVE_STATE","SAVE_STATE_ON_TRAIN_END","KEEP_LAST_N_STATES"]);
 function trainingUiSections(sections) {
+  const compensation=sections.find(sec=>sec.tab==="training"&&sec.id==="other")?.rows.find(r=>r?.key==="KREA2_SELECTIVE_COMPENSATION");
+  const hasOptimizer=sections.some(sec=>sec.tab==="training"&&sec.id==="optimizer");
   return sections.flatMap(sec=>{
-    if(sec.tab==="training" && sec.id==="optimizer")return [{...sec,title:"Advanced optimization"}];
+    if(sec.tab==="training" && sec.id==="optimizer")return [compensation?{...sec,title:"Advanced optimization",rows:[...sec.rows,{
+      ...compensation,hint:"Advanced override for built-in Muon (match_rms_adamw). New Selective configurations enable it automatically when supported. Restored runs retain their saved choice. Active updates receive a bounded square-root multiplier; full probes and decay are unchanged."
+    }]}:{...sec,title:"Advanced optimization"}];
     if(sec.tab==="training" && sec.id==="other"){
+      if(compensation&&hasOptimizer)sec={...sec,rows:sec.rows.filter(r=>r?.key!=="KREA2_SELECTIVE_COMPENSATION")};
       const cache=sec.rows.find(r=>r?.key==="ENABLE_CACHE");
       const bucket=sec.rows.find(r=>r?.key==="BUCKET_NO_UPSCALE");
       if(cache && bucket){
@@ -739,7 +744,7 @@ function trainingMoreCardVisible(card) {
 }
 const TRAINING_CORE_CARDS = [
   {id:"parameters",title:"Training parameters",keys:["FAMILY_KIND","NETWORK_DIM","NETWORK_ALPHA","LOKR_FACTOR","DATASET_MEGAPIXELS","MAX_TRAIN_EPOCHS","BATCH_SIZE","NETWORK_TYPE"]},
-  {id:"learning",title:"Optimizer & learning rate",keys:["OPTIMIZER_TYPE","LEARNING_RATE","ADAPTIVE_LR","FAMILY_EMA","KREA2_TRAINING_METHOD","KREA2_SELECTIVE_BLOCK_CHECK","KREA2_DIRECTION_EDIT","KREA2_SELECTIVE_COMPENSATION","KREA2_DIRECTION_TARGET_TAGS"]},
+  {id:"learning",title:"Optimizer & learning rate",keys:["OPTIMIZER_TYPE","LEARNING_RATE","ADAPTIVE_LR","FAMILY_EMA","KREA2_TRAINING_METHOD","KREA2_SELECTIVE_BLOCK_CHECK","KREA2_DIRECTION_EDIT","KREA2_DIRECTION_TARGET_TAGS"]},
   {id:"distribution",title:"Training Step Distribution",keys:["TIMESTEP_SPREAD"]},
   {id:"memory",title:"Memory & precision",keys:["FAMILY_PRECISION","BLOCKS_SWAP"]}
 ];
@@ -1944,6 +1949,24 @@ function startResumeNote(live) {
       S.values.RESUME_TRAINING = ""; syncInputs(["RESUME_TRAINING"]); saveStateSoon(); startResumeNote(false); }}));
 }
 
+// Default only on deliberate fresh-draft mode changes, not form refresh,
+// preset loads, queue edits or resume. The ordinary checkbox remains the saved override.
+function selectiveCompensationDefault(values, changed, previous, fresh) {
+  if(!fresh || !["KREA2_SELECTIVE_BLOCK_CHECK","OPTIMIZER_TYPE"].includes(changed) ||
+      values[changed]===previous || String(values.RESUME_TRAINING||"").trim() ||
+      !Object.hasOwn(values,"KREA2_SELECTIVE_COMPENSATION"))return undefined;
+  const enabled=v=>v===true||v===1||/^(1|true|on|yes)$/i.test(String(v||""));
+  if(!enabled(values.KREA2_SELECTIVE_BLOCK_CHECK))return undefined;
+  if(String(values.KREA2_TRAINING_METHOD||"")!=="Global replay")return undefined;
+  const opt=String(values.OPTIMIZER_TYPE||"").trim().toLowerCase();
+  const kind=String(values.FAMILY_KIND||"Standard LoRA");
+  const network=String(values.NETWORK_TYPE||"LoRA (standard)");
+  const args=String(values.OPTIMIZER_ARGS||"").trim().split(/\s+/);
+  const adjustment=args.filter(a=>a.startsWith("adjust_lr_fn=")).at(-1);
+  return opt==="muon" && /^standard\b/i.test(kind) && /^lora\b/i.test(network) &&
+    !enabled(values.KREA2_DIRECTION_EDIT) &&
+    (!adjustment || /^adjust_lr_fn=(?:match_rms_adamw|"match_rms_adamw"|'match_rms_adamw')$/.test(adjustment));
+}
 function onValue(r, val) {
   const prev = S.values[r.key];
   S.values[r.key] = val;
@@ -2048,6 +2071,11 @@ function onValue(r, val) {
   if (r.timesteps && r.timesteps[val]) {           // a Model Area with its own timestep window
     [S.values.MIN_TIMESTEP, S.values.MAX_TIMESTEP] = r.timesteps[val];
     syncInputs(["MIN_TIMESTEP", "MAX_TIMESTEP"]);
+  }
+  const compensation=selectiveCompensationDefault(S.values,r.key,prev,ctxKind()==="draft"&&!ctxIsLiveRun());
+  if(compensation!==undefined && S.values.KREA2_SELECTIVE_COMPENSATION!==compensation){
+    S.values.KREA2_SELECTIVE_COMPENSATION=compensation;
+    syncInputs(["KREA2_SELECTIVE_COMPENSATION"]);
   }
   if (timestepMapKeys.includes(r.key)) updateTimestepMap();
   refreshStateSoon();
