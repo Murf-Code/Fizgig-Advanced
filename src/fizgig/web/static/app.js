@@ -4892,15 +4892,21 @@ function showProgress(p, state, name, extraNote) {
   }
   $("sideRunName").textContent = name || "No run yet";
   const tiles = $("runTiles"), tileRows = [];
-  const tile = (k,v,title) => { if(v !== null && v !== undefined && v !== "") tileRows.push([k,v,title]); };
-  if (p) {
-    tile("Epoch", p.epoch ? `${p.epoch} / ${p.total_epochs}` : "");
-    tile("Step", p.total_steps ? `${p.step} / ${p.total_steps}` : "");
+  const awaitingProgress = ["starting", "running", "pausing", "paused"].includes(state);
+  const tile = (k,v,title) => {
+    const available = v !== null && v !== undefined && v !== "";
+    if (available || awaitingProgress) tileRows.push([k,available ? v : "—",
+      available ? title : [title,"Not reported by this run yet."].filter(Boolean).join(" ")]);
+  };
+  if (p || awaitingProgress) {
+    const q = p || {};
+    tile("Epoch", q.epoch != null && q.total_epochs ? `${q.epoch} / ${q.total_epochs}` : "");
+    tile("Step", q.step != null && q.total_steps ? `${q.step} / ${q.total_steps}` : "");
     tile("Steps left", epochStepsLeft(p),
       "Steps left in this epoch, out of the epoch's length. It keeps counting when a run goes past its planned total.");
-    tile("Speed", p.speed);
-    tile("Loss", p.loss);
-    tile("Time left", p.eta);
+    tile("Speed", q.speed);
+    tile("Loss", q.loss);
+    tile("Time left", q.eta);
   }
   trainingKeyedTiles(tiles,tileRows);
   const live = ["running", "starting", "pausing"].includes(state);
