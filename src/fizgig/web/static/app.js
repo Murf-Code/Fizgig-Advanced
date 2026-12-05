@@ -9604,7 +9604,10 @@ async function maskInfo() {
     $("maskWmBack").addEventListener("click", () => wmPick(false));
     $("maskWmInstall").addEventListener("click", maskWatermarkInstall);
     $("maskWmConfirm").addEventListener("change", () => maskWatermarkInstallShow(S.prep.maskOpts || r));
-    $("maskWmConfigure").addEventListener("click", () => {
+    $("maskWmConfigure").addEventListener("click", async () => {
+      const opts=await api("/api/prep/options").catch(()=>null);
+      if(opts?.face_settings)faceSettingsShow(opts.face_settings);
+      $("prepChars").style.display="";
       $("prepChars").open = true; $("prepDetectorsBox").open = true;
       $("prepDetectorsBox").scrollIntoView({block:"center",behavior:"smooth"});
     });
@@ -9827,10 +9830,11 @@ function maskWatermarkInstallShow(r) {
   const built=models.filter(m=>!m.custom), missing=built.some(m=>!m.installed);
   const needs=built.some(m=>!m.installed||!m.on);
   $("maskWmSetup").style.display=want||running?"":"none";
+  const ready=models.filter(m=>m.installed&&m.on).map(m=>m.label).join(", ");
+  const result=ready?"Ready: "+ready:"No enabled watermark detector.";
   $("maskWmInstallStatus").textContent=running?(f.message||"Starting installation…")+
     (f.total?" · "+(f.done/1048576).toFixed(1)+" / "+(f.total/1048576).toFixed(1)+" MiB":""):
-    (f.state==="failed"?f.message:models.filter(m=>m.installed&&m.on).map(m=>m.label).join(", ")? 
-    "Ready: "+models.filter(m=>m.installed&&m.on).map(m=>m.label).join(", "):"No enabled watermark detector.");
+    [result,S.prep.wmError||(f.state==="failed"?f.message:"")].filter(Boolean).join(" · ");
   $("maskWmInstallForm").style.display=needs&&!running?"":"none";
   $("maskWmDownloadConsent").style.display=missing?"":"none";
   $("maskWmInstall").textContent=missing?"Download watermark detectors":"Enable watermark detectors";
@@ -9843,16 +9847,18 @@ function maskWatermarkInstallShow(r) {
 async function maskWatermarkInstall(){
   if(S.prep.wmInstalling)return;
   S.prep.wmInstalling=true;
+  S.prep.wmError="";
   const token=$("maskWmToken").value, confirmed=$("maskWmConfirm").checked;
   $("maskWmToken").value="";
-  maskWatermarkInstallShow(S.prep.maskOpts||{});
+  maskShow(S.prep.maskOpts||{});
   try{
     const ans=await api("/api/masks/watermark_fetch",{token,confirmed});
     if(S.prep.maskOpts?.watermark)S.prep.maskOpts.watermark.fetch=ans.fetch;
-  }catch(e){$("maskWmInstallStatus").textContent=e.message;}
+  }catch(e){S.prep.wmError=e.message;}
   finally{
     S.prep.wmInstalling=false;
     await maskInfo();
+    if(S.prep.maskOpts)maskShow(S.prep.maskOpts);
   }
 }
 // why Make masks / Preview can't go yet ("" when they can)
@@ -11727,7 +11733,7 @@ function detectorsShow(models) {
   box.append(table, add);
 }
 async function faceSettingsSave(changes, msg) {
-  try { faceSettingsShow(await api("/api/prep/face_settings", changes), msg); prepSummary(); }
+  try { faceSettingsShow(await api("/api/prep/face_settings", changes), msg); prepSummary(); maskInfo(); }
   catch (e) { $("prepFaceMsg").textContent = e.message; }
 }
 function faceSettingsWire() {
