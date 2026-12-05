@@ -108,3 +108,68 @@ def test_real_files_still_read(tmp_path):
     with MemoryEfficientSafeOpen(p) as f:
         assert sorted(f.keys()) == ["adaln_t_table", "x.weight"]
         assert f.get_tensor("x.weight").shape == (4, 4)
+
+
+def test_web_checkpoint_metadata_reuses_header_and_invalidates(tmp_path, monkeypatch):
+    from fizgig.web import server
+
+    p = tmp_path / "model.safetensors"
+    save_file({"x": torch.zeros(2)}, str(p), metadata={"ss_network_module": "fizgig"})
+    server._read_safetensors_meta.cache_clear()
+    opens, real_open = [], builtins.open
+
+    def opener(file, *args, **kwargs):
+        if str(file) == str(p):
+            opens.append(file)
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", opener)
+    assert server._safetensors_meta(p)["ss_network_module"] == "fizgig"
+    for _ in range(20):
+        assert server._checkpoint_kind(p) == "lora"
+        assert server._safetensors_meta(p, p.stat())["ss_network_module"] == "fizgig"
+    assert len(opens) == 1
+
+    replacement = tmp_path / "replacement.safetensors"
+    save_file({"x": torch.zeros(3)}, str(replacement), metadata={"fizgig_finetune": "yes"})
+    replacement.replace(p)
+    assert server._checkpoint_kind(p) == "finetune"
+    assert len(opens) == 2
+    p.unlink()
+    assert server._checkpoint_kind(p) == "lora"
+    assert len(opens) == 2
+
+
+def test_web_checkpoint_metadata_does_not_cache_failed_headers(tmp_path):
+    from fizgig.web import server
+
+    p = tmp_path / "cut.safetensors"
+    p.write_bytes(struct.pack("<Q", 5000) + b"{}")
+    server._read_safetensors_meta.cache_clear()
+    for _ in range(3):
+        assert server._safetensors_meta(p) == {}
+    info = server._read_safetensors_meta.cache_info()
+    assert info.currsize == 0 and info.misses == 3
+    save_file({"x": torch.zeros(1)}, str(p), metadata={"fizgig_finetune": "1"})
+    assert server._checkpoint_kind(p) == "finetune"
+
+
+def test_web_output_listing_resolves_folders_once(tmp_path, monkeypatch):
+    from fizgig.web import server
+    import time
+    import os
+
+    p = tmp_path / "model.safetensors"
+    save_file({"x": torch.zeros(1)}, str(p), metadata={"ss_network_module": "fizgig"})
+    os.utime(p, (time.time() - 10, time.time() - 10))
+    calls = []
+
+    def folders():
+        calls.append(1)
+        return [str(tmp_path)]
+
+    monkeypatch.setattr(server, "output_folders", folders)
+    result = server.list_outputs()
+    assert calls == [1]
+    assert result["folders"] == [str(tmp_path)]
+    assert result["runs"][0]["files"][0]["name"] == p.name
