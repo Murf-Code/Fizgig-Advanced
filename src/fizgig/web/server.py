@@ -1818,6 +1818,42 @@ def _restore_pause():
     webqueue.hold("The last run is paused. Resume it: the queue carries on after it finishes.", for_pause=True)
 
 
+def _run_list_summary(rec):
+    """History-only list: no checkpoint, model, log or dataset folder access."""
+    keys = ("id", "source", "family", "lora", "output_dir", "image_folder",
+            "started_at", "ended_at", "result", "progress", "curve", "notes")
+    return {k: rec[k] for k in keys if k in rec}
+
+
+def _run_list_details(runs, ids=None):
+    """Inspect only requested runs; ownership still uses the whole history window."""
+    from fizgig.web import image_loss
+    from fizgig.training import step_log
+
+    def folder(r):
+        return os.path.normcase(os.path.abspath(r.get("output_dir") or "."))
+
+    selected = [r for r in runs if ids is None or r.get("id") in ids]
+    folders = {folder(r) for r in selected if r.get("output_dir")}
+    owners = image_loss.owner_runs([r for r in runs if folder(r) in folders])
+    newest = set()
+    out = []
+    for r in runs:
+        key = (folder(r), (r.get("lora") or "").lower())
+        owns = key not in newest
+        newest.add(key)
+        if ids is not None and r.get("id") not in ids:
+            continue
+        d = get_family(r.get("family") or "")
+        details = {"id": r.get("id"),
+                   "image_loss": bool(owners.get(r.get("id")) and d is not None and getattr(d, "loss_watch", False)),
+                   "train_maps": owns and _maps_has(r.get("output_dir"), r.get("lora")),
+                   "loss_graph": owns and os.path.isfile(step_log.loss_path(r.get("output_dir") or "", r.get("lora") or "")),
+                   "continue": _continue_point(r) if owns else None}
+        out.append({**r, **details} if ids is None else details)
+    return out
+
+
 def _continue_point(rec):
     """Where Continue on a run's card carries on from: {kind "state" | "ft", path, done, of, key, unit} - a LoRA's
     newest saved state (its epoch, of Max Train Epochs) or a fine-tune's newest checkpoint (its rotations, of Train
@@ -4190,21 +4226,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(captions.status())
         if path == "/api/runs":
             runs = history.runs()[:200]
-            from fizgig.web import image_loss
-            owners = image_loss.owner_runs(runs)
-            from fizgig.training import step_log
-            newest = set()                       # a run's loss file is its name's: only the newest such run owns it
-            for r in runs:
-                key = (os.path.normcase(os.path.abspath(r.get("output_dir") or ".")), (r.get("lora") or "").lower())
-                d = get_family(r.get("family") or "")
-                r["image_loss"] = bool(owners.get(r.get("id")) and d is not None and getattr(d, "loss_watch", False))
-                r["train_maps"] = key not in newest and _maps_has(r.get("output_dir"), r.get("lora"))
-                r["loss_graph"] = key not in newest and os.path.isfile(
-                    step_log.loss_path(r.get("output_dir") or "", r.get("lora") or ""))
-                # Continue: the newest run with its name and folder owns its saves (an older one's are overwritten)
-                r["continue"] = _continue_point(r) if key not in newest else None
-                newest.add(key)
-            return self.json({"runs": runs})
+            if (qs.get("summary") or [""])[0] == "1":
+                return self.json({"runs": [_run_list_summary(r) for r in runs]})
+            if (qs.get("details") or [""])[0] == "1":
+                ids = set((qs.get("id") or [])[:12])
+                return self.json({"runs": _run_list_details(runs, ids)})
+            # Keep the existing API for older clients.
+            return self.json({"runs": _run_list_details(runs)})
         if path == "/api/queue/item":                # a queued run's settings, for Edit
             it = webqueue.get((qs.get("id") or [""])[0])
             if it is None:

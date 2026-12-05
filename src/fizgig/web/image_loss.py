@@ -273,12 +273,16 @@ def owner_runs(runs):
     newest run there that started before the log was last written."""
     by_dir = {}
     for r in runs:
-        p = log_path(r.get("output_dir"))
-        if p:
+        folder = r.get("output_dir")
+        if folder:
+            p = os.path.join(folder, LOG)
             by_dir.setdefault(os.path.normcase(os.path.abspath(p)), (p, []))[1].append(r)
     owners = {}
     for p, rs in by_dir.values():
-        written = os.path.getmtime(p)
+        try:
+            written = os.path.getmtime(p)
+        except OSError:
+            continue
         fits = [r for r in rs if float(r.get("started_at") or 0) <= written + 60]
         if fits:
             owners[max(fits, key=lambda r: float(r.get("started_at") or 0))["id"]] = True

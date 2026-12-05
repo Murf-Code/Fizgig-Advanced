@@ -7040,13 +7040,40 @@ const RESULT_STATE = {running: "running", finished: "completed", failed: "failed
 const RESULT_LABEL = {running: "Running", finished: "Finished", failed: "Failed", stopped: "Stopped", paused: "Paused",
                       unknown: "Ended"};
 
+// List history immediately; checkpoint and log inspection is deliberately
+// separate and bounded. Superseded requests cannot repaint newer rows.
+async function loadRunDetails(runs, apply, current, request=api) {
+  for(let i=0;i<runs.length;i+=8){
+    if(!current())return;
+    const ids=runs.slice(i,i+8).map(r=>String(r.id));
+    try {
+      const d=await request("/api/runs?details=1&"+ids.map(id=>"id="+encodeURIComponent(id)).join("&"));
+      if(!current())return;
+      const byId=new Map((d.runs||[]).map(r=>[String(r.id),r]));
+      for(const id of ids)apply(id,byId.get(id)||null);
+    } catch(e) {
+      if(!current())return;
+      for(const id of ids)apply(id,null);
+    }
+  }
+}
 async function loadRuns() {
+  const seq=S.runsLoadSeq=(S.runsLoadSeq||0)+1;
+  const host=$("runsList"), current=()=>S.runsLoadSeq===seq;
+  if(!host.querySelector(".run-row"))host.replaceChildren(el("div",{class:"field-hint",text:"Loading runs…",role:"status"}));
   let r;
-  try { r = await api("/api/runs"); } catch (e) { S.runsToCurrent = false; return; }
+  try { r=await api("/api/runs?summary=1"); }
+  catch(e) {
+    if(!current())return;
+    S.runsToCurrent=false;
+    if(!host.querySelector(".run-row"))host.replaceChildren(el("div",{class:"field-hint",text:"Couldn't load runs. Use Reload to try again."}));
+    return;
+  }
+  if(!current())return;
   const toCurrent = S.runsToCurrent;      // read after the fetch: the tab's click sets it just after showTab
   S.runsToCurrent = false;
-  const host = $("runsList");
-  host.innerHTML = "";
+  const fragment=document.createDocumentFragment(), detailRows=new Map();
+  const pending=[];
   const famName = (k) => ((S.schema.families.find((f) => f.key === k) || {}).display_name) || k;
   const dur = (a, b) => { const m = Math.round(((b || Date.now() / 1000) - a) / 60);
     return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
@@ -7073,7 +7100,7 @@ async function loadRuns() {
     // Continue: on from the run's newest save, with its own settings (only when that save is still there); a run that
     // trained all it was set to asks how far to train first
     const contBox = el("div", {class: "field-row", style: "display:none"});
-    const cp = run.continue;
+    let cp = run.continue;
     let contGoing = false;
     const contGo = async (more) => {
       if (contGoing) return;
@@ -7109,7 +7136,7 @@ async function loadRuns() {
         el("button", {class: "btn btn-sm", text: "Cancel", onclick: () => { contBox.style.display = "none"; }}));
       contBox.style.display = "";
     };
-    const cont = cp ? el("button", {class: "btn btn-sm btn-primary",
+    const makeCont = () => cp ? el("button", {class: "btn btn-sm btn-primary",
       text: cp.done >= cp.of ? "Continue…" : "Continue",
       title: `Trains on from its newest save (${cp.unit} ${cp.done}${cp.of ? " of " + cp.of : ""}), with this run's own ` +
         "settings, into this same run" + (cp.done >= cp.of ? `. It has trained all its ${cp.unit}s, so you choose how ` +
@@ -7120,7 +7147,7 @@ async function loadRuns() {
           contAsk(`It has trained all ${cp.of} ${cp.unit}s.`);
         } else contGo("");
       }}) : null;
-    const contHint = cp ? el("span", {class: "field-hint",
+    const makeContHint = () => cp ? el("span", {class: "field-hint",
       text: `Saved at ${cp.unit} ${cp.done}${cp.of ? " of " + cp.of : ""}`}) : null;
     // Delete run follows Stop's two-click confirmation, in one fixed-width button.
     // Only saved run outputs/history are deleted; the training dataset is never touched.
@@ -7177,7 +7204,7 @@ async function loadRuns() {
         notesBox.style.display = "";
       }});
     const lgBox = el("div", {style: "display:none"});
-    const lgBtn = run.loss_graph ? el("button", {class: "btn btn-sm", text: "Loss graph",
+    const makeLgBtn = () => run.loss_graph ? el("button", {class: "btn btn-sm", text: "Loss graph",
       title: "The run's loss at every step: smoothing, log scale, the learning rate",
       onclick: async () => {
         if (lgBox.style.display !== "none") { lgBox.style.display = "none"; return; }
@@ -7188,7 +7215,7 @@ async function loadRuns() {
     // per-image loss (a family with the loss watch, when the run kept its log)
     const ilBox = el("div", {class: "il-box", style: "display:none"});
     const ilFam = S.schema.families.find((f) => f.key === run.family);
-    const ilBtn = !run.image_loss && ilFam && ilFam.loss_watch !== false ? el("button", {
+    const makeIlBtn = () => !run.image_loss && ilFam && ilFam.loss_watch !== false ? el("button", {
       class: "btn btn-sm btn-lilac is-off", text: "Per-image loss", "aria-disabled": "true",
       title: "This run didn't track it. " + IL_OFF_TIP}) :
       run.image_loss ? el("button", {class: "btn btn-sm btn-lilac", text: "Per-image loss", title: IL_ON_TIP,
@@ -7200,14 +7227,31 @@ async function loadRuns() {
       }}) : null;
     // training maps (training/train_maps.py), when the run made them
     const tmBox = el("div", {class: "tm-box", style: "display:none"});
-    const tmBtn = run.train_maps ? el("button", {class: "btn btn-sm btn-lilac", text: "Training maps", title: TM_TIP,
+    const makeTmBtn = () => run.train_maps ? el("button", {class: "btn btn-sm btn-lilac", text: "Training maps", title: TM_TIP,
       onclick: async () => {
         if (tmBox.style.display !== "none") { tmBox.style.display = "none"; return; }
         tmBox.style.display = ""; tmBox.textContent = "Loading…";
         try { const load = trainMapsLoad(run.id); trainMapsPanel(tmBox, await load(), run, load); }
         catch (e) { tmBox.replaceChildren(el("div", {class: "problems", text: e.message})); }
       }}) : null;
-    host.append(el("div", {class: "run-row", "data-result": run.result || ""},
+    const continueActions=el("span",{style:"display:contents"});
+    const logActions=el("span",{style:"display:contents"});
+    const refreshDetails=details=>{
+      if(!details){
+        logActions.replaceChildren(el("span",{class:"field-hint",text:"Saved-file checks unavailable. Reload to retry."}));
+        return;
+      }
+      Object.assign(run,details);cp=run.continue;
+      continueActions.replaceChildren(...[makeCont(),makeContHint()].filter(Boolean));
+      logActions.replaceChildren(...[makeLgBtn(),makeIlBtn(),makeTmBtn()].filter(Boolean));
+    };
+    if(Object.prototype.hasOwnProperty.call(run,"continue"))refreshDetails(run);
+    else {
+      logActions.append(el("span",{class:"field-hint",text:"Checking saved files…"}));
+      detailRows.set(String(run.id),refreshDetails);
+      pending.push(run);
+    }
+    fragment.append(el("div", {class: "run-row", "data-result": run.result || ""},
       el("div", {class: "run-row-head"},
         el("span", {class: "run-badge", "data-state": RESULT_STATE[run.result] || "idle", text: RESULT_LABEL[run.result] || run.result}),
         el("b", {text: run.lora || "(unnamed)"}),
@@ -7216,13 +7260,18 @@ async function loadRuns() {
         `${new Date(run.started_at * 1000).toLocaleString()} · ${dur(run.started_at, run.ended_at)}`, figs]
         .filter(Boolean).join("  ·  ")}),
       lossChart(run.curve),
-      el("div", {class: "field-row"}, cont, contHint, showFiles, lgBtn, ilBtn, tmBtn, notesBtn, again, del), contBox,
+      el("div", {class: "field-row"}, continueActions, showFiles, logActions, notesBtn, again, del), contBox,
       alertRow, notesBox, files,
       lgBox, ilBox, tmBox));
   }
-  if (!r.runs.length) host.append(el("div", {class: "field-hint", text: "No runs yet. Every run you start is listed here " +
+  if (!r.runs.length) fragment.append(el("div", {class: "field-hint", text: "No runs yet. Every run you start is listed here " +
     "with its results."}));
+  host.replaceChildren(fragment);
   if (toCurrent) runsScrollToCurrent(host);
+  // Do not delay the first paint or basic actions for any checkpoint scan.
+  if(pending.length)requestAnimationFrame(()=>{
+    loadRunDetails(pending,(id,details)=>detailRows.get(id)?.(details),current);
+  });
 }
 // opened from its tab while a run trains: Runs & outputs goes to that run (the newest in Runs), not the queue above
 function runsScrollToCurrent(host) {

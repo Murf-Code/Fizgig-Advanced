@@ -183,3 +183,23 @@ assert.ok(!css.includes(".fg-wait-content::after"));
   assert.deepEqual(S.viewJob,{lora:"another"});
   console.log("Stop pending: retained context, ignored stale poll, deferred dashboard refresh until acknowledgement.");
 })().catch(e=>{console.error(e);process.exitCode=1;});
+
+
+// Run history details are bounded, applied progressively, and stop on supersession.
+(async()=>{
+  const a=app.indexOf("async function loadRunDetails("),b=app.indexOf("async function loadRuns()",a);
+  const load=new Function(app.slice(a,b)+"\nreturn loadRunDetails;")();
+  const runs=Array.from({length:17},(_,i)=>({id:String(i)})),calls=[],applied=[];
+  let current=true;
+  await load(runs,(id,d)=>applied.push([id,d]),()=>current,async path=>{
+    const ids=new URLSearchParams(path.split("?")[1]).getAll("id");
+    calls.push(ids);
+    if(calls.length===2)current=false;
+    return {runs:ids.map(id=>({id,continue:null}))};
+  });
+  assert.deepEqual(calls.map(c=>c.length),[8,8]);
+  assert.equal(applied.length,8);
+  assert.ok(app.includes('api("/api/runs?summary=1")'));
+  assert.ok(app.includes("host.replaceChildren(fragment)"));
+  console.log("Run history detail batches and superseded requests passed.");
+})().catch(e=>{console.error(e);process.exitCode=1;});
