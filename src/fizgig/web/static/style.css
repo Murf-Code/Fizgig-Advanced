@@ -2748,6 +2748,12 @@ a.pick-pill-vast:hover { border-color: var(--success); }
 .boot-cover.done { display: none; }
 .boot-spin { width: 28px; height: 28px; border-width: 3px; }
 .boot-cover.has-pigeon { background: #0d0c10; color: #c7bfcf; }
+#bootCoverText { font-size:13pt; font-weight:500; }
+/* The original GIF includes transparent-looking space below the pigeon. Move the text into that space. */
+.boot-cover.has-pigeon > :is(#bootCoverText,.boot-tip) { position:relative; top:calc(-1 * min(13vh,130px)); }
+@media (prefers-reduced-motion:reduce) {
+  .boot-cover.has-pigeon > :is(#bootCoverText,.boot-tip) { top:0; }
+}
 .boot-pigeon { display:block; width:auto; height:auto; max-width:min(80vw,309px); max-height:min(62vh,623px); object-fit:contain; }
 .boot-pigeon[hidden], .boot-spin[hidden] { display:none; }
 @media (prefers-reduced-motion:reduce) {

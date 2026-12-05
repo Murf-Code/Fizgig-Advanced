@@ -28,7 +28,8 @@ def desktop_splash_html(error=False):
 html,body{height:100%;margin:0;background:#0d0c10;color:#c7bfcf;font:11pt system-ui,sans-serif}
 main{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;text-align:center}
 img{display:block;width:auto;height:auto;max-width:min(80vw,309px);max-height:min(62vh,623px);object-fit:contain}
-p{margin:0;max-width:85vw}
+p{margin:0;max-width:85vw;font-size:13pt;font-weight:500}
+img+p{position:relative;top:calc(-1 * min(13vh,130px))}
 .reserve{height:38px;margin-top:18px}
 @media(prefers-reduced-motion:reduce){img{visibility:hidden}}
 </style></head><body><main>""" + mascot + '<p role="status">' + message + '</p><div class="reserve" aria-hidden="true"></div></main></body></html>'
