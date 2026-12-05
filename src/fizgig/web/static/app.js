@@ -293,6 +293,63 @@ function trainingAnimate(node, frames, options) {
   node._trainingAnimation?.cancel();
   node._trainingAnimation = node.animate(frames,{duration:420,easing:"cubic-bezier(.22,.75,.22,1)",...options});
 }
+// Animate an SVG geometry attribute, not a transform on clipPath content (WebView2 can
+// paint those transforms inconsistently). Keep the timeline on the plot, not its replaceable SVG.
+function trainingLossClip(svg) {
+  if(svg._fgRevealRect)return svg._fgRevealRect;
+  const series=[...svg.children].filter(n=>n.matches(".lg-raw,.lg-smooth,.lg-ravg,.lg-emean,.lg-emean-dot,.lg-val,.lg-val-dot,.lg-vg,.lg-vg-dot,.lg-lr,.lg-lr-now,.lg-pf,.lg-best,.lg-stop-best,.lg-steps-fit,.fg-category-series"));
+  if(!series.length || !svg.viewBox?.baseVal)return null;
+  const {width,height}=svg.viewBox.baseVal, ns="http://www.w3.org/2000/svg";
+  const clip=document.createElementNS(ns,"clipPath"), rect=document.createElementNS(ns,"rect"), group=document.createElementNS(ns,"g");
+  const id="training-reveal-"+(++lgClipN);
+  clip.setAttribute("id",id);
+  rect.setAttribute("width",width); rect.setAttribute("height",height);
+  svg._fgRevealRect=rect;
+  clip.append(rect); svg.append(clip);
+  group.setAttribute("clip-path","url(#"+id+")");
+  svg.insertBefore(group,series[0]);
+  series.forEach(n=>group.append(n));
+  return rect;
+}
+function trainingLossRevealFraction(elapsed) {
+  const t=Math.max(0,Math.min(1,(elapsed-45)/480));
+  return t*t*(3-2*t);
+}
+function trainingLossRevealPaint(node, now) {
+  const state=node._trainingReveal;
+  if(!state)return false;
+  const svg=node.querySelector("svg");
+  const rect=svg && trainingLossClip(svg);
+  if(rect){
+    if(state.svg!==svg){
+      svg.classList.remove("fg-series-reveal");
+      void svg.getBoundingClientRect();
+      svg.classList.add("fg-series-reveal");
+      state.svg=svg;
+    }
+    rect.setAttribute("width",svg.viewBox.baseVal.width*trainingLossRevealFraction(now-state.start));
+  }
+  return now-state.start<525;
+}
+function trainingLossRevealStop(node) {
+  const state=node._trainingReveal;
+  if(!state)return;
+  if(state.frame != null)cancelAnimationFrame(state.frame);
+  const svg=node.querySelector("svg");
+  if(svg?._fgRevealRect)svg._fgRevealRect.setAttribute("width",svg.viewBox.baseVal.width);
+  node._trainingReveal=null;
+}
+function trainingLossRevealStart(node) {
+  trainingLossRevealStop(node);
+  const state=node._trainingReveal={start:performance.now(),svg:null,frame:null};
+  trainingLossRevealPaint(node,state.start);
+  const tick=now=>{
+    if(node._trainingReveal!==state)return;
+    if(!trainingMotionAllowed(node)||!trainingLossRevealPaint(node,now)){trainingLossRevealStop(node);return;}
+    state.frame=requestAnimationFrame(tick);
+  };
+  state.frame=requestAnimationFrame(tick);
+}
 function trainingMotionEntrance(node, kind) {
   if (!trainingMotionAllowed(node) || node._trainingEntered) return false;
   const r = node.getBoundingClientRect();
@@ -313,32 +370,7 @@ function trainingMotionEntrance(node, kind) {
       .sort((a,b)=>parseFloat(a.style.left)-parseFloat(b.style.left)).forEach((segment,i)=>trainingAnimate(segment,
         [{transform:"scaleX(0)"},{transform:"scaleX(1)"}],{duration:400,delay:Math.min(i,8)*18,fill:"backwards"}));
   } else if (kind==="loss") {
-    const svg=node.querySelector("svg");
-    // Reuse the clip on a returning page: never nest another clip around the series.
-    if(svg._fgRevealRect){
-      svg.classList.remove("fg-series-reveal");
-      svg._fgRevealRect.classList.remove("fg-series-clip");
-      void svg.getBoundingClientRect();
-      svg.classList.add("fg-series-reveal");
-      svg._fgRevealRect.classList.add("fg-series-clip");
-      return true;
-    }
-    // Fade axes separately; use one shared SVG clip for all plotted series.
-    svg.classList.add("fg-series-reveal");
-    const series=[...svg.children].filter(n=>n.matches(".lg-raw,.lg-smooth,.lg-ravg,.lg-emean,.lg-emean-dot,.lg-val,.lg-val-dot,.lg-vg,.lg-vg-dot,.lg-lr,.lg-lr-now,.lg-pf,.lg-best,.lg-stop-best,.lg-steps-fit,.fg-category-series"));
-    if (series.length && svg.viewBox?.baseVal) {
-      const {width,height}=svg.viewBox.baseVal, ns="http://www.w3.org/2000/svg";
-      const clip=document.createElementNS(ns,"clipPath"), rect=document.createElementNS(ns,"rect"), group=document.createElementNS(ns,"g");
-      const id="training-reveal-"+(++lgClipN);
-      clip.setAttribute("id",id);
-      rect.setAttribute("width",width); rect.setAttribute("height",height);
-      rect.setAttribute("class","fg-series-clip");
-      svg._fgRevealRect=rect;
-      clip.append(rect); svg.append(clip);
-      group.setAttribute("clip-path","url(#"+id+")");
-      svg.insertBefore(group,series[0]);
-      series.forEach(n=>group.append(n));
-    }
+    trainingLossRevealStart(node);
   } else if (kind==="progress") {
     const fill = node.querySelector("#runBar");
     if (fill) trainingAnimate(fill,[{transform:"scaleX(0)"},{transform:"scaleX(1)"}],{duration:480});
@@ -369,6 +401,7 @@ const TRAINING_MOTION_TARGETS="[data-training-motion], .timestep-map, .total-vra
 function trainingMotionReset(front) {
   if(!front)return;
   for(const node of front.querySelectorAll(TRAINING_MOTION_TARGETS)){
+    trainingLossRevealStop(node);
     node._trainingEntered=false;
     trainingMotionObserver?.unobserve(node);
   }
@@ -8227,7 +8260,8 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
     svgHost.replaceChildren(svg);
     if (trainingMotion) {
       svgHost.dataset.trainingMotion="loss";
-      if(firstDraw && !reveal) {
+      if(svgHost._trainingReveal) trainingLossRevealPaint(svgHost,performance.now());
+      else if(firstDraw && !reveal) {
         svgHost._trainingEntered=true;
         trainingAnimate(svg,[{opacity:.72},{opacity:1}],{duration:260});
       } else if(!svgHost._trainingEntered) trainingMotionWatch(svgHost,"loss");
@@ -8247,7 +8281,7 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
   box._disposeLoss = () => {
     disposed=true; observer.disconnect();
     if(dismissSettings)document.removeEventListener("pointerdown",dismissSettings,true);
-    if (trainingMotion && typeof trainingMotionObserver !== "undefined") trainingMotionObserver?.unobserve(svgHost);
+    if (trainingMotion) { trainingLossRevealStop(svgHost); trainingMotionObserver?.unobserve(svgHost); }
   };
   return box;
 }
@@ -8415,6 +8449,7 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
     const cursor = mk("line", {y1: T, y2: H - B, class: "lg-cursor", style: "display:none"});
     svg.append(cursor); host.replaceChildren(svg);
     host._categoryKey = title;
+    if (host._trainingReveal) trainingLossRevealPaint(host,performance.now());
     if (onlyTitle || dashboard.seen.has(title) || options.modeChange) host._trainingEntered = true;
     else host.dataset.trainingMotion = "loss";
     if (!onlyTitle && options.modeChange && firstDraw) requestAnimationFrame(()=>trainingAnimate(svg,[{opacity:.45},{opacity:1}],{duration:180}));
@@ -8486,7 +8521,7 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
     indicator.style.transform = "translateX(" + (100 * modes.findIndex(([id])=>id===next)) + "%)";
     const lines = next === "average" ? [average] : next === "groups" ? groups : [average, ...groups];
     for (const old of validationBody.querySelectorAll(".loss-graph-plot")) {
-      trainingMotionObserver?.unobserve(old); old._fgResizeObserver?.disconnect();
+      trainingLossRevealStop(old); trainingMotionObserver?.unobserve(old); old._fgResizeObserver?.disconnect();
     }
     if (persist) dashboard.seen.add("Validation loss");
     validationBody.replaceChildren();
@@ -8520,6 +8555,7 @@ function trainingLossDashboard(data, {reveal = false, state}) {
   const remember = () => {
     for (const plot of categories.querySelectorAll(".loss-graph-plot")) {
       if (plot._trainingEntered && plot._categoryKey) state.seen.add(plot._categoryKey);
+      trainingLossRevealStop(plot);
       plot._fgResizeObserver?.disconnect();
       trainingMotionObserver?.unobserve(plot);
     }
@@ -8557,6 +8593,8 @@ function drawTrainingLoss(d) {
   }
   const signature = JSON.stringify(d);
   if (sameRun && (host._lossSignature === signature && graph)) {host._lossData=d;return;}
+  // Keep an in-progress entrance intact; the next poll can use the newer cached data.
+  if (sameRun && graph && [...graph.querySelectorAll(".loss-graph-plot")].some(plot=>plot._trainingReveal)) return;
   // The new series is rendered using its own real axes. Do not tween data
   // coordinates across a changed scale or fabricate intermediate loss values.
   const newRun = !sameRun || host._categoryState.step > d.points[d.points.length-1][0];

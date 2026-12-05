@@ -194,3 +194,31 @@ assert.ok(app.includes('text: name || label, title: name || label'));
   assert.equal(sections([{id:"other",tab:"training",rows:[{key:"ENABLE_CACHE"}]}])[0].rows.length,1);
   assert.ok(css.includes('border-left:1px solid var(--border); border-radius:0; padding:4px 0 4px 14px'));
 }
+
+{
+  const begin=app.indexOf("function trainingLossRevealFraction("),end=app.indexOf("function trainingMotionEntrance(",begin);
+  let svg, nextFrame=0, clock=0;
+  const frames=new Map();
+  const clip=s=>s._fgRevealRect;
+  const mkSvg=width=>({viewBox:{baseVal:{width}},_fgRevealRect:{width:width,setAttribute(k,v){this[k]=v;}},classList:{remove(){},add(){}},getBoundingClientRect(){}});
+  const node={querySelector:()=>svg};
+  const {fraction,start,paint,stop}=new Function("trainingLossClip","performance","requestAnimationFrame","cancelAnimationFrame","trainingMotionAllowed",app.slice(begin,end)+"\nreturn {fraction:trainingLossRevealFraction,start:trainingLossRevealStart,paint:trainingLossRevealPaint,stop:trainingLossRevealStop};")(
+    clip,{now:()=>clock},fn=>{frames.set(++nextFrame,fn);return nextFrame;},id=>frames.delete(id),()=>true);
+  const step=now=>{clock=now;const current=[...frames];frames.clear();for(const [,fn] of current)fn(now);};
+  assert.equal(fraction(0),0);
+  assert.equal(fraction(285),0.5);
+  assert.equal(fraction(525),1);
+  svg=mkSvg(100);start(node);
+  assert.equal(svg._fgRevealRect.width,0);
+  step(285);assert.equal(svg._fgRevealRect.width,50);
+  svg=mkSvg(200);paint(node,285);assert.equal(svg._fgRevealRect.width,100);
+  step(525);assert.equal(svg._fgRevealRect.width,200);
+  assert.equal(node._trainingReveal,null);
+  start(node);assert.equal(svg._fgRevealRect.width,0);
+  step(810);assert.equal(svg._fgRevealRect.width,100);
+  stop(node);assert.equal(svg._fgRevealRect.width,200);
+  assert.equal(frames.size,0);
+  assert.ok(app.includes("trainingLossRevealStop(node);\n    node._trainingEntered=false"));
+  assert.ok(app.includes("if(svgHost._trainingReveal) trainingLossRevealPaint(svgHost,performance.now())"));
+  assert.ok(app.includes("if (host._trainingReveal) trainingLossRevealPaint(host,performance.now())"));
+}
