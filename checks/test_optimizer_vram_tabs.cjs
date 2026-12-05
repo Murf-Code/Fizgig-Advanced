@@ -102,3 +102,22 @@ assert.equal(sharedVisible({vram:[11.8*GiB,12*GiB],shared_gpu_bytes:null}),false
 assert.equal(sharedVisible({vram:[0,0],shared_gpu_bytes:GiB}),false);
 assert.equal(sharedVisible({vram:[10.8*GiB,12*GiB],shared_gpu_bytes:.5*GiB}),true);
 console.log("Shared GPU RAM visibility: pressure-only exception row passed.");
+
+// System RAM separates the planner budget from already unavailable memory and unknown measurements.
+const ramBudget=vm.runInNewContext(extract("// SYSTEM_RAM_BUDGET_BEGIN","// SYSTEM_RAM_BUDGET_END")+"\nsystemRamBudget");
+{
+ const plan={host_total_gib:63.90,host_available_gib:49.06,host_peak_gib:20.76,host_margin_gib:2,host_fit:true,preview_enabled:true,
+  phase_peaks:{load:{host_gib:18.08},train:{host_gib:17.67},preview:{host_gib:18.76}}};
+ const s=ramBudget(plan);
+ approx(s.occupied,14.84);approx(s.peak,18.76);approx(s.remaining,28.30);
+ assert.equal(s.phaseConsistent,true);assert.equal(s.fit,true);
+ const disabled=ramBudget({...plan,preview_enabled:false,host_peak_gib:20.08});
+ assert.equal(disabled.phases.length,2);approx(disabled.peak,18.08);assert.equal(disabled.phaseConsistent,true);
+ const over=ramBudget({...plan,host_available_gib:10,host_fit:false});
+ approx(over.remaining,-10.76);assert.equal(over.fit,false);
+ const unknown=ramBudget({host_total_gib:64,host_available_gib:40,host_components:{cpu_master_gib:6}});
+ assert.equal(unknown.budget,null);assert.equal(unknown.fit,null);assert.equal(unknown.peak,null);
+ assert.equal(ramBudget({...plan,host_available_gib:null}).remaining,null);
+ assert.equal(ramBudget({...plan,host_peak_gib:25}).phaseConsistent,false);
+}
+console.log("System RAM budget, unknown telemetry, disabled preview, and over-budget arithmetic passed.");

@@ -934,7 +934,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     # Absolute modeled tensor inventory, partitioned out of the existing
     # display peak by the UI. Never add these a second time to a peak.
     ema_storage = (optimizer_inventory["weights_gib"] if ema else 0.) if optimizer_inventory and exact else None
-    from fizgig.families.hardware_plan import REPLAY_DEVICE_ALLOWANCE_GIB
+    from fizgig.families.hardware_plan import REPLAY_DEVICE_ALLOWANCE_GIB, REPLAY_HOST_ALLOWANCE_GIB
     return dict(ema_storage_gib=ema_storage, manual_vram_advisory=manual_vram_advisory,
                 runtime_allowance_gib=REPLAY_DEVICE_ALLOWANCE_GIB if estimated is not None else None,
                 display_runtime_allowance_gib=(0. if display_calibration else
@@ -945,6 +945,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 provisional=estimated is not None, eligibility_reason=eligibility_reason,
                 phase_peaks=phase_peaks, host_components=host_components, training_method=method, preview_enabled=bool(previews),
                 host_margin_gib=REPLAY_HOST_MARGIN_GIB if estimated is not None else None,
+                host_allowance_gib=REPLAY_HOST_ALLOWANCE_GIB if estimated is not None else None,
                 native_load_mode=(estimated.candidate.native_load_mode if estimated is not None else None),
                 display_peak_gb=display_peak, display_breakdown=display_breakdown,
                 optimizer_unqualified=(p == "refined_int4" and not packed_optimizer_supported(opt)),

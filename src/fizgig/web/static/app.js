@@ -2431,77 +2431,135 @@ function renderTotalVram(host, plan) {
   lower.append(detail);
 }
 
-function renderSystemRam(host, plan) {
-  if (!host) return;
-  if (!host._view) {
-    const note = el("div",{class:"vram-refresh-note",role:"status"});
-    const summary = el("div",{class:"vram-summary-slot"});
-    const rows = el("div",{class:"vram-optimizer-rows"});
-    host.append(note,summary,rows);
-    host._view = {note,summary,rows,items:{},valid:false};
+// SYSTEM_RAM_BUDGET_BEGIN
+function systemRamBudget(plan) {
+  const finite=n=>Number.isFinite(n)&&n>=0;
+  const total=finite(plan?.host_total_gib)&&plan.host_total_gib>0?plan.host_total_gib:null;
+  const available=finite(plan?.host_available_gib)?Math.min(plan.host_available_gib,total??Infinity):null;
+  const phases=[];
+  const p=plan?.phase_peaks;
+  const requiredKeys=plan?.preview_enabled?["load","train","preview"]:["load","train"];
+  if(p&&requiredKeys.every(k=>finite(p[k]?.host_gib))){
+    for(const [key,label] of [["load","Load"],["train","Training"],["preview","Preview"]])
+      if(requiredKeys.includes(key))phases.push({key,label,value:p[key].host_gib});
   }
-  const v = host._view;
-  if (plan?.pending) {
-    v.note.hidden = false;
-    v.note.textContent = v.valid ? "Updating · previous RAM estimate" : "Estimating system RAM…";
+  const peak=phases.length?Math.max(...phases.map(r=>r.value)):null;
+  const budget=finite(plan?.host_peak_gib)?plan.host_peak_gib:null;
+  // The backend launch budget is authoritative. Never infer a fit from a partial phase estimate.
+  const margin=finite(plan?.host_margin_gib)?plan.host_margin_gib:null;
+  const occupied=total!==null&&available!==null?total-available:null;
+  const remaining=available!==null&&budget!==null?available-budget:null;
+  const phaseConsistent=peak!==null&&budget!==null&&margin!==null&&Math.abs(peak+margin-budget)<.001;
+  const fit=plan?.host_fit===false||remaining!==null&&remaining<0?false:
+    plan?.host_fit===true&&remaining!==null?true:null;
+  return {total,available,occupied,peak,budget,margin,remaining,phases,phaseConsistent,fit};
+}
+// SYSTEM_RAM_BUDGET_END
+
+function renderSystemRam(host, plan) {
+  if(!host)return;
+  if(!host._view){
+    const note=el("div",{class:"vram-refresh-note",role:"status"});
+    const summary=el("div",{class:"vram-summary-slot"});
+    const rows=el("div",{class:"vram-optimizer-rows"});
+    const detail=el("details",{class:"system-ram-details"},el("summary",{text:"Phase estimates & assumptions"}),rows);
+    host.append(note,summary,detail);
+    host._view={note,summary,rows,detail,items:{},valid:false};
+  }
+  const v=host._view;
+  if(plan?.pending){
+    v.note.hidden=false;
+    v.note.textContent=v.valid?"Updating · previous RAM estimate":"Estimating system RAM…";
     return;
   }
-  v.note.hidden = true;
+  v.note.hidden=true;
   v.summary.replaceChildren();
-  const fmt = n => n.toFixed(2)+" GiB";
-  const finite = n => Number.isFinite(n) && n >= 0;
-  const capacity = finite(plan?.host_total_gib) && plan.host_total_gib > 0 ? plan.host_total_gib : null;
-  const phases = plan?.phase_peaks;
-  const values = [];
-  if (phases && ["load","train","preview"].every(k=>finite(phases[k]?.host_gib))) {
-    for (const [key,label] of [["load","Load"],["train","Training"],["preview","Preview"]]) {
-      if (key !== "preview" || plan.preview_enabled)
-        values.push({key,label,value:phases[key].host_gib});
+  const fmt=n=>n.toFixed(2)+" GiB";
+  const finite=n=>Number.isFinite(n)&&n>=0;
+  const c=systemRamBudget(plan);
+  const values=[];
+  const line=(label,value)=>el("div",{class:"system-ram-line"},el("span",{text:label}),el("b",{text:value}));
+  if(c.budget!==null){
+    v.summary.append(el("div",{class:"total-vram-summary"},
+      el("b",{text:fmt(c.budget)}),el("span",{text:"Additional launch budget · estimated"})));
+    const status=c.fit===false?"Insufficient RAM":c.fit===true?"Within RAM budget":"RAM fit unverified";
+    const statusRow=el("div",{class:"system-ram-status"+(c.fit===false?" system-ram-warning":"")},
+      el("span",{text:status}),el("span",{text:c.total===null?"Capacity unknown":fmt(c.total)+" usable RAM"}));
+    v.summary.append(statusRow);
+    if(c.total!==null&&c.occupied!==null){
+      // Model demand and margin occupy the same physical RAM track as unavailable memory.
+      // Cap segment widths at remaining capacity; explicitly report any overflow below.
+      const track=el("div",{class:"system-ram-track",role:"img",
+        "aria-label":fmt(c.occupied)+" currently unavailable, "+fmt(c.budget)+" additional launch budget"});
+      let room=c.total;
+      const add=(cls,n)=>{
+        const width=Math.min(room,Math.max(0,n));
+        room-=width;
+        if(width>0)track.append(el("span",{class:cls,style:"width:"+(100*width/c.total)+"%"}));
+      };
+      add("vram-color-existing",c.occupied);
+      if(c.phaseConsistent){add("vram-color-adapter",c.peak);add("vram-color-margin",c.margin);}
+      else add("vram-color-adapter",c.budget);
+      v.summary.append(track);
+      const breakdown=el("div",{class:"system-ram-breakdown"});
+      breakdown.append(line("Currently unavailable",fmt(c.occupied)));
+      if(c.phaseConsistent){
+        breakdown.append(line("Modeled peak (incl. allowances)",fmt(c.peak)),line("Launch safety margin",fmt(c.margin)));
+      }else breakdown.append(line("Additional launch budget",fmt(c.budget)));
+      if(c.remaining!==null)breakdown.append(line(c.remaining<0?"Over budget":"Available after launch budget",fmt(Math.abs(c.remaining))));
+      v.summary.append(breakdown);
+    }else if(c.available!==null){
+      v.summary.append(line("Currently available",fmt(c.available)));
+      if(c.remaining!==null)v.summary.append(line(c.remaining<0?"Over budget":"Available after launch budget",fmt(Math.abs(c.remaining))));
     }
-    const peak = Math.max(...values.map(r=>r.value));
-    v.summary.append(el("div",{class:"total-vram-summary"},el("b",{text:fmt(peak)}),
-      el("span",{text:capacity===null?"capacity unknown":fmt(capacity)+" RAM"})));
-    v.summary.append(el("div",{class:"optimizer-vram-sub",text:"Estimated peak across phases · not additive"}));
-    if (finite(plan.host_peak_gib) && finite(plan.host_available_gib)) {
-      v.summary.append(el("div",{class:"optimizer-vram-sub",text:"Launch budget: "+fmt(plan.host_peak_gib)+" / "+fmt(plan.host_available_gib)+" available"+(plan.host_fit===false?" · over budget":"")}));
-    }
-    v.summary.append(el("div",{class:"optimizer-vram-sub",text:"Provisional estimates; explicit launch margin is not included in the phase bars."}));
-  } else if (plan?.host_components) {
-    const c = plan.host_components;
-    for (const [key,label] of [["offloaded_weights_gib","Offloaded main-block weights"],["cpu_master_gib","CPU master copies"],
+    if(!c.phaseConsistent&&c.phases.length)
+      v.summary.append(el("div",{class:"optimizer-vram-sub system-ram-warning",text:"Phase estimates do not reconcile with the launch budget."}));
+    values.push(...c.phases);
+  }else if(plan?.host_components){
+    const h=plan.host_components;
+    for(const [key,label] of [["offloaded_weights_gib","Offloaded main-block weights"],["cpu_master_gib","CPU master copies"],
       ["staging_max_gib","Staging maximum"],["replay_snapshots_gib","Replay snapshots (modeled)"],
-      ["selective_anchor_gib","Selective anchors"],["selective_probe_cpu_gib","Selective probe buffers (modeled)"]]) {
-      if (finite(c[key])) values.push({key,label,value:c[key]});
-    }
-    v.summary.append(el("div",{class:"total-vram-summary"},el("b",{text:"Partial estimate"}),
-      el("span",{text:capacity===null?"capacity unknown":fmt(capacity)+" RAM"})));
-    v.summary.append(el("div",{class:"optimizer-vram-sub",text:"Known or modeled components only; these may overlap. Complete phase peaks are not calibrated."}));
-  } else {
-    v.note.hidden = false;
-    v.note.textContent = plan?.reason || "System RAM estimate unavailable for this configuration.";
+      ["selective_anchor_gib","Selective anchors"],["selective_probe_cpu_gib","Selective probe buffers (modeled)"]])
+      if(finite(h[key]))values.push({key,label,value:h[key]});
+    v.summary.append(el("div",{class:"total-vram-summary"},el("b",{text:"Peak unknown"}),
+      el("span",{text:c.total===null?"Capacity unknown":fmt(c.total)+" usable RAM"})));
+    if(c.available!==null)v.summary.append(line("Currently available",fmt(c.available)));
+    if(c.fit===false)v.summary.append(el("div",{class:"system-ram-warning",text:"Insufficient RAM for known requirements"}));
+    v.summary.append(el("div",{class:"optimizer-vram-sub",text:"Partial storage estimates only. No complete RAM peak is calibrated."}));
+  }else{
+    v.note.hidden=false;
+    v.note.textContent=plan?.reason||"System RAM estimate unavailable for this configuration.";
   }
-  const method = {standard:"Standard",global_replay:"Global replay",selective_global_replay:"Selective Global Replay"}[plan?.training_method];
-  if (method && values.length) v.summary.append(el("div",{class:"optimizer-vram-sub",text:method+" · "+vramPlanLabel(plan)}));
-  const scale = Math.max(1,capacity || 0,...values.map(r=>r.value));
-  for (const item of Object.values(v.items)) item.line.hidden = true;
-  for (const r of values) {
-    let item = v.items[r.key];
-    if (!item) {
-      const fill = el("div",{class:"optimizer-vram-fill vram-color-adapter"});
-      fill.style.width = "0%";
-      const value = el("b");
-      const line = el("div",{class:"optimizer-vram-line"},
-        el("div",{class:"optimizer-vram-label"},el("span",{text:r.label}),value),
-        el("div",{class:"optimizer-vram-track"},fill));
-      v.rows.append(line);
-      item = v.items[r.key] = {line,fill,value};
+  const method={standard:"Standard",global_replay:"Global replay",selective_global_replay:"Selective Global Replay"}[plan?.training_method];
+  if(method&&values.length)v.summary.append(el("div",{class:"optimizer-vram-sub",text:method+" · "+vramPlanLabel(plan)}));
+  for(const item of Object.values(v.items))item.line.hidden=true;
+  // The capacity track is the overview. Phase values are separate alternatives, never additive.
+  for(const r of values){
+    let item=v.items[r.key];
+    if(!item){
+      const value=el("b");
+      const row=el("div",{class:"system-ram-line"},el("span",{text:r.label}),value);
+      v.rows.append(row);
+      item=v.items[r.key]={line:row,value};
     }
-    item.line.hidden = false;
-    item.value.textContent = fmt(r.value);
-    item.fill.style.width = (100*r.value/scale)+"%";
+    item.line.hidden=false;
+    item.value.textContent=fmt(r.value);
   }
-  v.valid = values.length > 0;
-  v.summary.hidden = v.rows.hidden = !v.valid;
+  if(!v.assumptions){
+    v.assumptions=el("div",{class:"optimizer-vram-sub system-ram-assumptions"});
+    v.detail.append(v.assumptions);
+  }
+  const assumptions=[];
+  if(c.phases.length){
+    assumptions.push("Conservative additional RAM requirements, not measured process peaks. Phases are alternatives, not additive.");
+    if(finite(plan?.host_allowance_gib))assumptions.push("Training includes a "+fmt(plan.host_allowance_gib)+" engineering allowance; loading can include the offloader reserve.");
+    if(c.margin!==null)assumptions.push("The separate "+fmt(c.margin)+" launch margin is not included in phase values.");
+    assumptions.push("Actual RAM use may differ; phase-specific host measurements are not calibrated.");
+  }else if(values.length)assumptions.push("Known or modeled storage components can overlap. Do not add them to estimate total RAM.");
+  v.assumptions.textContent=assumptions.join(" ");
+  v.valid=c.budget!==null||values.length>0;
+  v.summary.hidden=!v.valid;
+  v.detail.hidden=!values.length;
 }
 
 function renderOptimizerVram(plan, kind) {

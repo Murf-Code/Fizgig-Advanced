@@ -6944,3 +6944,17 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 /* Keep queue run names on a single line, regardless of sidebar width. */
 .side-queue :is(.job-pill-row-v,.job-pill-row-k,.job-pill-state) { min-width:0; max-width:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .side-queue .job-pill-row-copy { overflow:hidden; }
+
+/* System RAM: show physical capacity and incremental launch demand together. */
+.system-ram-status,.system-ram-line { display:flex; align-items:baseline; justify-content:space-between; gap:4px 10px; font-size:11.5px; color:var(--text-secondary); }
+.system-ram-line b { color:var(--text-primary); font-weight:600; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.system-ram-warning { color:var(--warning-text); }
+.system-ram-track { display:flex; width:100%; height:12px; margin:6px 0; border-radius:5px; background:#000; overflow:hidden; }
+.system-ram-track>span { display:block; height:100%; flex:none; }
+.system-ram-breakdown { display:grid; gap:3px; }
+.system-ram-breakdown .system-ram-line:last-child { border-top:1px solid var(--border); padding-top:4px; }
+.system-ram-details { margin-top:5px; font-size:11.5px; min-width:0; }
+.system-ram-details[hidden] { display:none; }
+.system-ram-details>summary { cursor:pointer; color:var(--text-secondary); padding:3px 0; }
+.system-ram-details .system-ram-assumptions { margin-top:6px; }
+.system-ram-details .vram-optimizer-rows { gap:3px; }
