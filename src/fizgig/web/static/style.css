@@ -6964,3 +6964,6 @@ body:has(.caption-removal-backdrop){overflow:hidden}
   #tab-training #sec-core-memory .optimizer-vram { order:1; grid-column:1/-1; }
   #tab-training #sec-core-memory .training-block-estimate { order:2; grid-column:1/-1; }
 }
+
+/* Resume labels stay intact beneath the field title, even in compact training cards. */
+#tab-training .form-row.row-resume .field-label::after { display:block; width:max-content; margin:3px 0 0; white-space:nowrap; line-height:1.4; }

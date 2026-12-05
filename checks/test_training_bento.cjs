@@ -145,3 +145,5 @@ console.log("Training & model popup placement, search routing and lock checks pa
  assert.ok(css.includes('#sec-core-memory .optimizer-vram { grid-column:2; grid-row:1/span 2; }'));
  assert.ok(css.includes('#sec-core-memory .optimizer-vram { order:1; grid-column:1/-1; }'));
 }
+
+assert.ok(css.includes('#tab-training .form-row.row-resume .field-label::after { display:block; width:max-content; margin:3px 0 0; white-space:nowrap;'));
