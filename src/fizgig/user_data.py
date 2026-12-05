@@ -250,11 +250,14 @@ def _carry_over():
                 state["values"] = values
             _write(state_file, state)
     runs_file = os.path.join(USER_DATA, "runs.json")
-    if not os.path.exists(runs_file):
+    if read(runs_file) is None:
         runs = _past_runs(read(LAST_USED_FILE) or {}, registry, read(PREFS_FILE) or {})
         if runs:
             _write(runs_file, runs)
     old_queue = os.path.join(PRESETS_DIR, "training_queue.json")
+    # Do not re-import an intentionally retired migration source from a backup.
+    if not os.path.exists(old_queue):
+        return
     items = read(old_queue)
     if not isinstance(items, list):
         return
