@@ -7263,3 +7263,48 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 @media (hover:none),(prefers-reduced-motion:reduce) {
   .fg-field-proximity { --fg-near-alpha:0%!important; --fg-near-hover:0%!important; transition:none!important; }
 }
+
+
+/* Shared floating choice menus. Scoped to the overlay and its open control;
+   the Caption tab is not enhanced by the delegated picker. */
+.fg-choice-panel {
+  position:fixed; inset:auto; margin:0; z-index:2147483000; box-sizing:border-box;
+  display:flex; flex-direction:column; gap:5px; min-width:0; padding:5px;
+  overflow:hidden; color:var(--text-primary); background:var(--bg-raised);
+  border:1px solid var(--border); border-radius:12px; box-shadow:0 12px 32px #0005;
+  font-family:var(--font-family); font-size:13.5px;
+  animation:fg-choice-open 140ms cubic-bezier(.2,.75,.25,1) both;
+  --fg-choice-travel:-4px;
+}
+.fg-choice-panel[data-side="up"] { --fg-choice-travel:4px; }
+.fg-choice-panel.fg-choice-keyboard { animation:none; }
+.fg-choice-panel.fg-choice-closing { pointer-events:none; animation:fg-choice-close 100ms ease-in both; }
+@keyframes fg-choice-open { from { opacity:0; transform:translateY(var(--fg-choice-travel)); } to { opacity:1; transform:translateY(0); } }
+@keyframes fg-choice-close { from { opacity:1; } to { opacity:0; transform:translateY(var(--fg-choice-travel)); } }
+.fg-choice-open { border-color:var(--accent)!important; }
+.fg-choice-list { overflow:auto; min-height:0; overscroll-behavior:contain; scrollbar-width:thin; }
+.fg-choice-option {
+  display:flex; align-items:center; justify-content:space-between; gap:9px;
+  box-sizing:border-box; min-height:34px; padding:6px 9px; border:1px solid transparent;
+  border-radius:7px; cursor:pointer; background-color:transparent;
+  transition:background-color 120ms ease,border-color 120ms ease;
+}
+.fg-choice-copy { flex:1; min-width:0; display:flex; flex-direction:column; gap:2px; }
+.fg-choice-label { overflow-wrap:anywhere; line-height:1.35; }
+.fg-choice-description { color:var(--text-secondary); font-size:11px; line-height:1.3; }
+.fg-choice-check { flex:0 0 15px; text-align:center; color:var(--accent-text); font-weight:700; }
+.fg-choice-option[aria-selected="true"] { background-color:color-mix(in srgb,var(--accent) 13%,var(--bg-raised)); }
+.fg-choice-option:not([aria-disabled="true"]):hover {
+  background-color:color-mix(in srgb,var(--accent) 10%,var(--bg-raised));
+  background-image:radial-gradient(ellipse 65% 170% at var(--fg-choice-x,50%) 50%,color-mix(in srgb,var(--accent) 19%,transparent),transparent);
+}
+.fg-choice-option.fg-choice-target { border-color:var(--accent); }
+.fg-choice-option[aria-disabled="true"] { opacity:.45; cursor:default; }
+.fg-choice-group { color:var(--text-secondary); padding:7px 9px 3px; font-size:11px; font-weight:600; }
+.fg-choice-empty { padding:12px 9px; color:var(--text-secondary); }
+.fg-choice-search-wrap { flex:none; position:relative; }
+.fg-choice-search-icon { position:absolute; top:50%; left:13px; transform:translateY(-50%); color:var(--accent-text); pointer-events:none; font-size:20px; }
+.fg-choice-panel .fg-choice-search { width:100%; box-sizing:border-box; height:34px; padding:0 8px 0 32px; color:var(--text-primary); background:var(--bg-inset); border:1px solid var(--border); border-left:3px solid var(--accent); border-radius:9px; font:inherit; }
+.fg-choice-sr { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+@media (pointer:coarse) { .fg-choice-option { min-height:44px; } .fg-choice-panel .fg-choice-search { height:42px; } }
+@media (prefers-reduced-motion:reduce) { .fg-choice-panel,.fg-choice-panel.fg-choice-closing { animation:none; } .fg-choice-option { transition:none; } }

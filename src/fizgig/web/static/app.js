@@ -98,6 +98,202 @@ function installFieldProximityBorders(doc) {
 }
 installFieldProximityBorders(document);
 
+// Shared choice picker. Keep the original select as the visible and focusable
+// control so native values, IDs, form layout, and existing change handlers stay
+// intact. Captions (including its dialogs) deliberately retain their native UI.
+let choicePicker = null, closingChoicePanel = null, choicePickerSerial = 0;
+const choicePickerDescriptions = {
+  adamw8bit:"Default · 8-bit optimizer state", adamw:"Full-precision optimizer state",
+  muon:"Orthogonalized momentum", muon_me:"Memory-efficient Muon",
+  polora:"Joint LoRA factor updates", polaris_me:"Memory-efficient PoLoRA",
+  lora_tsd:"Spectral updates on the LoRA tangent space", vesper_me:"Applies the staged training recipe",
+  puresoap:"Bounded SOAP preconditioning", adamw_me:"Experimental bounded execution",
+  adamw8bit_me:"Same native AdamW8bit implementation",
+  lion_me:"Experimental bounded Lion", ademamix_me:"Experimental bounded AdEMAMix",
+  pagedadamw8bit:"Pages optimizer state to system RAM", pagedademamix8bit:"Pages optimizer state to system RAM"
+};
+const choicePickerAliases = {
+  adamw8bit:"adamw 8 bit bitsandbytes bnb", pagedadamw8bit:"paged adamw 8 bit bnb",
+  polaris_me:"polora memory efficient", vesper_me:"lora tsd round 13", muon_me:"memory efficient muon",
+  puresoap:"soap 512", ademamix8bit:"ademamix 8 bit", lion8bit:"lion 8 bit"
+};
+const choicePickerNormalize = s => String(s || "").toLowerCase().replace(/[^a-z0-9]/g,"");
+function choicePickerEligible(s) {
+  return s instanceof HTMLSelectElement && !s.multiple && s.size<=1 && !s.matches(":disabled") &&
+    !s.closest("#tab-captions,[inert],[data-native-select]") &&
+    !document.querySelector("#tab-captions.active") &&
+    !matchMedia("(forced-colors: active)").matches &&
+    s.getClientRects().length>0;
+}
+function choicePickerLabel(s) {
+  return s.getAttribute("aria-label") || s.labels?.[0]?.textContent?.trim() ||
+    s.closest(".form-row")?.querySelector(".compact-setting-label-text,.field-label")?.textContent?.trim().replace(/:$/,"") ||
+    s.parentElement?.querySelector(".field-label,label")?.textContent?.trim().replace(/:$/,"") ||
+    (s.id==="presets"?"Presets":s.id==="f_OPTIMIZER_TYPE"?"Optimizer":s.id==="f_KREA2_TRAINING_METHOD"?"Training method":"Choose an option");
+}
+function choicePickerOptions(s) {
+  return Array.from(s.options).map((o,index)=>({index,value:o.value,label:o.text,group:o.parentElement?.tagName==="OPTGROUP"?o.parentElement.label:"",
+    disabled:o.disabled||o.hidden||!!o.closest("optgroup:disabled"),hidden:o.hidden||!!o.closest("optgroup[hidden]"),tip:o.title}));
+}
+function choicePickerSignature(s) {
+  return JSON.stringify([s.selectedIndex,s.disabled,choicePickerOptions(s)]);
+}
+function closeChoicePicker({restore=false,immediate=false}={}) {
+  const p=choicePicker;if(!p)return;choicePicker=null;
+  p.select.classList.remove("fg-choice-open");
+  for(const [key,value] of p.savedAttrs) {
+    if(value===null)p.select.removeAttribute(key);else p.select.setAttribute(key,value);
+  }
+  p.observer?.disconnect();
+  if(restore&&p.select.isConnected&&!p.select.disabled&&!p.select.closest("[inert]"))p.select.focus({preventScroll:true});
+  p.panel.setAttribute("aria-hidden","true");p.panel.inert=true;
+  function remove(){if(p.panel.matches(":popover-open"))p.panel.hidePopover();p.panel.remove();if(closingChoicePanel===p.panel)closingChoicePanel=null;}
+  if(immediate||matchMedia("(prefers-reduced-motion: reduce)").matches){remove();return;}
+  closingChoicePanel=p.panel;p.panel.classList.add("fg-choice-closing");setTimeout(remove,105);
+}
+function syncChoicePicker() {
+  const p=choicePicker;if(!p)return;
+  if(!p.select.isConnected||!choicePickerEligible(p.select)||choicePickerSignature(p.select)!==p.signature)
+    closeChoicePicker({restore:p.panel.contains(document.activeElement),immediate:true});
+}
+function positionChoicePicker(p) {
+  const r=p.select.getBoundingClientRect(),vw=document.documentElement.clientWidth,vh=window.innerHeight,edge=8,gap=5;
+  const below=vh-r.bottom-edge-gap,above=r.top-edge-gap;
+  const width=Math.min(vw-2*edge,Math.max(r.width,p.search?270:0));
+  p.panel.style.width=width+"px";
+  p.panel.style.left=Math.max(edge,Math.min(r.left,vw-width-edge))+"px";
+  const up=below<Math.min(p.panel.scrollHeight,260)&&above>below;
+  p.panel.dataset.side=up?"up":"down";
+  p.panel.style.maxHeight=Math.max(0,Math.min(400,up?above:below))+"px";
+  p.panel.style.top=up?Math.max(edge,r.top-gap-p.panel.offsetHeight)+"px":r.bottom+gap+"px";
+}
+function choicePickerHighlight(p,index,scroll=true) {
+  p.index=index;
+  for(const [i,row] of p.rows.entries())row.classList.toggle("fg-choice-target",i===index);
+  const row=p.rows[index],focus=p.search||p.select;
+  if(row){focus.setAttribute("aria-activedescendant",row.id);if(scroll)row.scrollIntoView({block:"nearest"});}
+  else focus.removeAttribute("aria-activedescendant");
+}
+function choicePickerCommit(p,index) {
+  const item=p.items[index];
+  if(choicePicker!==p||!item||item.disabled||p.select.disabled)return;
+  const s=p.select,changed=s.selectedIndex!==item.index;
+  closeChoicePicker({restore:true});
+  if(changed&&s.isConnected){s.selectedIndex=item.index;s.dispatchEvent(new Event("input",{bubbles:true}));s.dispatchEvent(new Event("change",{bubbles:true}));}
+}
+function choicePickerRender(p,query="") {
+  const tokens=query.trim().split(/\s+/).filter(Boolean).map(choicePickerNormalize).filter(Boolean);
+  p.items=choicePickerOptions(p.select).filter(o=>!o.hidden&&tokens.every(t=>choicePickerNormalize(o.label+" "+o.value+" "+(p.optimizer?choicePickerAliases[o.value]||"":"")).includes(t)));
+  p.list.replaceChildren();p.rows=[];
+  let group="";
+  p.items.forEach((item,i)=>{
+    if(item.group&&item.group!==group)p.list.append(el("div",{class:"fg-choice-group",role:"presentation",text:item.group}));
+    group=item.group;
+    const selected=item.index===p.select.selectedIndex,desc=p.optimizer?choicePickerDescriptions[item.value]:"";
+    const row=el("div",{id:p.id+"-option-"+i,class:"fg-choice-option",role:"option","aria-selected":String(selected),"aria-disabled":String(item.disabled),
+      title:item.tip||null},el("span",{class:"fg-choice-copy"},el("span",{class:"fg-choice-label",text:item.label}),
+      desc?el("small",{class:"fg-choice-description",text:desc}):null),
+      el("span",{class:"fg-choice-check","aria-hidden":"true",text:selected?"✓":""}));
+    row.addEventListener("pointermove",e=>{
+      if(e.pointerType==="touch")return;
+      const r=row.getBoundingClientRect();row.style.setProperty("--fg-choice-x",e.clientX-r.left+"px");
+    });
+    row.addEventListener("mousedown",e=>e.preventDefault());
+    row.addEventListener("click",()=>choicePickerCommit(p,i));
+    p.rows.push(row);p.list.append(row);
+  });
+  if(!p.items.length)p.list.append(el("div",{class:"fg-choice-empty",role:"presentation",text:"No matching options"}));
+  if(p.status)p.status.textContent=p.items.length?p.items.length+" options":"No matching options";
+  const selected=p.items.findIndex(o=>o.index===p.select.selectedIndex&&!o.disabled);
+  choicePickerHighlight(p,selected>=0?selected:p.items.findIndex(o=>!o.disabled),false);
+  p.list.scrollTop=0;
+  if(p.rows[p.index])p.rows[p.index].scrollIntoView({block:"nearest"});
+  positionChoicePicker(p);
+}
+function openChoicePicker(s,{keyboard=false,initial=""}={}) {
+  if(!choicePickerEligible(s))return false;
+  if(choicePicker?.select===s){closeChoicePicker({restore:true});return true;}
+  closeChoicePicker({immediate:true});
+  if(closingChoicePanel){closingChoicePanel.remove();closingChoicePanel=null;}
+  const optimizer=s.id==="f_OPTIMIZER_TYPE",searchable=optimizer||s.options.length>=12;
+  const id="fg-choice-"+(++choicePickerSerial),label=choicePickerLabel(s);
+  const panel=el("div",{class:"fg-choice-panel"+(keyboard?" fg-choice-keyboard":""),id:id});
+  const list=el("div",{class:"fg-choice-list",id:id+"-list",role:"listbox","aria-label":label});
+  const savedAttrs=["aria-expanded","aria-controls","aria-activedescendant","aria-haspopup","aria-hidden","tabindex"].map(k=>[k,s.getAttribute(k)]);
+  const p={select:s,panel,list,id,optimizer,savedAttrs,signature:choicePickerSignature(s),items:[],rows:[],index:-1,typeahead:"",typedAt:0};
+  if(searchable){
+    const placeholder=optimizer?"Search optimizers":"Search options";
+    p.search=el("input",{type:"search",class:"fg-choice-search",role:"combobox","aria-label":placeholder,"aria-autocomplete":"list","aria-expanded":"true","aria-controls":list.id,placeholder,autocomplete:"off",spellcheck:"false"});
+    p.status=el("span",{class:"fg-choice-sr",role:"status","aria-live":"polite"});
+    panel.append(el("div",{class:"fg-choice-search-wrap"},el("span",{class:"fg-choice-search-icon","aria-hidden":"true",text:"⌕"}),p.search),p.status);
+    p.search.addEventListener("input",()=>choicePickerRender(p,p.search.value));
+    p.search.value=initial;
+  }
+  panel.append(list);
+  // Manual popovers use the browser top layer when available, including inside
+  // a modal. Older webviews fall back to a fixed overlay in the owning dialog.
+  const owner=s.closest("dialog[open]")||document.body;
+  owner.append(panel);
+  if(typeof panel.showPopover==="function"){panel.setAttribute("popover","manual");try{panel.showPopover();}catch{panel.removeAttribute("popover");}}
+  choicePicker=p;s.classList.add("fg-choice-open");s.setAttribute("aria-expanded","true");s.setAttribute("aria-controls",list.id);s.setAttribute("aria-haspopup","listbox");
+  choicePickerRender(p,initial);
+  if(p.search){p.search.focus({preventScroll:true});s.setAttribute("tabindex","-1");s.setAttribute("aria-hidden","true");s.removeAttribute("aria-activedescendant");}
+  else{s.focus({preventScroll:true});if(initial)choicePickerTypeahead(p,initial);}
+  p.observer=new MutationObserver(syncChoicePicker);
+  p.observer.observe(s,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:["disabled","hidden","selected","label","value"]});
+  return true;
+}
+function choicePickerTypeahead(p,key) {
+  const now=performance.now();p.typeahead=now-p.typedAt>650?key:p.typeahead+key;p.typedAt=now;
+  const q=choicePickerNormalize(p.typeahead);if(!q)return;
+  let i=p.items.findIndex(o=>!o.disabled&&choicePickerNormalize(o.label).startsWith(q));
+  if(i<0){p.typeahead=key;i=p.items.findIndex(o=>!o.disabled&&choicePickerNormalize(o.label).startsWith(choicePickerNormalize(key)));}
+  if(i>=0)choicePickerHighlight(p,i);
+}
+function wireChoicePickers() {
+  // Delegated handlers also cover options rebuilt by schema, presets and dialogs.
+  document.addEventListener("pointerdown",e=>{
+    const s=e.target.closest?.("select");
+    if(choicePicker&&(!choicePicker.panel.contains(e.target)&&s!==choicePicker.select))closeChoicePicker({immediate:true});
+    if(e.button!==0||!choicePickerEligible(s))return;
+    e.preventDefault();e.stopPropagation();openChoicePicker(s);
+  },true);
+  // Suppress the subsequent native click, including browser-specific select
+  // opening. Assistive-technology clicks (detail 0) can open the picker.
+  document.addEventListener("click",e=>{
+    const s=e.target.closest?.("select");if(!choicePickerEligible(s))return;
+    e.preventDefault();e.stopPropagation();
+    if(e.detail===0&&!choicePicker)openChoicePicker(s,{keyboard:true});
+  },true);
+  document.addEventListener("keydown",e=>{
+    const p=choicePicker;
+    if(p&&(e.target===p.select||p.panel.contains(e.target))){
+      if(e.key==="Tab"){closeChoicePicker({restore:true,immediate:true});e.stopPropagation();return;}
+      if(e.key==="Escape"){e.preventDefault();e.stopPropagation();closeChoicePicker({restore:true});return;}
+      const nav=["ArrowDown","ArrowUp","Home","End","PageDown","PageUp"].includes(e.key)&&(!p.search||!["Home","End"].includes(e.key));
+      if(nav){
+        e.preventDefault();e.stopPropagation();const valid=p.items.map((o,i)=>o.disabled?-1:i).filter(i=>i>=0);
+        if(!valid.length)return;const at=valid.indexOf(p.index),d=e.key==="ArrowDown"?1:e.key==="ArrowUp"?-1:e.key==="PageDown"?8:-8;
+        choicePickerHighlight(p,e.key==="Home"?valid[0]:e.key==="End"?valid[valid.length-1]:valid[Math.max(0,Math.min(valid.length-1,at<0?(d>0?0:valid.length-1):at+d))]);return;
+      }
+      if(e.key==="Enter"||(!p.search&&e.key===" ")){e.preventDefault();e.stopPropagation();choicePickerCommit(p,p.index);return;}
+      if(!p.search&&e.key.length===1&&!e.ctrlKey&&!e.metaKey&&!e.altKey){e.preventDefault();choicePickerTypeahead(p,e.key);}
+      e.stopPropagation();return;
+    }
+    const s=e.target;if(!choicePickerEligible(s)||e.ctrlKey||e.metaKey||e.isComposing)return;
+    const printable=e.key.length===1&&e.key!==" "&&!e.altKey;
+    if(printable||[" ","Enter","ArrowDown","ArrowUp","Home","End","F4"].includes(e.key)){
+      e.preventDefault();e.stopPropagation();openChoicePicker(s,{keyboard:true,initial:printable?e.key:""});
+    }
+  },true);
+  document.addEventListener("focusin",e=>{const p=choicePicker;if(p&&e.target!==p.select&&!p.panel.contains(e.target))closeChoicePicker({immediate:true});},true);
+  document.addEventListener("change",e=>{if(e.target===choicePicker?.select)syncChoicePicker();},true);
+  document.addEventListener("scroll",e=>{if(choicePicker&&!choicePicker.panel.contains(e.target))closeChoicePicker({restore:choicePicker.panel.contains(document.activeElement),immediate:true});},{capture:true,passive:true});
+  window.addEventListener("resize",()=>{if(choicePicker)positionChoicePicker(choicePicker);});
+  window.addEventListener("blur",()=>closeChoicePicker({immediate:true}));
+}
+wireChoicePickers();
+
 const S = {
   schema: null, fam: null, family: "", values: {}, all: {}, imageFolder: "", prefs: {},
   state: {hidden: [], disabled: [], notes: {}}, run: {}, logSince: 0, inputs: {},
@@ -517,6 +713,7 @@ function trainingKeyedTiles(host, rows) {
 /* TRAINING_MOTION_END */
 
 function trainingLeaf(page, {focus = false, restore = true} = {}) {
+  if(page!=="settings")closeChoicePicker({immediate:true});
   const stage = $("trainingLeaves");
   if (!stage || !["settings", "training"].includes(page)) return;
   const old = stage.dataset.leaf, settings = page === "settings";
@@ -995,6 +1192,7 @@ function buildTrainingBento(host,strip,links) {
 /* TRAINING_BENTO_END */
 
 function renderSections(tab, host) {
+  if(choicePicker&&host.contains(choicePicker.select))closeChoicePicker({immediate:true});
   const identity=tab==="training"?$("trainingSettingsLeaf")?.querySelector(".training-model-preset"):null;
   const links=tab==="training"?$("trainingSectionLinks"):null;
   // Preserve existing model/preset DOM and listeners through form redraws.
@@ -2276,6 +2474,7 @@ function syncInputs(keys) {
     const i=$("f_OPTIMIZER_TYPE"), v=optimizerDisplayValue(S.values);
     if (i && [...i.options].some(o=>o.value===v)) i.value=v;
   }
+  syncChoicePicker();
   if (typeof updateTimestepMap === "function" && keys.some(k => timestepMapKeys.includes(k))) updateTimestepMap();
 }
 
@@ -3177,6 +3376,7 @@ async function refreshState() {
         Object.assign(S.values, act.values); syncInputs(Object.keys(act.values)); refreshStateSoon(); saveStateSoon(); }}));
     }
   });
+  syncChoicePicker();
   renderOptimizerVram(S.state.vram_plan, S.state.kind);
   // BEST_CHECKPOINT_MODE now has one inline control in How often to save.
   const bestNote = $("note_BEST_CHECKPOINT_MODE");
@@ -20595,6 +20795,7 @@ function tabRunScroll(name) {
   return !!spot;
 }
 function showTab(name) {
+  if(name!==activeTab())closeChoicePicker({immediate:true});
   if(name!=="prep"&&meDialogVisible()){
     if(meDialogDismissing)return;
     void meDialogDismiss().then(ok=>{if(ok)showTab(name);});
