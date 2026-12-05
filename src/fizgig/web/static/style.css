@@ -7364,3 +7364,13 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-prep #prepPrepareCard, #tab-prep #maskCard, #tab-prep #maskEdit, #tab-prep #lookCard { scroll-margin-top:12px; }
 @media(max-width:1000px) { #tab-prep .prep-workspace-grid { grid-template-columns:minmax(0,1fr); } }
 @media(max-width:700px) { #tab-prep .prep-workspace-grid, #tab-prep .prep-workspace-nav { margin-left:8px; margin-right:8px; } #tab-prep .prep-mode-grid { grid-template-columns:minmax(0,1fr); } }
+
+/* Real work counts beside Image Prep logs, not inferred from console text. */
+#tab-prep .prep-job-progress { margin:10px 0 8px; min-width:0; }
+#tab-prep .prep-job-progress[hidden] { display:none; }
+#tab-prep .prep-progress-label { display:flex; justify-content:space-between; align-items:baseline; gap:8px; flex-wrap:wrap; margin-bottom:5px; font-size:12px; }
+#tab-prep .prep-progress-label span { color:var(--text-secondary); font-variant-numeric:tabular-nums; }
+#tab-prep .prep-job-progress progress { display:block; width:100%; height:8px; accent-color:var(--accent); }
+#tab-prep .prep-job-progress progress::-webkit-progress-bar { background:var(--bg-raised); border-radius:4px; }
+#tab-prep .prep-job-progress progress[value]::-webkit-progress-value { background:var(--accent); border-radius:4px; transition:width .2s ease; }
+@media(prefers-reduced-motion:reduce) { #tab-prep .prep-job-progress progress[value]::-webkit-progress-value { transition:none; } }

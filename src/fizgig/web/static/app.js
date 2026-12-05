@@ -11635,17 +11635,40 @@ async function prepSummary() {
     r.count ? `Prepare ${r.count} image${r.count === 1 ? "" : "s"}` : "Prepare images";
 }
 
+function prepProgressRender(id, label, count, percent) {
+  $(id).hidden = false;
+  $(id+"Label").textContent = label;
+  $(id+"Count").textContent = count;
+  const bar = $(id+"Bar");
+  if (percent == null) bar.removeAttribute("value");
+  else bar.value = Math.max(0, Math.min(100, percent));
+}
+function prepJobProgress(r) {
+  if (!r.kind || r.state === "idle") return;
+  const p = r.progress || {};
+  const known = p.total != null;
+  const done = (p.offset || 0) + (p.done || 0);
+  const total = known ? (p.offset || 0) + p.total + (p.extra || 0) : null;
+  const percent = known && total > 0 ? Math.min(100, 100*done/total) : r.state === "done" ? 100 : null;
+  const state = r.state === "done" ? "Complete" : r.state === "failed" ? "Failed" :
+    r.state === "stopped" ? "Stopped" : known && done === total ? "Finalizing…" : p.label || "Preparing…";
+  const count = known ? `${done} / ${total} ${p.extra || p.offset ? "image passes" : "images"} · ${Math.floor(percent || 0)}%` : "";
+  prepProgressRender("prepJobProgress", state, count, percent);
+  if (r.kind === "mask") prepProgressRender("maskJobProgress", state, count, percent);
+}
 async function pollPrep() {
   clearTimeout(S.prep.timer);
   const r = await api("/api/prep/status?since=" + S.prep.logSize).catch(() => null);
   if (r) {
     if (r.size < S.prep.logSize) { $("prepLog").textContent = ""; S.prep.logSize = 0; }
     if (r.log) { $("prepLog").textContent += r.log; $("prepLog").scrollTop = $("prepLog").scrollHeight; }
+    if (r.kind === "mask" && r.state === "running") { S.prep.masking = true; $("maskLog").style.display = ""; }
     if (r.log && S.prep.masking) { $("maskLog").textContent += r.log; $("maskLog").scrollTop = $("maskLog").scrollHeight; }
     S.prep.logSize = r.size;
     const was = S.prep.running;
     S.prep.running = r.state === "running";
-    $("prepLogState").textContent = S.prep.running ? "Working…" : r.state === "done" ? "Done" : r.state === "failed" ? "Error" : "";
+    prepJobProgress(r);
+    $("prepLogState").textContent = S.prep.running ? "Working…" : r.state === "done" ? "Done" : r.state === "failed" ? "Error" : r.state === "stopped" ? "Stopped" : "";
     if (!S.prep.masking && ((!was && S.prep.running) || r.state === "failed")) $("prepOutputDetails").open = true;
     $("prepRun").disabled = S.prep.running || !!prepBlocked();
     $("prepRun").title = S.prep.running ? "" : prepBlocked();
@@ -11660,7 +11683,7 @@ async function pollPrep() {
       r.state === "done" ? "Done." : r.state === "failed" ? "It stopped with an error: see the log." : "";
     if (S.prep.masking) {
       $("maskState").textContent = S.prep.running ? "Making masks on the Fizgig computer: you can leave this page." :
-        r.state === "done" ? "Done." : r.state === "failed" ? "It stopped with an error: see below." : "";
+        r.state === "done" ? "Done." : r.state === "stopped" ? "Stopped." : r.state === "failed" ? "It stopped with an error: see below." : "";
       $("maskRun").disabled = S.prep.running || !!S.prep.previewBusy || !!(S.prep.maskOpts && maskBlocked(S.prep.maskOpts));
       $("maskStop").style.display = S.prep.running ? "" : "none";
       if (!S.prep.running) maskStopReset();
@@ -11740,7 +11763,12 @@ function detectorLog(kind, st) {
   const previous = logs[kind];
   const lines = st.history?.length ? st.history : [st.message].filter(Boolean);
   const tail = st.total && st.state === "running" ? ` (${(st.done/1048576).toFixed(1)} / ${(st.total/1048576).toFixed(1)} MiB)` : "";
-  logs[kind] = {id: st.id, state: st.state, lines, tail};
+  logs[kind] = {id: st.id, state: st.state, lines, tail, message: st.message, done: st.done, total: st.total};
+  const active = Object.values(logs).find(entry => entry.state === "running") || logs[kind];
+  const byteProgress = active.state === "running" && active.total > 0;
+  prepProgressRender("prepConversionProgress", active.message || active.lines.at(-1) || "Converting…",
+    byteProgress ? active.tail.trim() : active.state === "running" ? "Working…" : active.state === "done" ? "Complete" : "Failed",
+    byteProgress ? 100*active.done/active.total : active.state === "done" ? 100 : active.state === "failed" ? 0 : null);
   const box = $("prepDetectorLogBox"), log = $("prepDetectorLog");
   box.hidden = false;
   const content = Object.entries(logs).map(([name, entry]) =>

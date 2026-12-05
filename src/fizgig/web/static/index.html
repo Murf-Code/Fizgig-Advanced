@@ -504,8 +504,8 @@
             <details class="section-card prep-output-card" id="prepOutputDetails">
               <summary class="card-title">Output log <span id="prepLogState" class="prep-summary-note" role="status"></span></summary>
               <div class="card-content">
-                <div id="prepDetectorLogBox" hidden><div class="field-label">YOLO detector conversion</div><pre class="console-terminal prep-log" id="prepDetectorLog" role="log" aria-live="polite"></pre></div>
-                <pre class="console-terminal prep-log" id="prepLog"></pre>
+                <div id="prepDetectorLogBox" hidden><div class="field-label">YOLO detector conversion</div><div class="prep-job-progress" id="prepConversionProgress" hidden><div class="prep-progress-label"><strong id="prepConversionProgressLabel">Preparing…</strong><span id="prepConversionProgressCount"></span></div><progress id="prepConversionProgressBar" max="100" aria-label="Job progress"></progress></div><pre class="console-terminal prep-log" id="prepDetectorLog" role="log" aria-live="polite"></pre></div>
+                <div class="prep-job-progress" id="prepJobProgress" hidden><div class="prep-progress-label"><strong id="prepJobProgressLabel">Preparing…</strong><span id="prepJobProgressCount"></span></div><progress id="prepJobProgressBar" max="100" aria-label="Job progress"></progress></div><pre class="console-terminal prep-log" id="prepLog"></pre>
               </div>
             </details>
             </div>
@@ -648,7 +648,7 @@
                   The first time, it downloads Google's person finder (16 MB).</span><br><br>Check the masks on the Captions tab: a picture
                   with a mask has a Show mask button. A mask that's wrong can be painted over in any editor, or
                   deleted (the picture then trains as normal).</div>
-                <pre class="console-terminal prep-log" id="maskLog" style="display:none"></pre>
+                <div class="prep-job-progress" id="maskJobProgress" hidden><div class="prep-progress-label"><strong id="maskJobProgressLabel">Preparing…</strong><span id="maskJobProgressCount"></span></div><progress id="maskJobProgressBar" max="100" aria-label="Job progress"></progress></div><pre class="console-terminal prep-log" id="maskLog" style="display:none"></pre>
                 <details class="mask-edit" id="maskEdit">
                   <summary title="Launch the Image Prep editor in a floating glass workspace"><span class="me-sum-title">Open Image Editor</span><span class="me-sum-sub">Launch the glass workspace to edit masks, remove watermarks or crop images</span><span class="me-launch-icon" aria-hidden="true">↗</span></summary>
                   <div class="me-dialog-backdrop" id="meDialogBackdrop">
