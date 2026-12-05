@@ -74,6 +74,9 @@ const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default
   assert.equal(await page.locator("#runLoss .fg-signal-field").count(),4);
   assert.equal(await page.locator("#runLoss .fg-signal-field.is-live").count(),0);
   assert.equal(await page.locator("#runLoss .fg-signal-column").count(),116);
+  const signalStyles=()=>page.locator("#runLoss .fg-signal-field").evaluateAll(nodes=>nodes.map(n=>n.dataset.signalStyle));
+  const expectedStyles=["digital-waterfall","digital-waveform","matrix-breathing","signal-field"];
+  assert.deepEqual((await signalStyles()).sort(),expectedStyles);
   assert.equal(await page.locator("#runLoss .fg-wait-pigeon").count(),0);
   assert.ok((await shells.first().boundingBox()).height>100);
   await page.evaluate(()=>window.testStartup({state:"running",lora:"new",stage:"Cache Preparation",progress:{note:"Caching pictures: 2 of 5"}}));
@@ -82,6 +85,15 @@ const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default
   assert.equal(await page.locator("#runLoss .fg-wait-message").first().textContent(),"Waiting for training data");
   assert.equal(await page.locator("#runLoss .fg-startup-note,.fg-startup-detail,.fg-startup-log-link").count(),0);
   assert.equal(await page.locator("#runLoss .fg-signal-field.is-live").count(),4);
+  const firstStyles=await signalStyles();
+  assert.deepEqual([...firstStyles].sort(),expectedStyles);
+  await page.evaluate(()=>window.testStartup({state:"running",lora:"new",stage:"Training"}));
+  assert.deepEqual(await signalStyles(),firstStyles,"Stage changes must not reshuffle the loaders");
+  assert.equal(await page.locator("#runLoss .fg-signal-column > span").first().evaluate(n=>getComputedStyle(n).animationName),"none","Reduced motion must stop all ASCII loaders");
+  await page.emulateMedia({reducedMotion:"no-preference"});
+  const periods=await page.locator("#runLoss .fg-signal-field").evaluateAll(nodes=>Object.fromEntries(nodes.map(n=>[n.dataset.signalStyle,getComputedStyle(n.querySelector(".fg-signal-column > span")).animationDuration])));
+  assert.deepEqual(periods,{"matrix-breathing":"29.32s","signal-field":"29.32s","digital-waterfall":"5.04s","digital-waveform":"23.2s"});
+  await page.emulateMedia({reducedMotion:"reduce"});
   assert.equal(await page.locator("#runLoss .lg-metric").count(),5);
   assert.deepEqual(await page.locator("#runLoss .lg-metric b").allTextContents(),["","","","",""]);
   await page.evaluate(()=>window.testStartup({state:"failed",lora:"new"}));

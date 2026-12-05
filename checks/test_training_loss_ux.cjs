@@ -133,6 +133,17 @@ console.log("Startup placeholder, real run stages, run identity and log-follow r
 
 // Placeholder geometry: same cards and controls; decorative glyphs are not data.
 for(const anchor of ["trainingMetricSlots(stats.rows)","...trainingMetricSlots()","fg-signal-field","fg-validation-heading","lg-summary-row"])assert.ok(app.includes(anchor),anchor);
-assert.ok(css.includes("fg-signal-wave 14.66s"));
+assert.ok(css.includes("animation-duration:29.32s"));
+assert.ok(css.includes("animation-duration:5.04s"));
+assert.ok(css.includes("animation-duration:23.20s"));
+{
+  const a=app.indexOf("const TRAINING_SIGNAL_STYLES="),b=app.indexOf("function trainingSignalField(",a);
+  const shuffle=new Function(app.slice(a,b)+"\nreturn trainingSignalStyles;")();
+  const expected=["digital-waterfall","digital-waveform","matrix-breathing","signal-field"];
+  const low=Object.values(shuffle(()=>0)),high=Object.values(shuffle(()=>.999));
+  assert.deepEqual([...low].sort(),expected);
+  assert.deepEqual([...high].sort(),expected);
+  assert.notDeepEqual(low,high);
+}
 assert.ok(!css.includes(".fg-wait-content::before"));
 assert.ok(!css.includes(".fg-wait-content::after"));
