@@ -490,10 +490,31 @@ function trainingSearch() {
     input.value="";trainingSearch();trainingReveal(m.node,m.target);
   }},el("span",{text:m.label}),el("small",{text:m.section})));
 }
+// The file-folder headers never move; only their shared content area changes.
+function trainingMonitorSelect(host,id) {
+  const panel=host.querySelector(".training-monitor-panel");
+  const buttons=[...host.querySelectorAll(".training-monitor-tab")];
+  const details=[...panel.querySelectorAll(".training-monitor-detail")];
+  const next=buttons.some(b=>b.getAttribute("aria-controls")===id) && host.dataset.openDetail!==id ? id : "";
+  host.dataset.openDetail=next;
+  for(const b of buttons)b.setAttribute("aria-expanded",String(b.getAttribute("aria-controls")===next));
+  for(const detail of details)detail.hidden=detail.id!==next;
+  panel.hidden=!next;
+  return next;
+}
 function wireTrainingWorkspace() {
   $("trainingLeafEdge").addEventListener("click",()=>trainingLeaf($("trainingLeaves").dataset.leaf==="settings"?"training":"settings",{focus:true}));
-  for(const detail of $("trainingMonitorLeaf").querySelectorAll(".training-monitor-detail"))
-    detail.addEventListener("toggle",()=>{if(detail.open)requestAnimationFrame(trainingMotionScan);});
+  const secondary=$("trainingMonitorSecondary");
+  const tabs=[...secondary.querySelectorAll(".training-monitor-tab")];
+  for(const [i,tab] of tabs.entries()){
+    tab.addEventListener("click",()=>{
+      if(trainingMonitorSelect(secondary,tab.getAttribute("aria-controls")))requestAnimationFrame(trainingMotionScan);
+    });
+    tab.addEventListener("keydown",e=>{
+      const next=e.key==="ArrowRight"?(i+1)%tabs.length:e.key==="ArrowLeft"?(i+tabs.length-1)%tabs.length:e.key==="Home"?0:e.key==="End"?tabs.length-1:null;
+      if(next!==null){e.preventDefault();tabs[next].focus();}
+    });
+  }
   const input = $("trainingSettingSearch");
   input.addEventListener("input",trainingSearch);
   input.addEventListener("keydown",e=>{
@@ -4228,10 +4249,10 @@ function runSummary() {
   const box = $("runSummary"), r = S.run || {};
   if (!r.lora || !r.values || r.stage === undefined && !r.started_at) {
     box.style.display = "none";
-    if($("trainingSummaryDetail"))$("trainingSummaryDetail").hidden=true;
+    if($("trainingSummaryEmpty"))$("trainingSummaryEmpty").hidden=false;
     return;
   }
-  if($("trainingSummaryDetail"))$("trainingSummaryDetail").hidden=false;
+  if($("trainingSummaryEmpty"))$("trainingSummaryEmpty").hidden=true;
   const v = r.values, p = r.progress || {}, s = S.stats || {};
   const live = r.running || ["starting", "running", "pausing"].includes(r.state);
   const dur = (sec) => { sec = Math.max(0, Math.round(sec)); const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60);

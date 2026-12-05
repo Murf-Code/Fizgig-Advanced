@@ -22,3 +22,18 @@ assert.ok(app.includes("detail.append(...secondary)"));
 assert.ok(app.includes("c.freeHeadroom<0?node=>summary.append(node):diagnostic"));
 assert.ok(!src.includes("cloneNode"));
 console.log("Bento core mapping, original row ownership, full-height leaf target and search reveal checks passed.");
+
+// File-folder tabs retain the same four headers and mutually exclusive panels.
+{
+  const ids=["trainingLogDetail","trainingSummaryDetail","trainingCheckpointsDetail","trainingPreviewsDetail"];
+  const buttons=ids.map(id=>({expanded:"false",getAttribute:()=>id,setAttribute(k,v){this.expanded=v;}}));
+  const details=ids.map(id=>({id,hidden:true}));
+  const panel={hidden:true,querySelectorAll:()=>details};
+  const host={dataset:{},querySelector:()=>panel,querySelectorAll:()=>buttons};
+  const select=new Function(app.slice(app.indexOf("function trainingMonitorSelect("),app.indexOf("function wireTrainingWorkspace("))+"\nreturn trainingMonitorSelect;")();
+  for(const id of ids){assert.equal(select(host,id),id);assert.deepEqual(details.filter(d=>!d.hidden).map(d=>d.id),[id]);assert.equal(buttons.filter(b=>b.expanded==="true").length,1);assert.equal(panel.hidden,false);}
+  assert.equal(select(host,ids[3]),"");assert.ok(panel.hidden);assert.ok(details.every(d=>d.hidden));
+  const row=html.slice(html.indexOf('class="training-monitor-tabs"'),html.indexOf('id="trainingMonitorPanel"'));
+  for(const id of ids)assert.ok(row.includes('aria-controls="'+id+'"'));
+  assert.ok(css.includes(".training-monitor-tab[aria-expanded=true]"));
+}
