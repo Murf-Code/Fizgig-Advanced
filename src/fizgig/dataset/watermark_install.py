@@ -24,6 +24,10 @@ _lock = threading.Lock()
 _state = {"state": "idle", "message": "", "done": 0, "total": 0}
 
 
+class InstallError(ValueError):
+    """Expected, safe-to-display installation error. Never include upstream URLs or credentials."""
+
+
 def status():
     with _lock:
         return dict(_state)
@@ -44,49 +48,58 @@ def info():
 def _request(session, url, token, *, stream=False, redirects=False):
     # Keep the API key on the exact Civitai origin, never on signed CDN redirects.
     for _ in range(6):
-        u = urlsplit(url)
-        if u.scheme != "https" or not u.hostname or u.username or u.password or u.port not in (None, 443):
-            raise ValueError("Civitai returned an unsafe download URL.")
+        try:
+            u = urlsplit(url)
+            host = u.hostname or ""
+            allowed = host in ("civitai.com", "b2.civitai.com") or (
+                host.endswith(".r2.cloudflarestorage.com") and not host.startswith("."))
+            if (u.scheme != "https" or not allowed or u.username or u.password
+                    or u.port not in (None, 443) or u.fragment):
+                raise InstallError("Civitai returned an unsafe or unsupported download URL. Use a trusted local ONNX if necessary.")
+        except ValueError as e:
+            if isinstance(e, InstallError):
+                raise
+            raise InstallError("Civitai returned an invalid download URL.") from None
         headers = {"Authorization": "Bearer " + token} if token and u.netloc == "civitai.com" else {}
         response = session.get(url, headers=headers, stream=stream, timeout=(15, 60), allow_redirects=False)
         if response.is_redirect:
             next_url = urljoin(url, response.headers.get("Location", ""))
             response.close()
             if not redirects:
-                raise ValueError("Unexpected redirect while reading Civitai model metadata.")
+                raise InstallError("Unexpected redirect while reading Civitai model metadata.")
             url = next_url
             continue
         if response.status_code in (401, 403):
             response.close()
-            raise ValueError("Civitai denied access. Sign in, check the model's access terms, and enter a valid API key.")
+            raise InstallError("Civitai denied access. Sign in, check the model's access terms, and enter a valid API key.")
         if response.status_code != 200:
             code = response.status_code
             response.close()
-            raise ValueError(f"Civitai download returned HTTP {code}. Check the model page and try again.")
+            raise InstallError(f"Civitai download returned HTTP {code}. Check the model page and try again.")
         return response
-    raise ValueError("Too many Civitai download redirects.")
+    raise InstallError("Too many Civitai download redirects.")
 
 
 def _file(metadata, key):
     model_id, version = VERSIONS[key]
     if metadata.get("id") != version or metadata.get("modelId") != model_id:
-        raise ValueError("Civitai returned the wrong model version.")
+        raise InstallError("Civitai returned the wrong model version.")
     candidates = [f for f in metadata.get("files", []) if f.get("type") == "Model"
                   and str(f.get("name", "")).lower().endswith(".pt")]
     primary = [f for f in candidates if f.get("primary")]
     files = primary or candidates
     if len(files) != 1:
-        raise ValueError("Cannot identify the exact detector .pt in the Civitai version.")
+        raise InstallError("Cannot identify the exact detector .pt in the Civitai version.")
     f = files[0]
     digest = str((f.get("hashes") or {}).get("SHA256") or "").lower()
     if not re.fullmatch(r"[a-f0-9]{64}", digest):
-        raise ValueError("Civitai did not provide a SHA256 for this detector.")
+        raise InstallError("Civitai did not provide a SHA256 for this detector.")
     if any(str(f.get(k) or "").lower() != "success" for k in ("pickleScanResult", "virusScanResult")):
-        raise ValueError("Civitai has not confirmed both safety scans for this .pt. Automatic conversion is blocked.")
+        raise InstallError("Civitai has not confirmed both safety scans for this .pt. Automatic conversion is blocked.")
     url = str(f.get("downloadUrl") or "")
     u = urlsplit(url)
     if u.scheme != "https" or u.netloc != "civitai.com" or u.path != f"/api/download/models/{version}":
-        raise ValueError("Unexpected Civitai detector download endpoint.")
+        raise InstallError("Unexpected Civitai detector download endpoint.")
     return url, digest
 
 
@@ -100,7 +113,7 @@ def _download(session, key, token, dest):
     with _request(session, url, token, stream=True, redirects=True) as response:
         total = int(response.headers.get("Content-Length") or 0)
         if total > MAX_BYTES:
-            raise ValueError("The detector download is unexpectedly large.")
+            raise InstallError("The detector download is unexpectedly large.")
         _progress(done=0, total=total)
         with open(dest, "wb") as out:
             for chunk in response.iter_content(1024 * 1024):
@@ -108,12 +121,12 @@ def _download(session, key, token, dest):
                     continue
                 done += len(chunk)
                 if done > MAX_BYTES:
-                    raise ValueError("The detector download exceeds the size limit.")
+                    raise InstallError("The detector download exceeds the size limit.")
                 out.write(chunk)
                 digest.update(chunk)
                 _progress(done=done)
     if not done or (total and done != total) or digest.hexdigest() != expected:
-        raise ValueError("Downloaded detector failed size or SHA256 verification.")
+        raise InstallError("Downloaded detector failed size or SHA256 verification.")
 
 
 def _convert(key, pt, out, tmp):
@@ -127,15 +140,18 @@ def _convert(key, pt, out, tmp):
                        cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL, check=True, timeout=1200)
     except (OSError, subprocess.SubprocessError):
-        raise ValueError("ONNX conversion failed. Check disk space and internet access, then retry.") from None
+        raise InstallError("ONNX conversion failed. Check disk space and internet access, then retry.") from None
     if not out.is_file() or not out.stat().st_size or detectors.load(key, str(out)) is None:
-        raise ValueError("The converted ONNX could not be loaded by Fizgig.")
+        raise InstallError("The converted ONNX could not be loaded by Fizgig.")
 
 
 def _install(key, token, activate, tmp):
     import requests
     model = detectors.MODELS[key]
-    if detectors.model_path(key):
+    existing = detectors.model_path(key)
+    if existing:
+        if detectors.load(key, existing) is None:
+            raise InstallError("The existing ONNX is unreadable. Choose a valid model or move the invalid file aside.")
         activate(key, False)
         return
     pt = tmp / (key + ".pt")
@@ -150,7 +166,7 @@ def _install(key, token, activate, tmp):
     # Never expose an incomplete model or overwrite an existing detector.
     if dest.exists():
         if detectors.load(key, str(dest)) is None:
-            raise ValueError("An existing ONNX file is unreadable. Move it aside or choose another file.")
+            raise InstallError("An existing ONNX file is unreadable. Move it aside or choose another file.")
     else:
         os.replace(out, dest)
     activate(key, True)
@@ -160,12 +176,12 @@ def start(token, confirmed, activate):
     """Launch one user-approved install; successful models stay installed on partial failure."""
     token = str(token or os.environ.get("CIVITAI_API_TOKEN") or os.environ.get("CIVITAI_API_KEY") or "").strip()
     if len(token) > 4096 or "\n" in token or "\r" in token:
-        raise ValueError("Invalid Civitai API key.")
+        raise InstallError("Invalid Civitai API key.")
     if any(not detectors.model_path(k) for k in VERSIONS) and confirmed is not True:
-        raise ValueError("Confirm the source and .pt conversion risks before downloading.")
+        raise InstallError("Confirm the source and .pt conversion risks before downloading.")
     with _lock:
         if _state["state"] == "running":
-            raise ValueError("Watermark detector installation is already running.")
+            raise InstallError("Watermark detector installation is already running.")
         _state.update(state="running", message="Preparing watermark detectors", done=0, total=0)
 
     def work():
@@ -177,7 +193,7 @@ def start(token, confirmed, activate):
                 for key in VERSIONS:
                     try:
                         _install(key, token, activate, tmp)
-                    except ValueError as e:
+                    except InstallError as e:
                         errors.append(detectors.MODELS[key]["label"] + ": " + str(e))
                     except Exception:
                         # Do not expose URLs, tokens, request exceptions or child-process output.
@@ -191,5 +207,5 @@ def start(token, confirmed, activate):
         threading.Thread(target=work, name="watermark-install", daemon=True).start()
     except Exception:
         _progress(state="failed", message="Could not start detector installation.")
-        raise ValueError("Could not start detector installation.") from None
+        raise InstallError("Could not start detector installation.") from None
     return status()

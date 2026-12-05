@@ -56,7 +56,7 @@ class Session:
 
 def test_token_not_sent_to_cdn_and_download_hash(tmp_path):
     f = tmp_path / "x.pt"
-    s = Session([Response(json_data=meta()), Response(redirect="https://cdn.example.net/file"),
+    s = Session([Response(json_data=meta()), Response(redirect="https://b2.civitai.com/file/model"),
                  Response(body=b"trusted fake")])
     w._download(s, "watermark", "secret", f)
     assert f.read_bytes() == b"trusted fake"
@@ -73,6 +73,7 @@ def test_token_not_sent_to_cdn_and_download_hash(tmp_path):
 
 def test_existing_model_not_downloaded(monkeypatch, tmp_path):
     monkeypatch.setattr(w.detectors, "model_path", lambda k: str(tmp_path / "existing.onnx"))
+    monkeypatch.setattr(w.detectors, "load", lambda *args: object())
     called = []
     w._install("watermark", "", lambda *args: called.append(args), tmp_path)
     assert called == [("watermark", False)]
@@ -88,7 +89,7 @@ def test_consent_and_partial_success(monkeypatch, tmp_path):
 
     def install(key, token, activate, tmp):
         if key == "nsfw_watermark":
-            raise ValueError("test failure")
+            raise w.InstallError("test failure")
         activate(key, True)
 
     monkeypatch.setattr(w, "_install", install)
@@ -120,3 +121,45 @@ def test_ui_and_server_wiring():
     assert '$("maskWmToken").value=""' in js
     assert 'if (!w.ready) return "Install or enable a watermark detector first."' in js
     assert '"/api/masks/watermark_fetch"' in js and '"/api/masks/watermark_fetch"' in server
+
+
+def test_redirect_allowlist_blocks_untrusted_hosts():
+    for url in ("https://127.0.0.1/file", "https://localhost/file",
+                "https://civitai.com.evil.example/file", "https://example.com/file",
+                "https://b2.civitai.com:123/file", "https://user@b2.civitai.com/file"):
+        session = Session([Response(redirect=url)])
+        with pytest.raises(w.InstallError, match="unsafe"):
+            w._request(session, "https://civitai.com/api/download/models/350000", "secret", redirects=True)
+        assert len(session.calls) == 1
+    session = Session([Response(redirect="https://example-account.r2.cloudflarestorage.com/file"), Response(body=b"x")])
+    w._request(session, "https://civitai.com/api/download/models/350000", "secret", redirects=True)
+    assert session.calls[1][1]["headers"] == {}
+
+
+def test_existing_corrupt_detector_never_activated(monkeypatch, tmp_path):
+    monkeypatch.setattr(w.detectors, "model_path", lambda k: str(tmp_path / "corrupt.onnx"))
+    monkeypatch.setattr(w.detectors, "load", lambda *args: None)
+    activated = []
+    with pytest.raises(w.InstallError, match="unreadable"):
+        w._install("watermark", "", lambda *args: activated.append(args), tmp_path)
+    assert not activated
+
+
+def test_unexpected_error_is_redacted(monkeypatch, tmp_path):
+    monkeypatch.setattr(w.detectors, "model_path", lambda k: "")
+    monkeypatch.setattr(w.detectors, "models_dir", lambda: str(tmp_path))
+    finished = threading.Event()
+    def install(*args):
+        raise ValueError("secret-signed-url")
+    monkeypatch.setattr(w, "_install", install)
+    original = w._progress
+    def progress(**kw):
+        original(**kw)
+        if kw.get("state") in ("done", "failed"):
+            finished.set()
+    monkeypatch.setattr(w, "_progress", progress)
+    w.start("secret", True, lambda *a: None)
+    assert finished.wait(5)
+    assert w.status()["state"] == "failed"
+    assert "secret" not in w.status()["message"]
+    assert "download or installation failed" in w.status()["message"]
