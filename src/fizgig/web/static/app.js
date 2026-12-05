@@ -30,6 +30,38 @@ const el = (tag, attrs = {}, ...kids) => {
   return e;
 };
 
+// Motion is optional and never gates interaction or data rendering.
+const fgMotion = () => !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+const fgSeenSections = new WeakSet();
+let fgSectionObserver = null;
+function fgRevealSections(root) {
+  if (!fgMotion() || typeof IntersectionObserver === "undefined" || !root) return;
+  if (!fgSectionObserver) fgSectionObserver = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      fgSectionObserver.unobserve(entry.target);
+      fgSeenSections.add(entry.target);
+      entry.target.classList.add("fg-section-enter");
+    }
+  }, {threshold: .04});
+  const cards = [...root.querySelectorAll(".section-card")];
+  if (root.matches && root.matches(".section-card")) cards.unshift(root);
+  for (const card of cards) if (!fgSeenSections.has(card) && card.isConnected) fgSectionObserver.observe(card);
+}
+function fgForgetSections(root) {
+  if (!fgSectionObserver || !root.querySelectorAll) return;
+  if (root.matches && root.matches(".section-card")) fgSectionObserver.unobserve(root);
+  for (const card of root.querySelectorAll(".section-card")) fgSectionObserver.unobserve(card);
+}
+function fgExpand(body) {
+  if (!fgMotion() || !body.animate) return;
+  const h = body.getBoundingClientRect().height;
+  if (!h) return;
+  // Animation affects presentation only; final geometry remains the normal layout.
+  body.animate([{opacity: .25, clipPath: "inset(0 0 100% 0)"}, {opacity: 1, clipPath: "inset(0)"}],
+    {duration: 210, easing: "cubic-bezier(.2,.7,.25,1)"});
+}
+
 const S = {
   schema: null, fam: null, family: "", values: {}, all: {}, imageFolder: "", prefs: {},
   state: {hidden: [], disabled: [], notes: {}}, run: {}, logSince: 0, inputs: {},
@@ -284,7 +316,7 @@ function renderSections(tab, host) {
       label.textContent = (c ? "▶ " : "▼ ") + sec.title;
       card.classList.toggle("sec-open", !c);
     };
-    head.onclick = () => { body.classList.toggle("collapsed"); S.secShut[key] = body.classList.contains("collapsed"); show(); };
+    head.onclick = () => { body.classList.toggle("collapsed"); S.secShut[key] = body.classList.contains("collapsed"); show(); if (!S.secShut[key]) fgExpand(body); };
     if (sec.help) {         // the card's video, a link across the top of the card
       body.append(el("a", {class: "sec-video", href: sec.help.href, target: "_blank", rel: "noopener"},
         el("span", {class: "sec-video-play", text: "▶"}),
@@ -7039,7 +7071,7 @@ function vgSwatch(gi) {
 const polFactorHidden = (line) => typeof line === "string" && line.includes("[polora] step ") && lgSet().pf === false;
 
 let lgClipN = 0;
-function lossGraph(data) {
+function lossGraph(data, dashboard = null) {
   const box = el("div", {class: "loss-graph"});
   const pts = (data && data.points || []).filter((p) => isFinite(p[2]));
   if (pts.length < 2) {
@@ -7078,7 +7110,8 @@ function lossGraph(data) {
       emean: emOn.checked, ravg: raOn.checked, val: valOn.checked, vg: vgOn.checked});
     lgSave(set);
     legendFill();
-    draw();
+    draw("mode");
+    if (dashboard && dashboard.settingsChanged) dashboard.settingsChanged();
   };
   for (const i of [smooth, log, clip, lrOn, pfOn, emOn, raOn, valOn, vgOn]) i.addEventListener("input", redraw);
   // what each line and mark is
@@ -7099,7 +7132,7 @@ function lossGraph(data) {
     em.length ? key("lg-sw-best", "lowest epoch loss") : null, key("lg-sw-epoch", "end of an epoch (e1 is the end of epoch 1)")].filter(Boolean));
   legendFill();
   const tip = (node, text) => { node.title = text; return node; };
-  box.append(el("div", {class: "field-row loss-graph-ctl"},
+  const controls = el("div", {class: "fg-graph-controls"}, el("div", {class: "field-row loss-graph-ctl"},
     el("span", {class: "field-label", text: "Smoothing:"}), smooth, ctl("Log scale", log), ctl("Clip outliers", clip),
     hasLr ? ctl("Learning rate", lrOn) : null, hasPf ? tip(ctl("PoLoRA factor size", pfOn), "PoLoRA's factor size, on the graph and in the log (its " +
       "\"[polora] step\" lines): one switch for both") : null),
@@ -7112,9 +7145,19 @@ function lossGraph(data) {
     hasGroups ? tip(ctl("Validation groups", vgOn), "Each separate set of validation images as its own thin line, shifted onto the " +
       "average to compare their shape. The hover shows each group's real loss. If every line dips on the same epoch, the dip is " +
       "real; if only one does, that set just had a bad check.") : null),
-  svgHost, legend, read);
+  );
+  if (dashboard) {
+    const details = el("details", {class: "fg-graph-settings"},
+      el("summary", {text: "Graph settings", title: "Show graph settings"}), controls);
+    details.open = !!dashboard.settingsOpen;
+    details.addEventListener("toggle", () => { dashboard.settingsOpen = details.open; });
+    box.append(el("div", {class: "fg-card-heading"}, el("span", {text: "Combined loss graph"}),
+      details, fgExpandButton(box, "Combined loss graph")));
+  } else box.append(controls);
+  box.append(svgHost, legend, read);
+  let firstDraw = true;
 
-  function draw() {
+  function draw(reason) {
     // drawn at the width it has, so the text stays its own size on a phone
     const W = Math.max(300, Math.round(svgHost.clientWidth || 800)), H = W < 600 ? 220 : 240;
     // Epoch average / Running avg on with 2+ validation checks shown: validation gets its own scale (valScale), its
@@ -7328,31 +7371,97 @@ function lossGraph(data) {
     });
     svg.addEventListener("pointerleave", () => { cursor.style.display = "none"; base(); });
     svgHost.replaceChildren(svg);
+    if (dashboard && firstDraw) fgGraphMotion(svg, svgHost, dashboard, "combined", W, H, x0, x1);
+    else if (dashboard && reason === "mode") fgGraphMode(svg);
+    firstDraw = false;
     base();
   }
-  requestAnimationFrame(draw);               // once it is on the page and has a width
+  requestAnimationFrame(() => { if (box.isConnected) draw(); });               // once it is on the page and has a width
   let lastW = 0;
-  new ResizeObserver(() => { const w = svgHost.clientWidth; if (w && Math.abs(w - lastW) > 8) { lastW = w; draw(); } })
-    .observe(svgHost);
+  const observer = new ResizeObserver(() => {
+    if (!box.isConnected) return;
+    const w = svgHost.clientWidth;
+    if (w && Math.abs(w - lastW) > 8) { lastW = w; if (w !== Math.round(svgHost.clientWidth) || firstDraw || !svgHost.firstChild || Number(svgHost.firstChild.getAttribute("viewBox").split(" ")[2]) !== Math.max(300, Math.round(w))) draw(); }
+  });
+  observer.observe(svgHost);
+  box._dispose = () => observer.disconnect();
   return box;
 }
 
-// Training info keeps the original full-width overview, with focused category charts below.
-function trainingGraph(data) {
-  const box = el("div", {class: "loss-graph"});
-  box.append(lossGraph(data));
-  const categories = el("div", {});
-  categories.style.marginTop = "16px";
-  categories.append(el("div", {class: "field-label", text: "Category graphs"}), splitTrainingGraphs(data));
-  box.append(categories);
+// Dashboard motion is keyed by run and graph, not by the 10-second DOM refresh.
+function fgGraphMode(svg) {
+  if (fgMotion() && svg.animate) svg.animate([{opacity:.48},{opacity:1}], {duration:180,easing:"ease-out"});
+}
+function fgGraphMotion(svg, host, state, key, w, h, x0, x1) {
+  if (!state || !fgMotion()) return;
+  const play = () => {
+    if (!svg.isConnected || !host.isConnected || !fgMotion()) return;
+    const previous = state.drawn.get(key);
+    const initial = previous == null;
+    const from = initial ? 0 : (x1 > previous && x1 > x0 ? Math.max(0, Math.min(1,(previous-x0)/(x1-x0))) : 1);
+    state.drawn.set(key,x1);
+    if (from >= 1) return;
+    if (initial) svg.classList.add("fg-graph-enter");
+    // A single clipping rectangle draws across the series. Keep original axes, grid,
+    // cursor and the renderer's own clipping intact. Never animate thousands of nodes.
+    const series = Array.from(svg.children).filter(n => n.matches(".lg-raw,.lg-smooth,.lg-ravg,.lg-emean,.lg-emean-dot,.lg-val,.lg-val-dot,.lg-vg,.lg-vg-dot,.lg-lr,.lg-lr-now,.lg-pf,.lg-best,.lg-stop-best,.lg-steps-fit,.fg-category-series"));
+    if (!series.length) return;
+    const ns = "http://www.w3.org/2000/svg", cp = document.createElementNS(ns,"clipPath");
+    const id = "fg-reveal-" + (++lgClipN), rect = document.createElementNS(ns,"rect");
+    cp.setAttribute("id",id);
+    rect.setAttribute("x","0"); rect.setAttribute("y","0");
+    rect.setAttribute("width",String(w)); rect.setAttribute("height",String(h));
+    rect.style.setProperty("--fg-draw-start",String(from));
+    rect.classList.add("fg-draw-rect");
+    cp.append(rect); svg.append(cp);
+    const g = document.createElementNS(ns,"g");
+    g.setAttribute("clip-path","url(#"+id+")");
+    svg.insertBefore(g,series[0]);
+    for (const node of series) g.append(node);
+  };
+  if (typeof IntersectionObserver === "undefined") { play(); return; }
+  const observer = new IntersectionObserver(entries => {
+    if (!entries.some(e=>e.isIntersecting)) return;
+    observer.disconnect(); state.observers.delete(observer); play();
+  },{threshold:.02});
+  state.observers.add(observer);
+  observer.observe(host);
+}
+function fgExpandButton(card, title) {
+  const btn = el("button",{type:"button",class:"btn btn-sm fg-graph-expand",text:"↗",title:"Expand "+title,"aria-label":"Expand "+title,"aria-pressed":"false"});
+  const set = expanded => {
+    card.classList.toggle("fg-chart-expanded",expanded);
+    btn.textContent = expanded ? "↙" : "↗";
+    btn.title = (expanded ? "Restore " : "Expand ") + title;
+    btn.setAttribute("aria-label",btn.title); btn.setAttribute("aria-pressed",String(expanded));
+  };
+  btn.addEventListener("click",()=>set(!card.classList.contains("fg-chart-expanded")));
+  return btn;
+}
+function trainingGraph(data, state) {
+  state = state || {drawn:new Map(),observers:new Set()};
+  const box = el("div",{class:"fg-training-dashboard"});
+  const categories = el("div",{class:"fg-category-area"});
+  const fill = () => {
+    categories.replaceChildren(splitTrainingGraphs(data,state));
+  };
+  state.settingsChanged = fill;
+  const combined = lossGraph(data,state);
+  combined.classList.add("fg-dashboard-card","fg-combined-card");
+  box.append(combined,categories);
+  fill();
+  box._dispose = () => {
+    if (combined._dispose) combined._dispose();
+    for (const observer of state.observers) observer.disconnect();
+    state.observers.clear();
+  };
   return box;
 }
 
 const TRAIN_VALIDATION_MODE = "fizgig_training_validation_mode";
 
-function splitTrainingGraphs(data) {
-  const grid = el("div", {});
-  Object.assign(grid.style, {display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 340px), 1fr))", gap: "12px"});
+function splitTrainingGraphs(data, dashboard = null) {
+  const grid = el("div", {class:"fg-category-grid"});
   const valid = (v) => v != null && Number.isFinite(Number(v));
   const rows = (a, i) => (a || []).filter(p => valid(p[0]) && valid(p[i]));
   const pts = rows(data.points, 2), em = rows(data.epoch_mean, 2), ra = rows(data.running_avg, 1);
@@ -7376,12 +7485,12 @@ function splitTrainingGraphs(data) {
   };
   const fmt = (v, rate) => rate ? Number(v).toExponential(2) : Number(v).toPrecision(4);
   function chart(title, lines, options = {}, target = grid) {
-    const panel = el("div", {});
-    panel.style.minWidth = "0";
+    const panel = el("div", {class:"fg-dashboard-card fg-category-card"});
+    if (options.wide) panel.classList.add("fg-chart-wide");
     const legend = el("div", {class: "lg-legend"});
     const read = el("div", {class: "field-hint loss-graph-read"});
     const host = el("div", {class: "loss-graph-plot"});
-    panel.append(el("div", {class: "field-label", text: title}), host, legend, read);
+    panel.append(el("div", {class:"fg-card-heading"}, el("span",{text:title}), fgExpandButton(options.expandTarget || panel,title)), host, legend, read);
     target.append(panel);
     if (!lines.some(s => s.parts.some(p => p.length))) {
       host.append(el("div", {class: "field-hint", text: options.empty || "Waiting for data."}));
@@ -7416,7 +7525,7 @@ function splitTrainingGraphs(data) {
     const id = "lg-clip-" + (++lgClipN), cp = mk("clipPath", {id});
     cp.append(mk("rect", {x: L, y: T, width: W - L - R, height: H - T - B}));
     svg.append(cp);
-    const plot = mk("g", {"clip-path": "url(#" + id + ")"}); svg.append(plot);
+    const plot = mk("g", {"clip-path": "url(#" + id + ")", class:"fg-category-series"}); svg.append(plot);
     const entries = [];
     for (const s of lines) {
       const all = s.parts.flat();
@@ -7448,6 +7557,8 @@ function splitTrainingGraphs(data) {
     }
     const cursor = mk("line", {y1: T, y2: H - B, class: "lg-cursor", style: "display:none"});
     svg.append(cursor); host.append(svg);
+    if (options.modeChange) fgGraphMode(svg);
+    else fgGraphMotion(svg,host,dashboard,title,W,H,x0,x1);
     const base = () => { read.textContent = entries.map(([s, a]) => s.name + " " + fmt(a[a.length - 1][1], options.rate)).join(" · "); };
     const nearest = (a, step) => {
       let l = 0, h = a.length - 1;
@@ -7471,9 +7582,7 @@ function splitTrainingGraphs(data) {
     const sorted = pts.map(p => Number(p[2])).sort((a,b) => a-b);
     fit = [sorted[Math.floor(sorted.length*.01)], sorted[Math.ceil(sorted.length*.99)-1]].concat(smooth.map(p => p[1]));
   }
-  chart("Training loss", [series("Step loss", "lg-raw", pts, 2), series("Smoothed", "lg-smooth", smooth, 1)], {fit, log: settings.log});
-  chart("Epoch & running averages", [series("Epoch average", "lg-emean", em, 2, true), series("Running average", "lg-ravg", ra, 1)],
-    {fit: em.map(p => p[2]).concat(raFit(ra, starts).map(p => p[1])), log: settings.log, best: lowest(em), empty: "Waiting for epoch averages."});
+
   // One validation category, with separately fitted views of real loss values.
   // Keep sections separate if a resume changes the validation configuration.
   const sections = valSections(val);
@@ -7483,12 +7592,13 @@ function splitTrainingGraphs(data) {
   const groups = nGroups > 1 && val.length ? Array.from({length: nGroups}, (_,gi) => ({
     ...series("Group " + (gi+1), "lg-vg lg-vg-" + (gi+1), [], 2, true, valGroupParts(val,vgRows,gi)), group: gi
   })).filter(s => s.parts.some(p => p.length)) : [];
-  const validationPanel = el("div", {});
-  validationPanel.style.minWidth = "0";
+  const validationPanel = el("div", {class:"fg-validation-card fg-chart-wide"});
   const validationBody = el("div", {});
   const modes = [["all", "All"], ["average", "Avg. validation"], ["groups", "Groups"]];
-  const toolbar = el("div", {class: "field-row loss-graph-ctl"});
+  const toolbar = el("div", {class:"fg-segmented"});
   toolbar.setAttribute("aria-label", "Validation graph view");
+  const indicator = el("span",{class:"fg-segment-indicator","aria-hidden":"true"});
+  toolbar.append(indicator);
   const buttons = modes.map(([id, label]) => {
     const btn = el("button", {class: "btn btn-sm", type: "button", text: label});
     if (id === "groups" && !groups.length) { btn.disabled = true; btn.title = "No validation group data"; }
@@ -7506,18 +7616,21 @@ function splitTrainingGraphs(data) {
     if (persist) try { localStorage.setItem(TRAIN_VALIDATION_MODE, next); } catch (_) {}
     for (const [id, btn] of buttons) {
       btn.setAttribute("aria-pressed", String(id === next));
-      btn.style.fontWeight = id === next ? "700" : "";
-      btn.style.borderColor = id === next ? "var(--accent)" : "";
+      btn.style.fontWeight = id === next ? "600" : "";
     }
+    indicator.style.transform = "translateX(" + (100 * modes.findIndex(([id])=>id===next)) + "%)";
     const lines = next === "average" ? [average] : next === "groups" ? groups : [average, ...groups];
     validationBody.replaceChildren();
     chart("Validation loss", lines, {log: settings.log, minFrac: .01,
       best: next === "groups" ? null : lowest(sections[sections.length - 1] || []),
-      empty: "No validation checks recorded yet."}, validationBody);
+      empty: "No validation checks recorded yet.", expandTarget:validationPanel, modeChange:persist}, validationBody);
   }
   validationPanel.append(toolbar, validationBody);
   grid.append(validationPanel);
   showValidation(mode);
+  chart("Epoch & running averages", [series("Epoch average", "lg-emean", em, 2, true), series("Running average", "lg-ravg", ra, 1)],
+    {fit: em.map(p => p[2]).concat(raFit(ra, starts).map(p => p[1])), log: settings.log, best: lowest(em), empty: "Waiting for epoch averages."});
+  chart("Training loss", [series("Step loss", "lg-raw", pts, 2), series("Smoothed", "lg-smooth", smooth, 1)], {fit, log: settings.log});
   if (lr.length) chart("Learning rate", [series("Learning rate", "lg-lr", lr, 3)], {range: [0, lrAxis(lr.map(p => p[3])).top], rate: true});
   if (pf.length) chart("PoLoRA factor size", [series("Factor size", "lg-pf", pf, 1)], {range: [0, Math.max(...pf.map(p => p[1])) * 1.1 || 1]});
   return grid;
@@ -7533,8 +7646,20 @@ async function runLossTick(training) {
   sideSpark(d); // the sidebar sparkline stays current even when Training is not open
   if (activeTab() !== "training" || document.hidden) return;
   const host = $("runLoss");
+  if (!host) return;
+  // Do not replace controls while the user is working with the graph settings.
+  if (host.contains(document.activeElement) && document.activeElement.matches("input,button,summary")) {
+    S.lossDone = false; return;
+  }
+  const old = host.firstElementChild;
+  if (old && old._dispose) old._dispose();
   if (!d || !d.points || d.points.length < 2) { host.replaceChildren(); return; }
-  host.replaceChildren(trainingGraph(d));
+  const runKey = String(S.run.lora || "") + ":" + String(S.run.started_at || "");
+  if (!host._fgState || host._fgState.runKey !== runKey || (host._fgState.step || 0) > d.points[d.points.length-1][0]) {
+    host._fgState = {runKey,drawn:new Map(),observers:new Set()};
+  }
+  host._fgState.step = d.points[d.points.length-1][0];
+  host.replaceChildren(trainingGraph(d,host._fgState));
 }
 
 // a form value as the tab shows it: the row's default while it's never been set
@@ -19161,6 +19286,7 @@ function showTab(name) {
     if (b.dataset.tab === name) b.scrollIntoView({block: "nearest", inline: "nearest"});
   });
   document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === "tab-" + name));
+  fgRevealSections(document.getElementById("tab-" + name));
   if (!was || was.id !== "tab-" + name) {
     const [py, wy] = name === "prefs" ? [0, 0] : S.tabScroll["tab-" + name] || [0, 0];   // Preferences: always its top
     const put = () => { if (pane) pane.scrollTop = py; window.scrollTo(0, wy); };
@@ -20123,9 +20249,13 @@ function fxSync(root) {
   if (root.matches && root.matches(FX_BARS)) root.style.setProperty("--fx-d", t);
   if (root.querySelectorAll) for (const n of root.querySelectorAll(FX_BARS)) n.style.setProperty("--fx-d", t);
 }
-new MutationObserver((list) => { for (const m of list) for (const n of m.addedNodes) if (n.nodeType === 1) fxSync(n); })
+new MutationObserver((list) => { for (const m of list) {
+  for (const n of m.removedNodes) if (n.nodeType === 1) fgForgetSections(n);
+  for (const n of m.addedNodes) if (n.nodeType === 1) { fxSync(n); if (n.closest(".tab-panel.active")) fgRevealSections(n); }
+} })
   .observe(document.documentElement, {childList: true, subtree: true});
 fxSync(document.documentElement);
+fgRevealSections(document.querySelector(".tab-panel.active"));
 const DEFAULT_THEME = "deep-space";     // a device with no theme picked yet (index.html's first-paint script)
 function applyTheme(key) {
   if (key) document.documentElement.dataset.theme = key;
