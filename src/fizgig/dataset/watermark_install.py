@@ -40,9 +40,11 @@ def _progress(**changes):
 
 def info():
     rows = [m for m in detectors.info() if m["kind"] == "watermark"]
+    for m in rows:
+        m["usable"] = bool(m["installed"] and detectors.usable(detectors.model_path(m["key"])))
     return {"models": [{"key": m["key"], "label": m["label"], "installed": m["installed"],
-                        "on": m["on"], "custom": m["custom"], "page": m["page"]} for m in rows],
-            "ready": any(m["installed"] and m["on"] for m in rows), "fetch": status()}
+                        "on": m["on"], "usable": m["usable"], "custom": m["custom"], "page": m["page"]} for m in rows],
+            "ready": any(m["usable"] and m["on"] for m in rows), "fetch": status()}
 
 
 def _request(session, url, token, *, stream=False, redirects=False):
@@ -142,7 +144,7 @@ def _convert(key, pt, out, tmp):
                        **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}))
     except (OSError, subprocess.SubprocessError):
         raise InstallError("ONNX conversion failed. Check disk space and internet access, then retry.") from None
-    if not out.is_file() or not out.stat().st_size or detectors.load(key, str(out)) is None:
+    if not out.is_file() or not out.stat().st_size or not detectors.usable(str(out)):
         raise InstallError("The converted ONNX could not be loaded by Fizgig.")
 
 

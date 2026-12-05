@@ -9519,6 +9519,7 @@ async function loadPrep() {
   pollPrep();
   lookPoll();
   maskInfo();
+  detectorResume();
 }
 
 // Image Prep's Make masks (fizgig/dataset/automask.py through prep_jobs.start_masks): the same job and log as a prep run
@@ -9830,8 +9831,9 @@ function maskWatermarkInstallShow(r) {
   const built=models.filter(m=>!m.custom), missing=built.some(m=>!m.installed);
   const needs=built.some(m=>!m.installed||!m.on);
   $("maskWmSetup").style.display=want||running?"":"none";
-  const ready=models.filter(m=>m.installed&&m.on).map(m=>m.label).join(", ");
-  const result=ready?"Ready: "+ready:"No enabled watermark detector.";
+  const ready=models.filter(m=>m.usable&&m.on).map(m=>m.label).join(", ");
+  const invalid=models.filter(m=>m.installed&&!m.usable).map(m=>m.label).join(", ");
+  const result=(ready?"Ready: "+ready:"No enabled, usable watermark detector.")+(invalid?" · Unreadable: "+invalid:"");
   $("maskWmInstallStatus").textContent=running?(f.message||"Starting installation…")+
     (f.total?" · "+(f.done/1048576).toFixed(1)+" / "+(f.total/1048576).toFixed(1)+" MiB":""):
     [result,S.prep.wmError||(f.state==="failed"?f.message:"")].filter(Boolean).join(" · ");
@@ -11666,14 +11668,15 @@ function faceSettingsShow(f, msg) {
 // User-selected .pt imports start directly; .onnx continues through normal settings.
 const detectorPt = p => /\.pt$/i.test(String(p||"").trim().replace(/"$/,""));
 const detectorAccept = () => pageIsElsewhere() ? ".onnx" : ".onnx,.pt";
-async function detectorImport(path,target,saveOnnx){
-  if(!detectorPt(path))return saveOnnx(path);
-  if(S.prep.detectorConverting)return;
-  S.prep.detectorConverting=true;
+function detectorUploadName(name){
+  const ext=name.slice(name.lastIndexOf(".")), stem=name.slice(0,-ext.length).slice(0,80);
+  const nonce=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,"0")).join("");
+  return `${stem}-${nonce}${ext}`;
+}
+async function detectorFollow(job){
   const msg=$("prepFaceMsg");
-  msg.textContent="Preparing detector conversion…";
+  S.prep.detectorConverting=true;
   try{
-    const job=await api("/api/prep/detector_import",{path,target});
     for(;;){
       const st=await api("/api/prep/detector_import_status");
       if(st.id!==job.id)throw new Error("Detector conversion status changed. Reopen Image Prep.");
@@ -11687,6 +11690,28 @@ async function detectorImport(path,target,saveOnnx){
       }
       await new Promise(resolve=>setTimeout(resolve,1200));
     }
+  }catch(e){msg.textContent=e.message;return false;}
+  finally{S.prep.detectorConverting=false;}
+}
+async function detectorResume(){
+  if(S.prep.detectorConverting)return;
+  const st=await api("/api/prep/detector_import_status").catch(()=>null);
+  if(S.prep.detectorConverting||!st||!st.id)return;
+  if(st.state==="running")return detectorFollow(st);
+  if(st.state==="done"||st.state==="failed")$("prepFaceMsg").textContent=st.message;
+}
+async function detectorImport(path,target,saveOnnx){
+  if(S.prep.detectorConverting){
+    $("prepFaceMsg").textContent="A detector conversion is in progress. Try again when it finishes.";
+    return false;
+  }
+  if(!detectorPt(path))return saveOnnx(path);
+  S.prep.detectorConverting=true;
+  const msg=$("prepFaceMsg");
+  msg.textContent="Preparing detector conversion…";
+  try{
+    const job=await api("/api/prep/detector_import",{path,target});
+    return await detectorFollow(job);
   }catch(e){msg.textContent=e.message;return false;}
   finally{S.prep.detectorConverting=false;}
 }
@@ -11750,8 +11775,11 @@ function detectorsShow(models) {
   const addName = el("input", {type: "text", placeholder: "Name (optional)"});
   const addKind = el("select", {}, el("option", {value: "body", text: "Body parts"}),
     el("option", {value: "watermark", text: "Watermarks"}));
-  const addModel = p => detectorImport(p,{type:"custom",kind:addKind.value,label:addName.value.trim()},
-    q=>faceSettingsSave({detector_add:{path:q,label:addName.value.trim(),kind:addKind.value}},"Model added to the list."));
+  const addModel = (p,original) => {
+    const label=addName.value.trim()||(original?original.replace(/\.(pt|onnx)$/i,""):"");
+    return detectorImport(p,{type:"custom",kind:addKind.value,label},
+      q=>faceSettingsSave({detector_add:{path:q,label,kind:addKind.value}},"Model added to the list."));
+  };
   const addUpload=uploadButton({kind:"path",key:"CUSTOM_DETECTOR",accept:detectorAccept(),detector:true},addPath,addModel);
   const add = el("div", {class: "field-row prep-opts det-add"}, el("span", {class: "field-label", text: "Add model:"}),
     addPath, el("button", {class: "btn btn-sm", text: "Choose…", title: "Choose an ONNX or YOLO .pt detector",
@@ -21332,13 +21360,15 @@ function uploadButton(r, input, set) {
     const f = files[0];
     const mb = (n) => (n / 2 ** 20).toFixed(n < 10 * 2 ** 20 ? 1 : 0);
     try {
-      const res = await uploadResumable({single: 1, folder: "", name: tidyName(f.name)}, f,
+      const original = tidyName(f.name);
+      const uploadName = r.detector ? detectorUploadName(original) : original;
+      const res = await uploadResumable({single: 1, folder: "", name: uploadName}, f,
         (sent, note) => say(`Uploading ${f.name}: ${mb(sent)} of ${mb(f.size)} MB` + (note ? ` (${note})` : "")));
       if (!res.ok) return say(res.data.error || "Upload failed.", true);
       if(r.detector){
         input.value=res.data.path;
         say(detectorPt(res.data.path)?"Uploaded · converting to ONNX…":"Uploaded · registering detector…");
-        const ok=await set(res.data.path);
+        const ok=await set(res.data.path,original);
         say(ok===false?"Detector registration or conversion failed. See Image Prep status.":"Detector ready.",ok===false);
         return;
       }

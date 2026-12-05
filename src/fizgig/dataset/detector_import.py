@@ -1,7 +1,7 @@
 """Convert user-selected local YOLO .pt files without modifying the originals."""
+import hashlib
 import os
 from pathlib import Path
-import re
 import tempfile
 import threading
 import uuid
@@ -44,6 +44,7 @@ def _validate_face(path):
     from fizgig.face_utils import YoloOnnxBackend
     try:
         model = YoloOnnxBackend(str(path))
+        model.cache_session = False
         model.load()
         if not model.names or not model.class_ids:
             raise ValueError("No supported face class")
@@ -54,13 +55,12 @@ def _validate_face(path):
 def convert(source, target, register):
     root = Path(detectors.models_dir()) / "imported"
     root.mkdir(parents=True, exist_ok=True)
-    name = re.sub(r"[^A-Za-z0-9._-]+", "_", source.stem).strip("._")[:70] or "detector"
-    dest = root / (name + "-" + uuid.uuid4().hex + ".onnx")
     with tempfile.TemporaryDirectory(prefix=".detector-convert-", dir=root) as td:
         tmp = Path(td)
         pt = tmp / "source.pt"
         out = tmp / "converted.onnx"
         _set(message="Copying source model")
+        digest = hashlib.sha256()
         with source.open("rb") as inp, pt.open("wb") as copy:
             done = 0
             while True:
@@ -71,18 +71,30 @@ def convert(source, target, register):
                 if done > MAX_BYTES:
                     raise watermark_install.InstallError("Detector exceeds the 512 MiB import limit.")
                 copy.write(chunk)
+                digest.update(chunk)
         if not done:
             raise watermark_install.InstallError("The detector file is empty.")
-        _set(message="Converting to ONNX (first conversion installs temporary dependencies)")
-        watermark_install._convert("custom", pt, out, tmp)
+        # Content address includes the export recipe revision. Same weights reuse the same ONNX,
+        # even if the source was renamed or uploaded twice.
+        dest = root / ("yolo640-v1-" + digest.hexdigest() + ".onnx")
+        reused = dest.is_file() and detectors.usable(str(dest))
+        if dest.exists() and not reused:
+            # Never overwrite a possibly registered corrupt file.
+            dest = root / ("yolo640-v1-" + digest.hexdigest() + "-" + uuid.uuid4().hex + ".onnx")
+        if not reused:
+            _set(message="Converting to ONNX (first conversion installs temporary dependencies)")
+            watermark_install._convert("custom", pt, out, tmp)
+        candidate = dest if reused else out
         if target["type"] == "face":
-            _validate_face(out)
-        _set(message="Registering converted detector")
-        os.replace(out, dest)
+            _validate_face(candidate)
+        _set(message="Registering existing conversion" if reused else "Registering converted detector")
+        if not reused:
+            os.replace(out, dest)
         try:
-            register(settings_for(target, dest, source.stem))
+            register(settings_for(target, dest, target.get("source_name") or source.stem))
         except Exception:
-            dest.unlink(missing_ok=True)
+            if not reused:
+                dest.unlink(missing_ok=True)
             raise
     return dest
 

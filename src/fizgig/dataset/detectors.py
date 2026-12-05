@@ -130,8 +130,7 @@ def resolve_model_file(p):
                              "There's no .onnx model in that folder.")
         p = os.path.join(p, found[0])
     if p.lower().endswith(".pt"):
-        raise ValueError("A .pt model needs converting to .onnx once first: tools/convert_detector_to_onnx.py "
-                         "(docs/FACE_BACKENDS.md). Then add the .onnx.")
+        raise ValueError("Choose or upload the .pt file in Image Prep to convert it automatically.")
     if not p:
         raise ValueError("Pick a model file or folder first.")
     return check_path(p)
@@ -159,8 +158,7 @@ def check_path(p):
     """A path the page sends for a model: "" (the default place) or an .onnx file that is there."""
     p = str(p or "").strip().strip('"')
     if p and not (p.lower().endswith(".onnx") and os.path.isfile(p)):
-        raise ValueError("Pick an .onnx model on the Fizgig computer. A Civitai .pt file needs converting once: "
-                         "tools/convert_detector_to_onnx.py (docs/FACE_BACKENDS.md).")
+        raise ValueError("Choose an existing ONNX file, or select a local .pt file to convert in Image Prep.")
     return p
 
 
@@ -176,12 +174,13 @@ def _backend_class():
     return DetectorModel
 
 
-def load(key, path=None, conf=CONF):
+def load(key, path=None, conf=CONF, *, cache_session=True):
     """The model, loaded; None when its file isn't there or it can't load."""
     p = path or model_path(key)
     if not p:
         return None
     b = _backend_class()(p, conf=conf)
+    b.cache_session = cache_session
     c = {m["key"]: m["label"] for m in custom_models()}
     b.label = MODELS[key]["label"] if key in MODELS else c.get(key) or os.path.basename(p)
     try:
@@ -189,6 +188,39 @@ def load(key, path=None, conf=CONF):
     except Exception:
         return None
     return b if b.names else None
+
+
+_validation_lock = threading.Lock()
+_validation_cache = {}
+
+
+def usable(path, *, face=False):
+    """Validate ONNX loading and class metadata, cache only the result for this file revision."""
+    try:
+        path = os.path.realpath(path)
+        st = os.stat(path)
+        key = (path, face, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
+        with _validation_lock:
+            if key in _validation_cache:
+                return _validation_cache[key]
+        if face:
+            from fizgig.face_utils import YoloOnnxBackend
+            model = YoloOnnxBackend(path)
+            model.cache_session = False
+            model.load()
+            valid = bool(model.names and model.class_ids)
+        else:
+            valid = load("custom", path, cache_session=False) is not None
+    except Exception:
+        return False
+    with _validation_lock:
+        for old in list(_validation_cache):
+            if old[:2] == key[:2] and old != key:
+                _validation_cache.pop(old, None)
+        if len(_validation_cache) >= 128:
+            _validation_cache.pop(next(iter(_validation_cache)))
+        _validation_cache[key] = valid
+    return valid
 
 
 def classes_for(word, names):

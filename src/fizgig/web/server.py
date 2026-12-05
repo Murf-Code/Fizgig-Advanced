@@ -5958,11 +5958,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json({"error": f"Download failed: {e}"}, 400)
             if path == "/api/prep/detector_import":
                 from fizgig.dataset import detector_import, watermark_install
-                import ipaddress
                 try:
                     # Restrict executable .pt conversion to the host's local UI.
                     host = (self.headers.get("Host") or "").rsplit(":", 1)[0].lower()
-                    if (host not in LOCAL_HOSTS or not ipaddress.ip_address(self.client_address[0]).is_loopback
+                    if (host not in LOCAL_HOSTS or not self._local_viewer()
                             or on_runpod() or on_vast()):
                         raise ValueError("Convert .pt files from Fizgig on the host computer. Remote browsers can use ONNX files.")
                     if prep_jobs.busy() or watermark_install.status()["state"] == "running":
@@ -5977,7 +5976,21 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json({"error": str(ex)}, 400)
             if path == "/api/prep/face_settings":     # the face finder / YOLO model / look match (prefs.json face_*)
                 try:
-                    update_prefs(prep_jobs.save_face_settings(b))
+                    from fizgig.dataset import detectors
+                    with _lock:
+                        ch = prep_jobs.save_face_settings(b)
+                        for key, path in ch.items():
+                            if key.startswith("detector_") and key[9:] in detectors.MODELS and path and not detectors.usable(path):
+                                raise ValueError("The selected ONNX detector could not be loaded.")
+                            if key == "face_yolo_model" and path and not detectors.usable(os.path.join(BASE_DIR, path), face=True):
+                                raise ValueError("The selected ONNX face model could not be loaded.")
+                        if isinstance(b.get("detector_add"), dict):
+                            path = detectors.resolve_model_file(b["detector_add"].get("path"))
+                            if not detectors.usable(path):
+                                raise ValueError("The selected ONNX detector could not be loaded.")
+                        p = load_prefs()
+                        p.update(ch)
+                        _write_json(PREFS_FILE, p)
                     return self.json(prep_jobs.face_settings())
                 except ValueError as e:
                     return self.json({"error": str(e)}, 400)

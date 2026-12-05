@@ -25,11 +25,16 @@ def test_preserves_original_and_registers_only_valid_output(monkeypatch,tmp_path
         assert key=="custom" and pt != source and pt.read_bytes()==b"original"
         out.write_bytes(b"converted")
     monkeypatch.setattr(d.watermark_install,"_convert",fake_convert)
+    monkeypatch.setattr(d.detectors,"usable",lambda p: Path(p).read_bytes()==b"converted")
     registered=[]
     target={"type":"builtin","key":"watermark"}
     p=d.convert(source,target,registered.append)
     assert p.read_bytes()==b"converted"
     assert registered==[d.settings_for(target,p)]
+    renamed=tmp_path/"renamed.pt"
+    renamed.write_bytes(b"original")
+    assert d.convert(renamed,target,registered.append)==p
+    assert len(list(p.parent.glob("*.onnx")))==1
     assert source.read_bytes()==b"original" and adjacent.read_bytes()==b"previous"
     def reject(*args):
         raise ValueError("registration failure")
@@ -84,3 +89,32 @@ def test_pt_upload_is_single_file_only():
     assert ".pt" in policy["UPLOAD_FILE_EXTS"]
     assert ".onnx" in policy["UPLOAD_FILE_EXTS"]
     assert ".pt" not in policy["UPLOAD_EXTS"]
+
+
+def test_watermark_readiness_requires_usable_model(monkeypatch):
+    w=d.watermark_install
+    monkeypatch.setattr(d.detectors,"info",lambda:[{"key":"watermark","kind":"watermark",
+        "label":"Watermark","installed":True,"on":True,"custom":False,"page":""}])
+    monkeypatch.setattr(d.detectors,"model_path",lambda key:"broken.onnx")
+    monkeypatch.setattr(d.detectors,"usable",lambda path:False)
+    assert not w.info()["ready"]
+    assert not w.info()["models"][0]["usable"]
+    monkeypatch.setattr(d.detectors,"usable",lambda path:True)
+    assert w.info()["ready"]
+
+
+def test_validation_cache_tracks_replacement(monkeypatch,tmp_path):
+    p=tmp_path/"model.onnx"
+    p.write_bytes(b"old")
+    calls=[]
+    def load(key,path,**kw):
+        calls.append(Path(path).read_bytes())
+        return object() if calls[-1]==b"old" else None
+    monkeypatch.setattr(d.detectors,"load",load)
+    assert d.detectors.usable(str(p))
+    assert d.detectors.usable(str(p))
+    replacement=tmp_path/"new.onnx"
+    replacement.write_bytes(b"new")
+    replacement.replace(p)
+    assert not d.detectors.usable(str(p))
+    assert calls==[b"old",b"new"]

@@ -135,8 +135,7 @@ def save_face_settings(b):
         m = str(b["yolo_model"] or "").strip().strip('"')
         full = m if not m or os.path.isabs(m) else os.path.join(F._HERE, m)
         if m and not (full.lower().endswith(".onnx") and os.path.isfile(full)):
-            raise ValueError("Pick an .onnx face model on the Fizgig computer. docs/FACE_BACKENDS.md explains how to "
-                             "make one from a .pt file.")
+            raise ValueError("Choose an existing ONNX face model, or select a local .pt file in Image Prep to convert.")
         ch["face_yolo_model"] = m
     if isinstance(b.get("detectors"), dict):        # Body-part and watermark detectors: {key: .onnx path or ""}
         from fizgig.dataset import detectors
