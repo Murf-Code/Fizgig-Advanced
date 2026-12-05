@@ -19,3 +19,14 @@ jobs:
       - run: node checks/test_training_bento.cjs
       - run: node checks/test_optimizer_vram_tabs.cjs
       - run: node checks/test_timestep_map.cjs
+  browser-regressions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm install --no-save --package-lock=false playwright@1.51.1
+      - run: npx playwright install --with-deps chromium
+      - run: node checks/test_layered_ui_browser.cjs
