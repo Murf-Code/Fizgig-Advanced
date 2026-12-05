@@ -8149,7 +8149,6 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
   if(trainingMotion) {
     box.classList.add("training-loss-compact");
     const definitions=[
-      ["Step loss","lg-sw-raw","Individual training steps. Hiding this line does not change the graph scale.",rawOn,true],
       ["Smoothed","lg-sw-smooth","Exponential moving average of step loss. Adjust smoothing in graph settings.",smoothOn,true],
       ["Epoch avg","lg-sw-emean","Mean loss of every step in an epoch.",emOn,em.length>0],
       ["Running avg","lg-sw-ravg","Kohya-style running mean, which can drift down without improvement.",raOn,ra.length>0],
@@ -8181,6 +8180,7 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
           onclick:()=>{settingsPanel.open=false;settingsPanel.querySelector("summary").focus();}})),
         el("div",{class:"lg-settings-body"},
           el("div",{class:"lg-smoothing-head"},el("span",{text:"Smoothing"}),smoothingValue),smooth,
+          tip(ctl("Step loss",rawOn),"Show individual training steps. Hiding this line does not change the graph scale."),
           ctl("Log scale",log),ctl("Clip outliers",clip),
           ctl("Snap to epochs",snapOn),
           el("div",{class:"lg-settings-note",text:"Display only. Training data and saved checkpoints are not changed."})),
@@ -8416,7 +8416,7 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
       if(trainingMotion){
         const p=pts[i], v=val.find(v=>v[0]===p[0]&&v[1]===p[1]);
         const g=v?gAt.get(`${v[4]||0}:${v[0]}`):null;
-        const fields=[["Step",String(p[0])],["Epoch",String(p[1])],["Loss",p[2].toFixed(4)],["Smoothed",sm[i].toFixed(4)]];
+        const fields=[["Step",String(p[0])],["Epoch",String(p[1])],["Loss",p[2].toFixed(4)]];
         if(p[3]!=null)fields.push(["LR",Number(p[3]).toExponential(2)]);
         if(v)fields.push(["Validation",v[2].toFixed(4)]);
         if(g)g.forEach((x,j)=>fields.push(["Group "+(j+1),x==null?"—":Number(x).toFixed(4)]));

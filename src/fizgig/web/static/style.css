@@ -7116,22 +7116,19 @@ body:has(.caption-removal-backdrop){overflow:hidden}
   }
 }
 
-/* One compact toolbar: series controls, live hover values and fixed settings.
- * Only the contents of the two scroll regions can overflow, never the toolbar. */
-#tab-training .training-loss-compact .lg-compact-header { justify-content:flex-start; min-width:0; gap:8px; flex-wrap:nowrap; }
+/* Compact graph toolbar: no scrollbars; allow wrapping only when space is tight. */
+#tab-training .training-loss-compact .lg-compact-header { justify-content:flex-start; min-width:0; gap:8px; flex-wrap:wrap; }
 #tab-training .training-loss-compact .lg-compact-header > .lg-legend {
-  flex:0 1 auto; min-width:0; flex-wrap:nowrap; overflow-x:auto; overflow-y:hidden;
-  scrollbar-width:thin; white-space:nowrap; padding:1px 0;
+  flex:0 1 auto; min-width:0; max-width:100%; flex-wrap:wrap; overflow:visible; padding:1px 0;
 }
 #tab-training .training-loss-compact .lg-compact-header > .lg-legend > * { flex:none; white-space:nowrap; }
 #tab-training .training-loss-compact .lg-compact-header > .lg-settings { margin-left:auto; flex:none; }
 #tab-training .training-loss-compact .lg-settings-trigger { white-space:nowrap; }
 #tab-training .training-loss-compact .lg-compact-header > .lg-header-inspector {
-  display:flex; flex:0 1 auto; min-width:min(120px,23%); min-height:0; flex-wrap:nowrap; overflow-x:auto; overflow-y:hidden;
-  scrollbar-width:none; white-space:nowrap; gap:5px 12px; margin:0; font-variant-numeric:tabular-nums;
+  display:flex; flex:0 1 auto; min-width:0; max-width:100%; min-height:0; flex-wrap:wrap; overflow:visible;
+  gap:5px 10px; margin:0; font-variant-numeric:tabular-nums;
 }
 #tab-training .training-loss-compact .lg-header-inspector:empty { display:none; }
-#tab-training .training-loss-compact .lg-header-inspector::-webkit-scrollbar { display:none; }
 #tab-training .training-loss-compact .lg-header-inspector > .lg-inspector-value { flex:none; white-space:nowrap; }
 
 #tab-training .total-vram-detail > .block-memory-detail-body { padding:8px 0; border-top:1px solid var(--border); }
