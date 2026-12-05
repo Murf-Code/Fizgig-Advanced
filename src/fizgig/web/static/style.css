@@ -6502,3 +6502,56 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 }
 
 #tab-training .training-monitor-leaf .perf-chip b { display:inline-block; font-variant-numeric:tabular-nums; }
+
+/* Compact loss chart controls: preserve every existing series, reduce the chrome.
+ * The new presentation is scoped to the Training leaf; historical charts retain their layout. */
+#tab-training .training-loss-compact { display:grid; gap:10px; min-width:0; margin:12px 0; }
+#tab-training .training-loss-compact .lg-compact-header { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+#tab-training .lg-compact-header h3 { font-size:15px; font-weight:650; margin:0 0 3px; }
+#tab-training .lg-compact-sub { font-size:11.5px; color:var(--text-secondary); }
+#tab-training .training-loss-compact .lg-legend { margin:0; gap:5px; align-items:center; }
+#tab-training .lg-series-button,.lg-static-key { display:inline-flex; align-items:center; gap:6px; }
+#tab-training .lg-series-button { cursor:pointer; padding:5px 8px; background:transparent; border:1px solid transparent; border-radius:7px; color:var(--text-secondary); font:inherit; font-size:11.5px; }
+#tab-training .lg-series-button[aria-pressed=true] { color:var(--text-primary); background:var(--bg-inset); border-color:var(--border); }
+#tab-training .lg-series-button[aria-pressed=false] .lg-sw,#tab-training .lg-series-button[aria-pressed=false] .lg-vg-sw { opacity:.35; }
+#tab-training .lg-series-button[aria-pressed=false] span { text-decoration:line-through; }
+#tab-training .lg-series-button:disabled { opacity:.45; cursor:default; }
+#tab-training .lg-series-button:not(:disabled):hover { border-color:var(--accent); }
+#tab-training .lg-static-key { padding:4px 6px; color:var(--text-secondary); font-size:11px; }
+#tab-training .lg-settings { position:relative; flex:none; z-index:6; }
+#tab-training .lg-settings-trigger { display:flex; align-items:center; gap:7px; padding:7px 10px; border:1px solid var(--border); border-radius:8px; background:var(--bg-inset); color:var(--text-primary); font-size:12px; font-weight:600; cursor:pointer; list-style:none; }
+#tab-training .lg-settings-trigger::-webkit-details-marker { display:none; }
+#tab-training .lg-settings-symbol { display:inline-block; transform:rotate(90deg); font-size:17px; line-height:1; color:var(--text-secondary); }
+#tab-training .lg-settings[open] .lg-settings-trigger { border-color:var(--accent-border); }
+#tab-training .lg-settings-glass { position:absolute; right:0; top:calc(100% + 7px); width:min(288px,calc(100vw - 40px)); box-sizing:border-box; border:1px solid var(--border); border-radius:12px; overflow:hidden; background:var(--bg-raised); box-shadow:0 16px 44px color-mix(in srgb,var(--shadow) 75%,transparent); z-index:9; animation:lg-glass-in 190ms cubic-bezier(.22,.75,.22,1); }
+@supports (backdrop-filter:blur(14px)) {
+  #tab-training .lg-settings-glass { background:color-mix(in srgb,var(--bg-raised) 88%,transparent); backdrop-filter:blur(14px) saturate(1.12); }
+}
+@keyframes lg-glass-in { from { opacity:0;transform:translateY(-5px) scale(.98); } to { opacity:1;transform:translateY(0) scale(1); } }
+#tab-training .lg-settings-head,#tab-training .lg-settings-footer { display:flex; align-items:center; justify-content:space-between; padding:10px 12px; background:color-mix(in srgb,var(--bg-raised) 65%,var(--bg-inset)); font-size:12px; font-weight:600; }
+#tab-training .lg-settings-head { border-bottom:1px solid var(--border); }
+#tab-training .lg-settings-close { background:none; border:0; font:inherit; font-size:20px; line-height:1; color:var(--text-secondary); cursor:pointer; }
+#tab-training .lg-settings-body { display:grid; gap:13px; padding:14px 12px; }
+#tab-training .lg-smoothing-head { display:flex; justify-content:space-between; font-size:12px; }
+#tab-training .lg-smoothing-head output { font-variant-numeric:tabular-nums; color:var(--accent-text); }
+#tab-training .lg-settings-body input[type=range] { width:100%; margin:0; }
+#tab-training .lg-settings-body .checkbox-label { justify-content:flex-start; font-size:12px; }
+#tab-training .lg-settings-note,#tab-training .lg-settings-footer { color:var(--text-secondary); font-size:11px; font-weight:400; line-height:1.4; }
+#tab-training .lg-settings-footer { border-top:1px solid var(--border); }
+#tab-training .training-loss-compact .loss-graph-read { display:flex; flex-wrap:wrap; align-items:center; min-height:24px; gap:6px 12px; margin:0; font-size:11px; }
+#tab-training .lg-inspector-value { display:inline-flex; gap:5px; align-items:baseline; }
+#tab-training .lg-inspector-value b { color:var(--text-primary); font-variant-numeric:tabular-nums; }
+#tab-training .lg-metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,112px),1fr)); gap:7px; }
+#tab-training .lg-metric { background:var(--bg-inset); border:1px solid var(--border); border-radius:9px; padding:9px 10px; display:grid; gap:4px; min-width:0; }
+#tab-training .lg-metric > span,#tab-training .lg-metric > small { color:var(--text-secondary); font-size:11px; }
+#tab-training .lg-metric b { font-size:17px; font-weight:650; font-variant-numeric:tabular-nums; color:var(--text-primary); }
+#tab-training .lg-metric-smooth b { color:var(--accent-text); }
+#tab-training .lg-metric-best b { color:var(--success); }
+#tab-training .lg-metric-val b { color:var(--data-teal); }
+#tab-training .lg-metric-lr b { color:var(--special); }
+#tab-training .lg-group-metrics,#tab-training .lg-metadata { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; color:var(--text-secondary); font-size:11px; }
+#tab-training .lg-group-metrics[hidden] { display:none; }
+#tab-training .lg-group-value { display:inline-flex; gap:5px; align-items:center; }
+#tab-training .lg-group-value b { color:var(--text-primary); font-variant-numeric:tabular-nums; }
+#tab-training .lg-stop-note { color:var(--warning-text-soft); }
+@media(prefers-reduced-motion:reduce) { #tab-training .lg-settings-glass { animation:none; } }

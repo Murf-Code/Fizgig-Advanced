@@ -15,5 +15,6 @@ jobs:
       - run: node --check src/fizgig/web/static/app.js
       - run: node checks/test_layered_training_workspace.cjs
       - run: node checks/test_training_motion.cjs
+      - run: node checks/test_training_loss_ux.cjs
       - run: node checks/test_optimizer_vram_tabs.cjs
       - run: node checks/test_timestep_map.cjs

@@ -7329,6 +7329,31 @@ function vgSwatch(gi) {
 const polFactorHidden = (line) => typeof line === "string" && line.includes("[polora] step ") && lgSet().pf === false;
 
 let lgClipN = 0;
+
+/* TRAINING_LOSS_UX_BEGIN */
+// Keep the display options attached to the original graph settings object.
+function trainingLossLegendButton(label,swatch,description,input,redraw) {
+  const button = el("button",{type:"button",class:"lg-series-button",title:description,
+    "aria-pressed":String(input.checked)},swatch,el("span",{text:label}));
+  button._sync = () => button.setAttribute("aria-pressed",String(input.checked));
+  button.addEventListener("click",()=>{input.checked=!input.checked;redraw();});
+  return button;
+}
+function trainingLossStats(data,pts,sm,em,val,vgRows,nGroups) {
+  const latest=pts[pts.length-1], best=em.reduce((a,b)=>!a||b[2]<a[2]?b:a,null);
+  const v=val[val.length-1], vb=val.reduce((a,b)=>!a||b[2]<a[2]?b:a,null);
+  const group=v&&nGroups>1?vgRows.find(g=>(g[3]||0)===(v[4]||0)&&g[0]===v[0]):null;
+  const rows=[["Latest step loss",latest[2].toFixed(4),"Step "+latest[0],"raw"],
+    ["Smoothed loss",sm[sm.length-1].toFixed(4),"Step "+latest[0],"smooth"]];
+  if(best)rows.push(["Best epoch mean",best[2].toFixed(4),"Epoch "+best[1],"best"]);
+  if(v)rows.push(["Validation loss",v[2].toFixed(4),"Epoch "+v[1]+" · best "+vb[2].toFixed(4),"val"]);
+  if(latest[3]!=null&&Number.isFinite(Number(latest[3])))rows.push(["Learning rate",Number(latest[3]).toExponential(2),"Step "+latest[0],"lr"]);
+  return {rows,groups:group?group[2].map((x,i)=>["Group "+(i+1),x==null?"—":Number(x).toFixed(4)]):[],
+    detail:String(data.steps??latest[0])+" steps"+(data.stride>1?" · every "+data.stride+"th step drawn":""),
+    stopped:data.stop?"Stopped early at step "+data.stop.step+" · final LoRA: step "+data.stop.best_step+" (epoch "+data.stop.best_epoch+")":""};
+}
+/* TRAINING_LOSS_UX_END */
+
 function lossGraph(data, {trainingMotion = false, reveal = false} = {}) {
   const box = el("div", {class: "loss-graph"});
   const pts = (data && data.points || []).filter((p) => isFinite(p[2]));
@@ -7353,6 +7378,8 @@ function lossGraph(data, {trainingMotion = false, reveal = false} = {}) {
   const tog = (k) => { const i = el("input", {type: "checkbox"}); i.checked = !!set[k]; return i; };
   const emOn = tog("emean"), raOn = tog("ravg"), valOn = tog("val");
   const vgOn = el("input", {type: "checkbox"}); vgOn.checked = set.vg !== false;
+  const rawOn = el("input",{type:"checkbox"}); rawOn.checked=set.trainingRaw!==false;
+  const smoothOn = el("input",{type:"checkbox"}); smoothOn.checked=set.trainingSmooth!==false;
   const em = (data.epoch_mean || []).filter((p) => isFinite(p[2]));
   const ra = (data.running_avg || []).filter((p) => isFinite(p[1]));
   const val = (data.val || []).filter((p) => isFinite(p[2]));
@@ -7366,15 +7393,22 @@ function lossGraph(data, {trainingMotion = false, reveal = false} = {}) {
   const redraw = () => {
     Object.assign(set, {smooth: Number(smooth.value), log: log.checked, clip: clip.checked, lr: lrOn.checked, pf: pfOn.checked,
       emean: emOn.checked, ravg: raOn.checked, val: valOn.checked, vg: vgOn.checked});
+    if(trainingMotion) Object.assign(set,{trainingRaw:rawOn.checked,trainingSmooth:smoothOn.checked});
     lgSave(set);
     legendFill();
     draw();
   };
-  for (const i of [smooth, log, clip, lrOn, pfOn, emOn, raOn, valOn, vgOn]) i.addEventListener("input", redraw);
+  for (const i of [smooth, log, clip, lrOn, pfOn, emOn, raOn, valOn, vgOn, rawOn, smoothOn]) i.addEventListener("input", redraw);
   // what each line and mark is
   const key = (cls, text) => el("span", {class: "lg-key"}, el("i", {class: "lg-sw " + cls}), text);
   const legend = el("div", {class: "lg-legend"});
-  const legendFill = () => legend.replaceChildren(...[
+  let seriesButtons=[], settingsPanel=null, dismissSettings=null, metrics=null, groupMetrics=null, metadata=null;
+  const legendFill = () => {
+    if(trainingMotion) {
+      seriesButtons.forEach(b=>b._sync());
+      return;
+    }
+    legend.replaceChildren(...[
     key("lg-sw-raw", "loss at each step"), key("lg-sw-smooth", "smoothed loss"),
     hasLr && set.lr ? key("lg-sw-lr", "learning rate (right-hand scale)") : null,
     hasPf && pfOn.checked ? key("lg-sw-pf", "PoLoRA factor size (its own right-hand scale, green)") : null,
@@ -7387,9 +7421,60 @@ function lossGraph(data, {trainingMotion = false, reveal = false} = {}) {
     ...(set.val && hasVal && set.vg && hasGroups ? Array.from({length: nGroups}, (_x, gi) =>
       el("span", {class: "lg-key"}, vgSwatch(gi), `validation group ${gi + 1}`)) : []),
     em.length ? key("lg-sw-best", "lowest epoch loss") : null, key("lg-sw-epoch", "end of an epoch (e1 is the end of epoch 1)")].filter(Boolean));
+  };
   legendFill();
   const tip = (node, text) => { node.title = text; return node; };
-  box.append(el("div", {class: "field-row loss-graph-ctl"},
+  if(trainingMotion) {
+    box.classList.add("training-loss-compact");
+    const definitions=[
+      ["Step loss","lg-sw-raw","Individual training steps. Hiding this line does not change the graph scale.",rawOn,true],
+      ["Smoothed","lg-sw-smooth","Exponential moving average of step loss. Adjust smoothing in graph settings.",smoothOn,true],
+      ["Epoch avg","lg-sw-emean","Mean loss of every step in an epoch.",emOn,em.length>0],
+      ["Running avg","lg-sw-ravg","Kohya-style running mean, which can drift down without improvement.",raOn,ra.length>0],
+      ["Validation","lg-sw-val","Fixed validation loss, using the same images, noise and seed. May have its own teal axis.",valOn,hasVal],
+      ["LR","lg-sw-lr","Learning rate on the right-hand scale.",lrOn,hasLr],
+      ["PoLoRA factor","lg-sw-pf","Factor size on its own right-hand scale; also controls its log lines.",pfOn,hasPf],
+      ["Val. groups","lg-sw-val","Show each validation group's offset trend alongside the validation mean. Exact group values are in the readout.",vgOn,hasGroups]
+    ];
+    for(const [label,cls,description,input,available] of definitions)if(available){
+      const swatch=label==="Val. groups"?vgSwatch(0):el("i",{class:"lg-sw "+cls,"aria-hidden":"true"});
+      const b=trainingLossLegendButton(label,swatch,description,input,redraw);
+      seriesButtons.push(b);legend.append(b);
+    }
+    if(em.length)legend.append(el("span",{class:"lg-static-key",title:"Lowest completed epoch mean, not the best saved checkpoint."},el("i",{class:"lg-sw lg-sw-best"}),"Best epoch"));
+    const groupsButton=hasGroups?seriesButtons[seriesButtons.length-1]:null;
+    if(groupsButton){
+      const sync=groupsButton._sync;
+      groupsButton._sync=()=>{sync();groupsButton.disabled=!valOn.checked;};
+    }
+    legendFill();
+    const smoothingValue=el("output",{text:Number(smooth.value).toFixed(2)});
+    smooth.setAttribute("aria-label","Loss smoothing");
+    smooth.addEventListener("input",()=>smoothingValue.textContent=Number(smooth.value).toFixed(2));
+    settingsPanel=el("details",{class:"lg-settings"},
+      el("summary",{class:"lg-settings-trigger",title:"Graph display options"},
+        el("span",{class:"lg-settings-symbol","aria-hidden":"true",text:"≡"}),"Graph settings"),
+      el("div",{class:"lg-settings-glass"},
+        el("div",{class:"lg-settings-head"},el("span",{text:"Graph settings"}),el("button",{type:"button",class:"lg-settings-close","aria-label":"Close graph settings",text:"×",
+          onclick:()=>{settingsPanel.open=false;settingsPanel.querySelector("summary").focus();}})),
+        el("div",{class:"lg-settings-body"},
+          el("div",{class:"lg-smoothing-head"},el("span",{text:"Smoothing"}),smoothingValue),smooth,
+          ctl("Log scale",log),ctl("Clip outliers",clip),
+          el("div",{class:"lg-settings-note",text:"Display only. Training data and saved checkpoints are not changed."})),
+        el("div",{class:"lg-settings-footer"},el("span",{text:"Escape to close"}))));
+    dismissSettings=e=>{
+      if(settingsPanel.open&&!settingsPanel.contains(e.target))settingsPanel.open=false;
+    };
+    document.addEventListener("pointerdown",dismissSettings,true);
+    settingsPanel.addEventListener("keydown",e=>{
+      if(e.key==="Escape"&&settingsPanel.open){e.preventDefault();e.stopPropagation();settingsPanel.open=false;settingsPanel.querySelector("summary").focus();}
+    });
+    metrics=el("div",{class:"lg-metrics"});
+    groupMetrics=el("div",{class:"lg-group-metrics"});
+    metadata=el("div",{class:"lg-metadata"});
+    box.append(el("div",{class:"lg-compact-header"},el("div",{},el("h3",{text:"Training loss"}),el("div",{class:"lg-compact-sub",text:"Click a series to show or hide it"})),settingsPanel),
+      legend,svgHost,read,metrics,groupMetrics,metadata);
+  } else box.append(el("div", {class: "field-row loss-graph-ctl"},
     el("span", {class: "field-label", text: "Smoothing:"}), smooth, ctl("Log scale", log), ctl("Clip outliers", clip),
     hasLr ? ctl("Learning rate", lrOn) : null, hasPf ? tip(ctl("PoLoRA factor size", pfOn), "PoLoRA's factor size, on the graph and in the log (its " +
       "\"[polora] step\" lines): one switch for both") : null),
@@ -7505,8 +7590,8 @@ function lossGraph(data, {trainingMotion = false, reveal = false} = {}) {
       steps = mk("g", {"clip-path": `url(#${id})`, class: "lg-steps-fit"});   // faded: the trends lead
       svg.append(steps);
     }
-    steps.append(mk("polyline", {class: "lg-raw", points: pts.map((p) => `${X(p[0]).toFixed(1)},${YS(p[2]).toFixed(1)}`).join(" ")}));
-    steps.append(mk("polyline", {class: "lg-smooth", points: pts.map((p, i) => `${X(p[0]).toFixed(1)},${YS(sm[i]).toFixed(1)}`).join(" ")}));
+    if(!trainingMotion||rawOn.checked)steps.append(mk("polyline", {class: "lg-raw", points: pts.map((p) => `${X(p[0]).toFixed(1)},${YS(p[2]).toFixed(1)}`).join(" ")}));
+    if(!trainingMotion||smoothOn.checked)steps.append(mk("polyline", {class: "lg-smooth", points: pts.map((p, i) => `${X(p[0]).toFixed(1)},${YS(sm[i]).toFixed(1)}`).join(" ")}));
     const line = (cls, sp, yi, y = Y) => { if (sp.length > 1) svg.append(mk("polyline", {class: cls,
       points: sp.map((p) => `${X(p[0]).toFixed(1)},${y(p[yi]).toFixed(1)}`).join(" ")})); };
     const dots = (cls, sp, yi, label, y = Y) => sp.forEach((p) => {
@@ -7601,14 +7686,41 @@ function lossGraph(data, {trainingMotion = false, reveal = false} = {}) {
     if (hasLr && set.lr && lrPts.length > 1) axisT(W - 4, "LR", "lg-axis-title lg-lr-axis", "end");
     const cursor = mk("line", {y1: T, y2: H - B, class: "lg-cursor", style: "display:none"});
     svg.append(cursor);
-    const say = (i) => read.textContent = `Step ${pts[i][0]} · epoch ${pts[i][1]} · loss ${pts[i][2].toFixed(4)} ` +
+    const say = (i) => {
+      if(trainingMotion){
+        const p=pts[i], v=val.find(v=>v[0]===p[0]&&v[1]===p[1]);
+        const g=v?gAt.get(`${v[4]||0}:${v[0]}`):null;
+        const fields=[["Step",String(p[0])],["Epoch",String(p[1])],["Loss",p[2].toFixed(4)],["Smoothed",sm[i].toFixed(4)]];
+        if(p[3]!=null)fields.push(["LR",Number(p[3]).toExponential(2)]);
+        if(v)fields.push(["Validation",v[2].toFixed(4)]);
+        if(g)g.forEach((x,j)=>fields.push(["Group "+(j+1),x==null?"—":Number(x).toFixed(4)]));
+        read.replaceChildren(...fields.map(([k,v])=>el("span",{class:"lg-inspector-value"},el("span",{text:k}),el("b",{text:v}))));
+        return;
+      }
+      read.textContent = `Step ${pts[i][0]} · epoch ${pts[i][1]} · loss ${pts[i][2].toFixed(4)} ` +
       `(smoothed ${sm[i].toFixed(4)})` + (pts[i][3] != null ? ` · LR ${Number(pts[i][3]).toExponential(2)}` : "");
-    const base = () => read.textContent = `${data.steps} steps` +
+    };
+    const base = () => {
+      if(trainingMotion){
+        read.textContent="Move across the graph to inspect a step. Validation markers show their exact values.";
+        return;
+      }
+      read.textContent = `${data.steps} steps` +
       (bi >= 0 ? ` · lowest epoch loss ${em[bi][2].toFixed(4)} (epoch ${em[bi][1]})` : "") + (data.stride > 1 ? ` · every ${data.stride}th step drawn` : "") +
       (set.val && hasVal ? ` · validation ${val[val.length - 1][2].toFixed(4)} (best ${Math.min(...val.map((p) => p[2])).toFixed(4)})` : "") +
       (set.val && hasVal && set.vg && hasGroups && gAt.get(`${val[val.length - 1][4] || 0}:${val[val.length - 1][0]}`)
         ? ` · groups ${gAt.get(`${val[val.length - 1][4] || 0}:${val[val.length - 1][0]}`).map((x) => (x == null ? "-" : x.toFixed(4))).join(" / ")}` : "") +
       (data.stop ? ` · stopped early at step ${data.stop.step}, final LoRA = step ${data.stop.best_step} (epoch ${data.stop.best_epoch})` : "");
+    };
+    if(trainingMotion){
+      const stats=trainingLossStats(data,pts,sm,em,val,vgRows,nGroups);
+      metrics.replaceChildren(...stats.rows.map(([label,value,detail,tone])=>el("div",{class:"lg-metric lg-metric-"+tone},
+        el("span",{text:label}),el("b",{text:value}),el("small",{text:detail}))));
+      groupMetrics.hidden=!stats.groups.length;
+      groupMetrics.replaceChildren(...(stats.groups.length?[el("span",{class:"lg-group-label",text:"Latest validation groups"}),...stats.groups.map(([label,value],i)=>
+        el("span",{class:"lg-group-value"},vgSwatch(i),el("span",{text:label}),el("b",{text:value})))]:[]));
+      metadata.replaceChildren(el("span",{text:stats.detail}),...(stats.stopped?[el("span",{class:"lg-stop-note",text:stats.stopped})]:[]));
+    }
     svg.addEventListener("pointermove", (ev) => {
       const r = svg.getBoundingClientRect(), x = x0 + (x1 - x0) * Math.min(1, Math.max(0, ((ev.clientX - r.left) / r.width * W - L) / (W - L - R)));
       let i = 0;
@@ -7637,6 +7749,7 @@ function lossGraph(data, {trainingMotion = false, reveal = false} = {}) {
   observer.observe(svgHost);
   box._disposeLoss = () => {
     disposed=true; observer.disconnect();
+    if(dismissSettings)document.removeEventListener("pointerdown",dismissSettings,true);
     if (trainingMotion && typeof trainingMotionObserver !== "undefined") trainingMotionObserver?.unobserve(svgHost);
   };
   return box;
@@ -7649,7 +7762,7 @@ function drawTrainingLoss(d) {
   const graph = host.firstElementChild;
   if (host._lossData === d && graph) return;
   // Don't replace a graph control while the user is adjusting it.
-  if (graph?.contains(document.activeElement) || graph?.matches(":hover")) return;
+  if (graph?.querySelector(".lg-settings[open]") || graph?.contains(document.activeElement) || graph?.matches(":hover")) return;
   if (!d || !d.points || d.points.length < 2) {
     graph?._disposeLoss?.(); host.replaceChildren(); host._lossSignature = null; host._lossData=null; host._lossRevealed=false; return;
   }

@@ -32,3 +32,7 @@ Initial implementation validated by whole-file JavaScript parsing and static ori
 ## Information motion
 
 Inspired by the supplied partnership-dashboard animation: visible-only staggered bar entrance, progressive loss reveal, compact circular run-progress indicator, eased VRAM geometry and progress updates, stable metric tiles and one-time summary/log entrances. The exact figures, chart axes, sampler distribution and memory planner remain authoritative. Numeric updates use a brief emphasis rather than inventing intermediate loss or memory measurements. The live chart avoids replacing focused/hovered controls and skips identical payloads; its old ResizeObserver is disconnected when replaced. Reduced motion disables motion. No sidebar styling or trainer code changed.
+
+## Loss graph UX
+
+Training leaf only: short clickable legend chips for all available series, a small anchored glass-style settings disclosure for smoothing/log scale/outlier clipping, and separate metric cards for latest step loss, smoothed loss, lowest epoch mean, validation and LR. Validation groups retain exact readouts and their existing offset trends. Raw/smoothed visibility is an additional presentation preference, not a change to axis mathematics. Existing historical chart layout and numerical calculations remain unchanged. Settings close on outside click or Escape; live redraw defers while options are open or controls are being used. No new popup elsewhere.

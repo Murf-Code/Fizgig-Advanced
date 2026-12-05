@@ -1,0 +1,21 @@
+const assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path");
+const app=fs.readFileSync(path.resolve(__dirname,"../src/fizgig/web/static/app.js"),"utf8");
+const css=fs.readFileSync(path.resolve(__dirname,"../src/fizgig/web/static/style.css"),"utf8");
+new Function(app);
+const start=app.indexOf("/* TRAINING_LOSS_UX_BEGIN"),end=app.indexOf("/* TRAINING_LOSS_UX_END");
+function el(tag,props={},...children){return {tag,props,children,attrs:{...props},setAttribute(k,v){this.attrs[k]=v},addEventListener(k,fn){this[k]=fn}}}
+const api=new Function("el",app.slice(start,end)+"\nreturn {trainingLossLegendButton,trainingLossStats};")(el);
+const input={checked:true}; let redraws=0;
+const button=api.trainingLossLegendButton("Validation",{},"Fixed validation loss",input,()=>{redraws++;button._sync()});
+assert.equal(button.attrs["aria-pressed"],"true");
+button.click();assert.equal(input.checked,false);assert.equal(redraws,1);assert.equal(button.attrs["aria-pressed"],"false");
+button.click();assert.equal(input.checked,true);assert.equal(redraws,2);
+const stats=api.trainingLossStats({steps:120,stride:2,stop:{step:120,best_step:100,best_epoch:2}},[[100,2,.0922,9.77e-5],[120,3,.0911,8e-5]],[.094,.093],[[50,1,.095],[100,2,.0908]],[[50,1,.123],[100,2,.1225,null,1]],[[100,2,[.1253,.1165,.1257],0],[100,2,[.1254,.1166,null],1]],3);
+assert.deepEqual(stats.rows.map(r=>r[1]),["0.0911","0.0930","0.0908","0.1225","8.00e-5"]);
+assert.deepEqual(stats.groups,[["Group 1","0.1254"],["Group 2","0.1166"],["Group 3","—"]]);
+assert.ok(stats.detail.includes("every 2th step"));
+assert.ok(stats.stopped.includes("final LoRA: step 100"));
+assert.equal(api.trainingLossStats({},[[1,1,.1]],[.1],[],[],[],0).rows.length,2);
+for(const anchor of ['rawOn.checked','smoothOn.checked','settingsPanel.open=false','document.removeEventListener("pointerdown",dismissSettings,true)','graph?.querySelector(".lg-settings[open]")','vgSwatch(i)','else box.append(el("div", {class: "field-row loss-graph-ctl"}'])assert.ok(app.includes(anchor),anchor);
+assert.ok(css.includes("backdrop-filter:blur(14px)"));assert.ok(css.includes("prefers-reduced-motion:reduce"));
+console.log("Loss graph UX: legend toggles, accurate metric values, validation group segment matching, optional series, settings cleanup and legacy layout checks passed.");
