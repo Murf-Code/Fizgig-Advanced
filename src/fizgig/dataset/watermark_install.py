@@ -21,6 +21,8 @@ VERSIONS = {"watermark": (311866, 350000), "nsfw_watermark": (311869, 350003)}
 ORIGIN = "https://civitai.com"
 MAX_BYTES = 512 * 1024 * 1024
 _lock = threading.Lock()
+# Serialize the check-and-reserve transition for both detector job types.
+start_lock = threading.Lock()
 _state = {"state": "idle", "message": "", "done": 0, "total": 0}
 
 
@@ -182,10 +184,14 @@ def start(token, confirmed, activate):
         raise InstallError("Invalid Civitai API key.")
     if any(not detectors.model_path(k) for k in VERSIONS) and confirmed is not True:
         raise InstallError("Confirm the source and .pt conversion risks before downloading.")
-    with _lock:
-        if _state["state"] == "running":
-            raise InstallError("Watermark detector installation is already running.")
-        _state.update(state="running", message="Preparing watermark detectors", done=0, total=0)
+    from fizgig.dataset import detector_import
+    with start_lock:
+        if detector_import.status()["state"] == "running":
+            raise InstallError("Wait for the current detector conversion to finish.")
+        with _lock:
+            if _state["state"] == "running":
+                raise InstallError("Watermark detector installation is already running.")
+            _state.update(state="running", message="Preparing watermark detectors", done=0, total=0)
 
     def work():
         errors = []
