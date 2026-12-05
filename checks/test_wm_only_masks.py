@@ -143,3 +143,37 @@ def test_wm_score():
         D.set_wm_score("x"); assert D.WM_SCORE == 0.9
     finally:
         D.WM_SCORE = old
+
+
+def test_inference_failure_is_not_no_watermark(tmp_path):
+    import pytest
+    p = tmp_path / "a.png"
+    Image.new("RGB", (100, 100), "red").save(p)
+    D.watermarks_only_folder(str(tmp_path), [Stub([(10, 10, 20, 20, .9, 0)])], log=lambda _: None)
+    old = mask_for(str(p))
+    from pathlib import Path
+    before = Path(old).read_bytes()
+
+    class Broken(Stub):
+        label = "Broken detector"
+        def find_classes(self, arr, ids):
+            raise RuntimeError("inference failure")
+
+    models = [Stub([]), Broken([])]
+    with pytest.raises(D.WatermarkInferenceError, match="Broken detector"):
+        D.watermark_boxes(np.zeros((100, 100, 3), np.uint8), models)
+    with pytest.raises(D.WatermarkInferenceError, match="a.png"):
+        D.watermarks_only_folder(str(tmp_path), models, overwrite=True, log=lambda _: None)
+    assert Path(old).read_bytes() == before
+    with pytest.raises(D.WatermarkInferenceError, match="a.png"):
+        D.watermark_folder(str(tmp_path), models, log=lambda _: None)
+    assert Path(old).read_bytes() == before
+
+
+def test_empty_class_metadata_is_an_inference_failure():
+    import pytest
+    class NoClasses(Stub):
+        def all_classes(self):
+            return {}
+    with pytest.raises(D.WatermarkInferenceError):
+        D.watermark_boxes(np.zeros((100, 100, 3), np.uint8), [NoClasses([])])
