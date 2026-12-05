@@ -1386,16 +1386,34 @@ function buildTimestepMap(spec) {
     if (text) n.textContent = text;
     return n;
   };
-  const svg = svgNode("svg", {viewBox: "0 0 420 203", class: "timestep-map-plot", tabindex: "0",
+  const svg = svgNode("svg", {viewBox: "0 0 420 229", class: "timestep-map-plot", tabindex: "0",
     role: "group", "aria-label": "Timestep probability chart. Use left and right arrows to explore bins; Enter pins, Escape clears."});
-  const x = 29, y = 9, w = 381, h = 175, n = 20, bw = w / n;
+  const x = 29, y = 35, w = 381, h = 175, n = 20, bw = w / n;
+  const stageIndex = i => i < 7 ? 0 : i < 13 ? 1 : 2;
+  const stages = [
+    {name:"Detail (Clean)", range:"0–350", start:0, end:350},
+    {name:"Structure (Mid)", range:"350–650", start:350, end:650},
+    {name:"Composition (Noisy)", range:"650–1000", start:650, end:1000}
+  ];
+  stages.forEach((stage,i) => {
+    const left=x+w*stage.start/1000, width=w*(stage.end-stage.start)/1000, center=left+width/2;
+    const group=svgNode("g", {"data-tm-stage":i, "aria-hidden":"true"});
+    group.append(svgNode("rect", {x:left,y:3,width,height:y+h-3,class:"tm-stage-band"}),
+      svgNode("text", {x:center,y:14,"text-anchor":"middle",class:"tm-stage-name"},stage.name),
+      svgNode("text", {x:center,y:25,"text-anchor":"middle",class:"tm-stage-range"},stage.range));
+    svg.append(group);
+  });
   const window = svgNode("rect", {x, y, width: w, height: h, class: "tm-window"});
   svg.append(window);
   for (const frac of [0, .5, 1]) svg.append(svgNode("line", {x1: x, x2: x+w, y1: y+h*(1-frac), y2: y+h*(1-frac), class: "tm-grid"}));
   const ticks = [0, .5, 1].map(f => svgNode("text", {x: x-5, y: y+h*(1-f)+3, "text-anchor":"end", class:"tm-tick"}));
   svg.append(...ticks);
-  const bars = Array.from({length:n}, (_,i) => svgNode("rect", {x: x+i*bw+1, y:y+h, width:bw-2, height:0, rx:2, class:"tm-bar"}));
+  const bars = Array.from({length:n}, (_,i) => svgNode("rect", {x: x+i*bw+1, y:y+h, width:bw-2, height:0, rx:2, class:"tm-bar","data-tm-stage":stageIndex(i)}));
   svg.append(...bars);
+  for (const [i,t] of [[0,350],[1,650]]) {
+    const at=x+w*t/1000;
+    svg.append(svgNode("line", {x1:at,x2:at,y1:3,y2:y+h,class:"tm-stage-divider","data-tm-stage":i,"aria-hidden":"true"}));
+  }
   const baseline = svgNode("path", {class:"tm-baseline", fill:"none"});
   const marker = svgNode("rect", {x, y, width:bw, height:h, class:"tm-marker", visibility:"hidden"});
   svg.append(baseline, marker);
@@ -1412,7 +1430,7 @@ function buildTimestepMap(spec) {
   const shares = [], zones = el("div", {class:"timestep-map-zones"});
   zoneData.forEach(([name, range, explanation], i) => {
     const share = el("b", {text:"—"}); shares.push(share);
-    const button = el("button", {type:"button", class:"tm-zone", title:explanation,
+    const button = el("button", {type:"button", class:"tm-zone", "data-tm-stage":i, title:explanation,
       "aria-pressed":"false", onclick: () => { pinned = false; inspect([3,9,16][i], true); pinned = true; }},
       el("span", {text:name}), el("span", {class:"tm-zone-metrics"}, share, el("small", {text:range})));
     zones.append(button);
@@ -1422,8 +1440,9 @@ function buildTimestepMap(spec) {
   const inspect = (i, announce = false) => {
     if (!data || data.error) return;
     active = Math.max(0, Math.min(n-1, i));
-    const zone = active < 7 ? 0 : active < 13 ? 1 : 2;
+    const zone = stageIndex(active);
     marker.setAttribute("x", x + active*bw);
+    marker.setAttribute("data-tm-stage",zone);
     marker.setAttribute("visibility", "visible");
     [...zones.children].forEach((b, j) => b.setAttribute("aria-pressed", String(j === zone)));
     if (announce) status.setAttribute("aria-live","polite"); else status.removeAttribute("aria-live");
