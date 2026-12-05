@@ -6882,3 +6882,11 @@ body:has(.caption-removal-backdrop){overflow:hidden}
   #tab-training .training-more-tabs .training-monitor-tab { padding:7px 4px; font-size:11px; text-align:center; overflow-wrap:anywhere; }
 }
 @media(prefers-reduced-motion:reduce) { #tab-training .training-more-folder { animation:none; } }
+
+/* Direct folder tabs: no outer disclosure or decorative wrapper. */
+#tab-training .training-more-settings { background:transparent; border:0; border-radius:0; }
+#tab-training .training-more-body { padding:0; }
+#tab-training .training-more-panels[hidden] { display:none!important; }
+#tab-training .training-more-settings:not(.folder-open) .training-more-tabs .training-monitor-tab { border-radius:10px; }
+#tab-training .training-more-settings .training-more-tabs { margin:0; }
+#tab-training .training-more-tabs .training-monitor-tab:focus-visible { outline-offset:-2px; }

@@ -78,3 +78,10 @@ assert.ok(css.includes('@container training-workspace (min-width:1250px)'));
   assert.ok(app.includes('S.trainingMoreFolder=folder.dataset.folder'));
   assert.ok(css.includes('.training-more-folder[hidden]'));
 }
+
+assert.ok(src.includes('const more=el("div",{class:"training-more-settings"'));
+assert.ok(!src.includes('const more=el("details"'));
+assert.ok(!src.includes('more.open='));
+assert.ok(app.includes('S.trainingMoreFolder===folder.dataset.folder?"":folder.dataset.folder'));
+assert.ok(app.includes('more.querySelector(".training-more-panels").hidden=!selected'));
+assert.ok(css.includes('.training-more-panels[hidden] { display:none!important; }'));

@@ -452,7 +452,6 @@ function trainingReveal(node, target = null) {
   const folder=node.closest(".training-more-folder");
   if(folder){
     S.trainingMoreFolder=folder.dataset.folder;
-    $("trainingMoreSettings").open=true;
     trainingSettingsLinks();
   }
   const card = node.closest(".section-card[data-section]");
@@ -478,7 +477,7 @@ function trainingSettingsLinks() {
   if(!tabs||!more)return;
   const folders=[...more.querySelectorAll(".training-more-folder")];
   const available=folders.filter(folder=>[...folder.querySelectorAll(".section-card[data-section]")].some(trainingMoreCardVisible));
-  const selected=available.find(p=>p.dataset.folder===S.trainingMoreFolder)||available[0];
+  const selected=available.find(p=>p.dataset.folder===S.trainingMoreFolder);
   S.trainingMoreFolder=selected?.dataset.folder||"";
   const locked=$("trainingForm").inert;
   for(const folder of folders)folder.hidden=folder!==selected;
@@ -488,6 +487,8 @@ function trainingSettingsLinks() {
   }
   tabs.hidden=!available.length;
   more.hidden=!available.length;
+  more.querySelector(".training-more-panels").hidden=!selected;
+  more.classList.toggle("folder-open",!!selected);
   const signature=JSON.stringify([locked,S.trainingMoreFolder,available.map(p=>p.dataset.folder)]);
   if(tabs.dataset.signature===signature)return;
   tabs.dataset.signature=signature;
@@ -495,11 +496,13 @@ function trainingSettingsLinks() {
     type:"button",class:"training-monitor-tab",disabled:locked,
     "aria-controls":folder.id,"aria-expanded":String(folder===selected),text:folder.dataset.title,
     onclick:()=>{
-      S.trainingMoreFolder=folder.dataset.folder;
+      S.trainingMoreFolder=S.trainingMoreFolder===folder.dataset.folder?"":folder.dataset.folder;
       trainingSettingsLinks();
       [...tabs.children].find(b=>b.getAttribute("aria-controls")===folder.id)?.focus({preventScroll:true});
-      trainingMotionReset(folder);
-      requestAnimationFrame(trainingMotionScan);
+      if(S.trainingMoreFolder){
+        trainingMotionReset(folder);
+        requestAnimationFrame(trainingMotionScan);
+      }
     }
   })));
 }
@@ -635,7 +638,7 @@ function trainingCoreSync(host=$("trainingForm")) {
     card.hidden=!slots.some(n=>!n.hidden)&&(!planner||planner.hidden);
   }
 }
-function buildTrainingBento(host,strip,links,expanded) {
+function buildTrainingBento(host,strip,links) {
   const originals=[...host.children];
   if(strip){
     strip.querySelector(".training-identity-output")?.remove();
@@ -660,8 +663,7 @@ function buildTrainingBento(host,strip,links,expanded) {
   for(const group of host.querySelectorAll(".section-card[data-section] .form-group")){
     if(!group.querySelector(".form-row[data-key]"))group.remove();
   }
-  const more=el("details",{class:"training-more-settings",id:"trainingMoreSettings"},
-    el("summary",{},el("span",{text:"More settings"}),el("small",{text:"Advanced and model-specific settings"})),
+  const more=el("div",{class:"training-more-settings",id:"trainingMoreSettings"},
     el("div",{class:"training-more-body"}));
   const body=more.lastElementChild;
   if(links){
@@ -669,7 +671,7 @@ function buildTrainingBento(host,strip,links,expanded) {
     links.setAttribute("aria-label","Additional settings categories");
     body.append(links);
   }
-  const panels=el("div",{class:"training-more-panels"});
+  const panels=el("div",{class:"training-more-panels",hidden:true});
   const folders=new Map(TRAINING_MORE_FOLDERS.map(f=>[f.id,el("div",{
     class:"training-more-folder",id:"training-more-"+f.id,"data-folder":f.id,"data-title":f.title,
     role:"region","aria-label":f.title,hidden:true})]));
@@ -688,7 +690,6 @@ function buildTrainingBento(host,strip,links,expanded) {
     }
   }
   body.append(panels);
-  more.open=!!expanded||!host.querySelector(".training-core-card .training-core-slot");
   host.append(more);
   trainingCoreSync(host);
 }
@@ -697,7 +698,6 @@ function buildTrainingBento(host,strip,links,expanded) {
 function renderSections(tab, host) {
   const identity=tab==="training"?$("trainingSettingsLeaf")?.querySelector(".training-model-preset"):null;
   const links=tab==="training"?$("trainingSectionLinks"):null;
-  const expanded=tab==="training"&&$("trainingMoreSettings")?.open;
   // Preserve existing model/preset DOM and listeners through form redraws.
   if(identity&&host.contains(identity))host.before(identity);
   if(links&&host.contains(links))host.before(links);
@@ -794,7 +794,7 @@ function renderSections(tab, host) {
     const graph = host.querySelector(".optimizer-vram");
     const memory = host.querySelector("#sec-memory > .card-content");
     if (graph && memory) memory.append(graph);
-    buildTrainingBento(host,identity,links,expanded);
+    buildTrainingBento(host,identity,links);
     // Preserve the original field and its handlers; only its UI home changes.
     S.outputDirectoryRow=host.querySelector('.form-row[data-key="LORA_OUTPUT_DIR"]');
     if(S.outputDirectoryRow){
