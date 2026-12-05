@@ -51,3 +51,11 @@ assert.ok(css.includes('@container training-leaf (min-width:1150px)'));
 assert.ok(css.includes('grid-template-columns:minmax(0,1.15fr) minmax(0,1fr) minmax(0,1fr)'));
 assert.ok(css.includes('timestep-map-plot { max-height:none; width:100%; height:auto; }'));
 assert.ok(css.includes('@container training-workspace (min-width:1250px)'));
+
+// The shared toolbar uses one wrapping row: metrics left, controls right, no fixed wide-window gate.
+{
+  const row=html.slice(html.indexOf('class="training-control-row"'),html.indexOf('id="resumeChoice"'));
+  assert.ok(row.includes('id="runPerf"')&&row.includes('id="btnStop"'));
+  assert.ok(css.includes('.training-control-row { display:flex; flex-wrap:wrap;'));
+  assert.ok(css.includes('margin-left:auto; justify-content:flex-end; align-self:flex-start;'));
+}

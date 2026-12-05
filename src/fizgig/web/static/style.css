@@ -6804,11 +6804,17 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training #sec-core-distribution .timestep-map-zones { gap:6px; }
 #tab-training .training-core-card .row-hint:not(.open) { -webkit-line-clamp:2; }
 #tab-training .training-control-heading .training-workspace-status { text-align:left; flex:1 1 200px; }
+/* Keep controls alongside the metrics whenever the actual content fits, not at a fixed window breakpoint. */
+#tab-training .training-control-row { display:flex; flex-wrap:wrap; align-items:flex-start; gap:6px 16px; min-width:0; }
+#tab-training .training-control-row > .run-perf { flex:1 1 340px; min-width:0; align-self:flex-start; }
+#tab-training .training-control-row > .training-live-actions { flex:0 1 auto; max-width:100%; margin-left:auto; justify-content:flex-end; align-self:flex-start; }
+#tab-training .training-control-heading .training-workspace-status { text-align:right; }
+@container training-workspace (max-width:640px) {
+  #tab-training .training-control-heading .training-workspace-status { text-align:left; }
+  #tab-training .training-control-row > .run-perf { flex-basis:100%; }
+}
 @container training-workspace (min-width:1250px) {
-  #tab-training .training-workspace-header { grid-template-columns:minmax(0,1fr) auto; align-items:center; column-gap:18px; }
-  #tab-training .training-control-heading { grid-column:1/-1; }
-  #tab-training .training-workspace-header .training-live-actions { justify-content:flex-end; }
-  #tab-training .training-workspace-header .resume-choice,#tab-training .training-workspace-header #runNowSay { grid-column:1/-1; }
+  #tab-training .training-control-row { column-gap:20px; }
 }
 @container training-leaf (min-width:1150px) {
   #tab-training #trainingForm { grid-template-columns:minmax(0,1.15fr) minmax(0,1fr) minmax(0,1fr); }
