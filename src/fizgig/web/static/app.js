@@ -753,6 +753,7 @@ function trainingLeaf(page, {focus = false, restore = true} = {}) {
     window.scrollTo(0,wy);
     if (typeof trainingMotionVisit === "function") trainingMotionVisit();
     if (typeof trainingMotionScan === "function") requestAnimationFrame(trainingMotionScan);
+    if (!settings && typeof trainingOpenLog === "function" && $("trainingMonitorSecondary")?.dataset.openDetail==="trainingLogDetail") trainingOpenLog(false);
   }
 }
 function trainingReveal(node, target = null) {
@@ -985,7 +986,7 @@ function trainingLogStatus() {
   if(badge){
     badge.hidden=!(failed||live||S.logUnread);
     badge.dataset.state=failed?"failed":live?"live":"unread";
-    badge.textContent=failed?"Check log":S.logUnread&&!visible?"New output":live?"Live":"New output";
+    badge.textContent=failed?"Check log":S.logUnread&&(!visible||S.logFollowing===false)?"New output":live?"Live":"New output";
   }
   if(status)status.textContent=S.logFollowing===false?"Follow paused":live?"Following output":"Latest output";
   if(jump)jump.hidden=S.logFollowing!==false;
@@ -1012,6 +1013,8 @@ function trainingStartupRun(r) {
   if(live&&S.trainingStartupKey!==key) {
     S.trainingStartupKey=key;
     S.logFollowing=true;S.logUnread=false;
+    const imageLoss=$("runImageLoss");
+    if(imageLoss){imageLoss._imageLossRequest=null;imageLoss.style.display="none";imageLoss.replaceChildren();}
     // New run only; don't force the panel open again after the user closes it.
     trainingOpenLog(false);
   }
@@ -21332,6 +21335,7 @@ function showTab(name) {
   if (name === "training") {
     if (was?.id !== "tab-training") trainingMotionVisit();
     runSummary(); runLossTick(!!(S.run && (S.run.running || S.run.state === "starting"))); loadCheckpoints();
+    if($("trainingMonitorSecondary")?.dataset.openDetail==="trainingLogDetail")trainingOpenLog(false);
     requestAnimationFrame(trainingMotionScan);
   }
   if (name === "outputs") { loadRuns(); if (S.outputsOpen) loadOutputs(); }

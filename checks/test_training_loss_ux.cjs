@@ -104,3 +104,27 @@ assert.ok(css.includes('.lg-summary-row { display:flex; align-items:center; just
 for(const anchor of ['src:"/startup-pigeon.gif"','S.lossRequest!==request','trainingGraphKey(S.run)!==key','trainingStartupRun(r)','trainingOpenLog(true)','S.logFollowing=trainingLogAtEnd'])assert.ok(app.includes(anchor),anchor);
 assert.ok(css.includes(".fg-wait-pigeon"));assert.ok(css.includes(".fg-log-badge[data-state=failed]"));
 console.log("Startup placeholder, real run stages, run identity and log-follow regressions passed.");
+
+{
+  const html=fs.readFileSync(path.resolve(__dirname,"../src/fizgig/web/static/index.html"),"utf8");
+  assert.ok(html.indexOf('id="trainingMonitorSecondary"')<html.indexOf('id="runLoss"'),"Log remains above the graph as data arrives");
+  assert.equal((html.match(/id="runLoss"/g)||[]).length,1);
+  assert.ok(html.includes('id="trainingLogLatest"'));
+}
+(async()=>{
+  const S={run:{history_id:"old",lora:"old",started_at:1}};
+  const pending=[],rendered=[],sparks=[];
+  const begin=app.indexOf("function trainingGraphKey("),end=app.indexOf("function trainingHasLoss(",begin);
+  const from=app.indexOf("async function runLossTick("),to=app.indexOf("// a form value",from);
+  const tick=new Function("S","api","drawTrainingLoss","sideSpark",app.slice(begin,end)+app.slice(from,to)+"\nreturn runLossTick;")(S,()=>new Promise(resolve=>pending.push(resolve)),d=>rendered.push(d),d=>sparks.push(d));
+  const old=tick(true);
+  S.run={history_id:"new",lora:"new",started_at:2};
+  const fresh=tick(true);
+  pending[0]({points:[[1,1,.9],[2,1,.8]]});await old;
+  assert.equal(S.trainingLossData,null,"Old request cannot overwrite a new run");
+  const data={points:[[1,1,.2],[2,1,.1]]};
+  pending[1](data);await fresh;
+  assert.equal(S.trainingLossData,data);assert.equal(rendered.at(-1),data);
+  assert.equal(sparks.at(-1),data);
+  console.log("In-flight previous-run loss cannot overwrite fresh-run graphs.");
+})().catch(e=>{console.error(e);process.exitCode=1;});

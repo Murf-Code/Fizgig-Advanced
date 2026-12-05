@@ -7408,3 +7408,7 @@ body:has(.caption-removal-backdrop){overflow:hidden}
   #tab-training .fg-wait-pigeon { display:none; }
   #tab-training .fg-log-badge::before { animation:none!important; }
 }
+
+/* Run details precede graphs so the live console never moves on first data. */
+#tab-training .training-loss-region { grid-column:1/-1; min-width:0; }
+#tab-training .training-loss-region:empty { display:none; }
