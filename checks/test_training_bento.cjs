@@ -63,10 +63,10 @@ assert.ok(css.includes('@container training-workspace (min-width:1250px)'));
 // Advanced folders preserve original schema cards and suppress empty categories.
 {
   const {folders,folderFor,visible}=new Function(src+"\\nreturn {folders:TRAINING_MORE_FOLDERS,folderFor:trainingMoreFolderFor,visible:trainingMoreCardVisible};".replace("\\n","\n"))();
-  assert.equal(folders.length,4);
+  assert.equal(folders.length,3);
   assert.equal(folderFor("captions"),"data");
   assert.equal(folderFor("subjects"),"data");
-  assert.equal(folderFor("memory"),"optimization");
+  assert.equal(folderFor("memory"),"training");
   assert.equal(folderFor("other"),"files");
   assert.equal(folderFor("refmod"),"training");
   assert.equal(folderFor("future"),"training");
@@ -87,14 +87,14 @@ assert.ok(app.includes('more.querySelector(".training-more-panels").hidden=!sele
 assert.ok(css.includes('.training-more-panels[hidden] { display:none!important; }'));
 
  // The training folder is now modal-only: existing schema nodes remain in the form.
-assert.ok(src.includes('if(id!=="training")panels.append(folder)'));
-assert.ok(src.includes('host.append(more,dialog)'));
+assert.ok(src.includes('if(id!=="training"&&id!=="data")panels.append(folder)'));
+assert.ok(src.includes('host.append(more,dialog,dataDialog)'));
 assert.ok(src.includes('id:"trainingModelOpen"'));
 assert.ok(src.includes('id:"trainingModelDialog"'));
 assert.ok(src.includes('dialog.addEventListener("close"'));
 assert.ok(app.includes('if(!openTrainingModelDialog())return'));
 assert.ok(app.includes('if(on)$("trainingModelDialog")?.close()'));
-assert.ok(css.includes('training-more-tabs { grid-template-columns:repeat(2,minmax(0,1fr)); }'));
+assert.ok(css.includes('training-more-tabs { grid-template-columns:minmax(0,1fr); }'));
 assert.ok(css.includes('.training-model-dialog::backdrop'));
 {
   const dialog={open:false,showModal(){this.open=true;}};
@@ -152,7 +152,7 @@ assert.ok(css.includes('#tab-training .form-row.row-resume .field-label::after {
 assert.ok(src.includes('body.prepend(el("button",{type:"button",id:"trainingModelOpen"'));
 assert.ok(src.includes('text:"Training & model settings"'));
 assert.ok(app.includes('count.textContent=modelCount+" additional "'));
-assert.ok(css.includes('#sec-core-learning .training-model-open { display:flex; grid-column:1/-1;'));
+assert.ok(css.includes(':is(#sec-core-learning,#sec-core-parameters) .training-model-open { display:flex; grid-column:1/-1;'));
 assert.ok(css.includes('.training-model-open-copy strong { font-size:13px;'));
 
 // Setup and Training use the same folder button, panel surface, and responsive sizing.
@@ -182,3 +182,22 @@ assert.ok(css.includes('rotate(-90deg)'));
 assert.ok(css.includes('.training-mode-page:has(input:focus-visible)'));
 assert.ok(css.includes('.training-mode-page:has(input:disabled)'));
 assert.ok(css.includes(':is(.training-mode-page,.training-mode-edge,.training-mode-face) { transition:none!important; }'));
+
+// Data and captions use the existing modal idiom, with a mask-only label when appropriate.
+assert.ok(src.includes('id:"trainingDataOpen"'));
+assert.ok(src.includes('id:"trainingDataDialog"'));
+assert.ok(app.includes('if(!openTrainingDataDialog())return;'));
+assert.ok(app.includes('if(on)$("trainingDataDialog")?.close()'));
+assert.ok(app.includes('dataCards.length===1&&dataCards[0].id==="sec-masks"'));
+assert.ok(app.includes('masksOnly?"Masked training":"Data & captions"'));
+assert.ok(app.includes('dataFolder.querySelectorAll(".section-card[data-section]")'));
+{
+ const dialog={open:false,showModal(){this.open=true;}};
+ const button={hidden:false,disabled:false,setAttribute(k,v){this[k]=v;}};
+ const nodes={trainingDataDialog:dialog,trainingDataOpen:button,trainingForm:{inert:false},trainingSettingsLeaf:{inert:false},"tab-training":{classList:{contains:()=>true}},trainingDataClose:{focus(){}}};
+ const open=new Function("$",app.slice(app.indexOf("function openTrainingDataDialog("),app.indexOf("function trainingSettingsLinks("))+"\nreturn openTrainingDataDialog;")(id=>nodes[id]);
+ assert.equal(open(),true);assert.equal(button["aria-expanded"],"true");
+ dialog.open=false; nodes.trainingForm.inert=true;assert.equal(open(),false);assert.equal(dialog.open,false);
+ nodes.trainingForm.inert=false;button.hidden=true;assert.equal(open(),false);
+ button.hidden=false;nodes.trainingSettingsLeaf.inert=true;assert.equal(open(),false);
+}
