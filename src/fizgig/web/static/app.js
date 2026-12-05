@@ -1243,6 +1243,29 @@ function renderRow(r, compactSection = false) {
     }
     const helpButton = compactHelp?.btn || explain?.btn;
     wrap.append(helpButton ? el("div", {class: "explain-line"}, lab, helpButton) : lab);
+  } else if (r.kind === "radio" && r.key === "FAMILY_KIND") {
+    // A compact sideways page stack, backed by the original schema radios.
+    // Native checked/disabled state keeps presets, queue, resume and keyboard navigation in sync.
+    const box = el("div",{class:"training-mode-pages",role:"radiogroup","aria-label":r.label});
+    const modes = [
+      [/^standard/i,"Standard LoRA","Subject, style or concept"],
+      [/^edit/i,"Edit","Original + edited photo pairs"],
+      [/^slider/i,"Slider","A dial between two looks"],
+      [/^fine.?tune/i,"Fine-tune","Train the whole model"]
+    ];
+    for(const c of r.choices){
+      const mode=modes.find(m=>m[0].test(c));
+      const name=mode?.[1] || c, description=mode?.[2] || "";
+      const rb=el("input",{type:"radio",name:"f_"+r.key,value:c,"aria-label":c,onchange:()=>{set(c);compactHelp?.refresh();}});
+      rb.checked=String(v)===c;
+      const lab=el("label",{class:"training-mode-page",title:c,"data-choice-help":c},
+        rb,el("span",{class:"training-mode-edge","aria-hidden":"true",text:name}),
+        el("span",{class:"training-mode-face","aria-hidden":"true"},
+          el("strong",{text:name}),el("span",{class:"training-mode-description",text:description})));
+      box.append(lab);
+    }
+    wrap.append(box);
+    input=box;
   } else if (r.kind === "radio") {
     const box = el("div", {class: "radio-row"});
     for (const c of r.choices) {
@@ -2841,7 +2864,7 @@ async function refreshState() {
       if (rb.value in off) rb.disabled = true;
       const lab = rb.closest("label");
       lab.classList.toggle("choice-off", rb.disabled);
-      lab.title = off[rb.value] || "";
+      lab.title = off[rb.value] || lab.dataset.choiceHelp || "";
     });
     // a greyed box shows what that run will really use (the Distilled's steps / CFG), the form's own value kept
     const shown = (S.state.shown || {})[k], box = $("f_" + k);
