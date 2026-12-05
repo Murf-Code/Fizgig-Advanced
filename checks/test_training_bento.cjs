@@ -85,3 +85,27 @@ assert.ok(!src.includes('more.open='));
 assert.ok(app.includes('S.trainingMoreFolder===folder.dataset.folder?"":folder.dataset.folder'));
 assert.ok(app.includes('more.querySelector(".training-more-panels").hidden=!selected'));
 assert.ok(css.includes('.training-more-panels[hidden] { display:none!important; }'));
+
+ // The training folder is now modal-only: existing schema nodes remain in the form.
+assert.ok(src.includes('if(id!=="training")panels.append(folder)'));
+assert.ok(src.includes('host.append(more,dialog)'));
+assert.ok(src.includes('id:"trainingModelOpen"'));
+assert.ok(src.includes('id:"trainingModelDialog"'));
+assert.ok(src.includes('dialog.addEventListener("close"'));
+assert.ok(app.includes('if(!openTrainingModelDialog())return'));
+assert.ok(app.includes('if(on)$("trainingModelDialog")?.close()'));
+assert.ok(css.includes('training-more-tabs { grid-template-columns:repeat(3,minmax(0,1fr)); }'));
+assert.ok(css.includes('.training-model-dialog::backdrop'));
+{
+  const dialog={open:false,showModal(){this.open=true;}};
+  const button={hidden:false,disabled:false,setAttribute(k,v){this[k]=v;}};
+  const nodes={trainingModelDialog:dialog,trainingModelOpen:button,trainingForm:{inert:false},
+    trainingSettingsLeaf:{inert:false},"tab-training":{classList:{contains:()=>true}},
+    trainingModelClose:{focus(){}}};
+  const open=new Function("$",app.slice(app.indexOf("function openTrainingModelDialog("),app.indexOf("function trainingSettingsLinks("))+"\nreturn openTrainingModelDialog;")(id=>nodes[id]);
+  assert.equal(open(),true);assert.equal(dialog.open,true);assert.equal(button["aria-expanded"],"true");
+  dialog.open=false;nodes.trainingForm.inert=true;assert.equal(open(),false);assert.equal(dialog.open,false);
+  nodes.trainingForm.inert=false;button.hidden=true;assert.equal(open(),false);
+  button.hidden=false;nodes.trainingSettingsLeaf.inert=true;assert.equal(open(),false);
+}
+console.log("Training & model popup placement, search routing and lock checks passed.");

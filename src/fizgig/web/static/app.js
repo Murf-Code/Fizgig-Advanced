@@ -425,6 +425,7 @@ function trainingLeaf(page, {focus = false, restore = true} = {}) {
   const visible = $("tab-training").classList.contains("active");
   const positions = S.trainingLeafScroll || (S.trainingLeafScroll = {});
   if (old !== page && visible && restore) positions[old] = [pane?.scrollTop || 0, window.scrollY];
+  if (!settings) $("trainingModelDialog")?.close();
   stage.dataset.leaf = page;
   const front = $(settings ? "trainingSettingsLeaf" : "trainingMonitorLeaf");
   const back = $(settings ? "trainingMonitorLeaf" : "trainingSettingsLeaf");
@@ -450,7 +451,9 @@ function trainingLeaf(page, {focus = false, restore = true} = {}) {
 function trainingReveal(node, target = null) {
   if (!node?.isConnected || node.closest("#trainingForm[inert]")) return;
   const folder=node.closest(".training-more-folder");
-  if(folder){
+  if(folder?.dataset.folder==="training"){
+    if(!openTrainingModelDialog())return;
+  }else if(folder){
     S.trainingMoreFolder=folder.dataset.folder;
     trainingSettingsLinks();
   }
@@ -472,6 +475,17 @@ function trainingReveal(node, target = null) {
   clearTimeout(node._trainingHitTimer);
   node._trainingHitTimer=setTimeout(()=>node.classList.remove("training-search-hit"),1900);
 }
+function openTrainingModelDialog() {
+  const dialog=$("trainingModelDialog"), button=$("trainingModelOpen");
+  if(!dialog||!button||button.hidden||button.disabled||$("trainingForm").inert||
+      $("trainingSettingsLeaf").inert||!$("tab-training").classList.contains("active"))return false;
+  if(!dialog.open){
+    dialog.showModal();
+    button.setAttribute("aria-expanded","true");
+    $("trainingModelClose").focus({preventScroll:true});
+  }
+  return true;
+}
 function trainingSettingsLinks() {
   const tabs=$("trainingSectionLinks"), more=$("trainingMoreSettings");
   if(!tabs||!more)return;
@@ -480,8 +494,18 @@ function trainingSettingsLinks() {
   const selected=available.find(p=>p.dataset.folder===S.trainingMoreFolder);
   S.trainingMoreFolder=selected?.dataset.folder||"";
   const locked=$("trainingForm").inert;
+  const modelFolder=$("training-more-training"), modelButton=$("trainingModelOpen");
+  const modelAvailable=!!modelFolder&&[...modelFolder.querySelectorAll(".section-card[data-section]")].some(trainingMoreCardVisible);
+  if(modelButton){
+    modelButton.hidden=!modelAvailable;
+    modelButton.disabled=locked;
+    if(modelAvailable&&modelButton.closest(".training-core-card"))
+      modelButton.closest(".training-core-card").hidden=false;
+  }
+  const modelDialog=$("trainingModelDialog");
+  if(modelDialog?.open&&(locked||!modelAvailable))modelDialog.close();
   for(const folder of folders)folder.hidden=folder!==selected;
-  for(const folder of folders){
+  for(const folder of [...folders,...(modelFolder?[modelFolder]:[])]){
     for(const card of folder.querySelectorAll(".section-card[data-section]"))
       card.classList.toggle("training-more-empty",!trainingMoreCardVisible(card));
   }
@@ -587,7 +611,7 @@ function wireTrainingWorkspace() {
   });
   document.addEventListener("keydown",e=>{
     if ((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="k"&&$("tab-training").classList.contains("active") &&
-        !document.querySelector(".modal.active") && $("lightbox").style.display==="none") {
+        !document.querySelector(".modal.active, dialog[open]") && $("lightbox").style.display==="none") {
       e.preventDefault(); trainingLeaf("settings"); input.focus(); input.select();
     }
   });
@@ -654,7 +678,13 @@ function buildTrainingBento(host,strip,links) {
     for(const key of def.keys)trainingCoreSlot(host,key,body);
     if(def.id==="memory" && body.querySelector('[data-training-key="BLOCKS_SWAP"]'))
       body.append(el("div",{class:"training-block-estimate",id:"trainingBlockMemoryEstimate",hidden:true}));
-    if(!body.children.length&&def.id!=="memory")continue;
+    if(def.id==="learning"){
+      card.querySelector(".card-title").append(el("button",{type:"button",id:"trainingModelOpen",
+        class:"btn btn-sm training-model-open",text:"Training & model",hidden:true,
+        "aria-haspopup":"dialog","aria-controls":"trainingModelDialog","aria-expanded":"false",
+        title:"Additional training and model settings",onclick:openTrainingModelDialog}));
+    }
+    if(!body.children.length&&def.id!=="memory"&&def.id!=="learning")continue;
     if(after)after.after(card);else host.prepend(card);
     after=card;
   }
@@ -675,7 +705,28 @@ function buildTrainingBento(host,strip,links) {
   const folders=new Map(TRAINING_MORE_FOLDERS.map(f=>[f.id,el("div",{
     class:"training-more-folder",id:"training-more-"+f.id,"data-folder":f.id,"data-title":f.title,
     role:"region","aria-label":f.title,hidden:true})]));
-  for(const folder of folders.values())panels.append(folder);
+  const modelFolder=folders.get("training");
+  modelFolder.hidden=false;
+  const close=el("button",{type:"button",class:"btn btn-sm",id:"trainingModelClose",text:"Done"});
+  const dialog=el("dialog",{id:"trainingModelDialog",class:"training-model-dialog",
+    "aria-labelledby":"trainingModelDialogTitle"},
+    el("div",{class:"training-model-dialog-head"},
+      el("strong",{id:"trainingModelDialogTitle",text:"Training & model"}),close),
+    el("div",{class:"training-model-dialog-body"},modelFolder));
+  close.addEventListener("click",()=>dialog.close());
+  dialog.addEventListener("click",e=>{
+    if(e.target!==dialog)return;
+    const r=dialog.getBoundingClientRect();
+    if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dialog.close();
+  });
+  dialog.addEventListener("close",()=>{
+    if(!dialog.isConnected)return;
+    const button=$("trainingModelOpen");
+    button?.setAttribute("aria-expanded","false");
+    if(button&&!button.hidden&&!button.disabled&&!$("trainingSettingsLeaf").inert&&
+        $("tab-training").classList.contains("active"))button.focus({preventScroll:true});
+  });
+  for(const [id,folder] of folders)if(id!=="training")panels.append(folder);
   for(const n of originals){
     if(n.matches(".section-card[data-section]")){
       const folder=folders.get(trainingMoreFolderFor(n.dataset.section));
@@ -690,7 +741,7 @@ function buildTrainingBento(host,strip,links) {
     }
   }
   body.append(panels);
-  host.append(more);
+  host.append(more,dialog);
   trainingCoreSync(host);
 }
 /* TRAINING_BENTO_END */
@@ -701,7 +752,7 @@ function renderSections(tab, host) {
   // Preserve existing model/preset DOM and listeners through form redraws.
   if(identity&&host.contains(identity))host.before(identity);
   if(links&&host.contains(links))host.before(links);
-  if(tab==="training"){ S.outputDirectoryRow?.remove(); S.outputDirectoryRow=null; }
+  if(tab==="training"){ $("trainingModelDialog")?.close(); S.outputDirectoryRow?.remove(); S.outputDirectoryRow=null; }
   host.innerHTML = "";
   if (!S.secShut) S.secShut = {};
   for (const sec of S.fam.form.sections.filter((s) => s.tab === tab)) {
@@ -4774,6 +4825,7 @@ function ctxLock() {
   const on = ctxKind() === "run" && training();
   const parts = [$("trainingForm"), $("datasetsCard"), $("imageFolder").closest(".section-card"),
     ...document.querySelectorAll(".preset-row"), ...[...document.querySelectorAll(".family-pick")].map((x) => x.parentElement)];
+  if(on)$("trainingModelDialog")?.close();
   for (const p of parts) if (p) p.inert = on;
   if($("prefsModelOutput"))$("prefsModelOutput").inert=ctxKind()==="run";
   $("btnQueue").disabled = on;        // (the Check settings button is gone from the Start tab)
@@ -19981,6 +20033,7 @@ function showTab(name) {
     return;
   }
   if (name !== "prep" && S.me && S.me.dirty) meSave();      // leaving Image Prep saves the mask being edited
+  if(name!=="training")$("trainingModelDialog")?.close();
   if (name !== activeTab()) ctxOnTab();                     // the job on show finished: the view moves on now
   // each tab keeps its own scroll place: back on Training, the loss chart is where you left it (the tabs share one
   // scrolling pane; a phone scrolls the page itself). Read before anything below scrolls (the tab button's
