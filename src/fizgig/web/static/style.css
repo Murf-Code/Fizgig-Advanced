@@ -2747,6 +2747,14 @@ a.pick-pill-vast:hover { border-color: var(--success); }
   align-items: center; justify-content: center; gap: 14px; color: var(--text-secondary); font-size: 11pt; }
 .boot-cover.done { display: none; }
 .boot-spin { width: 28px; height: 28px; border-width: 3px; }
+.boot-cover.has-pigeon { background: #0d0c10; color: #c7bfcf; }
+.boot-pigeon { display:block; width:auto; height:auto; max-width:min(80vw,309px); max-height:min(62vh,623px); object-fit:contain; }
+.boot-pigeon[hidden], .boot-spin[hidden] { display:none; }
+@media (prefers-reduced-motion:reduce) {
+  .boot-pigeon { display:none; }
+  .boot-spin { animation:none; }
+  .boot-tip { animation:none; }
+}
 .boot-tip { display: flex; align-items: center; gap: 10px; max-width: calc(100% - 32px); margin: 18px 16px 0;
   padding: 8px 16px 8px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg-surface);
   color: var(--text-explain); font-size: 10.5pt; animation: boot-tip-in .5s ease-out .15s both; }
