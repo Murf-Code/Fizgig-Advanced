@@ -44,7 +44,7 @@ assert.ok(app.includes('trainingCoreSlot(host,"LORA_NAME"'));
 assert.ok(css.includes('#sec-output:not(:has(.form-row[data-key]))'));
 
 // Responsive bento uses the same real setting nodes and planner, with a distinct estimate area.
-assert.ok(src.includes('id:"trainingBlockMemoryEstimate"'));
+assert.ok(!src.includes('id:"trainingBlockMemoryEstimate"'));
 assert.ok(app.includes('const target = separate || note;'));
 assert.ok(app.includes('target.append(live);'));
 assert.ok(css.includes('@container training-leaf (min-width:1150px)'));
@@ -142,7 +142,7 @@ console.log("Training & model popup placement, search routing and lock checks pa
  assert.equal((app.match(/body\.append\(buildVramVisualizer\(\)\)/g)||[]).length,1);
  assert.ok(!app.includes('if (sec.id === "optimizer" && r && r.key === "OPTIMIZER_ARGS")'));
  assert.ok(app.includes('document.querySelector("#trainingMemoryVisualizer")'));
- assert.ok(css.includes('#sec-core-memory .optimizer-vram { grid-column:2; grid-row:1/span 2; }'));
+ assert.ok(css.includes('#sec-core-memory .optimizer-vram { grid-column:2/-1; grid-row:1/span 2; }'));
  assert.ok(css.includes('#sec-core-memory .optimizer-vram { order:1; grid-column:1/-1; }'));
 }
 
@@ -162,3 +162,11 @@ assert.ok(css.includes('.training-section-links:not(.training-more-tabs) button 
 assert.ok(!css.includes('.training-more-tabs .training-monitor-tab {'));
 assert.ok(!css.includes('.training-more-tabs .training-monitor-tab[aria-expanded=true]'));
 assert.ok(app.includes('type:"button",class:"training-monitor-tab",disabled:locked'));
+
+// The primary visualizer owns the full planner disclosure, not a second card.
+assert.ok(!app.includes('id:"trainingBlockMemoryEstimate"'));
+assert.ok(!css.includes('.training-block-estimate'));
+assert.ok(app.includes('detail.append(memoryPlannerDetails(plan,plannerSummary,{consolidated:true}))'));
+assert.ok(app.includes('!plan.optimizer_only && !consolidated'));
+assert.ok(app.includes('S.state?.kind !== "finetune"'));
+for(const anchor of ['Launch budget (with allowances)','Launch budget breakdown','Maximum staged transfer pool','Modeled CPU replay snapshots','Insufficient system RAM'])assert.ok(app.includes(anchor));
