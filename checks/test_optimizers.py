@@ -493,6 +493,20 @@ onValue({key: "OPTIMIZER_TYPE"}, "prodigy");
 onValue({key: "OPTIMIZER_TYPE"}, "automagic3");
 if (S.values.LEARNING_RATE !== "1e-6") throw new Error("Expected LR 1e-6 for automagic3, got " + S.values.LEARNING_RATE);
 if (S.values.OPTIMIZER_ARGS !== "") throw new Error("Expected args cleared for automagic3, got " + S.values.OPTIMIZER_ARGS);
+// 6. A LoRA -> Fine-tune -> LoRA roundtrip preserves the exact recipe.
+const kind = {key:"FAMILY_KIND", sets:{"Fine-tune":{OPTIMIZER_TYPE:"adafactor",LEARNING_RATE:"2e-5",ADAPTIVE_LR:false}}};
+S.values.FAMILY_KIND = "Standard LoRA";
+Object.assign(S.values,{OPTIMIZER_TYPE:"polaris_me",OPTIMIZER_ARGS:"magnitude_scale=2.5 compile=False",LEARNING_RATE:"0.018",ADAPTIVE_LR:true});
+const recipe = Object.fromEntries(["OPTIMIZER_TYPE","OPTIMIZER_ARGS","LEARNING_RATE","ADAPTIVE_LR"].map(k=>[k,S.values[k]]));
+onValue(kind,"Fine-tune");
+if(S.values.OPTIMIZER_TYPE!=="adafactor"||S.values.LEARNING_RATE!=="2e-5")throw new Error("Fine-tune recipe not applied");
+onValue(kind,"Standard LoRA");
+for(const [k,v] of Object.entries(recipe))if(S.values[k]!==v)throw new Error("LoRA recipe not restored: "+k);
+if("_LORA_OPTIMIZER" in S.values)throw new Error("Stale LoRA recipe snapshot");
+// 7. Legacy saved forms containing only the optimizer name still return safely.
+Object.assign(S.values,{FAMILY_KIND:"Fine-tune",OPTIMIZER_TYPE:"adafactor",OPTIMIZER_ARGS:"",LEARNING_RATE:"2e-5",_LORA_OPTIMIZER:"muon"});
+onValue(kind,"Standard LoRA");
+if(S.values.OPTIMIZER_TYPE!=="muon"||S.values.LEARNING_RATE!=="1e-4"||S.values.OPTIMIZER_ARGS!==MUON_DEFAULT_ARGS)throw new Error("Legacy optimizer restore failed");
 console.log("JS_OK");
 """
     res = subprocess.run(["node", "-e", script], capture_output=True, text=True)

@@ -2432,14 +2432,30 @@ function onValue(r, val) {
   if (r.key === "OPTIMIZER_ARGS" || r.key === "OPTIMIZER_TYPE") syncInputs(["OPTIMIZER_TYPE"]);
   if (r.key === "CAPTION_TRIGGER_WORD") { S.trigger = String(val).trim(); $("capTrigger").value = S.trigger; saveTriggerSoon(S.trigger); }
   const extra = r.sets && r.sets[val];            // a kind of training that also sets others (Fine-tune's LR)
-  // Fine-tune sets Adafactor (#312): the LoRA optimizer is kept, and comes back when another kind is picked
+  // Fine-tune sets Adafactor (#312). Keep the complete LoRA optimizer recipe,
+  // including its rate and adaptive toggle, when moving between training kinds.
   const ftOpt = (k) => !!(r.sets && r.sets[k] && "OPTIMIZER_TYPE" in r.sets[k]);
-  if (r.sets && prev !== val && ftOpt(val) && !ftOpt(prev)) S.values._LORA_OPTIMIZER = S.values.OPTIMIZER_TYPE;
+  if (r.sets && prev !== val && ftOpt(val) && !ftOpt(prev)) {
+    const keys = ["OPTIMIZER_TYPE", "OPTIMIZER_ARGS", "LEARNING_RATE", "ADAPTIVE_LR"];
+    S.values._LORA_OPTIMIZER = Object.fromEntries(keys.filter(k => S.values[k] !== undefined).map(k => [k,S.values[k]]));
+  }
   if (extra) { Object.assign(S.values, extra); syncInputs(Object.keys(extra)); }
   if (r.sets && prev !== val && ftOpt(prev) && !ftOpt(val) && S.values._LORA_OPTIMIZER) {
     const back = S.values._LORA_OPTIMIZER;
     delete S.values._LORA_OPTIMIZER;
-    S.values.OPTIMIZER_TYPE = back; optimizerPicked("adafactor", back); syncInputs(["OPTIMIZER_TYPE"]);
+    if (typeof back === "string") {
+      // Older saved forms only kept the optimizer name; reconstruct a safe
+      // starting rate using the normal optimizer selection path.
+      S.values.OPTIMIZER_TYPE = "adafactor";
+      S.values.LEARNING_RATE = familyDefaultLr();
+      syncInputs(["LEARNING_RATE"]);
+      onValue({key:"OPTIMIZER_TYPE"}, back);
+    } else {
+      const keys = ["OPTIMIZER_TYPE", "OPTIMIZER_ARGS", "LEARNING_RATE", "ADAPTIVE_LR"];
+      const restored = Object.fromEntries(keys.filter(k => Object.hasOwn(back,k)).map(k => [k,back[k]]));
+      Object.assign(S.values, restored);
+      syncInputs(Object.keys(restored));
+    }
   }
   if (r.timesteps && r.timesteps[val]) {           // a Model Area with its own timestep window
     [S.values.MIN_TIMESTEP, S.values.MAX_TIMESTEP] = r.timesteps[val];
