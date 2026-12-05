@@ -6797,11 +6797,6 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training #trainingForm > .training-model-preset .preset-row > #presetSave { white-space:nowrap; min-height:30px; }
 #tab-training #trainingForm > .training-model-preset .preset-row > #presetNote { grid-column:1/-1; }
 #tab-training #trainingForm > .training-model-preset .training-identity-output .form-row { margin:0; }
-#tab-training .training-block-estimate { grid-column:1/-1; min-width:0; font-size:11.5px; }
-#tab-training .training-block-estimate[hidden],
-#tab-training #sec-core-memory:has(.training-core-slot[data-training-key="BLOCKS_SWAP"][hidden]) .training-block-estimate { display:none!important; }
-#tab-training .training-block-estimate .block-memory-summary { padding:8px 10px; gap:5px; }
-#tab-training .training-block-estimate .block-memory-rows { gap:4px 12px; }
 #tab-training #sec-core-memory .optimizer-vram { align-self:start; }
 #tab-training #sec-core-distribution .timestep-map-plot { max-height:none; width:100%; height:auto; }
 #tab-training #sec-core-distribution .timestep-map { padding:8px 10px; }
@@ -6825,13 +6820,11 @@ body:has(.caption-removal-backdrop){overflow:hidden}
   #tab-training #trainingForm > #sec-core-memory { grid-column:1/-1; }
   #tab-training #trainingForm > #sec-core-memory > .card-content,
   #tab-training #trainingForm > #sec-core-memory > .card-content:not(.collapsed) {
-    grid-template-columns:minmax(145px,.8fr) minmax(0,2fr) minmax(230px,1.2fr); gap:8px 12px;
+    grid-template-columns:minmax(145px,.8fr) minmax(0,3.2fr); gap:8px 12px;
   }
   #tab-training #sec-core-memory .training-core-slot[data-training-key="FAMILY_PRECISION"] { grid-column:1; grid-row:1; }
   #tab-training #sec-core-memory .training-core-slot[data-training-key="BLOCKS_SWAP"] { grid-column:1; grid-row:2; }
-  #tab-training #sec-core-memory .training-block-estimate { grid-column:3; grid-row:1/span 2; }
-  #tab-training #sec-core-memory .optimizer-vram { grid-column:2; grid-row:1/span 2; }
-  #tab-training #sec-core-memory:not(:has(.training-block-estimate:not([hidden]))) .optimizer-vram { grid-column:2/-1; }
+  #tab-training #sec-core-memory .optimizer-vram { grid-column:2/-1; grid-row:1/span 2; }
   #tab-training #trainingForm > :is(#sec-core-parameters,#sec-core-learning,#sec-core-distribution) { align-self:stretch; }
 }
 @container training-leaf (min-width:700px) and (max-width:1149px) {
@@ -6955,10 +6948,9 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 .system-ram-details .system-ram-assumptions { margin-top:6px; }
 .system-ram-details .vram-optimizer-rows { gap:3px; }
 
-/* The primary visualizer precedes the optional text summary on stacked layouts. */
+/* Keep the single memory visualizer full width on stacked layouts. */
 @container training-leaf (max-width:1149px) {
   #tab-training #sec-core-memory .optimizer-vram { order:1; grid-column:1/-1; }
-  #tab-training #sec-core-memory .training-block-estimate { order:2; grid-column:1/-1; }
 }
 
 /* Resume labels stay intact beneath the field title, even in compact training cards. */
@@ -7105,3 +7097,7 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training .training-loss-compact .lg-header-inspector:empty { display:none; }
 #tab-training .training-loss-compact .lg-header-inspector::-webkit-scrollbar { display:none; }
 #tab-training .training-loss-compact .lg-header-inspector > .lg-inspector-value { flex:none; white-space:nowrap; }
+
+#tab-training .total-vram-detail > .block-memory-detail-body { padding:8px 0; border-top:1px solid var(--border); }
+#tab-training .total-vram-detail .block-memory-row { flex-wrap:nowrap; }
+#tab-training .total-vram-detail .block-memory-row > b { text-align:right; flex:none; max-width:55%; }
