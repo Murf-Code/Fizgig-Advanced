@@ -788,7 +788,8 @@ function renderSections(tab, host) {
       head.addEventListener("keydown",e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();head.click();}});
     }
     if (sec.help) {         // the card's video, a link across the top of the card
-      body.append(el("a", {class: "sec-video", href: sec.help.href, target: "_blank", rel: "noopener"},
+      const compactVideo = tab === "training" && sec.id === "subjects";
+      body.append(el("a", {class: "sec-video" + (compactVideo ? " sec-video-compact" : ""), href: sec.help.href, target: "_blank", rel: "noopener", title:sec.help.text + " · " + (sec.help.sub || "Watch on YouTube")},
         el("span", {class: "sec-video-play", text: "▶"}),
         el("span", {class: "sec-video-text"}, el("b", {text: sec.help.text}),
           el("span", {class: "sec-video-sub", text: sec.help.sub || "Watch on YouTube"}))));
@@ -797,7 +798,7 @@ function renderSections(tab, host) {
     const groups = {}, folds = {};
     for (const r of sec.rows) {
       if (r && r.place) continue;                     // a placed row is drawn elsewhere
-      const row = renderRow(r);
+      const row = renderRow(r, tab === "training" && COMPACT_TRAINING_SECTIONS.has(sec.id));
       if (r && r.timestep_map) {
         body.append(el("div", {class: "timestep-map-row"}, row, buildTimestepMap(r.timestep_map)));
         continue;
@@ -1082,6 +1083,7 @@ function advancedInto(body, ownerKey, row) {
 
 // Compact help across the primary parameter, learning and distribution cards.
 const COMPACT_LEARNING_HELP_KEYS = new Set(TRAINING_CORE_CARDS.filter(card => card.id !== "memory").flatMap(card => card.keys));
+const COMPACT_TRAINING_SECTIONS = new Set(["masks","captions","subjects"]);
 const COMPACT_SETTING_FALLBACKS = {
   FAMILY_KIND:"Choose the kind of training to run.",
   NETWORK_DIM:"Rank controls the capacity of the trainable low-rank adapter. Higher ranks use more parameters and memory.",
@@ -1092,6 +1094,7 @@ const COMPACT_SETTING_FALLBACKS = {
 function compactSettingReferenceNote(key, note) {
   // Only known informational notes move into help; unknown optimizer messages stay visible.
   if (key === "FAMILY_KIND" || key === "TIMESTEP_SPREAD") return true;
+  if (key === "FAMILY_PEOPLE_MODE") return note === "Fizgig LoRA Isolation is greyed out because it needs two or more subjects. Pick 2 subjects above to use it.";
   if (key !== "OPTIMIZER_TYPE") return false;
   return note === "PureSOAP: tested LR 0.00025, EMA 0.98. FP32 matrix factors; no full-model fine-tuning." ||
     note === "muon orthogonalizes 2D LoRA updates via Newton-Schulz; adjust_lr_fn=match_rms_adamw matches AdamW step sizes so standard learning rates (1e-4 to 2e-4) and schedulers apply.";
@@ -1103,15 +1106,18 @@ function compactLearningHelpText(r, value, reference = "") {
 }
 function compactLearningHelp(r) {
   const label = r.key === "ADAPTIVE_LR" ? "Adaptive LR" : r.label;
-  const box = el("div", {class:"row-explain compact-setting-help-box", id:"help_" + r.key, hidden:true});
+  const copy = el("div", {class:"compact-setting-help-copy"});
+  const box = el("div", {class:"row-explain compact-setting-help-box", id:"help_" + r.key, hidden:true}, copy);
+  if (r.link) box.append(el("a", {class:"inline-link compact-help-link", href:r.link.href, target:"_blank", rel:"noopener", text:r.link.text + " →"}));
   const btn = el("button", {type:"button", class:"explain-btn compact-setting-help", "aria-label":"Help: " + label,
     "aria-controls":box.id, "aria-expanded":"false"}, el("i", {"aria-hidden":"true"}));
   const refresh = () => {
     const note = S.state?.notes?.[r.key] || "";
     const reference = compactSettingReferenceNote(r.key, note) ? note : "";
-    const description = compactLearningHelpText(r, S.values[r.key], reference);
+    const disabledReason = S.state?.tips?.[r.key] || "";
+    const description = [...new Set([compactLearningHelpText(r, S.values[r.key], reference), disabledReason].filter(Boolean))].join("\n\n");
     btn.title = description;
-    if (box.textContent !== description) box.textContent = description;
+    if (copy.textContent !== description) copy.textContent = description;
   };
   btn.addEventListener("pointerenter", refresh);
   btn.addEventListener("focus", refresh);
@@ -1123,15 +1129,19 @@ function compactLearningHelp(r) {
   return {label, btn, box, refresh};
 }
 
-function renderRow(r) {
+function renderRow(r, compactSection = false) {
   // its kind sets its layout (style.css): boxes in the grid, switches as tiles, a choice of pills, files and notes
   // across the card - from the schema's row kind, so every model's form lays out the same way
   const kind = {check: "check", radio: "radio", note: "note", text: "wide", path: "wide", folder: "wide", shown: "wide",
     cadence: "cadence", split: "cadence", valpick: "wide", heading: "heading", valevery: "cadence"}[r.kind] || "field";
   const wrap = el("div", {class: "form-row kind-" + kind + (r.featured ? " row-featured" : "") +
     (r.boxed ? " row-boxed" : "") + (r.full ? " row-full" : ""), "data-key": r.key});
+  const compactHelp = (COMPACT_LEARNING_HELP_KEYS.has(r.key) || (compactSection && (r.hint || r.tip || r.explain || r.link || r.key === "FAMILY_PEOPLE_MODE"))) && !["note","heading","folders","blocks","cadence","split","valpick","valevery"].includes(r.kind) && !r.lines ? compactLearningHelp(r) : null;
+  if (compactHelp) wrap._compactHelp = compactHelp;
   if (r.kind === "shown") {                       // a value from elsewhere (the Start tab's folder), read-only here
-    const shownRow = el("div", {class: "field-row"}, el("span", {class: "field-label", text: r.label + ":"}),
+    const lab = el("span", {class: "field-label" + (compactHelp ? " compact-setting-label" : ""), text: compactHelp ? "" : r.label + ":"});
+    if (compactHelp) lab.append(el("span", {class:"compact-setting-label-text", text:compactHelp.label + ":"}), compactHelp.btn);
+    const shownRow = el("div", {class: "field-row"}, lab,
       el("input", {type: "text", class: "w-path", id: "note_" + r.key, readonly: true, tabindex: -1}));
     if (r.sets_training_folder) {                 // the training folder itself (an edit's Edited folder, #217): choosing
       shownRow.append(el("button", {class: "btn", text: "Choose…",          // it here sets the Start tab's
@@ -1140,7 +1150,8 @@ function renderRow(r) {
           $("imageFolder").value = p; $("imageFolder").dispatchEvent(new Event("change")); })}));
     }
     wrap.append(shownRow);
-    if (r.hint) wrap.append(el("div", {class: "field-hint", text: r.hint}));
+    if (compactHelp) wrap.append(compactHelp.box);
+    else if (r.hint) wrap.append(el("div", {class: "field-hint", text: r.hint}));
     return wrap;
   }
   if (r.kind === "heading") {                     // a small sub-heading grouping the rows after it
@@ -1149,7 +1160,9 @@ function renderRow(r) {
     return wrap;
   }
   if (r.kind === "note") {                        // its own text, and any the form's state writes (RefMod's tokens)
-    if (r.label) wrap.append(el("div", {class: r.hint_labels ? "field-label" : "field-hint", text: r.label}));
+    if (compactSection && r.key === "_subjects_intro") {
+      wrap.append(el("details", {class:"compact-subject-intro"}, el("summary", {text:"About subject isolation"}), el("p", {text:r.label})));
+    } else if (r.label) wrap.append(el("div", {class: r.hint_labels ? "field-label" : "field-hint", text: r.label}));
     wrap.append(el("div", {class: "field-hint row-note" + (r.hint_labels ? " hint-lines note-lines" : ""),
       id: "note_" + r.key}));
     return wrap;
@@ -1169,8 +1182,6 @@ function renderRow(r) {
   if (r.kind === "split") return splitRow(r, wrap);
   if (r.kind === "valpick") return valPickRow(r, wrap);
   if (r.kind === "valevery") return valEveryRow(r, wrap);
-  const compactHelp = COMPACT_LEARNING_HELP_KEYS.has(r.key) ? compactLearningHelp(r) : null;
-  if (compactHelp) wrap._compactHelp = compactHelp;
   const explain = !compactHelp && r.explain ? explainParts(r.explain) : null;
   if (r.kind === "check") {
     input = el("input", {type: "checkbox", id: "f_" + r.key, onchange: (e) => set(e.target.checked)});
@@ -1307,7 +1318,7 @@ function renderRow(r) {
     wrap.append(h);
   }
   if (r.bold) wrap.append(el("div", {class: "field-hint"}, el("b", {text: r.bold})));   // a line the row stresses
-  if (link) wrap.append(el("div", {class: "field-hint"}, link));
+  if (link && !compactHelp) wrap.append(el("div", {class: "field-hint"}, link));
   if (r.warn) wrap.append(el("div", {class: "field-hint tc-warn"}, r.warn, r.warn_link ? el("a", {class: "inline-link",
     target: "_blank", rel: "noopener", href: r.warn_link, text: " Best values: the Reddit discussion →"}) : ""));
   if (compactHelp) wrap.append(compactHelp.box);

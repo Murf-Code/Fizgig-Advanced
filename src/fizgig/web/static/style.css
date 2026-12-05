@@ -7005,3 +7005,49 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training .training-core-slot .compact-setting-help { width:20px; height:20px; }
 #tab-training .training-core-slot .compact-setting-help i { width:14px; height:14px; flex-basis:14px; }
 #tab-training .training-core-slot .kind-radio > .compact-setting-label { margin-bottom:4px; }
+
+/* Compact advanced settings: the Subjects card gets the full available width. */
+#tab-training .training-more-folder > #sec-subjects { grid-column:1/-1; }
+#tab-training #trainingForm :is(#sec-masks,#sec-captions,#sec-subjects) > .card-content:not(.collapsed) {
+  gap:8px 14px; padding:9px 13px 12px; align-items:start;
+}
+#tab-training :is(#sec-masks,#sec-captions,#sec-subjects) .compact-setting-label {
+  display:flex; align-items:center; gap:4px; margin:0; min-width:0;
+}
+#tab-training :is(#sec-masks,#sec-captions,#sec-subjects) .compact-setting-help { width:24px; height:24px; }
+#tab-training :is(#sec-masks,#sec-captions,#sec-subjects) .kind-check {
+  padding:4px 0; border:0; background:transparent; border-radius:0;
+}
+#tab-training :is(#sec-masks,#sec-captions,#sec-subjects) .kind-check > .explain-line { gap:4px; min-height:28px; }
+#tab-training :is(#sec-masks,#sec-captions,#sec-subjects) .kind-check .checkbox-label {
+  align-items:center; font-weight:500; font-size:13px;
+}
+#tab-training :is(#sec-masks,#sec-captions,#sec-subjects) .kind-check > .row-note:not(:empty) { padding:5px 8px; }
+#tab-training :is(#sec-masks,#sec-captions,#sec-subjects) .kind-radio > .compact-setting-label { margin-bottom:4px; }
+#tab-training :is(#sec-masks,#sec-captions,#sec-subjects) .radio-row { gap:5px; }
+#tab-training :is(#sec-masks,#sec-captions,#sec-subjects) .radio-row label { padding:5px 9px; font-size:12px; }
+#tab-training #sec-masks .form-row[data-key="MASKED_TRAINING"] { grid-column:1/-1; }
+#tab-training .compact-help-link { display:inline-block; margin-top:5px; }
+#tab-training #sec-subjects .sec-video-compact {
+  grid-column:1/-1; display:inline-flex; align-items:center; justify-self:start;
+  gap:7px; margin:0; padding:3px 0; max-width:100%; background:none; border:0; box-shadow:none;
+}
+#tab-training #sec-subjects .sec-video-compact .sec-video-play {
+  width:20px; height:20px; font-size:10px; padding-left:1px;
+}
+#tab-training #sec-subjects .sec-video-compact .sec-video-text { font-size:12px; }
+#tab-training #sec-subjects .sec-video-compact .sec-video-sub { display:none; }
+#tab-training #sec-subjects .sec-video-compact:hover .sec-video-text { text-decoration:underline; }
+#tab-training #sec-subjects .form-row[data-key="_subjects_intro"] { margin:0; }
+#tab-training #sec-subjects .compact-subject-intro { font-size:12px; color:var(--text-secondary); }
+#tab-training #sec-subjects .compact-subject-intro summary { cursor:pointer; color:var(--text-secondary); }
+#tab-training #sec-subjects .compact-subject-intro p { margin:6px 0 0; line-height:1.45; }
+#tab-training #sec-subjects .form-row[data-key="_subjects_intro"] > .row-note:empty { display:none; }
+#tab-training #sec-subjects .form-row[data-key="FAMILY_PEOPLE_MODE"] { grid-column:1/-1; }
+@container training-leaf (min-width:850px) {
+  #tab-training #trainingForm #sec-subjects > .card-content:not(.collapsed) { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  #tab-training #sec-subjects > .card-content > .sec-video-compact,
+  #tab-training #sec-subjects > .card-content > .form-row[data-key="_subjects_intro"],
+  #tab-training #sec-subjects > .card-content > .form-row[data-key="FAMILY_SUBJECTS"],
+  #tab-training #sec-subjects > .card-content > .form-row[data-key="_subject1_folder"] { grid-column:auto; }
+}

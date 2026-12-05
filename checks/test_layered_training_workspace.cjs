@@ -134,3 +134,18 @@ assert.ok(app.includes('text: name || label, title: name || label'));
   assert.ok(help({key:"NETWORK_DIM",label:"Network Dim (Rank)"},32).includes("capacity"));
   assert.ok(css.includes('[data-key="DATASET_MEGAPIXELS"],[data-key="CLIP_MEGAPIXELS"]) > .field-row::after'));
 }
+
+{
+  const begin=app.indexOf("const COMPACT_SETTING_FALLBACKS"),end=app.indexOf("function compactLearningHelp(",begin);
+  const {help,reference}=new Function(app.slice(begin,end)+"\nreturn {help:compactLearningHelpText,reference:compactSettingReferenceNote};")();
+  const reason="Fizgig LoRA Isolation is greyed out because it needs two or more subjects. Pick 2 subjects above to use it.";
+  assert.equal(reference("FAMILY_PEOPLE_MODE",reason),true);
+  assert.equal(reference("FAMILY_PEOPLE_MODE","Moved to another isolation mode"),false);
+  assert.equal(reference("TAG_DROPOUT","A percentage from 0 to 100."),false);
+  assert.equal(reference("TAG_VARIANTS","Estimated cache cost"),false);
+  assert.ok(help({key:"FAMILY_PEOPLE_MODE",label:"Subject isolation",hint:"Modes explained"},"Off",reason).includes(reason));
+  assert.ok(app.includes('new Set(["masks","captions","subjects"])'));
+  assert.ok(app.includes('if (link && !compactHelp)'));
+  assert.ok(app.includes('class:"compact-help-link"') || app.includes('class:"inline-link compact-help-link"'));
+  assert.ok(css.includes('.training-more-folder > #sec-subjects { grid-column:1/-1; }'));
+}
