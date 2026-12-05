@@ -542,8 +542,8 @@ function wireTrainingWorkspace() {
 const TRAINING_CORE_CARDS = [
   {id:"parameters",title:"Training parameters",keys:["FAMILY_KIND","NETWORK_DIM","NETWORK_ALPHA","LOKR_FACTOR","DATASET_MEGAPIXELS","MAX_TRAIN_EPOCHS","BATCH_SIZE","NETWORK_TYPE"]},
   {id:"learning",title:"Optimizer & learning rate",keys:["OPTIMIZER_TYPE","LEARNING_RATE","ADAPTIVE_LR","FAMILY_EMA","KREA2_TRAINING_METHOD"]},
-  {id:"memory",title:"Memory & precision",keys:["FAMILY_PRECISION","BLOCKS_SWAP"]},
-  {id:"distribution",title:"Training Step Distribution",keys:["TIMESTEP_SPREAD"]}
+  {id:"distribution",title:"Training Step Distribution",keys:["TIMESTEP_SPREAD"]},
+  {id:"memory",title:"Memory & precision",keys:["FAMILY_PRECISION","BLOCKS_SWAP"]}
 ];
 function trainingCoreSlot(host,key,body) {
   const row=[...host.querySelectorAll(".section-card[data-section] .form-row[data-key]")].find(n=>n.dataset.key===key);
@@ -581,6 +581,8 @@ function buildTrainingBento(host,strip,links,expanded) {
     const card=el("div",{class:"section-card training-core-card",id:"sec-core-"+def.id,"data-training-core":def.id},
       el("div",{class:"card-title",text:def.title}),body);
     for(const key of def.keys)trainingCoreSlot(host,key,body);
+    if(def.id==="memory" && body.querySelector('[data-training-key="BLOCKS_SWAP"]'))
+      body.append(el("div",{class:"training-block-estimate",id:"trainingBlockMemoryEstimate",hidden:true}));
     if(!body.children.length&&def.id!=="memory")continue;
     if(after)after.after(card);else host.prepend(card);
     after=card;
@@ -1775,14 +1777,18 @@ function blockSwapMemorySummary(plan) {
 }
 
 function showVramPlan(note, plan) {
-  // Preserve schema-provided notes, and remember disclosure across async estimates.
-  const previous = note.querySelector(".vram-plan-live");
+  // Give the full estimate its own space in the bento without changing the planner or its warnings.
+  const separate = note.closest("#sec-core-memory") ? $("trainingBlockMemoryEstimate") : null;
+  const target = separate || note;
+  const previous = target.querySelector(".vram-plan-live");
   const wasOpen = previous?.querySelector("details")?.open ?? !!S._vramDetailsOpen;
   previous?.remove();
-  note.classList.toggle("block-swap-memory-note",!!plan && !plan.optimizer_only);
-  if (!plan || plan.optimizer_only) return;
+  const visible = !!plan && !plan.optimizer_only;
+  note.classList.toggle("block-swap-memory-note",visible && !separate);
+  if(separate)separate.hidden=!visible;
+  if (!visible) return;
   const live = el("div",{class:"vram-plan-live"});
-  note.append(live);
+  target.append(live);
   if (plan.pending) { live.append(el("div",{class:"block-memory-pending",text:"Estimating memory…"})); return; }
   if (plan.unavailable) { live.append(el("div",{class:"block-memory-pending",text:plan.reason || "Memory estimate unavailable."})); return; }
   const summary = blockSwapMemorySummary(plan);
