@@ -2420,10 +2420,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                           manual_vram=requested_precision != "auto" and requested_swap >= 0
                                               and not auto_joint_resolved and not batch_size_auto)
                 if gate == "manual_vram_warning":
-                    logger.warning("[vram] Manual precision/block swap: conservative launch budget %.2f GiB "
-                                   "exceeds %.2f GiB free. Continuing at requested settings; dedicated-memory "
-                                   "spillover, severe slowdown or CUDA OOM are possible.",
-                                   planned["total_gb"], planned["free_gb"])
+                    say(logger, f"[vram] Manual precision/block swap: conservative launch budget {planned['total_gb']:.2f} GiB "
+                                f"exceeds {planned['free_gb']:.2f} GiB free. Continuing at requested settings; dedicated-memory "
+                                "spillover, severe slowdown or CUDA OOM are possible.", logging.WARNING)
                 if auto_joint_resolved and not (planned.get("provisional") and planned.get("fits")):
                     raise RuntimeError("Memory preflight: resolved Auto plan cannot be confirmed on current budgets")
             _vram_adapter, _vram_why = planned["extra_gb"], planned["extra_why"]
