@@ -5706,11 +5706,56 @@ function runSummary() {
       v.GRADIENT_ACCUMULATION && String(v.GRADIENT_ACCUMULATION) !== "1" ? `accumulation ${v.GRADIENT_ACCUMULATION}` : ""]
       .filter(Boolean).join(" · ")),
   ], spec);
-  const full = S.rsSpec ? el("pre", {class: "rs-full", text: Object.keys(v).sort()
+  const fullText = S.rsSpec ? Object.keys(v).sort()
     .filter((k) => v[k] !== "" && v[k] != null && !k.startsWith("_"))
-    .map((k) => `${k} = ${typeof v[k] === "object" ? JSON.stringify(v[k]) : v[k]}`).join("\n")}) : null;
-  box.replaceChildren(el("div", {class: "card-title"}, el("span", {text: `Run summary: ${r.lora}`})),
-    el("div", {class: "card-content rs-body"}, time, learning, setup, ...(full ? [full] : [])));
+    .map((k) => `${k} = ${typeof v[k] === "object" ? JSON.stringify(v[k]) : v[k]}`).join("\n") : null;
+  const runKey = JSON.stringify([r.lora,r.family,r.started_at,r.image_folder]);
+  let view = box._summaryView;
+  if (!view || view.runKey !== runKey || !box.contains(view.body)) {
+    const heading = el("div", {class: "card-title"}, el("span", {text: `Run summary: ${r.lora}`}));
+    const body = el("div", {class: "card-content rs-body"});
+    const liveSections = [time, learning, setup];
+    body.append(...liveSections);
+    box.replaceChildren(heading, body);
+    view = box._summaryView = {runKey, body, liveSections, full:null, fullText:null};
+  } else {
+    [time, learning, setup].forEach((node, i) => {
+      view.liveSections[i].replaceWith(node);
+      view.liveSections[i] = node;
+    });
+  }
+  // The immutable spec must stay mounted through live progress updates so
+  // selections, scroll position and the clipboard button survive polling.
+  if (fullText == null) {
+    view.full?.remove(); view.full = null; view.fullText = null;
+  } else if (!view.full || view.fullText !== fullText) {
+    view.full?.remove();
+    const pre = el("pre", {class:"rs-full", text:fullText});
+    pre.style.userSelect = "text";
+    const copy = el("button", {type:"button", class:"btn btn-sm", title:"Copy full spec",
+      "aria-label":"Copy full spec", text:"Copy"});
+    const ns = "http://www.w3.org/2000/svg";
+    const icon = document.createElementNS(ns,"svg");
+    for (const [k,val] of Object.entries({viewBox:"0 0 24 24",width:"14",height:"14",fill:"none",stroke:"currentColor","stroke-width":"1.8","aria-hidden":"true"})) icon.setAttribute(k,val);
+    for (const attrs of [{x:8,y:8,width:12,height:12,rx:2},{x:4,y:4,width:12,height:12,rx:2}]) {
+      const rect=document.createElementNS(ns,"rect");
+      for(const [k,val] of Object.entries(attrs))rect.setAttribute(k,val);
+      icon.append(rect);
+    }
+    const label = el("span",{text:"Copy"});
+    copy.replaceChildren(icon,label);
+    copy.style.cssText = "display:inline-flex;align-items:center;gap:6px";
+    copy.addEventListener("click",async()=>{
+      try { await navigator.clipboard.writeText(fullText); label.textContent="Copied"; }
+      catch (_) { label.textContent="Copy failed"; }
+      setTimeout(()=>{label.textContent="Copy";},1800);
+    });
+    const bar=el("div",{},copy);
+    bar.style.cssText="display:flex;justify-content:flex-end;margin-bottom:4px";
+    view.full=el("div",{},bar,pre);
+    view.fullText=fullText;
+    view.body.append(view.full);
+  }
   box._summarySignature=signature;
   box.style.display = "";
   trainingMotionWatch(box,"card");
