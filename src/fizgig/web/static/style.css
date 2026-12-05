@@ -6468,7 +6468,6 @@ body:has(.caption-removal-backdrop){overflow:hidden}
  * The new presentation is scoped to the Training leaf; historical charts retain their layout. */
 #tab-training .training-loss-compact { display:grid; gap:10px; min-width:0; margin:12px 0; }
 #tab-training .training-loss-compact .lg-compact-header { display:flex; align-items:center; justify-content:space-between; gap:10px; }
-#tab-training .lg-compact-header h3 { font-size:14px; font-weight:650; margin:0; }
 #tab-training .training-loss-compact .lg-legend { margin:0; gap:5px; align-items:center; }
 #tab-training .lg-series-button,.lg-static-key { display:inline-flex; align-items:center; gap:6px; }
 #tab-training .lg-series-button { cursor:pointer; padding:5px 8px; background:transparent; border:1px solid transparent; border-radius:7px; color:var(--text-secondary); font:inherit; font-size:11.5px; }
@@ -7094,21 +7093,20 @@ body:has(.caption-removal-backdrop){overflow:hidden}
   }
 }
 
-/* Hover values sit beside the graph title, without changing the plot height. */
-#tab-training .training-loss-compact .lg-compact-header { justify-content:flex-start; min-width:0; }
-#tab-training .training-loss-compact .lg-compact-header h3 { flex:none; white-space:nowrap; }
+/* One compact toolbar: series controls, live hover values and fixed settings.
+ * Only the contents of the two scroll regions can overflow, never the toolbar. */
+#tab-training .training-loss-compact .lg-compact-header { justify-content:flex-start; min-width:0; gap:8px; flex-wrap:nowrap; }
+#tab-training .training-loss-compact .lg-compact-header > .lg-legend {
+  flex:0 1 auto; min-width:0; flex-wrap:nowrap; overflow-x:auto; overflow-y:hidden;
+  scrollbar-width:thin; white-space:nowrap; padding:1px 0;
+}
+#tab-training .training-loss-compact .lg-compact-header > .lg-legend > * { flex:none; white-space:nowrap; }
 #tab-training .training-loss-compact .lg-compact-header > .lg-settings { margin-left:auto; flex:none; }
+#tab-training .training-loss-compact .lg-settings-trigger { white-space:nowrap; }
 #tab-training .training-loss-compact .lg-compact-header > .lg-header-inspector {
-  display:flex; flex:0 1 auto; min-width:0; min-height:0; flex-wrap:nowrap; overflow-x:auto; overflow-y:hidden;
+  display:flex; flex:0 1 auto; min-width:min(120px,23%); min-height:0; flex-wrap:nowrap; overflow-x:auto; overflow-y:hidden;
   scrollbar-width:none; white-space:nowrap; gap:5px 12px; margin:0; font-variant-numeric:tabular-nums;
 }
 #tab-training .training-loss-compact .lg-header-inspector:empty { display:none; }
 #tab-training .training-loss-compact .lg-header-inspector::-webkit-scrollbar { display:none; }
 #tab-training .training-loss-compact .lg-header-inspector > .lg-inspector-value { flex:none; white-space:nowrap; }
-@container training-leaf (max-width:560px) {
-  #tab-training .training-loss-compact .lg-compact-header { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:3px 8px; }
-  #tab-training .training-loss-compact .lg-compact-header h3 { grid-column:1; grid-row:1; }
-  #tab-training .training-loss-compact .lg-compact-header > .lg-settings { grid-column:2; grid-row:1; }
-  #tab-training .training-loss-compact .lg-compact-header > .lg-header-inspector { grid-column:1/-1; grid-row:2; min-height:16px; }
-  #tab-training .training-loss-compact .lg-compact-header > .lg-header-inspector:empty { display:flex; }
-}
