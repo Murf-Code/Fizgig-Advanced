@@ -768,6 +768,38 @@ function trainingCoreSync(host=$("trainingForm")) {
     card.hidden=!slots.some(n=>!n.hidden)&&(!planner||planner.hidden);
   }
 }
+// Frequency-based order for the remaining settings in the Training & model dialog.
+// The original schema, groups, input elements, visibility and saved values stay intact.
+function orderTrainingModelDialog(folder) {
+  const sections=["params","optimizer","memory","model","edit","slider","finetune","refmod"];
+  const rank=(order,key)=>{const i=order.indexOf(key);return i<0?order.length:i;};
+  const cards=[...folder.children].filter(n=>n.matches(".section-card[data-section]"));
+  cards.sort((a,b)=>rank(sections,a.dataset.section)-rank(sections,b.dataset.section));
+  for(const card of cards)folder.append(card);
+  const body=folder.querySelector("#sec-params > .card-content");
+  if(!body)return;
+  const priority=node=>{
+    // Keep complete groups, cadence widgets, and their subordinate controls together.
+    if(node.matches(".sec-video")||node.dataset.key==="_when_read")return 0;
+    if(node.dataset.key==="SAVE_EVERY_N_EPOCHS")return 10;
+    if(node.dataset.group==="size")return 20;
+    if(["KREA2_LOSS_WATCH","TRAINING_MAPS","FAMILY_TRAINING_ADAPTER"].includes(node.dataset.key))return 30;
+    if(node.dataset.group==="context")return 60;
+    if(node.dataset.group==="length")return 70; // only the seed remains after core extraction
+    if(node.dataset.group==="elementboost")return 80;
+    return 40; // retain relative order of all other family-specific settings
+  };
+  const children=[...body.children];
+  children.sort((a,b)=>priority(a)-priority(b));
+  for(const node of children)body.append(node);
+  // The group only contains Seed now; the epoch count is on the main page.
+  const length=body.querySelector('.form-group[data-group="length"]');
+  if(length&&length.querySelectorAll(".form-row[data-key]").length===1&&length.querySelector('[data-key="SEED"]')){
+    const title=length.querySelector(".form-group-head > span");
+    if(title)title.textContent="Reproducibility";
+  }
+}
+
 function buildTrainingBento(host,strip,links) {
   const originals=[...host.children];
   if(strip){
@@ -884,6 +916,7 @@ function buildTrainingBento(host,strip,links) {
       n.hidden=true;panels.append(n);
     }
   }
+  orderTrainingModelDialog(modelFolder);
   body.append(panels);
   host.append(more,dialog,dataDialog);
   trainingCoreSync(host);
