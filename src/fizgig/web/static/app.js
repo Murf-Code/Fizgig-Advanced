@@ -2492,8 +2492,19 @@ function buildVramVisualizer() {
     ram.hidden = page !== "ram";
     for (const [key,button] of Object.entries(buttons)) button.setAttribute("aria-pressed", String(key === page));
   };
+  // Keep the hover illumination local to the memory-view switch.
+  // CSS fades the fill; only its center follows the pointer.
+  const moveGlow = e => {
+    if (e.pointerType === "touch") return;
+    const button = e.currentTarget;
+    const r = button.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    button.style.setProperty("--vram-hover-x", ((e.clientX-r.left)/r.width*100)+"%");
+    button.style.setProperty("--vram-hover-y", ((e.clientY-r.top)/r.height*100)+"%");
+  };
   for (const [key,label] of [["total","Total VRAM"],["optimizer","Optimizer"],["ram","System RAM"]]) {
-    buttons[key] = el("button",{type:"button",text:label,onclick:()=>select(key)});
+    buttons[key] = el("button",{type:"button",text:label,onclick:()=>select(key),
+      onpointerenter:moveGlow,onpointermove:moveGlow});
     tabs.append(buttons[key]);
   }
   panel.append(tabs,total,optimizer,ram);

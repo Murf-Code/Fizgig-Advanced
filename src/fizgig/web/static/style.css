@@ -6334,6 +6334,29 @@ body:has(.caption-removal-backdrop){overflow:hidden}
   background:transparent; color:var(--text-secondary); font:inherit; cursor:pointer; }
 .vram-view-switch button[aria-pressed="true"] { background:var(--bg-inset); border-color:var(--border); color:var(--text-primary); font-weight:600; }
 .vram-view-switch button:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+/* Pointer-following fill on inactive memory segments; the selected segment
+   retains its existing background, border and keyboard-focus treatment. */
+@property --vram-hover-fill {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 0%;
+}
+@media (hover:hover) and (prefers-reduced-motion:no-preference) {
+  .vram-view-switch button {
+    --vram-hover-fill:0%;
+    transition:--vram-hover-fill 330ms ease-in-out;
+  }
+  .vram-view-switch button[aria-pressed="false"]:not(:disabled) {
+    background-image:radial-gradient(ellipse 65% 180% at var(--vram-hover-x,50%) var(--vram-hover-y,50%),
+      color-mix(in srgb,var(--accent) calc(var(--vram-hover-fill) * .34),transparent),
+      color-mix(in srgb,var(--accent) calc(var(--vram-hover-fill) * .12),transparent) 55%,
+      transparent 100%),
+      linear-gradient(color-mix(in srgb,var(--accent) calc(var(--vram-hover-fill) * .07),transparent),
+        color-mix(in srgb,var(--accent) calc(var(--vram-hover-fill) * .07),transparent));
+  }
+  .vram-view-switch button[aria-pressed="false"]:not(:disabled):hover { --vram-hover-fill:100%; }
+}
+
 .optimizer-vram [hidden] { display:none !important; }
 .vram-summary-slot,.vram-lower-slot,.vram-optimizer-rows { display:grid; gap:5px; }
 .vram-refresh-note { font-size:11px; color:var(--text-secondary); }
