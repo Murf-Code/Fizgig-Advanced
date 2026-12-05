@@ -40,6 +40,8 @@ def _cache_key(prefix, desc, req, run, env, cache_epoch):
         "CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "FIZGIG_SIM_VRAM_GB"))
     revisions = tuple(_file_revision(run.get(k)) for k in (
         "dit_path", "refined_archive", "training_adapter", "context_lora_path"))
+    if revisions[0] is None:  # the required DiT vanished after run_for
+        return None
     return (prefix, desc.key, *req, json.dumps(run, sort_keys=True), revisions, gpu, cache_epoch)
 
 
@@ -223,6 +225,8 @@ def line(desc, values, env, busy=False, files=None, margin_gb=None, cache_epoch=
     if req is None or run is None:
         return "", False
     key = _cache_key("batch", desc, req, run, env, cache_epoch)
+    if key is None:
+        return "", False
     with _lock:
         _prune_cache()
         at, got = _cache.get(key, (0, "new"))
@@ -322,7 +326,7 @@ def preview(desc, values, env, busy=False, files=None, margin_gb=None, cache_epo
         return {"unavailable": True, "reason": "This memory estimate is available for standard LoRA, not LoKR."}, False
     # A changed GPU selection or replaced model invalidates cached results.
     key = _cache_key("preview", desc, req, run, env, cache_epoch)
-    if key[-3][0] is None:
+    if key is None:
         return {"unavailable": True, "reason": "The planner cannot access the training model file. Check Preferences."}, False
     token = hashlib.sha256(repr(key).encode()).hexdigest()
     with _lock:
