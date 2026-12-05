@@ -89,7 +89,9 @@ assert.ok(css.includes('.lg-summary-row { display:flex; align-items:center; just
   assert.equal(f.trainingStartupInfo(S.run,null).note,"Caching pictures: 266 of 279");
   assert.equal(f.trainingStartupInfo(S.run,null).title,"Cache Preparation");
   assert.equal(f.trainingStartupInfo({lora:"x",state:"failed"},null).failed,true);
-  assert.equal(f.trainingStartupInfo({state:"idle"},null),null);
+  const idle=f.trainingStartupInfo({state:"idle"},null);
+  assert.equal(idle.idle,true);assert.equal(idle.live,false);assert.equal(idle.title,"Ready to train");
+  assert.equal(f.trainingStartupInfo({},null).idle,true);
   assert.equal(f.trainingHasLoss({points:[[1,1,.2]]}),false);
   assert.equal(f.trainingHasLoss({points:[[1,1,null],[2,1,.1]]}),false);
   assert.equal(f.trainingHasLoss({points:[[1,1,.2],[2,1,.1]]}),true);

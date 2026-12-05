@@ -939,7 +939,7 @@ function trainingHasLoss(d) {
 }
 function trainingStartupInfo(r, d) {
   const live=!!(r?.running || ["starting","running","pausing"].includes(r?.state));
-  if(!r?.lora&&!live)return null;
+  if(!r?.lora&&!live&&(!r?.state||r.state==="idle"))return {idle:true,live:false,failed:false,title:"Ready to train",note:"",status:"Awaiting training",detail:"Start a training run to populate the graphs."};
   const note=String(r?.progress?.note || "").trim(), stage=String(r?.stage || "").trim();
   const failed=r?.state==="failed", paused=r?.state==="paused";
   const title=failed?"Training could not start":paused?"Training paused":!live?"No training data recorded":
@@ -960,14 +960,14 @@ function trainingStartupPlaceholder(info) {
   const content=plot.firstElementChild;
   content.append(el("small",{class:"fg-startup-note",text:info.note}),
     el("small",{class:"fg-startup-detail",text:info.detail}),
-    el("button",{type:"button",class:"btn btn-sm fg-startup-log-link",text:info.failed?"View error log":"View training log",onclick:()=>trainingOpenLog(true)}));
+    ...(!info.idle?[el("button",{type:"button",class:"btn btn-sm fg-startup-log-link",text:info.failed?"View error log":"View training log",onclick:()=>trainingOpenLog(true)})]:[]));
   root.append(el("div",{class:"training-loss-compact fg-startup-combined"},
     el("div",{class:"fg-card-heading fg-startup-heading"},el("span",{text:"Training loss"}),el("small",{text:info.status})),plot));
-  if(info.live) {
+  if(info.live||info.idle) {
     const grid=el("div",{class:"fg-category-grid"});
     for(const title of ["Validation loss","Epoch & running averages","Training loss","Learning rate"])
       grid.append(el("div",{class:"fg-dashboard-card fg-category-card"},
-        el("div",{class:"fg-card-heading",text:title}),trainingWaitingPlot("Awaiting data")));
+        el("div",{class:"fg-card-heading",text:title}),trainingWaitingPlot(info.idle?"No training data yet":"Awaiting data")));
     root.append(grid);
   }
   return root;
@@ -9343,7 +9343,7 @@ function drawTrainingLoss(d) {
   const placeholder=graph?.classList.contains("fg-training-placeholder");
   if (!trainingHasLoss(d)) {
     const info=trainingStartupInfo(S.run,d);
-    const signature=JSON.stringify([runKey,info?.live,info?.failed,info?.status]);
+    const signature=JSON.stringify([runKey,info?.idle,info?.live,info?.failed,info?.status]);
     if(placeholder&&host._startupSignature===signature) {
       graph.querySelector(".fg-wait-message").textContent=info.title;
       graph.querySelector(".fg-startup-note").textContent=info.note;

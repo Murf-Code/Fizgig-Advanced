@@ -7412,3 +7412,9 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 /* Run details precede graphs so the live console never moves on first data. */
 #tab-training .training-loss-region { grid-column:1/-1; min-width:0; }
 #tab-training .training-loss-region:empty { display:none; }
+
+/* Idle shells reserve the same chart space without implying a run is active. */
+#tab-training .fg-wait-plot::before { content:""; position:absolute; inset:12px 14px 18px 40px; border-left:1px solid var(--border); border-bottom:1px solid var(--border); pointer-events:none; }
+#tab-training .fg-training-placeholder .fg-category-card .fg-wait-content::before { content:""; display:block; width:clamp(48px,12cqw,140px); height:7px; border-radius:8px; background:color-mix(in srgb,var(--accent-text) 13%,transparent); margin-bottom:2px; }
+#tab-training .fg-training-placeholder .fg-category-card .fg-wait-content::after { content:""; display:block; width:44%; height:5px; border-radius:8px; background:var(--border); order:0; }
+#tab-training .fg-training-placeholder .fg-category-card .fg-wait-message { order:1; margin-top:8px; }

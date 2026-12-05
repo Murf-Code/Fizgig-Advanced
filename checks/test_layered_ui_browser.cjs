@@ -61,6 +61,27 @@ const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default
   assert.equal(new Set(colors).size,3);
   await page.locator(".tm-zone").nth(1).click();
   assert.equal(await page.locator(".tm-zone").nth(1).getAttribute("aria-pressed"),"true");
+  // Exercise the actual empty-chart renderer for idle, first cache stage and run failure.
+  await page.addScriptTag({content:"(()=>{"+slice("/* TRAINING_STARTUP_BEGIN */","/* TRAINING_STARTUP_END */")+slice("function drawTrainingLoss(","async function runLossTick(")+"\nconst S={run:{state:'idle'}};const $=id=>document.getElementById(id);const activeTab=()=> 'training';const closeTrainingGraph=()=>{};window.testStartup=(run)=>{S.run=run;drawTrainingLoss(null);};})();"});
+  await page.evaluate(()=>{
+    const tab=document.createElement("section");tab.id="tab-training";tab.className="active";tab.style.cssText="display:block;width:800px";
+    const host=document.createElement("div");host.id="runLoss";tab.append(host);document.body.append(tab);
+    window.testStartup({state:"idle"});
+  });
+  const shells=page.locator("#runLoss .fg-wait-plot");
+  assert.equal(await shells.count(),5);
+  assert.equal(await page.locator("#runLoss .fg-wait-message").first().textContent(),"Ready to train");
+  assert.equal(await page.locator("#runLoss .fg-wait-pigeon").count(),0);
+  assert.ok((await shells.first().boundingBox()).height>100);
+  await page.evaluate(()=>window.testStartup({state:"running",lora:"new",stage:"Cache Preparation",progress:{note:"Caching pictures: 2 of 5"}}));
+  assert.equal(await shells.count(),5);
+  assert.equal(await page.locator("#runLoss .fg-wait-pigeon").count(),1);
+  assert.equal(await page.locator("#runLoss .fg-startup-note").textContent(),"Caching pictures: 2 of 5");
+  await page.evaluate(()=>window.testStartup({state:"failed",lora:"new"}));
+  assert.equal(await shells.count(),1);
+  assert.equal(await page.locator("#runLoss .fg-wait-pigeon").count(),0);
+  await page.evaluate(()=>window.testStartup({state:"idle"}));
+  assert.equal(await shells.count(),5);
   assert.deepEqual(errors,[]);
   console.log("Chromium: picker mouse/keyboard, filter aliases, Escape, native exclusions, restored values, three-zone graph and computed colors passed.");
  }finally{await browser.close();}
