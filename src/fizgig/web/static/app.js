@@ -277,7 +277,7 @@ function triggerCheckBlock() {
  */
 
 /* TRAINING_MOTION_BEGIN
- * Presentation only. Animate once on real exposure, never on each poll.
+ * Presentation only. Animate once per page visit on real exposure, never on each poll.
  * The underlying chart data and accessible values always stay authoritative.
  */
 function trainingMotionAllowed(node) {
@@ -314,6 +314,15 @@ function trainingMotionEntrance(node, kind) {
         [{transform:"scaleX(0)"},{transform:"scaleX(1)"}],{duration:400,delay:Math.min(i,8)*18,fill:"backwards"}));
   } else if (kind==="loss") {
     const svg=node.querySelector("svg");
+    // Reuse the clip on a returning page: never nest another clip around the series.
+    if(svg._fgRevealRect){
+      svg.classList.remove("fg-series-reveal");
+      svg._fgRevealRect.classList.remove("fg-series-clip");
+      void svg.getBoundingClientRect();
+      svg.classList.add("fg-series-reveal");
+      svg._fgRevealRect.classList.add("fg-series-clip");
+      return true;
+    }
     // Fade axes separately; use one shared SVG clip for all plotted series.
     svg.classList.add("fg-series-reveal");
     const series=[...svg.children].filter(n=>n.matches(".lg-raw,.lg-smooth,.lg-ravg,.lg-emean,.lg-emean-dot,.lg-val,.lg-val-dot,.lg-vg,.lg-vg-dot,.lg-lr,.lg-lr-now,.lg-pf,.lg-best,.lg-stop-best,.lg-steps-fit,.fg-category-series"));
@@ -324,6 +333,7 @@ function trainingMotionEntrance(node, kind) {
       clip.setAttribute("id",id);
       rect.setAttribute("width",width); rect.setAttribute("height",height);
       rect.setAttribute("class","fg-series-clip");
+      svg._fgRevealRect=rect;
       clip.append(rect); svg.append(clip);
       group.setAttribute("clip-path","url(#"+id+")");
       svg.insertBefore(group,series[0]);
@@ -355,13 +365,32 @@ function trainingMotionWatch(node, kind) {
   // rescan when they come forward; no animation is consumed while inactive.
   trainingMotionObserver.observe(node);
 }
+const TRAINING_MOTION_TARGETS="[data-training-motion], .timestep-map, .total-vram-bar, .training-progress-ring, .loss-graph-plot, #runTiles, #runSummary, .training-log-card, .training-core-card, .training-model-preset, .training-more-settings";
+function trainingMotionReset(front) {
+  if(!front)return;
+  for(const node of front.querySelectorAll(TRAINING_MOTION_TARGETS)){
+    node._trainingEntered=false;
+    trainingMotionObserver?.unobserve(node);
+  }
+  // The dashboard also remembers plots replaced by ordinary live refreshes.
+  const loss=front.querySelector("#runLoss");
+  if(loss){
+    loss._lossRevealed=false;
+    loss._categoryState?.seen.clear();
+  }
+}
+function trainingMotionVisit() {
+  const leaf=$("trainingLeaves")?.dataset.leaf;
+  const front=$(leaf==="training"?"trainingMonitorLeaf":"trainingSettingsLeaf");
+  trainingMotionReset(front);
+}
 function trainingMotionScan() {
   const leaf = $("trainingLeaves")?.dataset.leaf;
   const front = $(leaf==="training"?"trainingMonitorLeaf":"trainingSettingsLeaf");
   if (!front || !$("tab-training").classList.contains("active")) return;
-  for (const node of front.querySelectorAll("[data-training-motion], .timestep-map, .total-vram-bar, .training-progress-ring, #runTiles, #runSummary, .training-log-card, .training-core-card, .training-model-preset, .training-more-settings")) {
+  for (const node of front.querySelectorAll(TRAINING_MOTION_TARGETS)) {
     const kind = node.dataset.trainingMotion || (node.matches(".timestep-map")?"timestep":node.matches(".total-vram-bar")?"memory":
-      node.matches(".training-progress-ring")?"progress":node.id==="runTiles"?"tiles":"card");
+      node.matches(".loss-graph-plot")?"loss":node.matches(".training-progress-ring")?"progress":node.id==="runTiles"?"tiles":"card");
     trainingMotionWatch(node,kind);
   }
 }
@@ -414,6 +443,7 @@ function trainingLeaf(page, {focus = false, restore = true} = {}) {
     const [py, wy] = restore ? positions[page] || [0,0] : [0,0];
     if (pane) pane.scrollTop = py;
     window.scrollTo(0,wy);
+    if (typeof trainingMotionVisit === "function") trainingMotionVisit();
     if (typeof trainingMotionScan === "function") requestAnimationFrame(trainingMotionScan);
   }
 }
@@ -7922,16 +7952,19 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
     svg.addEventListener("pointerleave", () => { cursor.style.display = "none"; base(); });
     const firstDraw = !svgHost.firstChild;
     svgHost.replaceChildren(svg);
-    if (trainingMotion && firstDraw) {
-      if (reveal) trainingMotionWatch(svgHost,"loss");
-      else trainingAnimate(svg,[{opacity:.72},{opacity:1}],{duration:260});
+    if (trainingMotion) {
+      svgHost.dataset.trainingMotion="loss";
+      if(firstDraw && !reveal) {
+        svgHost._trainingEntered=true;
+        trainingAnimate(svg,[{opacity:.72},{opacity:1}],{duration:260});
+      } else if(!svgHost._trainingEntered) trainingMotionWatch(svgHost,"loss");
     }
     base();
   }
   let disposed = false;
-  const drawIfMounted = () => { if (!disposed && box.isConnected) draw(); };
-  requestAnimationFrame(drawIfMounted);     // once it is on the page and has a width
   let lastW = 0;
+  const drawIfMounted = () => { if (!disposed && box.isConnected && !svgHost.firstChild) { lastW=svgHost.clientWidth; draw(); } };
+  requestAnimationFrame(drawIfMounted);     // once it is on the page and has a width
   const observer = new ResizeObserver(() => {
     if (!box.isConnected) { if(disposed) observer.disconnect(); return; }
     const w = svgHost.clientWidth;
@@ -19930,6 +19963,7 @@ function showTab(name) {
   if (name === "metadata") mdWire();
   if (name === "samples") loadGallery();
   if (name === "training") {
+    if (was?.id !== "tab-training") trainingMotionVisit();
     runSummary(); runLossTick(!!(S.run && (S.run.running || S.run.state === "starting"))); loadCheckpoints();
     requestAnimationFrame(trainingMotionScan);
   }

@@ -21,7 +21,7 @@ const node=(name)=>({name,isConnected:true,dataset:{},children:[],textContent:""
   getClientRects:()=>[1],getBoundingClientRect:()=>({top:10,bottom:200,left:10,right:300}),
   animate(frames,options){calls.push({name,frames,options});return{cancel(){}}},querySelector:()=>null,querySelectorAll:()=>[]});
 const start=app.indexOf("/* TRAINING_MOTION_BEGIN"),end=app.indexOf("/* TRAINING_MOTION_END");
-const api=new Function("$","document","window","IntersectionObserver",app.slice(start,end)+"\nreturn {trainingMotionEntrance,trainingAnimate,trainingValue,trainingKeyedTiles};")(()=>active,document,window,undefined);
+const api=new Function("$","document","window","IntersectionObserver",app.slice(start,end)+"\nreturn {trainingMotionEntrance,trainingAnimate,trainingValue,trainingKeyedTiles,trainingMotionReset};")(()=>active,document,window,undefined);
 const plot=node("plot"),bars=[node("bar0"),node("bar1"),node("bar2")];
 plot.querySelector=()=>bars[0];plot.querySelectorAll=()=>bars;
 leaf.inert=true;
@@ -31,6 +31,25 @@ assert.equal(api.trainingMotionEntrance(plot,"timestep"),true);
 assert.deepEqual(calls.map(c=>c.options.delay),[0,12,24]);
 assert.equal(api.trainingMotionEntrance(plot,"timestep"),false);
 assert.equal(calls.length,3);
+// Returning to the page replays the same mounted graph exactly once for this visit.
+const lossHost={_lossRevealed:true,_categoryState:{seen:new Set(["Validation loss"])}};
+const front={querySelectorAll:()=>[plot],querySelector:()=>lossHost};
+api.trainingMotionReset(front);
+assert.equal(plot._trainingEntered,false);
+assert.equal(lossHost._lossRevealed,false);
+assert.equal(lossHost._categoryState.seen.size,0);
+assert.equal(api.trainingMotionEntrance(plot,"timestep"),true);
+assert.equal(calls.length,6);
+assert.equal(api.trainingMotionEntrance(plot,"timestep"),false);
+assert.equal(calls.length,6);
+// A previously drawn SVG reuses its original clip and restarts its CSS animation.
+const clipEvents=[];
+const classes={add(c){clipEvents.push("+"+c)},remove(c){clipEvents.push("-"+c)}};
+const svg={_fgRevealRect:{classList:classes},classList:classes,getBoundingClientRect(){clipEvents.push("layout")}};
+const chart=node("chart");chart.querySelector=()=>svg;
+assert.equal(api.trainingMotionEntrance(chart,"loss"),true);
+assert.deepEqual(clipEvents,["-fg-series-reveal","-fg-series-clip","layout","+fg-series-reveal","+fg-series-clip"]);
+assert.equal(api.trainingMotionEntrance(chart,"loss"),false);
 const memory=node("memory");memory._valid=false;
 assert.equal(api.trainingMotionEntrance(memory,"memory"),false);
 const progress=node("ring"),arc=node("arc");
@@ -45,10 +64,14 @@ const before=calls.length;
 reduced=true;
 api.trainingValue(value,"0.0888"); assert.equal(value.textContent,"0.0888"); assert.equal(calls.length,before);
 assert.equal(api.trainingMotionEntrance(node("reduced"),"card"),false);
-console.log("Training motion: visible-only entrances, stagger, once-only guard, real values, progress and reduced-motion checks passed.");
+console.log("Training motion: visible-only entrances, stagger, per-visit replay guard, real values, progress and reduced-motion checks passed.");
 
 assert.ok(css.includes(".tab-panel.active { animation:fg-page-enter 150ms ease-out; }"));
 assert.ok(css.includes("--leaf-motion: 220ms"));
 assert.ok(css.includes("animation:fg-leaf-enter 200ms"));
 assert.ok(css.includes(".training-monitor-detail:not([hidden]) { animation:fg-detail-enter 150ms"));
 assert.match(css,/prefers-reduced-motion:reduce\)\s*\{\s*\.tab-panel\.active,[\s\S]*?animation:none;/);
+
+assert.ok(app.includes('if (was?.id !== "tab-training") trainingMotionVisit();'));
+assert.ok(app.includes('if (typeof trainingMotionVisit === "function") trainingMotionVisit();'));
+assert.ok(app.includes('svgHost._trainingEntered=true;'));
