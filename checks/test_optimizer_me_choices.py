@@ -61,3 +61,7 @@ def test_incompatible_bounded_args_fail_closed():
     p = torch.nn.Parameter(torch.ones(4, 4))
     with pytest.raises(ValueError):
         create_optimizer("adamw_me", [p], .00025, "fused=True")
+
+
+def test_native_adamw8bit_alias_shares_memory_history():
+    assert vram_plan.key("krea2", "int8", "lora", "adamw8bit_me") == vram_plan.key("krea2", "int8", "lora", "adamw8bit")
