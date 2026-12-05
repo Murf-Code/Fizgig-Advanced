@@ -1413,14 +1413,16 @@ function renderRow(r, compactSection = false) {
       const same = cv != null && (choiceAlias(r, cv) || r.choices.find((c) => c.toLowerCase() === String(cv).toLowerCase()));
       const val = same || cv;
       if (same && same !== v) S.values[r.key] = same;
-      const opts = r.choices.includes(String(val)) || !val ? r.choices : [String(val), ...r.choices];
+      const opts = r.choices.includes(String(val)) || !val ? [...r.choices] : [String(val), ...r.choices];
+      if (r.key === "OPTIMIZER_TYPE" && S.family === "krea2" && opts.includes("lora_tsd"))
+        opts.splice(opts.indexOf("lora_tsd")+1, 0, "vesper_me");
       for (const c of opts) {
-        const o = el("option", {value: c, text: choiceText(r, c)});
-        const tip = choiceTip(r, c);
+        const o = el("option", {value: c, text: c === "vesper_me" ? "Vesper-ME" : choiceText(r, c)});
+        const tip = c === "vesper_me" ? "Validated compact Round 13 + accelerated Selective Global Replay. Selecting it sets the staged WIP recipe, LR .005, EMA .98 and disables incompatible LR/early-stop features. Choose before resuming." : choiceTip(r, c);
         if (tip) o.title = tip;
         input.append(o);
       }
-      input.value = String(val ?? "");
+      input.value = r.key === "OPTIMIZER_TYPE" && isVesper(S.values) && opts.includes("vesper_me") ? "vesper_me" : String(val ?? "");
     } else if (r.kind === "text") {
       input = el("textarea", {id: "f_" + r.key, rows: 4, spellcheck: "false", oninput: (e) => { set(e.target.value); if (input._pairs) pairRows(input._pairs, e.target.value); }});
       input.value = v ?? "";
@@ -1946,7 +1948,32 @@ function setOptArg(raw, key, val) {      // key=val in place of the word already
 // SOAP's and LoRA-TSD's own args (optimizers.py SOAP_ONLY_KEYS / LORA_TSD_ONLY_KEYS); LoRA-TSD starts at LR 5e-3
 const SOAP_ONLY_KEYS = new Set(["shampoo_beta", "precondition_frequency", "max_precond_dim", "merge_dims",
   "precondition_1d", "normalize_grads", "data_format", "correct_bias", "memory_mode", "chunk_rows", "compact_rank", "variance_transport"]);
-const TSD_ONLY_KEYS = new Set(["ball_iters", "max_delta_norm", "ridge_eps", "balance", "zero_eps", "log_every"]);
+const TSD_ONLY_KEYS = new Set(["ball_iters", "max_delta_norm", "ridge_eps", "balance", "zero_eps", "log_every",
+  "research_r13", "tangent_lr_scale", "budget", "tangent_clip", "tangent_steps", "tangent_floor", "budget_min", "budget_beta", "budget_fast_beta"]);
+const VESPER_ARGS = "magnitude_scale=3 balance=False max_delta_norm=0.1 ball_iters=1 tangent_lr_scale=2 budget=snr_inv tangent_clip=1.0 research_r13=compact";
+function isVesper(values) {
+  return String(values.OPTIMIZER_TYPE || "").toLowerCase() === "lora_tsd" &&
+    /(?:^|\s)research_r13=compact(?:\s|$)/.test(String(values.OPTIMIZER_ARGS || ""));
+}
+function optimizerDisplayValue(values) {
+  return isVesper(values) ? "vesper_me" : String(values.OPTIMIZER_TYPE ?? "");
+}
+function pickVesper() {
+  // Preserve the canonical WIP recipe for existing checkpoints, planner, queue and CLI.
+  // Select only the validated Vesper settings; do not change unrelated model/rank/seed settings.
+  if (String(S.values.RESUME_TRAINING || "").trim()) {
+    syncInputs(["OPTIMIZER_TYPE"]); return;
+  }
+  const values = {OPTIMIZER_TYPE:"lora_tsd", OPTIMIZER_ARGS:VESPER_ARGS, LEARNING_RATE:"0.005",
+    FAMILY_EMA:"0.98 (recommended)", KREA2_TRAINING_METHOD:"Global replay",
+    KREA2_SELECTIVE_BLOCK_CHECK:true, KREA2_SELECTIVE_COMPENSATION:false,
+    ADAPTIVE_LR:false, KREA2_PER_IMAGE_LR:false, KREA2_WARMUP_LOOK:false,
+    KREA2_AUTO_RECAPTION:false, VALIDATION_EARLY_STOP:false, STAGE_MP:"Off",
+    GRADIENT_ACCUMULATION:"1", MAX_GRAD_NORM:"0", LR_SCHEDULER:"constant", LR_WARMUP_STEPS:"0"};
+  Object.assign(S.values, values);
+  syncInputs(Object.keys(values));
+  refreshStateSoon(); saveStateSoon();
+}
 const TSD_DEFAULT_ARGS = {magnitude_scale: "3"};   // filled in Optimizer Args when picked (as PoLoRA's)
 
 function familyDefaultLr() {
@@ -1999,6 +2026,8 @@ function selectiveCompensationDefault(values, changed, previous, fresh) {
     (!adjustment || /^adjust_lr_fn=(?:match_rms_adamw|"match_rms_adamw"|'match_rms_adamw')$/.test(adjustment));
 }
 function onValue(r, val) {
+  if (r.key === "OPTIMIZER_TYPE" && val === "vesper_me") { pickVesper(); return; }
+  const wasVesper = r.key === "OPTIMIZER_TYPE" && isVesper(S.values);
   const prev = S.values[r.key];
   S.values[r.key] = val;
   if (r.key === "FAMILY_PREVIEW_SMALL") S.values._chosen_FAMILY_PREVIEW_SMALL = true;   // the person's own choice: kept
@@ -2016,7 +2045,7 @@ function onValue(r, val) {
     const opt = String(val || "").trim().toLowerCase();
     const prevOpt = String(prev || "").trim().toLowerCase();
     const wasProdigy = prevOpt === "prodigy", wasMuon = ["muon", "muon_me"].includes(prevOpt);
-    let curArgs = String(S.values.OPTIMIZER_ARGS || "").trim();
+    let curArgs = wasVesper ? "" : String(S.values.OPTIMIZER_ARGS || "").trim();
     if (opt !== "prodigy") curArgs = stripProdigyArgs(curArgs);
     if (!["muon", "muon_me"].includes(opt)) curArgs = stripMuonArgs(curArgs);
     if (!["muon_me", "polaris_me"].includes(opt)) curArgs = _stripOptKeys(curArgs, "", new Set(["chunk_memory_mib"]));
@@ -2061,7 +2090,7 @@ function onValue(r, val) {
       // LoRA-TSD: starts at LR 5e-3 (its reference setting) with magnitude_scale=3 (unless the args already say);
       // Adaptive LR starts from the configured real rate.
       const touched = ["OPTIMIZER_ARGS"];
-      if (prevOpt !== "lora_tsd") { S.values.LEARNING_RATE = "5e-3"; touched.push("LEARNING_RATE"); }
+      if (prevOpt !== "lora_tsd" || wasVesper) { S.values.LEARNING_RATE = "5e-3"; touched.push("LEARNING_RATE"); }
       let a = (wasProdigy || wasMuon) ? "" : curArgs;
       for (const [k, v] of Object.entries(TSD_DEFAULT_ARGS)) {
         if (!new RegExp(`(^|[\\s,])${k}\\s*=`).test(a)) a = (a ? a + " " : "") + `${k}=${v}`;
@@ -2088,6 +2117,7 @@ function onValue(r, val) {
       ["SAMPLE_PROMPT", "SAMPLE_SEED", "SAMPLE_WIDTH", "SAMPLE_HEIGHT", "SAMPLE_STEPS", "SAMPLE_CFG_SCALE",
        "FAMILY_TURBO_STRENGTH", "FAMILY_TURBO_ON", "SAMPLE_EVERY_N_EPOCHS", "SAMPLE_LATER", "SAMPLE_UNTIL_EPOCH",
        "SAMPLE_EVERY_AFTER", "FAMILY_PREVIEW_LOOK", "SAMPLE_CHECKPOINT"].includes(r.key))) sampleLiveSoon();
+  if (r.key === "OPTIMIZER_ARGS" || r.key === "OPTIMIZER_TYPE") syncInputs(["OPTIMIZER_TYPE"]);
   if (r.key === "CAPTION_TRIGGER_WORD") { S.trigger = String(val).trim(); $("capTrigger").value = S.trigger; saveTriggerSoon(S.trigger); }
   const extra = r.sets && r.sets[val];            // a kind of training that also sets others (Fine-tune's LR)
   // Fine-tune sets Adafactor (#312): the LoRA optimizer is kept, and comes back when another kind is picked
@@ -2152,6 +2182,10 @@ function syncInputs(keys) {
       if (i._other) i._other.style.display = "none";   // a redrawn value (a preset, Last Train) is in the list now
       continue;
     }
+    if (k === "OPTIMIZER_TYPE" && i.tagName === "SELECT") {
+      const v = optimizerDisplayValue(S.values);
+      if ([...i.options].some(o=>o.value===v)) { i.value=v; continue; }
+    }
     if (i._sync) { i._sync(); continue; }         // a control that draws itself from the value (splitRow)
     if (i.tagName === "SELECT") {                 // a redrawn older name (Last Train's "Default") as its choice
       const row = S.fam.form.sections.flatMap((s) => s.rows).find((r) => r && r.key === k);
@@ -2159,6 +2193,10 @@ function syncInputs(keys) {
       if (a) S.values[k] = a;
     }
     if (i.type === "checkbox") i.checked = !!S.values[k]; else i.value = S.values[k] ?? "";
+  }
+  if (keys.includes("OPTIMIZER_ARGS") && !keys.includes("OPTIMIZER_TYPE")) {
+    const i=$("f_OPTIMIZER_TYPE"), v=optimizerDisplayValue(S.values);
+    if (i && [...i.options].some(o=>o.value===v)) i.value=v;
   }
   if (typeof updateTimestepMap === "function" && keys.some(k => timestepMapKeys.includes(k))) updateTimestepMap();
 }
