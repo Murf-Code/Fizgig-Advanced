@@ -181,3 +181,16 @@ assert.ok(app.includes('text: name || label, title: name || label'));
   assert.ok(app.includes('slot.hidden=!!(owner?.style.display==="none"||!row||row.style.display==="none"||slot.firstElementChild?.hidden)'));
   assert.ok(css.includes('[data-training-key="KREA2_SELECTIVE_BLOCK_CHECK"],[data-training-key="KREA2_DIRECTION_EDIT"]'));
 }
+
+{
+  const begin=app.indexOf("const TRAINING_MORE_FOLDERS="),end=app.indexOf("function trainingMoreCardVisible(",begin);
+  const sections=new Function(app.slice(begin,end)+"\nreturn trainingUiSections;")();
+  const original=[{id:"other",tab:"training",rows:[{key:"ENABLE_BUCKET",group:"buckets"},{key:"BUCKET_NO_UPSCALE",group:"buckets"},{key:"METADATA_TITLE"},{key:"ENABLE_CACHE",kind:"check"}]}];
+  const rows=sections(original)[0].rows;
+  assert.equal(rows.map(r=>r.key).join(","),"ENABLE_BUCKET,BUCKET_NO_UPSCALE,ENABLE_CACHE,METADATA_TITLE");
+  assert.equal(rows[2].group,"buckets");
+  assert.equal(rows[2].kind,"check");
+  assert.equal(original[0].rows[3].group,undefined);
+  assert.equal(sections([{id:"other",tab:"training",rows:[{key:"ENABLE_CACHE"}]}])[0].rows.length,1);
+  assert.ok(css.includes('border-left:1px solid var(--border); border-radius:0; padding:4px 0 4px 14px'));
+}

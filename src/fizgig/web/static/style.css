@@ -7082,3 +7082,18 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training #sec-core-learning .training-core-slot:is([data-training-key="KREA2_SELECTIVE_BLOCK_CHECK"],[data-training-key="KREA2_DIRECTION_EDIT"],[data-training-key="KREA2_SELECTIVE_COMPENSATION"]) input[type="checkbox"] {
   flex:none; margin-top:0;
 }
+
+/* Keep cache preparation next to bucket settings, separated from the bucket-specific switches. */
+#tab-training .form-group[data-group="buckets"] > .form-group-rows { align-items:center; }
+#tab-training .form-group[data-group="buckets"] > .form-group-rows > .form-row[data-key="ENABLE_CACHE"] {
+  border:0; border-left:1px solid var(--border); border-radius:0; padding:4px 0 4px 14px;
+  background:transparent; box-shadow:none; flex:0 1 auto; align-self:center;
+}
+#tab-training .form-group[data-group="buckets"] > .form-group-rows > .form-row.kind-check .checkbox-label {
+  align-items:center; font-size:13px; font-weight:500;
+}
+@container training-leaf (max-width:850px) {
+  #tab-training .form-group[data-group="buckets"] > .form-group-rows > .form-row[data-key="ENABLE_CACHE"] {
+    flex-basis:100%; border-left:0; border-top:1px solid var(--border); padding:8px 0 2px;
+  }
+}

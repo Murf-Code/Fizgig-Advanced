@@ -633,6 +633,15 @@ const TRAINING_MORE_FOLDERS=[
 const TRAINING_CHECKPOINT_KEYS = new Set(["RESUME_TRAINING","SAVE_STATE","SAVE_STATE_ON_TRAIN_END","KEEP_LAST_N_STATES"]);
 function trainingUiSections(sections) {
   return sections.flatMap(sec=>{
+    if(sec.tab==="training" && sec.id==="other"){
+      const cache=sec.rows.find(r=>r?.key==="ENABLE_CACHE");
+      const bucket=sec.rows.find(r=>r?.key==="BUCKET_NO_UPSCALE");
+      if(cache && bucket){
+        const rows=sec.rows.filter(r=>r?.key!=="ENABLE_CACHE");
+        rows.splice(rows.indexOf(bucket)+1,0,{...cache,group:"buckets",group_label:"Buckets"});
+        return [{...sec,rows}];
+      }
+    }
     if(sec.tab!=="training" || sec.id!=="memory")return [sec];
     const checkpointRows=sec.rows.filter(r=>r && TRAINING_CHECKPOINT_KEYS.has(r.key));
     if(!checkpointRows.length)return [sec];
