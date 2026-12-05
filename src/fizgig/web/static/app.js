@@ -544,7 +544,7 @@ function trainingSearch() {
     host.append(el("div",{class:"field-hint",text:"This run's settings are read-only. Switch to your setup to edit them."})); return;
   }
   const candidates = [];
-  for (const sec of (S.fam?.form?.sections || []).filter(s=>s.tab==="training")) {
+  for (const sec of trainingUiSections(S.fam?.form?.sections || []).filter(s=>s.tab==="training")) {
     const card = $("sec-"+sec.id);
     if (!card || card.style.display==="none") continue;
     if(sec.id!=="output"||card.querySelector(".form-row[data-key]"))
@@ -625,11 +625,21 @@ function wireTrainingWorkspace() {
 
 /* TRAINING_BENTO_BEGIN */
 const TRAINING_MORE_FOLDERS=[
-  {id:"training",title:"Training & model",sections:["model","params","edit","slider","finetune","refmod"]},
+  {id:"training",title:"Training & model",sections:["model","params","edit","slider","finetune","refmod","optimizer","memory"]},
   {id:"data",title:"Data & captions",sections:["subjects","masks","captions"]},
-  {id:"optimization",title:"Optimizer & memory",sections:["optimizer","memory"]},
-  {id:"files",title:"Files & metadata",sections:["other","output"]}
+  {id:"files",title:"Files & metadata",sections:["checkpoint-state","other","output"]}
 ];
+// Web layout only: checkpoint controls are file operations, not model precision settings.
+const TRAINING_CHECKPOINT_KEYS = new Set(["RESUME_TRAINING","SAVE_STATE","SAVE_STATE_ON_TRAIN_END","KEEP_LAST_N_STATES"]);
+function trainingUiSections(sections) {
+  return sections.flatMap(sec=>{
+    if(sec.tab!=="training" || sec.id!=="memory")return [sec];
+    const checkpointRows=sec.rows.filter(r=>r && TRAINING_CHECKPOINT_KEYS.has(r.key));
+    if(!checkpointRows.length)return [sec];
+    return [{...sec,rows:sec.rows.filter(r=>!r || !TRAINING_CHECKPOINT_KEYS.has(r.key))},
+      {id:"checkpoint-state",title:"Checkpoints & resume",tab:"training",rows:checkpointRows}];
+  });
+}
 function trainingMoreFolderFor(section) {
   return TRAINING_MORE_FOLDERS.find(f=>f.sections.includes(section))?.id||"training";
 }
@@ -767,7 +777,7 @@ function renderSections(tab, host) {
   if(tab==="training"){ $("trainingModelDialog")?.close(); S.outputDirectoryRow?.remove(); S.outputDirectoryRow=null; }
   host.innerHTML = "";
   if (!S.secShut) S.secShut = {};
-  for (const sec of S.fam.form.sections.filter((s) => s.tab === tab)) {
+  for (const sec of trainingUiSections(S.fam.form.sections).filter((s) => s.tab === tab)) {
     // open or closed as the form says, or as you left it this session (a family switch redraws the cards)
     const key = tab + ":" + sec.id, shut = key in S.secShut ? S.secShut[key] :
       tab === "training" ? !["edit","slider","finetune"].includes(sec.id) : !!sec.collapsed;
@@ -834,7 +844,7 @@ function renderSections(tab, host) {
         body.append(box);
       }
       g.inner.append(row);
-      if (r.hint) g.help.append(el("div", {}, el("b", {text: r.label.replace(/:$/, "") + ": "}), r.hint));
+      if (r.hint && !row._compactHelp) g.help.append(el("div", {}, el("b", {text: r.label.replace(/:$/, "") + ": "}), r.hint));
     }
     for (const g of Object.values(groups)) if (!g.help.children.length) g.q.remove();
     // Check a trigger word: after the card's rows, above any fold of its own (the Regularisation dataset)
@@ -1083,7 +1093,7 @@ function advancedInto(body, ownerKey, row) {
 
 // Compact help across the primary parameter, learning and distribution cards.
 const COMPACT_LEARNING_HELP_KEYS = new Set(TRAINING_CORE_CARDS.filter(card => card.id !== "memory").flatMap(card => card.keys));
-const COMPACT_TRAINING_SECTIONS = new Set(["masks","captions","subjects"]);
+const COMPACT_TRAINING_SECTIONS = new Set(["masks","captions","subjects","memory","optimizer","checkpoint-state"]);
 const COMPACT_SETTING_FALLBACKS = {
   FAMILY_KIND:"Choose the kind of training to run.",
   NETWORK_DIM:"Rank controls the capacity of the trainable low-rank adapter. Higher ranks use more parameters and memory.",

@@ -144,8 +144,28 @@ assert.ok(app.includes('text: name || label, title: name || label'));
   assert.equal(reference("TAG_DROPOUT","A percentage from 0 to 100."),false);
   assert.equal(reference("TAG_VARIANTS","Estimated cache cost"),false);
   assert.ok(help({key:"FAMILY_PEOPLE_MODE",label:"Subject isolation",hint:"Modes explained"},"Off",reason).includes(reason));
-  assert.ok(app.includes('new Set(["masks","captions","subjects"])'));
+  assert.ok(app.includes('new Set(["masks","captions","subjects","memory","optimizer","checkpoint-state"])'));
   assert.ok(app.includes('if (link && !compactHelp)'));
   assert.ok(app.includes('class:"compact-help-link"') || app.includes('class:"inline-link compact-help-link"'));
   assert.ok(css.includes('.training-more-folder > #sec-subjects { grid-column:1/-1; }'));
+}
+
+{
+  const begin=app.indexOf("const TRAINING_MORE_FOLDERS="),end=app.indexOf("function trainingMoreCardVisible(",begin);
+  const {sections,folder}=new Function(app.slice(begin,end)+"\nreturn {sections:trainingUiSections,folder:trainingMoreFolderFor};")();
+  const original=[{id:"memory",title:"Memory & Precision",tab:"training",rows:[
+    {key:"FAMILY_PRECISION"},{key:"BLOCKS_SWAP"},{key:"COMPILE_BLOCKS"},{key:"RESUME_TRAINING"},
+    {key:"SAVE_STATE",group:"states"},{key:"SAVE_STATE_ON_TRAIN_END",group:"states"},{key:"KEEP_LAST_N_STATES",group:"states"}]},
+    {id:"optimizer",tab:"training",rows:[{key:"OPTIMIZER_TYPE"},{key:"OPTIMIZER_ARGS"}]}];
+  const result=sections(original);
+  assert.equal(result.length,3);
+  assert.equal(result[0].rows.map(r=>r.key).join(","),"FAMILY_PRECISION,BLOCKS_SWAP,COMPILE_BLOCKS");
+  assert.equal(result[1].rows.map(r=>r.key).join(","),"RESUME_TRAINING,SAVE_STATE,SAVE_STATE_ON_TRAIN_END,KEEP_LAST_N_STATES");
+  assert.equal(result[1].rows[1],original[0].rows[4]);
+  assert.equal(original[0].rows.length,7);
+  assert.equal(folder("optimizer"),"training");
+  assert.equal(folder("memory"),"training");
+  assert.equal(folder("checkpoint-state"),"files");
+  assert.ok(app.includes("trainingUiSections(S.fam?.form?.sections || []).filter"));
+  assert.ok(app.includes("trainingUiSections(S.fam.form.sections).filter"));
 }

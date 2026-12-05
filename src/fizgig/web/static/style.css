@@ -7051,3 +7051,20 @@ body:has(.caption-removal-backdrop){overflow:hidden}
   #tab-training #sec-subjects > .card-content > .form-row[data-key="FAMILY_SUBJECTS"],
   #tab-training #sec-subjects > .card-content > .form-row[data-key="_subject1_folder"] { grid-column:auto; }
 }
+
+/* Less-used execution and optimizer options belong in the Training & model dialog. */
+#tab-training .training-more-tabs { grid-template-columns:repeat(2,minmax(0,1fr)); }
+#tab-training .training-more-folder > #sec-checkpoint-state { grid-column:1/-1; }
+#tab-training #trainingForm :is(#sec-memory,#sec-optimizer,#sec-checkpoint-state) > .card-content:not(.collapsed) {
+  gap:8px 14px; padding:9px 13px 12px; align-items:start;
+}
+#tab-training :is(#sec-memory,#sec-optimizer,#sec-checkpoint-state) .kind-check {
+  padding:4px 0; border:0; background:transparent; border-radius:0;
+}
+#tab-training :is(#sec-memory,#sec-optimizer,#sec-checkpoint-state) .kind-check .checkbox-label {
+  align-items:center; font-weight:500; font-size:13px;
+}
+#tab-training :is(#sec-memory,#sec-optimizer,#sec-checkpoint-state) .form-group-rows { align-items:start; }
+#tab-training #sec-optimizer .form-row[data-key="OPTIMIZER_ARGS"] { grid-column:1/-1; }
+#tab-training #sec-optimizer .form-row[data-key="OPTIMIZER_ARGS"] > .field-row > input { flex-basis:100%; }
+#tab-training #sec-checkpoint-state .form-group[data-group="states"] { grid-column:1/-1; }
