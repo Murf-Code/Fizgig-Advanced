@@ -805,7 +805,10 @@ function buildTrainingBento(host,strip,links) {
   if(strip){
     strip.querySelector(".training-identity-output")?.remove();
     const output=el("div",{class:"training-identity-output section-card"},el("div",{class:"card-content"}));
-    if(trainingCoreSlot(host,"LORA_NAME",output.querySelector(".card-content")))strip.append(output);
+    if(trainingCoreSlot(host,"LORA_NAME",output.querySelector(".card-content"))){
+      const presetCard=strip.querySelector("#presets")?.closest(".section-card");
+      strip.insertBefore(output,presetCard || null);
+    }
     host.prepend(strip);
   }
   let after=strip;
