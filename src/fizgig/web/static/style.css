@@ -6899,12 +6899,12 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training #sec-core-learning > .card-title { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px 10px; }
 #tab-training .training-model-open { margin-left:auto; white-space:nowrap; font-size:12px; font-weight:500; }
 #tab-training .training-model-open[hidden], #tab-training .training-model-dialog:not([open]) { display:none!important; }
-#tab-training .training-model-dialog { position:fixed; inset:0; margin:auto; width:min(820px,calc(100vw - 32px)); max-width:calc(100vw - 32px); max-height:min(86dvh,850px); padding:0; box-sizing:border-box; overflow:hidden; border:1px solid var(--border); border-radius:15px; background:var(--bg-raised); color:var(--text); box-shadow:0 24px 90px rgba(0,0,0,.55); }
+#tab-training .training-model-dialog { position:fixed; inset:0; margin:auto; width:min(820px,calc(100vw - 24px),max(65vw,520px)); max-width:calc(100vw - 24px); height:auto; max-height:min(850px,calc(100dvh - 24px),max(65dvh,360px)); padding:0; box-sizing:border-box; overflow:hidden; border:1px solid var(--border); border-radius:15px; background:var(--bg-raised); color:var(--text); box-shadow:0 24px 90px rgba(0,0,0,.55); }
 #tab-training .training-model-dialog[open] { display:flex; flex-direction:column; animation:fg-graph-dialog-in 180ms ease-out; }
 #tab-training .training-model-dialog::backdrop { background:rgba(0,0,0,.45); backdrop-filter:blur(12px) saturate(.85); }
 #tab-training .training-model-dialog-head { display:flex; flex:none; justify-content:space-between; align-items:center; gap:12px; padding:12px 16px; border-bottom:1px solid var(--border); }
 #tab-training .training-model-dialog-head strong { font-size:16px; font-weight:650; }
-#tab-training .training-model-dialog-body { min-height:0; overflow:auto; overscroll-behavior:contain; padding:8px; }
+#tab-training .training-model-dialog-body { flex:0 1 auto; min-height:0; overflow:auto; overscroll-behavior:contain; padding:8px; }
 #tab-training .training-model-dialog .training-more-folder { grid-template-columns:minmax(0,1fr); animation:none; }
-@media(max-width:580px) { #tab-training .training-model-dialog { width:calc(100vw - 16px); max-width:calc(100vw - 16px); max-height:94dvh; } }
+@media(max-width:580px) { #tab-training .training-model-dialog { border-radius:10px; } #tab-training .training-model-dialog-body { padding:4px; } }
 @media(prefers-reduced-motion:reduce) { #tab-training .training-model-dialog[open] { animation:none; } }

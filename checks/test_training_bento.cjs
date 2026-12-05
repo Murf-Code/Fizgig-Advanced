@@ -109,3 +109,19 @@ assert.ok(css.includes('.training-model-dialog::backdrop'));
   button.hidden=false;nodes.trainingSettingsLeaf.inert=true;assert.equal(open(),false);
 }
 console.log("Training & model popup placement, search routing and lock checks passed.");
+
+// Compact model dialog shares the viewport sizing policy but does not stretch to fill it.
+{
+  const rule=css.match(/#tab-training \.training-model-dialog \{ position:fixed;[^}]+\}/)?.[0]||"";
+  assert.ok(rule.includes('width:min(820px,calc(100vw - 24px),max(65vw,520px))'));
+  assert.ok(rule.includes('height:auto; max-height:min(850px,calc(100dvh - 24px),max(65dvh,360px))'));
+  assert.ok(css.includes('.training-model-dialog-body { flex:0 1 auto; min-height:0; overflow:auto;'));
+  assert.ok(!css.includes('.training-model-dialog { width:calc(100vw - 16px)'));
+  const size=(v,floor,cap)=>Math.min(cap,v-24,Math.max(v*.65,floor));
+  assert.equal(size(1920,520,820),820);
+  assert.equal(size(1080,360,850),702);
+  assert.equal(size(1280,520,820),820);
+  assert.equal(size(720,360,850),468);
+  assert.equal(size(480,520,820),456);
+  assert.equal(size(320,360,850),296);
+}
