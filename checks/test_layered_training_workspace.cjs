@@ -222,3 +222,10 @@ assert.ok(app.includes('text: name || label, title: name || label'));
   assert.ok(app.includes("if(svgHost._trainingReveal) trainingLossRevealPaint(svgHost,performance.now())"));
   assert.ok(app.includes("if (host._trainingReveal) trainingLossRevealPaint(host,performance.now())"));
 }
+
+{
+  const body=app.slice(app.indexOf("function trainingLossDashboard("),app.indexOf("function drawTrainingLoss("));
+  assert.ok(body.includes("root.append(combined,categories)"));
+  assert.ok(!body.includes("Category graphs"));
+  assert.ok(body.includes("requestAnimationFrame(trainingMotionScan)"));
+}

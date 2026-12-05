@@ -6655,9 +6655,7 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 .fg-segment-indicator { position:absolute; pointer-events:none; top:0; bottom:0; left:0; width:33.333333%; box-sizing:border-box; background:var(--bg-hover); border-radius:7px; transition:transform 200ms cubic-bezier(.2,.7,.25,1); }
 @media(max-width:580px){ .fg-category-grid{grid-template-columns:minmax(0,1fr);} .fg-dashboard-card,.fg-validation-card{padding:9px;} }
 
-#tab-training .fg-category-disclosure { border:1px solid var(--border); border-radius:11px; background:var(--bg-raised); min-width:0; }
-#tab-training .fg-category-disclosure > summary { cursor:pointer; padding:9px 12px; font-size:12px; font-weight:600; }
-#tab-training .fg-category-area { padding:0 8px 8px; min-width:0; }
+#tab-training .fg-category-area { padding:0; min-width:0; }
 #tab-training .fg-training-dashboard { gap:6px; }
 /* The dashboard uses equal tracks, equal plot boxes and real measured SVG axes. */
 #tab-training .fg-category-grid:not(.fg-category-fullscreen) { --fg-category-plot-height:clamp(170px,22cqw,240px); }

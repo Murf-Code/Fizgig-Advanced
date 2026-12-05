@@ -8549,9 +8549,6 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
 function trainingLossDashboard(data, {reveal = false, state}) {
   const root = el("div",{class:"fg-training-dashboard"});
   const categories = el("div",{class:"fg-category-area"});
-  const detail = el("details",{class:"fg-category-disclosure"},
-    el("summary",{text:"Category graphs"}),categories);
-  detail.open = state.open !== false;
   const remember = () => {
     for (const plot of categories.querySelectorAll(".loss-graph-plot")) {
       if (plot._trainingEntered && plot._categoryKey) state.seen.add(plot._categoryKey);
@@ -8563,15 +8560,11 @@ function trainingLossDashboard(data, {reveal = false, state}) {
   const refresh = () => {
     remember();
     categories.replaceChildren(splitTrainingGraphs(data,state));
-    if (detail.open) requestAnimationFrame(trainingMotionScan);
+    requestAnimationFrame(trainingMotionScan);
   };
-  detail.addEventListener("toggle",()=>{
-    state.open = detail.open;
-    if (detail.open) requestAnimationFrame(trainingMotionScan);
-  });
   state.refreshCategories=refresh;
   const combined = lossGraph(data,{trainingMotion:true,reveal,onSettingsChange:refresh});
-  root.append(combined,detail);
+  root.append(combined,categories);
   refresh();
   root._disposeLoss = () => { combined._disposeLoss?.(); remember(); };
   return root;
@@ -8600,7 +8593,7 @@ function drawTrainingLoss(d) {
   const newRun = !sameRun || host._categoryState.step > d.points[d.points.length-1][0];
   if (newRun) {
     closeTrainingGraph();
-    host._categoryState = {runKey,seen:new Set(),open:true};
+    host._categoryState = {runKey,seen:new Set()};
     host._lossRevealed = false;
   }
   host._categoryState.step = d.points[d.points.length-1][0];
