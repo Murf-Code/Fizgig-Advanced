@@ -6885,8 +6885,8 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 
 /* Model-specific settings remain schema-owned inside the real Training form.
    Native top-layer dialog avoids clipping by either layered workspace leaf. */
-#tab-training #sec-core-learning .training-model-open { display:flex; grid-column:1/-1; align-items:center; gap:9px; width:100%; min-width:0; box-sizing:border-box; margin:0 0 2px; padding:8px 10px; text-align:left; border:1px solid var(--accent); border-radius:9px; background:color-mix(in srgb,var(--accent) 10%,var(--bg-inset)); color:var(--text-primary); white-space:normal; }
-#tab-training #sec-core-learning .training-model-open:not(:disabled):hover { background:color-mix(in srgb,var(--accent) 19%,var(--bg-inset)); border-color:var(--accent-hover); }
+#tab-training :is(#sec-core-learning,#sec-core-parameters) .training-model-open { display:flex; grid-column:1/-1; align-items:center; gap:9px; width:100%; min-width:0; box-sizing:border-box; margin:0 0 2px; padding:8px 10px; text-align:left; border:1px solid var(--accent); border-radius:9px; background:color-mix(in srgb,var(--accent) 10%,var(--bg-inset)); color:var(--text-primary); white-space:normal; }
+#tab-training :is(#sec-core-learning,#sec-core-parameters) .training-model-open:not(:disabled):hover { background:color-mix(in srgb,var(--accent) 19%,var(--bg-inset)); border-color:var(--accent-hover); }
 #tab-training .training-model-open:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 #tab-training .training-model-open-icon { display:grid; place-items:center; flex:none; width:28px; height:28px; border-radius:6px; color:var(--accent-text); background:var(--accent-subtle); font-size:17px; line-height:1; }
 #tab-training .training-model-open-copy { display:flex; flex:1 1 auto; min-width:0; flex-direction:column; gap:2px; }
@@ -7035,7 +7035,7 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 }
 
 /* Less-used execution and optimizer options belong in the Training & model dialog. */
-#tab-training .training-more-tabs { grid-template-columns:repeat(2,minmax(0,1fr)); }
+#tab-training .training-more-tabs { grid-template-columns:minmax(0,1fr); }
 #tab-training .training-more-folder > #sec-checkpoint-state { grid-column:1/-1; }
 #tab-training #trainingForm :is(#sec-memory,#sec-optimizer,#sec-checkpoint-state) > .card-content:not(.collapsed) {
   gap:8px 14px; padding:9px 13px 12px; align-items:start;
@@ -7119,3 +7119,6 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training .training-mode-page:has(input:checked) .training-mode-edge { opacity:0; }
 #tab-training .training-mode-page:has(input:checked) .training-mode-face { opacity:1; transform:none; transition-delay:95ms; }
 @media(prefers-reduced-motion:reduce) { #tab-training :is(.training-mode-page,.training-mode-edge,.training-mode-face) { transition:none!important; } }
+
+/* Compact data settings popup, sharing the model dialog design. */
+#tab-training .training-data-dialog { width:min(620px,calc(100vw - 24px),max(65vw,420px)); }
