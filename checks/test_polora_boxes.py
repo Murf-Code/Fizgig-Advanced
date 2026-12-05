@@ -85,7 +85,7 @@ const opts = ["polora", "vesper_me", "adamw"];
 const rendered = [];
 const input = {append: o => rendered.push(o)};
 const el = (tag, attrs) => ({tag, ...attrs});
-""" + renderer + "\\nconsole.log(JSON.stringify(rendered));"
+""" + renderer + "\nconsole.log(JSON.stringify(rendered));"
     options = json.loads(subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout)
     assert [(o["value"], o["text"]) for o in options] == [
         ("polora", "PoLoRA"), ("vesper_me", "Vesper-ME"), ("adamw", "adamw")]
