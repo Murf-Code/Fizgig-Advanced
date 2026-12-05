@@ -113,17 +113,17 @@ console.log("Training & model popup placement, search routing and lock checks pa
 // Compact model dialog shares the viewport sizing policy but does not stretch to fill it.
 {
   const rule=css.match(/#tab-training \.training-model-dialog \{ position:fixed;[^}]+\}/)?.[0]||"";
-  assert.ok(rule.includes('width:min(820px,calc(100vw - 24px),max(65vw,520px))'));
-  assert.ok(rule.includes('height:auto; max-height:min(850px,calc(100dvh - 24px),max(65dvh,360px))'));
+  assert.ok(rule.includes('width:min(943px,calc(100vw - 24px),max(74.75vw,598px))'));
+  assert.ok(rule.includes('height:auto; max-height:min(977.5px,calc(100dvh - 24px),max(74.75dvh,414px))'));
   assert.ok(css.includes('.training-model-dialog-body { flex:0 1 auto; min-height:0; overflow:auto;'));
   assert.ok(!css.includes('.training-model-dialog { width:calc(100vw - 16px)'));
-  const size=(v,floor,cap)=>Math.min(cap,v-24,Math.max(v*.65,floor));
-  assert.equal(size(1920,520,820),820);
-  assert.equal(size(1080,360,850),702);
-  assert.equal(size(1280,520,820),820);
-  assert.equal(size(720,360,850),468);
-  assert.equal(size(480,520,820),456);
-  assert.equal(size(320,360,850),296);
+  const size=(v,floor,cap)=>Math.min(cap,v-24,Math.max(v*.7475,floor));
+  assert.ok(Math.abs(size(1920,598,943)-943)<1e-8);
+  assert.ok(Math.abs(size(1080,414,977.5)-807.3)<1e-8);
+  assert.ok(Math.abs(size(1280,598,943)-943)<1e-8);
+  assert.ok(Math.abs(size(720,414,977.5)-538.2)<1e-8);
+  assert.ok(Math.abs(size(480,598,943)-456)<1e-8);
+  assert.ok(Math.abs(size(320,414,977.5)-296)<1e-8);
 }
 
 // Launch actions share the persistent training control bar, not the setup leaf footer.
