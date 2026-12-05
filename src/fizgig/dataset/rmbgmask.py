@@ -478,6 +478,8 @@ def make_folder(folder, models_dir, *, variant=VARIANT_DEFAULT, kind="subject", 
             counts["kept"] += 1
         else:
             todo.append(p)
+    from fizgig.dataset.prep_progress import report
+    report(counts['kept'], len(pics))
     if not todo:
         return counts
     with _use:
@@ -509,6 +511,7 @@ def make_folder(folder, models_dir, *, variant=VARIANT_DEFAULT, kind="subject", 
                         counts["made"] += 1
                         log(f"  {name} -> {os.path.splitext(name)[0] + MASK_SUFFIX}.png "
                             f"({float(m.mean()) * 100:.0f}% learned)\n")
+                report(done + counts['kept'], len(pics))
                 if done % 20 == 0:
                     log(f"{done} of {len(todo)} pictures\n")
                 if STOP.is_set():
@@ -529,7 +532,8 @@ def refinish_folder(folder, *, kind="subject", threshold=None, grow=0, feather=0
     counts = {"made": 0, "kept": 0, "skipped": 0, "no_person": 0}
     pics = pictures(folder)
     log(f"New masks from the saved RMBG-3.0 mattes: {describe(s)}\n")
-    for i, p in enumerate(pics, 1):
+    from fizgig.dataset.prep_progress import tracked
+    for i, p in enumerate(tracked(pics), 1):
         if stop_here(i, len(pics), counts):
             break
         name, mp = os.path.basename(p), matte_path(folder, p)

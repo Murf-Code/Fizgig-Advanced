@@ -649,8 +649,9 @@ def watermarks_only_folder(folder, models, overwrite=False, log=print, tracer=No
     from fizgig.dataset.masks import MASK_SUFFIX, mask_for
     from fizgig.dataset.masks import stop_here
     c = {"made": 0, "merged": 0, "kept": 0, "skipped": 0, "no_person": 0, "removed": 0}
+    from fizgig.dataset.prep_progress import tracked
     pics = prep.image_files(folder)
-    for i, p in enumerate(pics, 1):
+    for i, p in enumerate(tracked(pics), 1):
         if stop_here(i, len(pics), c):
             break
         name, old = os.path.basename(p), mask_for(p)
@@ -707,8 +708,9 @@ def watermark_folder(folder, models, log=print, tracer=None):
     [(name, share covered)] of the pictures with any."""
     from fizgig.dataset import prep
     from fizgig.dataset.masks import STOP
+    from fizgig.dataset.prep_progress import tracked
     found = []
-    for p in prep.image_files(folder):
+    for p in tracked(prep.image_files(folder)):
         if STOP.is_set():
             log("Stopped: the rest of the pictures' watermarks weren't checked.\n")
             break

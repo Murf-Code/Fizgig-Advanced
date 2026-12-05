@@ -757,7 +757,8 @@ class Prep:
         resized_n = crops_n = errors = small = 0
         skipped = []
         index = {}
-        for filepath in image_files(source):
+        from fizgig.dataset.prep_progress import tracked
+        for filepath in tracked(image_files(source)):
             filename = os.path.basename(filepath)
             base, ext = os.path.splitext(filename)
             if self.is_crop(filename):

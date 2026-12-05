@@ -10,7 +10,7 @@ import os
 import threading
 import time
 
-from fizgig.dataset import prep
+from fizgig.dataset import prep, prep_progress
 from fizgig.utils.image import flatten
 from fizgig.utils.upright import upright
 
@@ -191,7 +191,24 @@ def busy() -> bool:
 def status(since=0):
     with _lock:
         log = _job["log"]
-        return {"state": _job["state"], "folder": _job["folder"], "log": log[since:], "size": len(log)}
+        return {"state": _job["state"], "folder": _job["folder"], "log": log[since:], "size": len(log),
+                "kind": _job.get("kind", ""), "progress": dict(_job.get("progress", {}))}
+
+
+def _progress(done, total):
+    with _lock:
+        p = _job["progress"]
+        p.update(done=done, total=total)
+
+
+def _phase(label, offset=0, extra=0):
+    with _lock:
+        _job["progress"] = {"done": 0, "total": None, "label": label, "offset": offset, "extra": extra}
+
+
+def _with_progress(work):
+    with prep_progress.reporting(_progress):
+        work()
 
 
 def _log(text):
@@ -394,7 +411,8 @@ def start(folder, mode, mp, face_label, padding, replace, find="", captions=None
             raise ValueError("A prep run is already going.")
         if _look["state"] == "running":
             raise ValueError("The Look Filter is scanning. Wait for it to finish.")
-        _job.update(state="running", log="", folder=folder, started=time.time())
+        _job.update(state="running", log="", folder=folder, started=time.time(), kind="prep",
+                    progress={"done": 0, "total": None, "label": mode, "offset": 0, "extra": 0})
 
     def work():
         try:
@@ -417,7 +435,7 @@ def start(folder, mode, mp, face_label, padding, replace, find="", captions=None
             end = "failed"
         with _lock:
             _job["state"] = end
-    threading.Thread(target=work, daemon=True).start()
+    threading.Thread(target=_with_progress, args=(work,), daemon=True).start()
     return {"ok": True}
 
 
@@ -747,7 +765,9 @@ def start_masks(folder, kind, subject_only=False, overwrite=False, sam=None, who
             raise ValueError("A prep run is already going.")
         if _look["state"] == "running":
             raise ValueError("The Look Filter is scanning. Wait for it to finish.")
-        _job.update(state="running", log="", folder=folder, started=time.time())
+        _job.update(state="running", log="", folder=folder, started=time.time(), kind="mask",
+                    progress={"done": 0, "total": None, "label": "Watermark masking" if wm_only else "Subject masking",
+                              "offset": 0, "extra": len(prep.image_files(folder)) if watermarks else 0})
     from fizgig.dataset.masks import STOP
     STOP.clear()
 
@@ -807,6 +827,9 @@ def start_masks(folder, kind, subject_only=False, overwrite=False, sam=None, who
                     chars.close()
             if watermarks and not c.get("stopped"):
                 _log("\nMasking watermarks...\n")
+                with _lock:
+                    offset = _job["progress"]["done"]
+                _phase("Watermark exclusions", offset=offset)
                 detectors.watermark_folder(folder, wm, log=_log, tracer=_wm_tracer(wm_trace))
             st = c.get("stopped")
             _log((f"\nStopped after {st[0]} of {st[1]} pictures: " if st else "\nDone: ") + f"{c['made']} mask(s) written"
@@ -820,13 +843,13 @@ def start_masks(folder, kind, subject_only=False, overwrite=False, sam=None, who
                  + ". Check them on the Captions tab (Show mask); paint over any that are wrong.\n"
                  + ("To remake the ones kept, tick Replace masks already there and press Make masks again.\n"
                     if c["kept"] and not wm_only else ""))
-            end = "done"
+            end = "stopped" if st or STOP.is_set() else "done"
         except Exception as e:
             _log(f"\nERROR: making masks failed — {type(e).__name__}: {e}\n")
             end = "failed"
         with _lock:
             _job["state"] = end
-    threading.Thread(target=work, daemon=True).start()
+    threading.Thread(target=_with_progress, args=(work,), daemon=True).start()
     return {"ok": True}
 
 
