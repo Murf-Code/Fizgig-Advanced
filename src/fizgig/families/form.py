@@ -86,6 +86,10 @@ OPTIMIZER_TYPE_TIP = ("How the LoRA's weights are updated each step. Some types 
 OPTIMIZER_TYPE_TIPS = {
     "adamw8bit": "AdamW with 8-bit optimizer state. Fizgig's default and the usual recipe.",
     "adamw": "AdamW with full-precision state. Uses more VRAM than the 8-bit version.",
+    "adamw_me": "Experimental Matrix recipe: 32 MiB bounded foreach groups. Rank64 isolated workspace 907.72 to 32 MiB versus unbounded foreach; fused AdamW measured zero warm extra allocation.",
+    "adamw8bit_me": "Native AdamW8bit alias, not a separate algorithm. Rank64 isolated state 454.48 MiB; zero measured warm extra PyTorch allocation.",
+    "lion_me": "Experimental FP32 Lion bounded dispatch, 128 MiB gradient staging; starting LR 0.000025. Faster than the native FP32 control in the isolated rank64 benchmark, not necessarily less resident memory.",
+    "ademamix_me": "Experimental FP32 AdEMAMix bounded dispatch, 32 MiB gradient staging; starting LR 0.00025. Additional moment packing and FP32 state are charged in the planner.",
     "adafactor": "Factored state, much smaller than AdamW's. The default for full fine-tunes. Uses the Learning Rate box.",
     "pagedadamw8bit": "AdamW 8-bit that can page optimizer state to RAM if VRAM gets tight.",
     "ademamix8bit": "Like AdamW 8-bit, with a second slow average, aimed at longer runs.",
@@ -835,8 +839,10 @@ def form(desc):
         _row("KEEP_LAST_N_STATES", "Keep last N states", hint="States are big (a LoRA plus its optimizer)."),
     ])
     add("optimizer", "Optimizer", "training", [
-        _row("OPTIMIZER_TYPE", "Optimizer Type", "choice", tip=OPTIMIZER_TYPE_TIP, choices=_optimizers(),
-             choice_labels={"polora": POLORA_CHOICE_LABEL, "muon_me": "Muon-ME", "polaris_me": "Polaris-ME", "puresoap": "PureSOAP", "soap": "SOAP (legacy run)"}, choice_tips=OPTIMIZER_TYPE_TIPS),
+        _row("OPTIMIZER_TYPE", "Optimizer Type", "choice", tip=OPTIMIZER_TYPE_TIP, choices=[o for o in _optimizers() if desc.key == "krea2" or o not in ("adamw_me", "lion_me", "ademamix_me")],
+             choice_labels={"polora": POLORA_CHOICE_LABEL, "muon_me": "Muon-ME", "polaris_me": "Polaris-ME", "puresoap": "PureSOAP", "soap": "SOAP (legacy run)",
+                            "adamw_me": "AdamW-ME (experimental)", "adamw8bit_me": "AdamW8bit-ME (native alias)",
+                            "lion_me": "Lion-ME (experimental)", "ademamix_me": "AdEMAMix-ME (experimental)"}, choice_tips=OPTIMIZER_TYPE_TIPS),
         _row("OPTIMIZER_ARGS", "Optimizer Args", tip=OPTIMIZER_ARGS_TIP),
         _row("PURESOAP_BOUND", "Preconditioning cap", "combo", choices=("256", "512", "1024", "1536", "2048", "3072"),
              hint="512 recommended. Larger caps can sharply increase VRAM and training time.",
@@ -1615,6 +1621,10 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
                                    "rates (1e-4 to 2e-4) and schedulers apply.")
         notes["OPTIMIZER_ARGS"] = ("Muon defaults: adjust_lr_fn=match_rms_adamw weight_decay=0.01 "
                                    "momentum=0.95 nesterov=True ns_steps=5.")
+    elif opt in ("adamw_me", "lion_me", "ademamix_me"):
+        notes["OPTIMIZER_TYPE"] = OPTIMIZER_TYPE_TIPS[opt] + " Initial integration: standard Krea 2 FP32 LoRA, explicit BF16/INT8 and block swap, compile off; no replay or dynamic placement."
+    elif opt == "adamw8bit_me":
+        notes["OPTIMIZER_TYPE"] = OPTIMIZER_TYPE_TIPS[opt]
     elif opt == "puresoap":
         from fizgig.training.optimizers import PURESOAP_DEFAULT_ARGS, puresoap_kwargs
         if not raw_args:

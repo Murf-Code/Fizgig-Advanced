@@ -284,6 +284,8 @@ def _save_state(output_dir, output_name, net, optimizer, *, epoch, global_step, 
                        "ema_active": ema is not None, "integrity_version": 1,
                        "adapter_format": "native-split-v1" if isinstance(net, FamilyLoRA) else "native",
                        "parameter_identity": identity,
+                       **({"bounded_me_recipe": optimizer._fizgig_me_recipe}
+                          if getattr(optimizer, "_fizgig_me_recipe", None) is not None else {}),
                        **({"vesper_wip": True} if vesper_payload is not None else {})}, f)
     logger.info(f"[state] saved -> {state_dir}")
     return state_dir
@@ -348,8 +350,8 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
     vesper_candidate = type(optimizer).__module__ == "fizgig.training.lora_tsd_r13_compact"
     legacy = os.path.join(state_dir, "model.safetensors")
     if not os.path.isfile(os.path.join(state_dir, "training_state.json")) and os.path.isfile(legacy):
-        if vesper_candidate:
-            raise RuntimeError("Vesper requires its own sealed WIP checkpoint")
+        if vesper_candidate or getattr(optimizer, "_fizgig_me_recipe", None) is not None:
+            raise RuntimeError("ME optimizer requires its own identified checkpoint")
         m = re.search(r"-(\d{6})-state$", os.path.basename(os.path.normpath(state_dir)))
         if not m:
             raise RuntimeError(f"[resume] {state_dir}: no epoch in the folder name ('<lora name>-000012-state')")
@@ -373,6 +375,11 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
     with open(os.path.join(state_dir, "training_state.json"), encoding="utf-8") as f:
         meta = json.load(f)
     meta["own_state"] = meta.get("architecture") == arch or (untagged_own and "architecture" not in meta)
+    current_me = getattr(optimizer, "_fizgig_me_recipe", None)
+    if meta.get("bounded_me_recipe") != current_me:
+        raise RuntimeError("Bounded ME checkpoint implementation differs; use exported LoRA weights to start fresh")
+    if current_me is not None and (not meta["own_state"] or not meta.get("parameter_identity")):
+        raise RuntimeError("Bounded ME requires its own identified checkpoint")
     if meta.get("vesper_checkpoint") or bool(meta.get("vesper_wip")) != vesper_candidate:
         raise RuntimeError("Vesper checkpoint implementation differs; use exported LoRA weights to start fresh")
     if vesper_candidate:
@@ -415,8 +422,8 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
         else:
             why = ""
         if why:
-            if vesper_candidate:
-                raise RuntimeError("Vesper cannot resume with a fresh optimizer: " + why)
+            if vesper_candidate or current_me is not None:
+                raise RuntimeError("ME optimizer cannot resume with a fresh optimizer: " + why)
             meta["fresh_optimizer"] = True
             logger.info(f"[resume] {why}: continuing from the state's LoRA weights and epoch, with a fresh "
                         f"optimizer (it settles within a few steps). To carry the optimizer on too, resume with "
@@ -1675,6 +1682,19 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if resolved is None:
             raise RuntimeError(f"[resume] checkpoint integrity or required files invalid: {resume_state_dir}")
         resume_state_dir = resolved
+    from fizgig.training.optimizer_me import BOUNDED_ME
+    bounded_me = str(optimizer_type or "").strip().lower() in BOUNDED_ME
+    if bounded_me:
+        # Preserve the initial Matrix scope. Slab-backed factors cannot be relocated/rebound.
+        if (desc.key != "krea2" or finetune or str(network_type or "lora").lower() != "lora"
+                or getattr(desc, "trainable_dtype", "fp32") != "fp32"
+                or train_blocks or slider_pairs or slider_prompts or dop or share_worker is not None
+                or batch_size_auto or precision not in ("bf16", "int8")
+                or not 0 <= int(blocks_to_swap) <= 26 or compile_blocks != "off" or auto_reclaim_vram
+                or int8_rotated_backward or stage_dataset_config or auto_recaption
+                or str((family_options or {}).get("training_method") or "").strip().lower() not in ("", "standard")):
+            raise ValueError("Bounded ME candidate requires standard Krea 2 FP32 LoRA, explicit BF16/INT8, "
+                             "fixed swap 0–26, compile and auto reclaim off, no staged training or auto batch.")
     if not finetune and str(optimizer_type).strip().lower() == "puresoap":
         if getattr(desc, "trainable_dtype", "fp32") != "fp32" or str(network_type or "lora").lower() != "lora":
             raise ValueError("PureSOAP requires standard FP32 LoRA factors (not LoKR or BF16 factors).")

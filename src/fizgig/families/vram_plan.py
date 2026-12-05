@@ -41,7 +41,8 @@ KEEP_RUNS = 5                                # recent runs remembered per key
 # optimizer state per trained weight, bytes, beyond its own value and gradient (fp32 LoRA weights: 4 + 4)
 STATE_BYTES = {"adamw": 8, "adamw8bit": 2, "pagedadamw8bit": 2, "ademamix8bit": 3, "pagedademamix8bit": 3,
                "lion8bit": 1, "prodigy": 16, "muon": 4, "muon_me": 4, "polora": 4, "polaris_me": 4, "automagic3": 6, "automagic4": 8, "soap": 8, "puresoap": 8,
-               "lora_tsd": 4, "cmuon": 4, "adafactor": 1}
+               "lora_tsd": 4, "cmuon": 4, "adafactor": 1,
+               "adamw_me": 8, "adamw8bit_me": 2, "lion_me": 4, "ademamix_me": 12}
 UNKNOWN_STATE_BYTES = 8                      # a module.path.ClassName optimizer: planned like AdamW
 SOAP_MAX_PRECOND = 10000                     # SOAP's max_precond_dim: wider sides get no matrix
 
@@ -125,7 +126,7 @@ def _state_inventory(factors, opt, args):
     Paged state is charged as resident. Python metadata/allocator overhead excluded.
     """
     total, quantized = 0, False
-    moments = {"adamw8bit": 2, "pagedadamw8bit": 2, "ademamix8bit": 3,
+    moments = {"adamw8bit": 2, "adamw8bit_me": 2, "pagedadamw8bit": 2, "ademamix8bit": 3,
                "pagedademamix8bit": 3, "lion8bit": 1}.get(opt)
     for a, b in factors:
         n = a*b
@@ -155,7 +156,7 @@ def _state_inventory(factors, opt, args):
                 total += 8  # one per-parameter sensitivity scalar plus conservative group share
         else:
             total += n*state_bytes(opt)
-            if opt == "adamw":
+            if opt in ("adamw", "adamw_me"):
                 total += 4 + (4*n if args.get("amsgrad") is True else 0)
     if quantized:
         total += 1024*(1 if moments == 1 else 2)
@@ -172,6 +173,9 @@ def adapter_gb(shapes, rank, optimizer, *, optimizer_args="") -> float:
     cap = _soap_cap(opt, optimizer_args) if soap else 0
     factors = _factor_shapes(shapes, rank)
     total = 8*sum(a*b for a,b in factors) + _state_inventory(factors, opt, args)
+    if opt in ("lion_me", "ademamix_me"):
+        from fizgig.training.optimizer_me import RECIPES, bounded_payload
+        total += bounded_payload((a*b for a,b in factors), RECIPES[opt][1])
     for o, i in shapes:
         if opt == "lora_tsd" and args.get("research_r13") == "compact" and args.get("budget") == "snr_inv":
             total += 8 * (1 + int(float(args.get("budget_fast_beta", 0)) > 0))
@@ -285,6 +289,14 @@ def step_gb(shapes, rank, optimizer, *, optimizer_args="") -> float:
         # Ordinary TSD's cold path explicitly forms d @ A or B @ d.
         # This is dense out*in, unlike Vesper's factored norm.
         return max(4*o*i + 16*r*(i+o) for o,i in shapes) / 1024**3
+    if opt in ("adamw_me", "lion_me", "ademamix_me"):
+        from fizgig.training.optimizer_me import RECIPES, bounded_payload
+        scratch = bounded_payload((a*b for a,b in factors), RECIPES[opt][1])
+        # AdamW foreach: conservative two weight-sized temporaries per group.
+        # Lion scratch is persistent; AdEMAMix packs up to two moment planes.
+        return (2*scratch if opt in ("adamw_me", "ademamix_me") else 0) / 2**30
+    if opt == "adamw8bit_me":
+        opt = "adamw8bit"
     if opt == "adamw" and args.get("fused") is False and args.get("foreach") is not False:
         return 8*sum(a*b for a,b in factors) / 1024**3
     per, scope = STEP_BYTES.get(opt, UNKNOWN_STEP_BYTES)
@@ -976,6 +988,14 @@ def optimizer_workspace_reference(opt, rank, args):
         return "Matrix compact rank32 training: ~89.26 MiB warm extra allocation (264 pairs). Current workspace estimate is conservative."
     if rank != 64:
         return ""
+    if opt == "adamw_me":
+        return "Matrix rank64 foreach32: 32 MiB warm extra vs 907.72 MiB unbounded foreach; native fused measured 0 MiB."
+    if opt == "lion_me":
+        return "Matrix rank64 bounded Lion: 128 MiB gradient staging; 18.93 ms vs 42.07 ms native FP32 in isolated dispatch test."
+    if opt == "ademamix_me":
+        return "Matrix rank64 bounded AdEMAMix: 32 MiB staging and ~56 MiB extra moment pack; 27.60 ms vs 52.55 ms native FP32."
+    if opt == "adamw8bit_me":
+        return "Same native AdamW8bit: rank64 state 454.48 MiB, zero measured warm extra PyTorch allocation."
     if opt == "adamw":
         if args.get("fused") is not False and args.get("foreach") is not True:
             return "Matrix rank64 fused CUDA AdamW: 0 MiB warm extra PyTorch allocation."

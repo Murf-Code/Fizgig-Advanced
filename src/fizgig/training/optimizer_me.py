@@ -1,0 +1,44 @@
+"""Opt-in bounded optimizer recipes from Matrix research, not default replacements."""
+import math
+
+BOUNDED_ME = ("adamw_me", "lion_me", "ademamix_me")
+RECIPES = {"adamw_me": (8, 32), "lion_me": (4, 128), "ademamix_me": (12, 32)}
+
+
+def bounded_payload(factor_elements, mib):
+    sizes = [4 * int(n) for n in factor_elements]
+    return min(sum(sizes), max(int(mib * 2**20), max(sizes, default=0)))
+
+
+def create_me_optimizer(name, params, lr, kwargs):
+    """Use the original benchmark backend and group sizes; never silently fall back."""
+    import torch
+    if name not in BOUNDED_ME or not math.isfinite(lr) or lr <= 0:
+        raise ValueError("invalid bounded optimizer recipe or learning rate")
+    ps = list(params)
+    if name == "adamw_me":
+        if (not ps or any(not isinstance(p, torch.nn.Parameter) or p.ndim != 2
+                          or p.dtype != torch.float32 or p.device != ps[0].device
+                          or not p.requires_grad for p in ps)
+                or len({id(p) for p in ps}) != len(ps)):
+            raise ValueError("AdamW-ME requires distinct FP32 LoRA matrices")
+        cfg = dict(kwargs)
+        if cfg.pop("fused", False) is not False or cfg.pop("foreach", True) is not True:
+            raise ValueError("AdamW-ME uses non-fused foreach dispatch")
+        cfg.setdefault("weight_decay", .01)
+        groups, part, size = [], [], 0
+        for p in ps:
+            cost = p.numel() * p.element_size()
+            if part and size + cost > 32 * 2**20:
+                groups.append({"params": part})
+                part, size = [], 0
+            part.append(p)
+            size += cost
+        if part:
+            groups.append({"params": part})
+        optimizer = torch.optim.AdamW(groups, lr=lr, fused=False, foreach=True, **cfg)
+    else:
+        from fizgig.training.adam_bounded_optimizer import create_research_optimizer
+        optimizer, _ = create_research_optimizer("research_" + name, ps, lr, kwargs)
+    optimizer._fizgig_me_recipe = {"version": 1, "name": name, "budget_mib": RECIPES[name][1]}
+    return optimizer

@@ -291,7 +291,16 @@ def adapter_extra_gb(driver, run: dict) -> float:
     n = sum(params(o, i) for o, i in shapes)
     base = sum(_FIGURE_RANK * (i + o) for o, i in shapes)
     ema = adapter_ema(run)
-    state = _STATE_BYTES.get(str(run.get("optimizer_type") or "adamw8bit").lower(), 8)
+    opt = str(run.get("optimizer_type") or "adamw8bit").lower()
+    if not lokr and opt in ("adamw_me", "lion_me", "ademamix_me"):
+        from fizgig.families.vram_plan import adapter_gb, step_gb
+        rank = int(run.get("network_dim") or 16)
+        args = run.get("optimizer_args") or ""
+        resident = adapter_gb(shapes, rank, opt, optimizer_args=args)
+        workspace = step_gb(shapes, rank, opt, optimizer_args=args)
+        return max(0., ((resident + workspace) * 2**30 + (4*n if ema else 0)
+                        - base * _adapter_bytes(_FIGURE_STATE, _FIGURE_EMA)) / 1e9)
+    state = _STATE_BYTES.get("adamw8bit" if opt == "adamw8bit_me" else opt, 8)
     return max(0.0, (n * _adapter_bytes(state, ema) - base * _adapter_bytes(_FIGURE_STATE, _FIGURE_EMA)) / 1e9)
 
 

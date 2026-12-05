@@ -2059,6 +2059,13 @@ function onValue(r, val) {
       S.values.KREA2_WARMUP_LOOK = false;               // per-image LR stays as it was: a loss weight with Prodigy
       S.values.OPTIMIZER_ARGS = curArgs || PRODIGY_DEFAULT_ARGS;
       syncInputs(["LEARNING_RATE", "ADAPTIVE_LR", "KREA2_WARMUP_LOOK", "OPTIMIZER_ARGS"]);
+    } else if (["adamw_me","lion_me","ademamix_me","adamw8bit_me"].includes(opt)) {
+      if(prevOpt!==opt){
+        const v = {LEARNING_RATE: opt==="lion_me" ? "0.000025" : "0.00025", OPTIMIZER_ARGS:"weight_decay=0.01"};
+        if(opt!=="adamw8bit_me") v.COMPILE_BLOCKS="Off";
+        Object.assign(S.values,v);
+        syncInputs(Object.keys(v));
+      }
     } else if (opt === "puresoap") {
       if (prevOpt !== "puresoap") {
         S.values.LEARNING_RATE = "0.00025";
@@ -2968,7 +2975,7 @@ function renderOptimizerVram(plan, kind) {
   const largest = Math.max(1,...Object.values(values));
   view.scale = Math.max(view.scale || 1, 2**Math.ceil(Math.log2(largest)));
   const max = view.scale;
-  const optName = c.optimizer_variant || ({muon_me:"Muon-ME",polaris_me:"Polaris-ME",puresoap:"PureSOAP",lora_tsd:"LoRA-TSD",
+  const optName = c.optimizer_variant || ({muon_me:"Muon-ME",polaris_me:"Polaris-ME",puresoap:"PureSOAP",lora_tsd:"LoRA-TSD",adamw_me:"AdamW-ME",adamw8bit_me:"AdamW8bit-ME (native alias)",lion_me:"Lion-ME",ademamix_me:"AdEMAMix-ME",
     adamw:"AdamW",adamw8bit:"AdamW8bit",pagedadamw8bit:"Paged AdamW8bit"})[c.optimizer] || c.optimizer || "Optimizer";
   view.subtitle.textContent = optName+" · Rank "+c.rank+" · "+(c.exact_targets?"Matched targets":"Approximate targets")+" · 0–"+max+" GiB scale";
   for (const [color,value] of Object.entries(values)) {
