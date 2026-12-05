@@ -4240,11 +4240,25 @@ const perfLevel = (w) => w == null ? "" : w >= PERF_WAIT_SLOW ? "bad" : w >= PER
 function runPerf(perf, live) {
   const box = $("runPerf");
   if (!box) return;
-  box.innerHTML = "";
   const sm = !live && perf && perf.summary, v = sm || (live && perf && perf.live) || null;
-  if (!v || !Object.keys(v).length) return;
-  const chip = (label, value, level, title) => value == null ? null :
-    box.append(el("span", {class: "perf-chip" + (level ? " " + level : ""), title}, label + " ", el("b", {text: value})));
+  const cache = box._perfChips || (box._perfChips = new Map());
+  if (!v || !Object.keys(v).length) {box.replaceChildren();cache.clear();return;}
+  const wanted = new Set();
+  let index=0;
+  const chip = (label,value,level,title) => {
+    if(value == null) return;
+    wanted.add(label);
+    let node=cache.get(label);
+    if(!node){
+      node=el("span",{class:"perf-chip"},label+" ",el("b",{text:String(value)}));
+      cache.set(label,node);
+    }
+    node.className="perf-chip"+(level?" "+level:"");
+    node.title=title||"";
+    trainingValue(node.lastElementChild,value);
+    if(box.children[index]!==node)box.insertBefore(node,box.children[index]||null);
+    index++;
+  };
   const pct = (x) => x == null ? null : `${Math.round(x)}%`;
   const wait = sm ? v.wait_share : (v.wait_share != null ? v.wait_share : v.wait_share_run);
   chip(sm ? "Data wait (run)" : "Data wait", wait == null ? null : pct(100 * wait), perfLevel(wait),
@@ -4265,7 +4279,12 @@ function runPerf(perf, live) {
   chip(sm ? "Disk avg" : "Disk", v.disk_mb_s == null ? null : `${Math.round(v.disk_mb_s)} MB/s`, "",
     "How fast the drives were read (all programs)");
   const held = perfLevel(sm && sm.wait_share) === "ok" && sm.gpu_util != null && sm.gpu_util < PERF_GPU_LOW;
-  if (sm && sm.hint) box.append(el("div", {class: "perf-hint " + (held ? "warn" : perfLevel(sm.wait_share)), text: sm.hint}));
+  for(const [label,node] of cache)if(!wanted.has(label)){node.remove();cache.delete(label);}
+  let hint=box.querySelector(":scope > .perf-hint");
+  if(sm && sm.hint){
+    if(!hint){hint=el("div",{class:"perf-hint"});box.append(hint);}
+    hint.className="perf-hint "+(held?"warn":perfLevel(sm.wait_share));hint.textContent=sm.hint;
+  } else hint?.remove();
 }
 
 // the run on show: the one training, else the LoRA name in the form
@@ -7628,13 +7647,14 @@ function drawTrainingLoss(d) {
   if (activeTab() !== "training" || document.hidden) return;
   const host = $("runLoss");
   const graph = host.firstElementChild;
+  if (host._lossData === d && graph) return;
   // Don't replace a graph control while the user is adjusting it.
   if (graph?.contains(document.activeElement) || graph?.matches(":hover")) return;
   if (!d || !d.points || d.points.length < 2) {
-    graph?._disposeLoss?.(); host.replaceChildren(); host._lossSignature = null; host._lossRevealed=false; return;
+    graph?._disposeLoss?.(); host.replaceChildren(); host._lossSignature = null; host._lossData=null; host._lossRevealed=false; return;
   }
   const signature = JSON.stringify(d);
-  if (host._lossSignature === signature && graph) return;
+  if (host._lossSignature === signature && graph) {host._lossData=d;return;}
   // The new series is rendered using its own real axes. Do not tween data
   // coordinates across a changed scale or fabricate intermediate loss values.
   const oldPlot = graph?.querySelector(".loss-graph-plot");
@@ -7643,6 +7663,7 @@ function drawTrainingLoss(d) {
   graph?._disposeLoss?.();
   host.replaceChildren(lossGraph(d,{trainingMotion:true,reveal}));
   host._lossSignature = signature;
+  host._lossData = d;
 }
 async function runLossTick(training) {
   const now = Date.now();

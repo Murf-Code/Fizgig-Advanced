@@ -11,6 +11,8 @@ assert.ok(css.includes('transition:y 420ms'));
 assert.ok(css.includes('prefers-reduced-motion:reduce'));
 assert.ok(app.includes("graph?._disposeLoss?.()"));
 assert.ok(app.includes("host._lossSignature === signature && graph"));
+assert.ok(app.includes("host._lossData === d && graph"));
+assert.ok(app.includes("box._perfChips || (box._perfChips = new Map())"));
 const leaf={inert:false}, active={classList:{contains:()=>true}};
 const document={hidden:false};
 let reduced=false, calls=[];

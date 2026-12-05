@@ -6500,3 +6500,5 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 @media(prefers-reduced-motion:reduce) {
   #tab-training :is(.training-progress-arc,.tm-bar,.total-vram-segment,.total-vram-overflow,.vram-residency-gpu,.optimizer-vram-fill,.run-bar > span) { transition:none!important; }
 }
+
+#tab-training .training-monitor-leaf .perf-chip b { display:inline-block; font-variant-numeric:tabular-nums; }
