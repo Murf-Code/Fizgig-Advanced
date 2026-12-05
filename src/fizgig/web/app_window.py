@@ -870,16 +870,23 @@ def main():
             port = free_from(port + 1) or port
         key = secrets.token_urlsafe(24)
         own = _start_server(port, key)
-        for _ in range(240):                     # the server's first start imports a lot: up to a minute
-            if is_fizgig(port) or own.poll() is not None:
-                break
-            time.sleep(0.25)
-        if not is_fizgig(port):
-            _stop(own)
-            sys.exit("Fizgig's web UI did not start. Run `python fizgig.py --web` to see why.")
     url = f"http://127.0.0.1:{port}/" + (f"?app_key={key}" if key else "")
     home = f"http://127.0.0.1:{port}/"
     fallback = [""]                       # why the window gave way to the browser, when it did
+    startup_cancel = threading.Event()
+
+    def wait_server(cancel=None):
+        # Start the server as before, but wait off the GUI thread so the real window can paint.
+        for _ in range(240):
+            if cancel is not None and cancel.is_set():
+                return False
+            if is_fizgig(port):
+                return True
+            if own is None or own.poll() is not None:
+                break
+            time.sleep(0.25)
+        return False
+
     try:
         # Qt WebEngine only reads QTWEBENGINE_CHROMIUM_FLAGS at init (Preferences → App window)
         from fizgig.web.webview2_performance import gpu_disabled
@@ -1000,16 +1007,14 @@ def main():
                 return local_bridge.read_local(folder, name, offset, n)
 
         geom = _sane_geom(_prefs().get("app_window"))
-        first = _last_pod(port) or url
-        from fizgig.web.startup_ready import ready as splash_ready
+        first = url
+        navigated = threading.Event()
+        from fizgig.web.startup_ready import desktop_splash_html
         window = webview.create_window(
-            "Fizgig", first, width=int(geom.get("width") or 1440), height=int(geom.get("height") or 920),
+            "Fizgig", html=desktop_splash_html(), background_color="#0d0c10",
+            width=int(geom.get("width") or 1440), height=int(geom.get("height") or 920),
             x=geom.get("x"), y=geom.get("y"), min_size=(380, 600), text_select=True, confirm_close=False,
             js_api=Api())
-        window.events.shown += splash_ready
-        if first != url:
-            # its own server's one-time login, for when it comes back here: the key's cookie first, then the pod
-            home = url
 
         left = [""]                       # the pod this window was last on, for Switch to the pod
         shown = [None]                    # the last page's build verdict (build_show tells it after a switch fails)
@@ -1059,6 +1064,8 @@ def main():
             zoom_keys_done[0] = True
 
         def loaded():
+            if not navigated.is_set():
+                return                            # local startup HTML is not a pod or the real app
             try:
                 if not zoom_keys_done[0]:
                     _install_zoom_keys()
@@ -1125,6 +1132,8 @@ def main():
                     _remember({"width": window.width, "height": window.height, "x": window.x, "y": window.y})
             except Exception:
                 pass
+            if not navigated.is_set():
+                return                            # do not forget the last pod when closing the startup screen
             try:
                 cur = inst.get_current_url() if inst is not None else window.get_current_url()
                 cur = cur or ""
@@ -1186,6 +1195,40 @@ def main():
             else:
                 _stop(own)
                 os._exit(1)
+            # Let the real window paint its embedded splash before navigating.
+            for _ in range(120):
+                if started.is_set():
+                    return
+                if failed():
+                    return give_way(engine_why())
+                if window.events.loaded.wait(0.25):
+                    break
+            else:
+                return give_way("the startup screen did not load")
+            if not wait_server(startup_cancel):
+                if startup_cancel.is_set():
+                    return
+                _log("[app] local server did not start; see the console with python fizgig.py --web")
+                try:
+                    window.load_html(desktop_splash_html(error=True))
+                except Exception:
+                    pass
+                return
+            if started.is_set():
+                return
+            nonlocal first, home
+            first = _last_pod(port) or url
+            if first != url:
+                home = url
+            if startup_cancel.is_set():
+                return
+            navigated.set()
+            try:
+                window.load_url(first)
+            except Exception as exc:
+                if not startup_cancel.is_set():
+                    give_way(f"the app page could not open: {exc}")
+                return
             # a window that appears but never runs the page (a white window: a broken WebView2, its sandbox on a
             # junctioned profile folder, a blocked GPU process) gives way to the browser rather than staying white.
             # WebView2 failing to start gives way at once, for any page; the 30 s wait only for this computer's own
@@ -1203,6 +1246,7 @@ def main():
         try:
             webview.start(private_mode=False, storage_path=profile, icon=_icon(profile))
         finally:
+            startup_cancel.set()
             started.set()
         if fallback[0]:
             raise RuntimeError(fallback[0])
@@ -1217,6 +1261,9 @@ def main():
                "stays blank, try Preferences → App window → Disable GPU for the app window, then open Fizgig again.")
         _log(f"[app] no app window ({e}) - opening the web UI in your browser instead. Closing an idle fallback browser closes "
              f"Fizgig (pending work finishes first). {how}")
+        if not wait_server():
+            _log("[app] local server did not start; run python fizgig.py --web to see why.")
+            return
         webbrowser.open(url)
         from fizgig.web.startup_ready import ready as splash_ready
         splash_ready()

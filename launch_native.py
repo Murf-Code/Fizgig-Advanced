@@ -117,12 +117,14 @@ def main():
     log = data_dir / 'native-launch.log'
     with tempfile.TemporaryDirectory(prefix='fizgig-start-') as tmp:
         ready = Path(tmp) / 'ready'
-        if not args.no_splash:
+        # Desktop draws its own splash inside the real WebView; no separate Tk window.
+        external_splash = mode == 'browser' and not args.no_splash
+        if external_splash:
             env['FIZGIG_SPLASH_READY'] = str(ready)
         flags = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {'start_new_session': True}
         with log.open('ab') as output:
             proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=output, stderr=output, **flags)
-        if not args.no_splash:
+        if external_splash:
             splash(proc, ready)
         if proc.poll() not in (None, 0):
             raise RuntimeError('Fizgig could not start. See '+str(log))
