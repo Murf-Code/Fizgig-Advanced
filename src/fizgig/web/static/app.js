@@ -9064,15 +9064,15 @@ function trainingHoverFields(p) {
   return [["Step",String(p[0])],["Epoch",String(p[1])],["Loss",p[2].toFixed(4)]];
 }
 // Plot the saved rolling score itself, not the graph's independently smoothed loss.
-function trainingSavedCheckpointMarker(saved, x0, x1, X, Y, VY, valVisible, bottom, mk) {
+function trainingSavedCheckpointMarker(saved, x0, x1, X, Y, VY, valVisible, bottom, mk, epochPoint = null) {
   if(!saved || !["train","validation"].includes(saved.mode) ||
       !Number.isSafeInteger(saved.step) || saved.step<x0 || saved.step>x1 ||
       !Number.isSafeInteger(saved.epoch) || saved.epoch<0 ||
       !Number.isFinite(saved.score) || saved.score<0)return null;
-  const x=X(saved.step), isVal=saved.mode==="validation";
+  const x=X(epochPoint ? epochPoint[0] : saved.step), isVal=saved.mode==="validation";
   // If the validation axis is hidden, retain the exact step on the bottom
   // of the plot rather than mapping a validation score onto a loss axis.
-  const y=isVal?(valVisible?VY(saved.score):bottom):Y(saved.score);
+  const y=epochPoint ? Y(epochPoint[2]) : isVal?(valVisible?VY(saved.score):bottom):Y(saved.score);
   if(!Number.isFinite(x)||!Number.isFinite(y))return null;
   const points=Array.from({length:10},(_,i)=>{
     const a=-Math.PI/2+i*Math.PI/5,r=i%2?2.1:4.8;
@@ -9080,7 +9080,7 @@ function trainingSavedCheckpointMarker(saved, x0, x1, X, Y, VY, valVisible, bott
   }).join(" ");
   const label="Automatic best checkpoint saved · "+(isVal?"Fixed validation loss":"Rolling training loss")+
     " "+saved.score.toFixed(6)+" · Step "+saved.step+" · Epoch "+saved.epoch+
-    (isVal&&!valVisible?" · Validation series hidden":"")+(saved.filename?" · "+saved.filename:"");
+    (epochPoint?" · Epoch average "+Number(epochPoint[2]).toPrecision(4):isVal&&!valVisible?" · Validation series hidden":"")+(saved.filename?" · "+saved.filename:"");
   const star=mk("polygon",{points,class:"lg-best-checkpoint",role:"img","aria-label":label});
   const title=mk("title",{});title.textContent=label;star.append(title);
   return star;
@@ -9695,7 +9695,12 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
     const epochBg = mk("rect", {rx:5, height:22, fill:"var(--bg-raised)", stroke:"var(--border)"});
     const epochText = mk("text", {y:15, fill:"var(--text-primary)", "font-size":11, "font-weight":600});
     epochLabel.append(epochBg,epochText);
-    svg.append(cursor,epochLabel); host.replaceChildren(svg);
+    svg.append(cursor,epochLabel);
+    if (options.savedEpoch) {
+      const star = trainingSavedCheckpointMarker(data.best_checkpoint,x0,x1,X,Y,Y,false,H-B,mk,options.savedEpoch);
+      if (star) svg.insertBefore(star,epochLabel);
+    }
+    host.replaceChildren(svg);
     host._categoryKey = title;
     if (host._trainingReveal) trainingLossRevealPaint(host,performance.now());
     if (onlyTitle || dashboard.seen.has(title) || options.modeChange) host._trainingEntered = true;
@@ -9800,7 +9805,7 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
     showValidation(mode);
   }
   chart("Epoch & running averages", [series("Epoch average", "lg-emean", em, 2, true), series("Running average", "lg-ravg", ra, 1)],
-    {fit: em.map(p => p[2]).concat(raFit(ra, starts).map(p => p[1])), log: settings.log, best: lowest(em), empty: "Waiting for epoch averages.", stepDetail:trainingStepDetail(data,pts[pts.length-1][0])});
+    {fit: em.map(p => p[2]).concat(raFit(ra, starts).map(p => p[1])), log: settings.log, best: lowest(em), savedEpoch: data.best_checkpoint ? em.find(p => Number(p[1]) === data.best_checkpoint.epoch) : null, empty: "Waiting for epoch averages.", stepDetail:trainingStepDetail(data,pts[pts.length-1][0])});
   chart("Training loss", [series("Step loss", "lg-raw", pts, 2), series("Smoothed", "lg-smooth", smooth, 1)], {fit, log: settings.log});
   chart("Learning rate", [series("Learning rate", "lg-lr", lr, 3)], {range: [0, lrAxis(lr.map(p => p[3])).top], rate: true});
   if (pf.length) chart("PoLoRA factor size", [series("Factor size", "lg-pf", pf, 1)], {range: [0, Math.max(...pf.map(p => p[1])) * 1.1 || 1]});
