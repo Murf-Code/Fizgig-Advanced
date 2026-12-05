@@ -215,7 +215,7 @@ const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default
   assert.equal(await page.locator("#runLoss").evaluate(n=>getComputedStyle(n).marginTop),"0px");
   // Actual category renderer: only plotted groups have colored legend values;
   // the step total is attached to the right-hand epoch legend, not above it.
-  await page.addScriptTag({content:"(()=>{"+slice("const LG_KEY =","// PoLoRA's factor size lines")+slice("/* TRAINING_LOSS_UX_BEGIN */","/* TRAINING_LOSS_UX_END */")+slice("const TRAIN_VALIDATION_MODE =","// Category charts are supplementary")+"\nlet lgClipN=0;const S={run:{}};const trainingMotionObserver=null;const trainingLossRevealStop=()=>{};const trainingAnimate=()=>{};const trainingMotionWatch=()=>{};const fgExpandButton=()=>document.createElement('button');window.testHoverFields=trainingHoverFields;window.mountCategories=data=>{try{localStorage.removeItem(TRAIN_VALIDATION_MODE);}catch(_){};document.querySelector('#runLoss').append(splitTrainingGraphs(data,{seen:new Set(['Validation loss','Epoch & running averages','Training loss','Learning rate'])}));};})();"});
+  await page.addScriptTag({content:"(()=>{"+slice("const LG_KEY =","// PoLoRA's factor size lines")+slice("/* TRAINING_LOSS_UX_BEGIN */","/* TRAINING_LOSS_UX_END */")+slice("const TRAIN_VALIDATION_MODE =","// Category charts are supplementary")+"\nlet lgClipN=0;const S={run:{}};const trainingMotionObserver=null;const trainingLossRevealStop=()=>{};const trainingAnimate=()=>{};const trainingMotionWatch=()=>{};const fgExpandButton=()=>document.createElement('button');window.testHoverFields=trainingHoverFields;window.testCheckpointMarker=trainingSavedCheckpointMarker;window.mountCategories=data=>{try{localStorage.removeItem(TRAIN_VALIDATION_MODE);}catch(_){};document.querySelector('#runLoss').append(splitTrainingGraphs(data,{seen:new Set(['Validation loss','Epoch & running averages','Training loss','Learning rate'])}));};})();"});
   await page.locator("#tab-training").evaluate(n=>n.style.width="1000px");
   await page.evaluate(()=>window.mountCategories({steps:3030,stride:2,points:[[1,1,.1,.001],[3030,2,.09,.001]],epochs:[[1,1],[2,1515]],epoch_mean:[[1514,1,.1],[3030,2,.09]],running_avg:[[1,.1],[3030,.09]],val:[[1514,1,.125],[3030,2,.1236]],val_groups:[[1514,1,[.127,.12,.128]],[3030,2,[.126,.1171,.1276]]]}));
   const categories=page.locator("#runLoss > .fg-category-grid");
@@ -261,6 +261,18 @@ const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default
     await page.locator("#runLoss .lg-header-inspector").evaluate(n=>n.replaceChildren());
     assert.deepEqual(await measure(),before,"Clearing hover must not move the graph");
   }
+  await page.evaluate(()=>{
+    const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");svg.setAttribute("class","loss-graph-svg");svg.setAttribute("id","checkpointMarkerFixture");svg.setAttribute("viewBox","0 0 300 120");
+    const mk=(tag,attrs)=>{const n=document.createElementNS("http://www.w3.org/2000/svg",tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);return n;};
+    svg.append(window.testCheckpointMarker({mode:"train",step:250,epoch:2,score:.09},0,300,s=>s,s=>100-s*100,s=>s,true,100,mk));
+    document.body.append(svg);
+  });
+  const star=page.locator("#checkpointMarkerFixture .lg-best-checkpoint");
+  assert.equal(await star.count(),1);
+  const markerStyle=await star.evaluate(n=>({fill:getComputedStyle(n).fill,stroke:getComputedStyle(n).stroke,animation:getComputedStyle(n).animationName}));
+  assert.deepEqual(markerStyle,{fill:"rgb(232, 232, 232)",stroke:"rgb(48, 48, 56)",animation:"none"});
+  assert.ok((await star.locator("title").textContent()).includes("Step 250 · Epoch 2"));
+  await page.locator("#checkpointMarkerFixture").evaluate(n=>n.remove());
   assert.deepEqual(errors,[]);
   console.log("Chromium: picker mouse/keyboard, filter aliases, Escape, native exclusions, restored values, three-zone graph and computed colors passed.");
  }finally{await browser.close();}

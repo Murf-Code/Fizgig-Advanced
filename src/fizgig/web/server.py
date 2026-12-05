@@ -4274,13 +4274,18 @@ class Handler(BaseHTTPRequestHandler):
                               "continues": bool((it.get("values") or {}).get("__continue"))})
         if path == "/api/runs/loss":                 # a run's loss by step (the loss graph); live=1: the run going now
             from fizgig.training import step_log
-            if (qs.get("live") or [""])[0] == "1":
+            live = (qs.get("live") or [""])[0] == "1"
+            if live:
                 with _lock:
                     folder, name = _run["output_dir"], _run["lora"]
+                    best_mode = (_run.get("values") or {}).get("BEST_CHECKPOINT_MODE")
             else:
                 rec = history.get((qs.get("id") or [""])[0]) or {}
                 folder, name = rec.get("output_dir") or "", rec.get("lora") or ""
             data = step_log.read(step_log.loss_path(folder, name)) if folder and name else None
+            if live and data:
+                from fizgig.training.best_checkpoint import retained_checkpoint
+                data["best_checkpoint"] = retained_checkpoint(folder, name, best_mode)
             return self.json(data or {"points": [], "epochs": [], "steps": 0})
         if path == "/api/runs/image_loss":           # one run's per-image residuals by epoch (the loss watch's)
             from fizgig.web import image_loss

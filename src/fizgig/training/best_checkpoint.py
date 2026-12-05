@@ -149,6 +149,43 @@ def previous_checkpoint(legacy_path, meta_path, mode):
         return None
 
 
+def retained_checkpoint(folder, name, mode):
+    """Read a single committed sidecar and verify its exact retained file.
+
+    Read-only UI metadata; never select a candidate by loss or scan the directory.
+    A failed metadata publication cannot move the displayed marker.
+    """
+    mode = {"Smoothed training loss": "train", "Fixed validation loss": "validation",
+            "train": "train", "validation": "validation"}.get(str(mode))
+    if not folder or not name or os.path.basename(name) != name or mode is None:
+        return None
+    suffix = "train" if mode == "train" else "val"
+    legacy = os.path.join(folder, f"{name}-best-{suffix}.safetensors")
+    meta = os.path.join(folder, f".{name}-best-{suffix}.json")
+    try:
+        with open(meta, encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict) or data.get("version") != 1 or data.get("mode") != mode:
+            return None
+        step, epoch, score = data["step"], data["epoch"], data["score"]
+        if (type(step) is not int or step < 0 or type(epoch) is not int or epoch < 0
+                or type(score) not in (int, float) or not math.isfinite(score) or score < 0):
+            return None
+        named = checkpoint_path(legacy, step)
+        if "checkpoint_filename" in data:
+            if data["checkpoint_filename"] != os.path.basename(named):
+                return None
+            path = named
+        else:
+            path = legacy
+        if not os.path.isfile(path):
+            return None
+        return {"mode": mode, "step": step, "epoch": epoch, "score": score,
+                "filename": os.path.basename(path)}
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
+        return None
+
+
 def install_checkpoint(path, write):
     """Keep the prior checkpoint untouched if the new LoRA write fails."""
     tmp = path + ".tmp.safetensors"

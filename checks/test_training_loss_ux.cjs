@@ -4,7 +4,7 @@ const css=fs.readFileSync(path.resolve(__dirname,"../src/fizgig/web/static/style
 new Function(app);
 const start=app.indexOf("/* TRAINING_LOSS_UX_BEGIN"),end=app.indexOf("/* TRAINING_LOSS_UX_END");
 function el(tag,props={},...children){return {tag,props,children,attrs:{...props},setAttribute(k,v){this.attrs[k]=v},addEventListener(k,fn){this[k]=fn}}}
-const api=new Function("el",app.slice(start,end)+"\nreturn {trainingLossLegendButton,trainingLossStats,trainingEpochHover,trainingHoverFields};")(el);
+const api=new Function("el",app.slice(start,end)+"\nreturn {trainingLossLegendButton,trainingLossStats,trainingEpochHover,trainingHoverFields,trainingSavedCheckpointMarker};")(el);
 const input={checked:true}; let redraws=0;
 const button=api.trainingLossLegendButton("Validation",{},"Fixed validation loss",input,()=>{redraws++;button._sync()});
 assert.equal(button.attrs["aria-pressed"],"true");
@@ -213,3 +213,29 @@ assert.ok(!css.includes(".fg-wait-content::after"));
   assert.ok(app.includes("host.replaceChildren(fragment)"));
   console.log("Run history detail batches and superseded requests passed.");
 })().catch(e=>{console.error(e);process.exitCode=1;});
+
+{
+  const mk=(tag,attrs)=>({tag,attrs,children:[],append(n){this.children.push(n)}});
+  const saved={mode:"train",step:2511,epoch:9,score:.092134,filename:"run-best-train-step0002511.safetensors"};
+  const X=s=>s/10,Y=s=>100-s*100,VY=s=>200-s*100;
+  const marker=s=>api.trainingSavedCheckpointMarker(s,0,3030,X,Y,VY,true,240,mk);
+  assert.equal(marker(null),null);
+  assert.equal(marker({...saved,step:4000}),null);
+  assert.equal(marker({...saved,score:NaN}),null);
+  const star=marker(saved);
+  assert.equal(star.tag,"polygon");
+  assert.equal(star.attrs.class,"lg-best-checkpoint");
+  assert.equal(star.attrs.points.split(" ").length,10);
+  assert.equal(star.attrs.points.split(" ")[0],"251.10,85.99");
+  assert.ok(star.children[0].textContent.includes("0.092134 · Step 2511 · Epoch 9"));
+  assert.ok(star.children[0].textContent.includes(saved.filename));
+  assert.notEqual(marker({...saved,step:2600}).attrs.points,star.attrs.points);
+  const val=marker({...saved,mode:"validation",score:.1234});
+  assert.equal(val.attrs.points.split(" ")[0],"251.10,182.86");
+  const hidden=api.trainingSavedCheckpointMarker({...saved,mode:"validation"},0,3030,X,Y,VY,false,240,mk);
+  assert.equal(hidden.attrs.points.split(" ")[0],"251.10,235.20");
+  assert.ok(hidden.children[0].textContent.includes("Validation series hidden"));
+  assert.ok(app.includes("trainingSavedCheckpointMarker(data.best_checkpoint,x0,x1,X,Y,VY,set.val&&hasVal,H-B,mk)"));
+  assert.ok(css.includes(".lg-best-checkpoint { fill:#E8E8E8; stroke:#303038;"));
+  console.log("Retained checkpoint star: precise step, saved score, validation axis, hidden series and missing metadata.");
+}

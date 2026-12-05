@@ -9063,6 +9063,28 @@ function trainingLossLegendButton(label,swatch,description,input,redraw) {
 function trainingHoverFields(p) {
   return [["Step",String(p[0])],["Epoch",String(p[1])],["Loss",p[2].toFixed(4)]];
 }
+// Plot the saved rolling score itself, not the graph's independently smoothed loss.
+function trainingSavedCheckpointMarker(saved, x0, x1, X, Y, VY, valVisible, bottom, mk) {
+  if(!saved || !["train","validation"].includes(saved.mode) ||
+      !Number.isSafeInteger(saved.step) || saved.step<x0 || saved.step>x1 ||
+      !Number.isSafeInteger(saved.epoch) || saved.epoch<0 ||
+      !Number.isFinite(saved.score) || saved.score<0)return null;
+  const x=X(saved.step), isVal=saved.mode==="validation";
+  // If the validation axis is hidden, retain the exact step on the bottom
+  // of the plot rather than mapping a validation score onto a loss axis.
+  const y=isVal?(valVisible?VY(saved.score):bottom):Y(saved.score);
+  if(!Number.isFinite(x)||!Number.isFinite(y))return null;
+  const points=Array.from({length:10},(_,i)=>{
+    const a=-Math.PI/2+i*Math.PI/5,r=i%2?2.1:4.8;
+    return (x+Math.cos(a)*r).toFixed(2)+","+(y+Math.sin(a)*r).toFixed(2);
+  }).join(" ");
+  const label="Automatic best checkpoint saved · "+(isVal?"Fixed validation loss":"Rolling training loss")+
+    " "+saved.score.toFixed(6)+" · Step "+saved.step+" · Epoch "+saved.epoch+
+    (isVal&&!valVisible?" · Validation series hidden":"")+(saved.filename?" · "+saved.filename:"");
+  const star=mk("polygon",{points,class:"lg-best-checkpoint",role:"img","aria-label":label});
+  const title=mk("title",{});title.textContent=label;star.append(title);
+  return star;
+}
 function trainingStepDetail(data,latestStep) {
   return String(data.steps??latestStep)+" steps"+(data.stride>1?" · every "+data.stride+"th step drawn":"");
 }
@@ -9433,6 +9455,10 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
     if (hasLr && set.lr && lrPts.length > 1) axisT(W - 4, "LR", "lg-axis-title lg-lr-axis", "end");
     const cursor = mk("line", {y1: T, y2: H - B, class: "lg-cursor", style: "display:none"});
     svg.append(cursor);
+    if(trainingMotion){
+      const saved=trainingSavedCheckpointMarker(data.best_checkpoint,x0,x1,X,Y,VY,set.val&&hasVal,H-B,mk);
+      if(saved)svg.append(saved);
+    }
     const say = (i) => {
       if(trainingMotion){
         const fields=trainingHoverFields(pts[i]);
