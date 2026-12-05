@@ -3,7 +3,7 @@ name: ME optimizer CPU checks
 on:
   workflow_dispatch:
   push:
-    branches: [WIP, test/refined-int4-integration]
+    branches: [WIP, test/refined-int4-integration, test/layered-training-ux]
     paths:
       - '.github/workflows/optimizer-me-cpu.yml'
       - 'src/fizgig/training/muon*.py'
@@ -29,6 +29,10 @@ on:
       - 'src/fizgig/krea2/driver.py'
       - 'src/fizgig/krea2/refined_int4_*.py'
       - 'checks/test_optimizers*.py'
+      - 'checks/test_optimizer_me_choices.py'
+      - 'checks/test_lr_hint_optimizer.py'
+      - 'src/fizgig/training/optimizer_me.py'
+      - 'src/fizgig/training/adam_bounded_optimizer.py'
   pull_request:
     branches: [WIP]
     paths:
@@ -68,3 +72,5 @@ jobs:
       - name: Existing optimizer regression checks
         run: |
           python -m pytest -q checks/test_muon_batched_lerp.py checks/test_polora_skip.py checks/test_polora_stacked.py checks/test_polora_adaptive.py checks/test_optimizers.py checks/test_optimizers_upstream.py checks/test_polora_boxes.py checks/test_optimizer_tooltips.py
+      - name: UI branch optimizer choices and learning-rate hints
+        run: python -m pytest -q checks/test_optimizer_me_choices.py checks/test_lr_hint_optimizer.py
