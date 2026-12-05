@@ -79,3 +79,28 @@ assert.ok(css.includes('.lg-summary-row { display:flex; align-items:center; just
   assert.ok(categories.includes('epochLabel.style.display = "none"; base();'));
   assert.ok(categories.includes("nearest(a, step)"));
 }
+
+/* Startup and log-follow state, using the real helpers (no synthetic progress). */
+{
+  const start=app.indexOf("/* TRAINING_STARTUP_BEGIN */"),end=app.indexOf("/* TRAINING_STARTUP_END */");
+  const S={run:{state:"running",lora:"new",stage:"Cache Preparation",progress:{note:"Caching pictures: 266 of 279"}}};
+  const nodes={console:{scrollTop:0,clientHeight:100,scrollHeight:500},trainingLeaves:{dataset:{leaf:"training"}},trainingLogDetail:{hidden:false},trainingLogBadge:{dataset:{}},trainingLogFollowStatus:{},trainingLogLatest:{}};
+  const f=new Function("S","$","activeTab","document",app.slice(start,end)+"\nreturn {trainingGraphKey,trainingHasLoss,trainingStartupInfo,trainingLogAtEnd,trainingLogJump,trainingLogStatus};")(S,id=>nodes[id],()=>"training",{hidden:false});
+  assert.equal(f.trainingStartupInfo(S.run,null).note,"Caching pictures: 266 of 279");
+  assert.equal(f.trainingStartupInfo(S.run,null).title,"Cache Preparation");
+  assert.equal(f.trainingStartupInfo({lora:"x",state:"failed"},null).failed,true);
+  assert.equal(f.trainingStartupInfo({state:"idle"},null),null);
+  assert.equal(f.trainingHasLoss({points:[[1,1,.2]]}),false);
+  assert.equal(f.trainingHasLoss({points:[[1,1,null],[2,1,.1]]}),false);
+  assert.equal(f.trainingHasLoss({points:[[1,1,.2],[2,1,.1]]}),true);
+  assert.notEqual(f.trainingGraphKey({lora:"x",started_at:1}),f.trainingGraphKey({lora:"x",started_at:2}));
+  assert.equal(f.trainingLogAtEnd(nodes.console),false);
+  S.logFollowing=false;S.logUnread=true;f.trainingLogStatus();
+  assert.equal(nodes.trainingLogLatest.hidden,false);
+  f.trainingLogJump();assert.equal(nodes.console.scrollTop,500);assert.equal(S.logUnread,false);
+  assert.equal(nodes.trainingLogLatest.hidden,true);
+  S.run.state="failed";f.trainingLogStatus();assert.equal(nodes.trainingLogBadge.dataset.state,"failed");
+}
+for(const anchor of ['src:"/startup-pigeon.gif"','S.lossRequest!==request','trainingGraphKey(S.run)!==key','trainingStartupRun(r)','trainingOpenLog(true)','S.logFollowing=trainingLogAtEnd'])assert.ok(app.includes(anchor),anchor);
+assert.ok(css.includes(".fg-wait-pigeon"));assert.ok(css.includes(".fg-log-badge[data-state=failed]"));
+console.log("Startup placeholder, real run stages, run identity and log-follow regressions passed.");

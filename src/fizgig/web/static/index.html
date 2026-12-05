@@ -1151,13 +1151,13 @@
           </div>
           <div class="training-monitor-secondary" id="trainingMonitorSecondary">
             <div class="training-monitor-tabs" role="group" aria-label="Run details">
-              <button type="button" class="training-monitor-tab" aria-controls="trainingLogDetail" aria-expanded="false">Training log</button>
+              <button type="button" class="training-monitor-tab" aria-controls="trainingLogDetail" aria-expanded="false"><span>Training log</span><span id="trainingLogBadge" class="fg-log-badge" hidden></span></button>
               <button type="button" class="training-monitor-tab" aria-controls="trainingSummaryDetail" aria-expanded="false">Run summary</button>
               <button type="button" class="training-monitor-tab" aria-controls="trainingCheckpointsDetail" aria-expanded="false">Checkpoints</button>
               <button type="button" class="training-monitor-tab" aria-controls="trainingPreviewsDetail" aria-expanded="false">Previews</button>
             </div>
             <div class="training-monitor-panel" id="trainingMonitorPanel" hidden>
-            <div role="region" class="training-monitor-detail" id="trainingLogDetail" aria-label="Training log" hidden><div class="training-monitor-detail-body"><div class="section-card training-log-card"><div class="card-title">Training log</div><div class="card-content"><pre class="console-terminal" id="console"></pre></div></div></div></div>
+            <div role="region" class="training-monitor-detail" id="trainingLogDetail" aria-label="Training log" hidden><div class="training-monitor-detail-body"><div class="section-card training-log-card"><div class="card-title">Training log</div><div class="card-content"><div class="fg-log-toolbar"><span id="trainingLogFollowStatus" class="field-hint">Latest output</span><button type="button" class="btn btn-sm" id="trainingLogLatest" hidden>↓ Jump to latest</button></div><pre class="console-terminal" id="console" tabindex="0" aria-label="Training console"></pre></div></div></div></div>
             <div role="region" class="training-monitor-detail" id="trainingSummaryDetail" aria-label="Run summary" hidden><div class="training-monitor-detail-body"><div class="field-hint" id="trainingSummaryEmpty">Run summary will be available when training starts.</div><div class="section-card run-summary" id="runSummary" style="display:none"></div></div></div>
             <div role="region" class="training-monitor-detail" id="trainingCheckpointsDetail" aria-label="Checkpoints" hidden><div class="training-monitor-detail-body"><div class="section-card">
             <div class="card-title">Checkpoints</div>

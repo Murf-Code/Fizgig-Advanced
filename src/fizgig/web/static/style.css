@@ -7379,3 +7379,32 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 .fetch-bar.fetch-indeterminate > div { animation: fetch-indeterminate-slide 1.7s ease-in-out infinite !important; transition:none; }
 @keyframes fetch-indeterminate-slide { from { transform:translateX(-100%); } to { transform:translateX(433%); } }
 @media (prefers-reduced-motion: reduce) { .fetch-bar.fetch-indeterminate > div { animation:none !important; transform:translateX(116%); } }
+
+/* Fresh-run graph shells and the real live console (no synthetic samples). */
+#tab-training .fg-training-placeholder { margin:4px 0; }
+#tab-training .fg-startup-heading small { color:var(--text-secondary); font-size:11px; font-weight:400; }
+#tab-training .fg-startup-heading { justify-content:space-between; }
+#tab-training .fg-startup-combined .fg-wait-plot { min-height:clamp(145px,26vh,240px); }
+#tab-training .fg-wait-plot { position:relative; display:grid; place-items:center; overflow:hidden;
+  background:repeating-linear-gradient(to bottom,transparent 0,transparent calc(25% - 1px),color-mix(in srgb,var(--border) 65%,transparent) calc(25% - 1px),color-mix(in srgb,var(--border) 65%,transparent) 25%),var(--bg-deep); }
+#tab-training .fg-wait-content { position:relative; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; gap:5px; padding:10px; min-width:0; max-width:100%; box-sizing:border-box; }
+#tab-training .fg-wait-message { color:var(--text-secondary); font-size:12px; }
+#tab-training .fg-startup-combined .fg-wait-message { color:var(--text-primary); font-weight:600; font-size:15px; }
+#tab-training .fg-startup-note,#tab-training .fg-startup-detail { color:var(--text-secondary); font-size:11px; overflow-wrap:anywhere; }
+#tab-training .fg-startup-note:empty { display:none; }
+#tab-training .fg-wait-pigeon { width:52px; height:62px; object-fit:contain; border-radius:6px; }
+#tab-training .fg-startup-log-link { margin-top:3px; }
+#tab-training .fg-training-placeholder + * { min-width:0; }
+#tab-training #runImageLoss > .fg-wait-plot { min-height:150px; }
+#tab-training .fg-log-toolbar { display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:26px; margin-bottom:4px; }
+#tab-training .training-monitor-tab:has(.fg-log-badge) { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:4px; }
+#tab-training .fg-log-badge { font-size:10px; font-weight:500; color:var(--accent-text); white-space:nowrap; }
+#tab-training .fg-log-badge:not([hidden])::before { content:""; display:inline-block; width:6px; height:6px; background:currentColor; border-radius:50%; margin-right:4px; }
+#tab-training .fg-log-badge[data-state=live]::before { animation:fg-log-breathe 2s ease-in-out infinite; }
+#tab-training .fg-log-badge[data-state=failed] { color:var(--danger-text); }
+#tab-training :is(.fg-log-badge,#trainingLogLatest)[hidden] { display:none!important; }
+@keyframes fg-log-breathe { 0%,100%{opacity:1} 50%{opacity:.4} }
+@media(prefers-reduced-motion:reduce) {
+  #tab-training .fg-wait-pigeon { display:none; }
+  #tab-training .fg-log-badge::before { animation:none!important; }
+}

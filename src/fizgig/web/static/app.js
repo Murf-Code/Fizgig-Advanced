@@ -929,6 +929,96 @@ function trainingSearch() {
     input.value="";trainingSearch();trainingReveal(m.node,m.target);
   }},el("span",{text:m.label}),el("small",{text:m.section})));
 }
+/* TRAINING_STARTUP_BEGIN */
+function trainingGraphKey(r) {
+  return JSON.stringify([r?.history_id || "",r?.lora || "",r?.started_at || ""]);
+}
+function trainingHasLoss(d) {
+  return (d?.points || []).filter(p=>p[2]!=null&&Number.isFinite(Number(p[2]))).length >= 2;
+}
+function trainingStartupInfo(r, d) {
+  const live=!!(r?.running || ["starting","running","pausing"].includes(r?.state));
+  if(!r?.lora&&!live)return null;
+  const note=String(r?.progress?.note || "").trim(), stage=String(r?.stage || "").trim();
+  const failed=r?.state==="failed", paused=r?.state==="paused";
+  const title=failed?"Training could not start":paused?"Training paused":!live?"No training data recorded":
+    stage==="Training"?"Waiting for training data":stage || "Preparing training";
+  return {live,failed,title,note:note&&note!==title?note:"",
+    status:live?"Awaiting training data":failed?"Run failed":paused?"Paused":"No data",
+    detail:live?"Graphs appear as recorded training steps become available.":"The log contains this run’s last reported activity."};
+}
+function trainingWaitingPlot(message, mascot=false) {
+  const content=el("div",{class:"fg-wait-content"},...(mascot?[
+    el("img",{class:"fg-wait-pigeon",src:"/startup-pigeon.gif",alt:"","aria-hidden":"true"})]:[]),
+    el("span",{class:"fg-wait-message",text:message}));
+  return el("div",{class:"loss-graph-plot fg-wait-plot"},content);
+}
+function trainingStartupPlaceholder(info) {
+  const root=el("div",{class:"fg-training-dashboard fg-training-placeholder"});
+  const plot=trainingWaitingPlot(info.title,info.live);
+  const content=plot.firstElementChild;
+  content.append(el("small",{class:"fg-startup-note",text:info.note}),
+    el("small",{class:"fg-startup-detail",text:info.detail}),
+    el("button",{type:"button",class:"btn btn-sm fg-startup-log-link",text:info.failed?"View error log":"View training log",onclick:()=>trainingOpenLog(true)}));
+  root.append(el("div",{class:"training-loss-compact fg-startup-combined"},
+    el("div",{class:"fg-card-heading fg-startup-heading"},el("span",{text:"Training loss"}),el("small",{text:info.status})),plot));
+  if(info.live) {
+    const grid=el("div",{class:"fg-category-grid"});
+    for(const title of ["Validation loss","Epoch & running averages","Training loss","Learning rate"])
+      grid.append(el("div",{class:"fg-dashboard-card fg-category-card"},
+        el("div",{class:"fg-card-heading",text:title}),trainingWaitingPlot("Awaiting data")));
+    root.append(grid);
+  }
+  return root;
+}
+function trainingLogVisible() {
+  return activeTab()==="training" && $("trainingLeaves")?.dataset.leaf==="training" &&
+    !$("trainingLogDetail")?.hidden && !document.hidden;
+}
+function trainingLogAtEnd(out) {
+  return out.scrollTop+out.clientHeight>=out.scrollHeight-30;
+}
+function trainingLogStatus() {
+  const visible=trainingLogVisible(), live=!!(S.run?.running || ["starting","running","pausing"].includes(S.run?.state));
+  const badge=$("trainingLogBadge"), status=$("trainingLogFollowStatus"), jump=$("trainingLogLatest");
+  const failed=S.run?.state==="failed";
+  if(badge){
+    badge.hidden=!(failed||live||S.logUnread);
+    badge.dataset.state=failed?"failed":live?"live":"unread";
+    badge.textContent=failed?"Check log":S.logUnread&&!visible?"New output":live?"Live":"New output";
+  }
+  if(status)status.textContent=S.logFollowing===false?"Follow paused":live?"Following output":"Latest output";
+  if(jump)jump.hidden=S.logFollowing!==false;
+}
+function trainingLogJump() {
+  const out=$("console");
+  S.logFollowing=true;S.logUnread=false;
+  if(out&&trainingLogVisible())out.scrollTop=out.scrollHeight;
+  trainingLogStatus();
+}
+function trainingOpenLog(scroll=false) {
+  const host=$("trainingMonitorSecondary");
+  if(!host)return;
+  if(host.dataset.openDetail!=="trainingLogDetail")trainingMonitorSelect(host,"trainingLogDetail");
+  requestAnimationFrame(()=>{
+    if(!trainingLogVisible())return;
+    if(S.logFollowing!==false)trainingLogJump();
+    else {S.logUnread=false;trainingLogStatus();}
+    if(scroll)$("trainingLogDetail")?.scrollIntoView({block:"nearest",behavior:"auto"});
+  });
+}
+function trainingStartupRun(r) {
+  const key=trainingGraphKey(r), live=!!(r?.running || ["starting","running","pausing"].includes(r?.state));
+  if(live&&S.trainingStartupKey!==key) {
+    S.trainingStartupKey=key;
+    S.logFollowing=true;S.logUnread=false;
+    // New run only; don't force the panel open again after the user closes it.
+    trainingOpenLog(false);
+  }
+  trainingLogStatus();
+}
+/* TRAINING_STARTUP_END */
+
 // The file-folder headers never move; only their shared content area changes.
 function trainingMonitorSelect(host,id) {
   const panel=host.querySelector(".training-monitor-panel");
@@ -945,9 +1035,19 @@ function wireTrainingWorkspace() {
   $("trainingLeafEdge").addEventListener("click",()=>trainingLeaf($("trainingLeaves").dataset.leaf==="settings"?"training":"settings",{focus:true}));
   const secondary=$("trainingMonitorSecondary");
   const tabs=[...secondary.querySelectorAll(".training-monitor-tab")];
+  $("trainingLogLatest").addEventListener("click",trainingLogJump);
+  $("console").addEventListener("scroll",()=>{
+    if(!trainingLogVisible())return;
+    S.logFollowing=trainingLogAtEnd($("console"));
+    if(S.logFollowing)S.logUnread=false;
+    trainingLogStatus();
+  },{passive:true});
   for(const [i,tab] of tabs.entries()){
     tab.addEventListener("click",()=>{
-      if(trainingMonitorSelect(secondary,tab.getAttribute("aria-controls")))requestAnimationFrame(trainingMotionScan);
+      const next=trainingMonitorSelect(secondary,tab.getAttribute("aria-controls"));
+      if(next)requestAnimationFrame(trainingMotionScan);
+      if(next==="trainingLogDetail")trainingOpenLog(false);
+      trainingLogStatus();
     });
     tab.addEventListener("keydown",e=>{
       const next=e.key==="ArrowRight"?(i+1)%tabs.length:e.key==="ArrowLeft"?(i+tabs.length-1)%tabs.length:e.key==="Home"?0:e.key==="End"?tabs.length-1:null;
@@ -4608,6 +4708,7 @@ async function start(path, body) {
     // the form went to a run that started: it isn't the queued run being edited any more (Save to queue would have
     // put this run's settings in its place)
     if (r.ok && path === "/api/start") trainingLeaf("training",{restore:false});
+    if (r.ok && path === "/api/start") { S.logFollowing=true; trainingOpenLog(true); }
     if (r.ok && S.viewJob && !S.editQueue) viewJob(null);   // a run started: the gallery follows it
     if (r.ok && S.editQueue) {
       queueEditing(null);
@@ -4699,7 +4800,8 @@ async function pollRun() {
   $("podStopKeep").textContent = ps.counting ? "Keep the pod running" : "OK";      // a result note: dismissed
   $("podStopText").textContent = ps.counting ? `Stopping this pod in ${ps.left} s so it stops billing.` : ps.note || "";
   const r = S.run, live = r.running || r.state === "starting";
-  if (S.trainingLeafAwaitStart && live) { S.trainingLeafAwaitStart = false; trainingLeaf("training",{restore:false}); }
+  if (S.trainingLeafAwaitStart && live) { S.trainingLeafAwaitStart = false; trainingLeaf("training",{restore:false}); S.logFollowing=true; trainingOpenLog(true); }
+  trainingStartupRun(r);
   liveNote(live && ctxIsLiveRun());
   $("runPodNote").style.display = S.onPod && live ? "" : "none";     // a pod's run doesn't need this page open
   const label = RUN_LABELS[r.state] || r.state;
@@ -5113,14 +5215,14 @@ function followLog() {
   const write = () => {
     queued = false;
     if (!held.length) { trim(); return; }   // a trim that waited on a selection
-    const atEnd = out.scrollTop + out.clientHeight >= out.scrollHeight - 30;
+    const atEnd = S.logFollowing!==false;
     let cur = live();
     if (selTouches(cur)) return;   // resumes on selectionchange
     let tail = cur.nodeValue, done = "";
     const put = () => { if (done) { out.insertBefore(document.createTextNode(done), cur); done = ""; } cur.nodeValue = tail; };
     while (held.length) {
       const line = held.shift();
-      if (line === "\u0000clear\n") { out.textContent = ""; cur = live(); tail = done = ""; continue; }   // a new run: its own log from here
+      if (line === "\u0000clear\n") { out.textContent = ""; cur = live(); tail = done = ""; S.logFollowing=true; S.logUnread=false; continue; }   // a new run: its own log from here
       const piece = line.split("\r").pop();
       if (line.includes("\r") && !line.endsWith("\n")) tail = piece;   // keep only the bar's latest state
       else {
@@ -5131,7 +5233,9 @@ function followLog() {
     }
     put();
     trim();
-    if (atEnd) out.scrollTop = out.scrollHeight;
+    if ((atEnd||S.logFollowing===true)&&trainingLogVisible()) { out.scrollTop = out.scrollHeight; S.logUnread=false; }
+    else if (!trainingLogVisible()||S.logFollowing===false) S.logUnread=true;
+    trainingLogStatus();
   };
   const queue = () => { if (!queued) { queued = true; setTimeout(write, 50); } };
   S.logQueue = queue;   // the newest stream's: a reconnect replaces it
@@ -9013,8 +9117,8 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
     panel.append(host, legend, read);
     target.append(panel);
     if (!lines.some(s => s.parts.some(p => p.length))) {
-      host.append(el("div", {class: "field-hint", text: options.empty || "Waiting for data."}));
-      host.classList.add("fg-category-empty");
+      host.append(el("div",{class:"fg-wait-content"},el("span",{class:"fg-wait-message",text:options.empty || "Waiting for data."})));
+      host.classList.add("fg-category-empty","fg-wait-plot");
       return;
     }
     let lastSize = "";
@@ -9231,15 +9335,28 @@ function drawTrainingLoss(d) {
   if (activeTab() !== "training" || document.hidden) return;
   const host = $("runLoss");
   const graph = host.firstElementChild;
-  const runKey = String(S.run?.lora || "") + ":" + String(S.run?.started_at || "");
+  const runKey = trainingGraphKey(S.run);
   const sameRun = host._categoryState?.runKey === runKey;
-  if (sameRun && (host._lossData === d && graph)) return;
-  // Don't replace a graph control while the user is adjusting it.
-  if (graph?.querySelector(".lg-settings[open]") || graph?.contains(document.activeElement) || graph?.matches(":hover")) return;
-  if (!d || !d.points || d.points.length < 2) {
+  const placeholder=graph?.classList.contains("fg-training-placeholder");
+  if (!trainingHasLoss(d)) {
+    const info=trainingStartupInfo(S.run,d);
+    const signature=JSON.stringify([runKey,info?.live,info?.failed,info?.status]);
+    if(placeholder&&host._startupSignature===signature) {
+      graph.querySelector(".fg-wait-message").textContent=info.title;
+      graph.querySelector(".fg-startup-note").textContent=info.note;
+      return;
+    }
     closeTrainingGraph();
-    graph?._disposeLoss?.(); host.replaceChildren(); host._lossSignature = null; host._lossData=null; host._lossRevealed=false; return;
+    graph?._disposeLoss?.();
+    host.replaceChildren(...(info?[trainingStartupPlaceholder(info)]:[]));
+    host._startupSignature=signature;
+    host._lossSignature=null;host._lossData=null;host._lossRevealed=false;host._categoryState=null;
+    return;
   }
+  if (sameRun && (host._lossData === d && graph)) return;
+  // Don't replace an actual graph control while the user is adjusting it.
+  // A placeholder must never prevent the first real data or a different run.
+  if (sameRun && !placeholder && (graph?.querySelector(".lg-settings[open]") || graph?.contains(document.activeElement) || graph?.matches(":hover"))) return;
   const signature = JSON.stringify(d);
   if (sameRun && (host._lossSignature === signature && graph)) {host._lossData=d;return;}
   // Keep an in-progress entrance intact; the next poll can use the newer cached data.
@@ -9263,17 +9380,22 @@ function drawTrainingLoss(d) {
   updateTrainingGraph(host._categoryState,d);
 }
 async function runLossTick(training) {
-  const now = Date.now();
-  // Render cached results on return even for a completed run or throttled poll.
-  if ((!training && S.lossDone) || (training && now - (S.lossAt || 0) < 10000)) {
-    if (S.trainingLossData) drawTrainingLoss(S.trainingLossData);
-    return;
+  const now = Date.now(), key=trainingGraphKey(S.run);
+  if(S.trainingLossKey!==key) {
+    S.trainingLossKey=key;S.trainingLossData=null;S.lossAt=0;S.lossDone=false;S.lossRequest=null;
+    sideSpark(null);
   }
-  S.lossAt = now; S.lossDone = !training;
-  const d = await api("/api/runs/loss?live=1").catch(() => null);
-  sideSpark(d); // the sidebar sparkline stays current even when Training is not open
-  if (!d) return; // keep the last valid chart through a transient network failure
-  S.trainingLossData = d;
+  // Show the actual current stage without waiting on the throttled data fetch.
+  drawTrainingLoss(S.trainingLossData);
+  if(S.lossRequest || (!training&&S.lossDone) || (training&&now-(S.lossAt||0)<10000))return;
+  const request={key};S.lossRequest=request;S.lossAt=now;
+  const d=await api("/api/runs/loss?live=1").catch(()=>null);
+  if(S.lossRequest!==request || trainingGraphKey(S.run)!==key)return;
+  S.lossRequest=null;
+  if(!d)return; // retry a failed fetch; keep the last valid chart
+  S.lossDone=!training;
+  sideSpark(d);
+  S.trainingLossData=d;
   drawTrainingLoss(d);
 }
 
@@ -21818,9 +21940,27 @@ function wire() {
       else box.scrollIntoView({block:"nearest"});
       return;
     }
-    box.style.display = ""; box.textContent = "Loading…";
-    try { const load = imageLossLoad(id); imageLossPanel(box, await load(), {...S.run, id}, load); }
-    catch (e) { box.replaceChildren(el("div", {class: "problems", text: e.message})); }
+    box.style.display = "";
+    const key=trainingGraphKey(S.run), run={...S.run,id}, load=imageLossLoad(id);
+    const waiting=()=>trainingWaitingPlot("Waiting for per-image loss data",true);
+    const request={};box._imageLossRequest=request;
+    box.replaceChildren(waiting());
+    const read=async()=>{
+      if(box._imageLossRequest!==request||trainingGraphKey(S.run)!==key||box.style.display==="none")return;
+      try {
+        const d=await load();
+        if(box._imageLossRequest!==request||trainingGraphKey(S.run)!==key||box.style.display==="none")return;
+        if(d.images?.length){imageLossPanel(box,d,run,load);return;}
+        if(!training()){box.textContent="No per-image loss data recorded.";return;}
+      } catch(e) {
+        if(box._imageLossRequest!==request||trainingGraphKey(S.run)!==key||box.style.display==="none")return;
+        if(!training()||!String(e.message).includes("no per-image loss log")){
+          box.replaceChildren(el("div",{class:"problems",text:e.message}));return;
+        }
+      }
+      setTimeout(read,10000);
+    };
+    void read();
   });
   document.querySelectorAll(".tab-item").forEach((b) => b.addEventListener("click", () => {
     showTab(b.dataset.tab); tabRunScroll(b.dataset.tab);
