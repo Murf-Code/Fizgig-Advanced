@@ -458,7 +458,7 @@ function trainingLeaf(page, {focus = false, restore = true} = {}) {
   const visible = $("tab-training").classList.contains("active");
   const positions = S.trainingLeafScroll || (S.trainingLeafScroll = {});
   if (old !== page && visible && restore) positions[old] = [pane?.scrollTop || 0, window.scrollY];
-  if (!settings) $("trainingModelDialog")?.close();
+  if (!settings) { $("trainingModelDialog")?.close(); $("trainingDataDialog")?.close(); }
   stage.dataset.leaf = page;
   const front = $(settings ? "trainingSettingsLeaf" : "trainingMonitorLeaf");
   const back = $(settings ? "trainingMonitorLeaf" : "trainingSettingsLeaf");
@@ -486,6 +486,8 @@ function trainingReveal(node, target = null) {
   const folder=node.closest(".training-more-folder");
   if(folder?.dataset.folder==="training"){
     if(!openTrainingModelDialog())return;
+  }else if(folder?.dataset.folder==="data"){
+    if(!openTrainingDataDialog())return;
   }else if(folder){
     S.trainingMoreFolder=folder.dataset.folder;
     trainingSettingsLinks();
@@ -519,6 +521,17 @@ function openTrainingModelDialog() {
   }
   return true;
 }
+function openTrainingDataDialog() {
+  const dialog=$("trainingDataDialog"), button=$("trainingDataOpen");
+  if(!dialog||!button||button.hidden||button.disabled||$("trainingForm").inert||
+      $("trainingSettingsLeaf").inert||!$("tab-training").classList.contains("active"))return false;
+  if(!dialog.open){
+    dialog.showModal();
+    button.setAttribute("aria-expanded","true");
+    $("trainingDataClose").focus({preventScroll:true});
+  }
+  return true;
+}
 function trainingSettingsLinks() {
   const tabs=$("trainingSectionLinks"), more=$("trainingMoreSettings");
   if(!tabs||!more)return;
@@ -541,8 +554,27 @@ function trainingSettingsLinks() {
   }
   const modelDialog=$("trainingModelDialog");
   if(modelDialog?.open&&(locked||!modelAvailable))modelDialog.close();
+  const dataFolder=$("training-more-data"), dataButton=$("trainingDataOpen");
+  const dataCards=dataFolder?[...dataFolder.querySelectorAll(".section-card[data-section]")].filter(trainingMoreCardVisible):[];
+  const dataAvailable=dataCards.length>0;
+  const masksOnly=dataCards.length===1&&dataCards[0].id==="sec-masks";
+  if(dataButton){
+    dataButton.hidden=!dataAvailable;
+    dataButton.disabled=locked;
+    const title=masksOnly?"Masked training":"Data & captions";
+    dataButton.querySelector("strong").textContent=title;
+    dataButton.title=masksOnly?"Configure masked training":"Open data, captions and mask settings";
+    $("trainingDataDialogTitle").textContent=title;
+    const count=dataButton.querySelector(".training-model-count");
+    const maskRow=dataFolder?.querySelector('.form-row[data-key="MASKED_TRAINING"] input[type="checkbox"]');
+    const settingCount=dataCards.reduce((n,card)=>n+[...card.querySelectorAll(".form-row[data-key]")].filter(row=>row.style.display!=="none"&&row.dataset.key!=="_when_read").length,0);
+    count.textContent=masksOnly&&maskRow?(maskRow.checked?"Enabled":"Off"):settingCount+" "+(settingCount===1?"setting":"settings");
+    if(dataAvailable&&dataButton.closest(".training-core-card"))dataButton.closest(".training-core-card").hidden=false;
+  }
+  const dataDialog=$("trainingDataDialog");
+  if(dataDialog?.open&&(locked||!dataAvailable))dataDialog.close();
   for(const folder of folders)folder.hidden=folder!==selected;
-  for(const folder of [...folders,...(modelFolder?[modelFolder]:[])]){
+  for(const folder of [...folders,...(modelFolder?[modelFolder]:[]),...(dataFolder?[dataFolder]:[])]){
     for(const card of folder.querySelectorAll(".section-card[data-section]"))
       card.classList.toggle("training-more-empty",!trainingMoreCardVisible(card));
   }
@@ -732,6 +764,17 @@ function buildTrainingBento(host,strip,links) {
     const card=el("div",{class:"section-card training-core-card",id:"sec-core-"+def.id,"data-training-core":def.id},
       el("div",{class:"card-title",text:def.title}),body);
     for(const key of def.keys)trainingCoreSlot(host,key,body);
+    if(def.id==="parameters"){
+      body.prepend(el("button",{type:"button",id:"trainingDataOpen",
+        class:"btn training-model-open training-data-open",hidden:true,
+        "aria-haspopup":"dialog","aria-controls":"trainingDataDialog","aria-expanded":"false",
+        title:"Open data and captions settings",onclick:openTrainingDataDialog},
+        el("span",{class:"training-model-open-icon","aria-hidden":"true",text:"◐"}),
+        el("span",{class:"training-model-open-copy"},
+          el("strong",{text:"Data & captions"}),
+          el("span",{class:"training-model-count"})),
+        el("span",{class:"training-model-open-arrow","aria-hidden":"true",text:"›"})));
+    }
     if(def.id==="memory"){
       // Always mount the real visualizer in the core card. Optimizer Args may
       // be hidden, folded, grouped or absent for the selected model.
@@ -788,7 +831,28 @@ function buildTrainingBento(host,strip,links) {
     if(button&&!button.hidden&&!button.disabled&&!$("trainingSettingsLeaf").inert&&
         $("tab-training").classList.contains("active"))button.focus({preventScroll:true});
   });
-  for(const [id,folder] of folders)if(id!=="training")panels.append(folder);
+  const dataFolder=folders.get("data");
+  dataFolder.hidden=false;
+  const dataClose=el("button",{type:"button",class:"btn btn-sm",id:"trainingDataClose",text:"Done"});
+  const dataDialog=el("dialog",{id:"trainingDataDialog",class:"training-model-dialog training-data-dialog",
+    "aria-labelledby":"trainingDataDialogTitle"},
+    el("div",{class:"training-model-dialog-head"},
+      el("strong",{id:"trainingDataDialogTitle",text:"Data & captions"}),dataClose),
+    el("div",{class:"training-model-dialog-body"},dataFolder));
+  dataClose.addEventListener("click",()=>dataDialog.close());
+  dataDialog.addEventListener("click",e=>{
+    if(e.target!==dataDialog)return;
+    const r=dataDialog.getBoundingClientRect();
+    if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dataDialog.close();
+  });
+  dataDialog.addEventListener("close",()=>{
+    if(!dataDialog.isConnected)return;
+    const button=$("trainingDataOpen");
+    button?.setAttribute("aria-expanded","false");
+    if(button&&!button.hidden&&!button.disabled&&!$("trainingSettingsLeaf").inert&&
+        $("tab-training").classList.contains("active"))button.focus({preventScroll:true});
+  });
+  for(const [id,folder] of folders)if(id!=="training"&&id!=="data")panels.append(folder);
   for(const n of originals){
     if(n.matches(".section-card[data-section]")){
       const folder=folders.get(trainingMoreFolderFor(n.dataset.section));
@@ -803,7 +867,7 @@ function buildTrainingBento(host,strip,links) {
     }
   }
   body.append(panels);
-  host.append(more,dialog);
+  host.append(more,dialog,dataDialog);
   trainingCoreSync(host);
 }
 /* TRAINING_BENTO_END */
@@ -814,7 +878,7 @@ function renderSections(tab, host) {
   // Preserve existing model/preset DOM and listeners through form redraws.
   if(identity&&host.contains(identity))host.before(identity);
   if(links&&host.contains(links))host.before(links);
-  if(tab==="training"){ $("trainingModelDialog")?.close(); S.outputDirectoryRow?.remove(); S.outputDirectoryRow=null; }
+  if(tab==="training"){ $("trainingModelDialog")?.close(); $("trainingDataDialog")?.close(); S.outputDirectoryRow?.remove(); S.outputDirectoryRow=null; }
   host.innerHTML = "";
   if (!S.secShut) S.secShut = {};
   for (const sec of trainingUiSections(S.fam.form.sections).filter((s) => s.tab === tab)) {
@@ -5058,6 +5122,7 @@ function ctxLock() {
   const parts = [$("trainingForm"), $("datasetsCard"), $("imageFolder").closest(".section-card"),
     ...document.querySelectorAll(".preset-row"), ...[...document.querySelectorAll(".family-pick")].map((x) => x.parentElement)];
   if(on)$("trainingModelDialog")?.close();
+  if(on)$("trainingDataDialog")?.close();
   for (const p of parts) if (p) p.inert = on;
   if($("prefsModelOutput"))$("prefsModelOutput").inert=ctxKind()==="run";
   $("btnQueue").disabled = on;        // (the Check settings button is gone from the Start tab)
@@ -20311,7 +20376,7 @@ function showTab(name) {
     return;
   }
   if (name !== "prep" && S.me && S.me.dirty) meSave();      // leaving Image Prep saves the mask being edited
-  if(name!=="training")$("trainingModelDialog")?.close();
+  if(name!=="training"){ $("trainingModelDialog")?.close(); $("trainingDataDialog")?.close(); }
   if (name !== activeTab()) ctxOnTab();                     // the job on show finished: the view moves on now
   // each tab keeps its own scroll place: back on Training, the loss chart is where you left it (the tabs share one
   // scrolling pane; a phone scrolls the page itself). Read before anything below scrolls (the tab button's
