@@ -3453,7 +3453,14 @@ async function pollMemoryEstimate(token, requestId, snapshot) {
 async function refreshState() {
   const requestId = S._formRequestId = (S._formRequestId || 0) + 1;
   const snapshot = JSON.stringify({family:S.family,values:S.values,image_folder:S.imageFolder});
-  const next = await api("/api/form/state", JSON.parse(snapshot));
+  let next;
+  try { next = await api("/api/form/state", JSON.parse(snapshot)); }
+  catch (err) {
+    if (requestId === S._formRequestId && snapshot === JSON.stringify({family:S.family,values:S.values,image_folder:S.imageFolder})) {
+      renderOptimizerVram({unavailable:true,reason:"Could not refresh training settings: "+err.message},S.state?.kind);
+    }
+    return;
+  }
   if (requestId !== S._formRequestId || snapshot !== JSON.stringify({family:S.family,values:S.values,image_folder:S.imageFolder})) return;
   S.state = next;
   if (S.state.poll) setTimeout(refreshStateSoon, 2000);     // a download under way: its note moves on
@@ -4797,7 +4804,12 @@ async function pollRun() {
   jobPillShow();
   if (activeTab() === "training" && !document.hidden) runSummary();
   if (training() !== S.wasTraining) {             // the LoRA lists' Studio buttons show only between runs
-    if (S.wasTraining !== undefined && $("tab-training").classList.contains("active")) loadCheckpoints();
+    if (S.wasTraining !== undefined) {
+      if ($("tab-training").classList.contains("active")) loadCheckpoints();
+      // The planner is deliberately suspended while training owns the GPU.
+      // Recalculate on either transition without requiring a settings edit.
+      if (S.fam) refreshStateSoon();
+    }
     S.wasTraining = training();
   }
   const ps = S.run.pod_stop || {};

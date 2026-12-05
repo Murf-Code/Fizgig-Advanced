@@ -121,3 +121,6 @@ const ramBudget=vm.runInNewContext(extract("// SYSTEM_RAM_BUDGET_BEGIN","// SYST
  assert.equal(ramBudget({...plan,host_peak_gib:25}).phaseConsistent,false);
 }
 console.log("System RAM budget, unknown telemetry, disabled preview, and over-budget arithmetic passed.");
+
+assert.ok(app.includes("if (S.fam) refreshStateSoon();"),"Refresh estimate across run lifecycle transitions");
+assert.ok(app.includes("Could not refresh training settings:"),"Expose form refresh failure instead of an unexplained blank graph");

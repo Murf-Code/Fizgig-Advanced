@@ -5046,7 +5046,7 @@ class Handler(BaseHTTPRequestHandler):
                 with _lock:
                     busy = _run["proc"] is not None and _run["proc"].poll() is None
                 if busy:
-                    return self.json({"unavailable": True, "reason": "Memory estimate paused during training."})
+                    return self.json({"unavailable": True, "busy": True, "reason": "Memory estimate paused during training. It will refresh when the run ends."})
                 return self.json(batch_plan.poll_preview(str(b.get("token") or "")))
             if path == "/api/form/state":
                 if b.get("family") == refmod.KEY:

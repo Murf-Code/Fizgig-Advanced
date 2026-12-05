@@ -157,8 +157,13 @@ def _run(key, family, req, env, run=None, preview=False):
                             str(batch)] + ([json.dumps(run)] if run else []), capture_output=True, text=True, timeout=120, cwd=BASE_DIR, env=env,
                            **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}))
         got = json.loads((r.stdout.strip().splitlines() or ["null"])[-1])
-    except (OSError, ValueError, subprocess.SubprocessError):
-        got = None
+        if preview and r.returncode:
+            got = {"unavailable": True, "reason": "Memory planner exited with an error. Check the Fizgig server console for details."}
+            print("[memory planner] " + (r.stderr or r.stdout or "No subprocess output")[-4000:], file=sys.stderr, flush=True)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        got = {"unavailable": True, "reason": "Memory planner timed out or could not run. Check the Fizgig server console."} if preview else None
+        if preview:
+            print(f"[memory planner] {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
     with _preview_changed:
         _cache[key] = (time.time(), got)
         if preview:
@@ -241,8 +246,11 @@ def refined_preview_issue(desc, values, req, run):
 def preview(desc, values, env, busy=False, files=None, margin_gb=None):
     """Cached shared-planner estimate, also for batch one and manual swap."""
     global _preview_running
-    if busy or desc.own_plan:
-        return None, False
+    if busy:
+        return {"unavailable": True, "busy": True,
+                "reason": "Memory estimate paused during training. It will refresh when the run ends."}, False
+    if desc.own_plan:
+        return {"unavailable": True, "reason": "This model uses its own memory planner."}, False
     from fizgig.families import launch
     if desc.key == "krea2":
         problem = launch.krea2_swap_problem(values.get("BLOCKS_SWAP"))
@@ -250,11 +258,15 @@ def preview(desc, values, env, busy=False, files=None, margin_gb=None):
             return {"unavailable": True, "reason": problem}, False
     req = request(desc, values, preview=True)
     if req is None:
-        return None, False
+        return {"unavailable": True, "reason": "Memory estimate requires a valid target megapixel setting and a supported training mode."}, False
     auto_batch = launch.batch_auto(desc, values)
     run = run_for(desc, values, files, margin_gb=margin_gb)
     if run is None:
-        return {"unavailable": True, "reason": "Check the RAW model path, rank and adapter settings."}, False
+        dit = desc.model_path("dit", (files or {}).get)
+        reason = ("Set the training model file in Preferences; the planner needs its tensor header."
+                  if not dit or not os.path.isfile(dit) else
+                  "Enter a valid positive network rank and adapter factor.")
+        return {"unavailable": True, "reason": reason}, False
     issue = refined_preview_issue(desc, values, req, run)
     conditional = None
     if issue and not conditional:
@@ -262,12 +274,12 @@ def preview(desc, values, env, busy=False, files=None, margin_gb=None):
         # optimizer estimate. Compute only its tensor inventory in this case.
         run = {**run, "optimizer_preview_only": True}
     if run["network_type"] != "lora":
-        return None, False
+        return {"unavailable": True, "reason": "This memory estimate is available for standard LoRA, not LoKR."}, False
     # A changed GPU selection or replaced model invalidates cached results.
     try:
         stat = os.stat(run["dit_path"])
     except OSError:
-        return None, False
+        return {"unavailable": True, "reason": "The planner cannot access the training model file. Check Preferences."}, False
     gpu_key = tuple((k, env.get(k, "")) for k in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "FIZGIG_SIM_VRAM_GB"))
     key = ("preview", desc.key) + req + (json.dumps(run, sort_keys=True), stat.st_mtime_ns, stat.st_size, gpu_key)
     token = hashlib.sha256(repr(key).encode()).hexdigest()
@@ -311,9 +323,11 @@ def _preview_result(token, *, wait=False):
         return {"unavailable": True, "reason": "Memory planner did not return a result. Check the selected GPU and model."}, False
     if issue and not conditional:
         return {**issue, "optimizer_components": got.get("optimizer_components")}, False
+    if got.get("unavailable"):
+        return got, False
     if not got.get("census"):
         return {**preview_display(desc, req, got, auto_batch=False), "unavailable": True,
-                "reason": got.get("reason") if req[0] == "refined_int4" else "Could not read the model's adapter target inventory."}, False
+                "reason": got.get("reason") or "Could not read the model's adapter target inventory."}, False
     display = preview_display(desc, req, got, auto_batch=auto_batch)
     if conditional:
         display.update(conditional_preview=True, compatibility_reason=conditional["reason"],
@@ -411,7 +425,7 @@ if __name__ == "__main__":        # the subprocess: [family, precision, blocks_t
         print(json.dumps(optimizer_preview(desc, driver, run)))
         raise SystemExit
     if not torch.cuda.is_available():
-        print("null")
+        print(json.dumps({"unavailable": True, "reason": "No CUDA GPU is visible to the memory planner. Check the GPU selection and PyTorch installation."}) if previewing else "null")
         raise SystemExit
     free = quant.free_vram_gb()
 

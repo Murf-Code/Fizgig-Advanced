@@ -947,3 +947,26 @@ def test_joint_history_uses_frozen_phase_reference_and_exact_recipe(tmp_path):
     assert p.learned(k,path=h)[0] == 1.
     p.record(k,"r",11.,8.,path=h,info={**info,"preview":10.})
     assert p.learned(k,path=h,allow_lower=True)[0] == 0.
+
+
+def test_memory_preview_explains_busy_and_invalid_requests(monkeypatch):
+    from types import SimpleNamespace
+    from fizgig.web import batch_plan as bp
+    desc = SimpleNamespace(key="test", own_plan=False)
+    p, pending = bp.preview(desc, {}, {}, busy=True)
+    assert not pending and p["busy"] and "refresh" in p["reason"]
+    monkeypatch.setattr(bp, "request", lambda *a, **k: None)
+    p, pending = bp.preview(desc, {}, {})
+    assert not pending and p["unavailable"] and "megapixel" in p["reason"]
+
+
+def test_memory_preview_preserves_subprocess_failure_reason(monkeypatch):
+    from types import SimpleNamespace
+    from fizgig.web import batch_plan as bp
+    import time
+    key = ("preview", "test")
+    problem = {"unavailable": True, "reason": "No CUDA GPU is visible"}
+    monkeypatch.setattr(bp, "_cache", {key: (time.time(), problem)})
+    monkeypatch.setattr(bp, "_preview_requests", {"token": (key, SimpleNamespace(key="test"),
+        ("auto", -1, .25, 1), {}, {}, False, None, None)})
+    assert bp.poll_preview("token") == problem
