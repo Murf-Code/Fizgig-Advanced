@@ -170,3 +170,15 @@ assert.ok(app.includes('detail.append(memoryPlannerDetails(plan,plannerSummary,{
 assert.ok(app.includes('!plan.optimizer_only && !consolidated'));
 assert.ok(app.includes('S.state?.kind !== "finetune"'));
 for(const anchor of ['Launch budget (with allowances)','Launch budget breakdown','Maximum staged transfer pool','Modeled CPU replay snapshots','Insufficient system RAM'])assert.ok(app.includes(anchor));
+
+// Sideways layered training mode selector preserves real schema radio values.
+assert.ok(app.includes('r.kind === "radio" && r.key === "FAMILY_KIND"'));
+assert.ok(app.includes('class:"training-mode-pages",role:"radiogroup","aria-label":r.label'));
+assert.ok(app.includes('name:"f_"+r.key,value:c,"aria-label":c,onchange:()=>{set(c);'));
+assert.ok(app.includes('for(const c of r.choices)'));
+assert.ok(app.includes('lab.title = off[rb.value] || lab.dataset.choiceHelp || ""'));
+assert.ok(css.includes('.training-mode-page:has(input:checked) { flex:1 1 35px;'));
+assert.ok(css.includes('rotate(-90deg)'));
+assert.ok(css.includes('.training-mode-page:has(input:focus-visible)'));
+assert.ok(css.includes('.training-mode-page:has(input:disabled)'));
+assert.ok(css.includes(':is(.training-mode-page,.training-mode-edge,.training-mode-face) { transition:none!important; }'));
