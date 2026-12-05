@@ -1001,10 +1001,12 @@ def main():
 
         geom = _sane_geom(_prefs().get("app_window"))
         first = _last_pod(port) or url
+        from fizgig.web.startup_ready import ready as splash_ready
         window = webview.create_window(
             "Fizgig", first, width=int(geom.get("width") or 1440), height=int(geom.get("height") or 920),
             x=geom.get("x"), y=geom.get("y"), min_size=(380, 600), text_select=True, confirm_close=False,
             js_api=Api())
+        window.events.shown += splash_ready
         if first != url:
             # its own server's one-time login, for when it comes back here: the key's cookie first, then the pod
             home = url
@@ -1216,6 +1218,8 @@ def main():
         _log(f"[app] no app window ({e}) - opening the web UI in your browser instead. Closing an idle fallback browser closes "
              f"Fizgig (pending work finishes first). {how}")
         webbrowser.open(url)
+        from fizgig.web.startup_ready import ready as splash_ready
+        splash_ready()
         if own is not None:
             try:
                 _serve_for_browser(own, port, key)

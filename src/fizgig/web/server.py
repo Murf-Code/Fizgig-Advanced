@@ -3813,6 +3813,7 @@ class Handler(BaseHTTPRequestHandler):
                               "qt_disable_gpu": __import__("fizgig.web.webview2_performance", fromlist=["gpu_disabled"]).gpu_disabled(p),
                               # the app window's GPU switch: Linux's (Qt WebEngine) and Windows' (WebView2) windows
                               "qt_gpu_option": sys.platform.startswith("linux") or sys.platform == "win32",
+                              "launch_mode": p.get("launch_mode") if p.get("launch_mode") in ("desktop", "browser", "headless") else "desktop",
                               "password_env": bool(os.environ.get("FIZGIG_PASSWORD")) or getattr(self, "password_arg", False),
                               "lan_ip": __import__("fizgig.web.port", fromlist=["x"]).lan_ip(),
                               "cuda_device": str(p.get("cuda_device") or ""), "gpus": list_gpus(),
@@ -5497,6 +5498,10 @@ class Handler(BaseHTTPRequestHandler):
                     upd["runpod_stop_when_done"] = "1" if ch["runpod_stop_when_done"] in (True, "1", 1) else "0"
                 if "runpod_api_key" in ch:
                     upd["runpod_api_key"] = str(ch["runpod_api_key"] or "").strip()
+                if "launch_mode" in ch:
+                    if ch["launch_mode"] not in ("desktop", "browser", "headless"):
+                        raise ValueError("Invalid launch mode.")
+                    upd["launch_mode"] = ch["launch_mode"]
                 if "web_port" in ch:
                     port = int(ch["web_port"])
                     if not 1024 <= port <= 65535:
@@ -6555,7 +6560,13 @@ def run_server(host, port=None, password=None, password_arg=False, open_browser=
     logger.info(f"Fizgig web UI on http://{shown}:{port}/" + (" (password required)" if password else ""))
     if open_browser:                           # Fizgig in browser: the page, once this is listening
         import webbrowser
-        threading.Timer(0.5, webbrowser.open, args=(f"http://127.0.0.1:{port}/",)).start()
+        def open_when_ready():
+            from fizgig.web.startup_ready import ready
+            try:
+                webbrowser.open(f"http://127.0.0.1:{port}/")
+            finally:
+                ready()
+        threading.Timer(0.5, open_when_ready).start()
     def _term(*_a):                            # a service manager's stop: end the run with it, as Ctrl+C does
         raise KeyboardInterrupt
     try:
@@ -6696,6 +6707,8 @@ def main(argv=None):
             import webbrowser
             print(f"Fizgig is already running on port {running}: opening it.")
             webbrowser.open(f"http://127.0.0.1:{running}/")
+            from fizgig.web.startup_ready import ready
+            ready()
             return
     run_server(host, a.port, password=pwd, password_arg=bool(a.password), open_browser=a.open and not on_pod())
 

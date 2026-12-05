@@ -82,6 +82,7 @@ async function boot() {
   S.passwordOn = pr.password_on;
   S.portFixed = pr.port_fixed;
   S.pw = {saved: pr.password_saved, env: pr.password_env, lan: pr.lan_ip || ""};
+  S.launchMode = pr.launch_mode || "desktop";
   S.qtGpu = pr.qt_gpu_option ? {saved: !!pr.qt_disable_gpu, changed: false} : null;   // Linux's and Windows' app window
   S.pod = pr.pod;
   S.outputDefault = pr.output_default || "";
@@ -3933,13 +3934,26 @@ function qtGpuCard() {
     } catch (e) { on.checked = G.saved; say.textContent = e.message; }
   });
   paint();
+  const mode = el("select");
+  for (const [value, text] of [["desktop", "Desktop window"], ["browser", "Web browser"], ["headless", "Headless server"]])
+    mode.append(el("option", {value, text}));
+  mode.value = S.launchMode;
+  const modeHint = el("div", {class: "field-hint", text: "Used on the next launch from the native Fizgig executable."});
+  mode.addEventListener("change", async () => {
+    try {
+      await api("/api/prefs", {changes: {launch_mode: mode.value}});
+      S.launchMode = mode.value;
+      modeHint.textContent = "Saved for the next native launch.";
+    } catch (e) { mode.value = S.launchMode; modeHint.textContent = e.message; }
+  });
   return el("div", {class: "section-card"},
     el("div", {class: "card-title"}, el("span", {text: "App window"})),
     el("div", {class: "card-desc", text: "The Fizgig desktop window (WebView2 on Windows, Qt WebEngine on Linux)."}),
     el("div", {class: "card-content"},
       el("div", {class: "field-row"},
         el("label", {class: "checkbox-label"}, on, " Disable GPU for the app window")),
-      say));
+      say,
+      el("div", {class: "field-row"}, el("label", {text: "Launch mode"}), mode), modeHint));
 }
 
 // the web UI's password (prefs web_password, the desktop's): empty = this machine only; set = other devices log in

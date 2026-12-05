@@ -703,6 +703,8 @@ chmod +x launch_fizgig_amd.sh
 
 echo
 echo "============================================================"
+python register_launcher.py
+echo "  Native launcher: ./fizgig (x64)"
 echo "  Installation complete!"
 echo
 echo "  Launch with: ./launch_fizgig_amd.sh"

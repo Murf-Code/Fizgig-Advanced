@@ -410,6 +410,8 @@ def main():
     if not rocm:
         msvc_check()
     check_after(rocm)
+    run([PY, "register_launcher.py"])
+    print("Native launcher: Fizgig.exe" if not LINUX else "Native launcher: ./fizgig (x64)")
     print()
     print("Update complete! Start Fizgig with ./launch_fizgig.sh (its own window) or ./launch_fizgig_browser.sh"
           if LINUX else "Update complete! Start Fizgig with Launch Fizgig AMD.bat" if rocm else
