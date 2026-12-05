@@ -668,6 +668,37 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
         return vram_plan.shared_plan(desc,driver,"refined_int4",n,run=run,megapixels=1.,
                                      free_gb=10.8,card_gb=12.,margin_gb=1.0,use_history=False)
     results = [estimate(n) for n in range(27)]
+    # Cold-start trial: actual compact Vesper recipe, no history.
+    # Verify the exact same phase budget is used for a manual candidate
+    # and Auto, and that no candidate can bypass either memory constraint.
+    trial = {**run, "optimizer_type":"lora_tsd",
+             "optimizer_args":"research_r13=compact budget=snr_inv",
+             "ema_decay":.98, "selective_global_replay":True}
+    for host_total, host_free in ((32.,25.), (64.,42.)):
+        monkeypatch.setattr(hardware_plan,"host_memory_snapshot",
+            lambda: {"host_available_gib":host_free,"host_total_gib":host_total})
+        for gpu_free in (7.,10.8,15.,22.):
+            for precision in ("refined_int4", "int8"):
+                recipe = {**trial,"refined_auto_resolved":precision=="int8"}
+                def cold(n):
+                    return vram_plan.shared_plan(desc,driver,precision,n,run=recipe,
+                        megapixels=1.,free_gb=gpu_free,card_gb=gpu_free+1.,
+                        margin_gb=.75,use_history=False,previews=True)
+                auto = cold(-1)
+                manual = [cold(n) for n in range(27)]
+                fitting = [p for p in manual if p["fits"]]
+                assert auto["runtime_allowance_gib"] == 1.
+                assert not any(auto["corrections"].values())
+                if fitting:
+                    assert auto["fits"] and auto["swap"] == min(p["swap"] for p in fitting)
+                    assert auto["total_gb"] <= gpu_free
+                    assert auto["host_peak_gib"] <= host_free
+                    assert auto["total_gb"] == manual[auto["swap"]]["total_gb"]
+                else:
+                    assert not auto["fits"]
+    monkeypatch.setattr(hardware_plan,"host_memory_snapshot",
+        lambda: {"host_available_gib":42.83,"host_total_gib":63.90})
+
     for n, result in enumerate(results):
         assert result["swap"]==n and result["provisional"] and result["total_gb"]>0
         storage = result["display_storage_components"]
