@@ -907,10 +907,10 @@ def main():
         logging.getLogger("pywebview").addHandler(engine.handler)
         if os.name == "nt":            # the taskbar shows Fizgig's own button and icon, not pythonw's (as the old app)
             try:
-                import ctypes
-                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("fizgig.lora.studio")
-            except Exception:
-                pass
+                from fizgig.web.windows_taskbar import set_process_identity
+                set_process_identity()
+            except Exception as exc:
+                _log(f"[app] taskbar process identity: {exc}")
         why = _windows_engine_problem()
         if why:
             raise RuntimeError(why)
@@ -1016,6 +1016,15 @@ def main():
             x=geom.get("x"), y=geom.get("y"), min_size=(380, 600), text_select=True, confirm_close=False,
             js_api=Api())
 
+        if os.name == "nt":
+            def taskbar_identity():
+                try:
+                    from fizgig.web.windows_taskbar import apply_window
+                    apply_window()
+                except Exception as exc:
+                    _log(f"[app] taskbar icon setup: {exc}")
+            window.events.shown += taskbar_identity
+
         left = [""]                       # the pod this window was last on, for Switch to the pod
         shown = [None]                    # the last page's build verdict (build_show tells it after a switch fails)
 
@@ -1064,6 +1073,8 @@ def main():
             zoom_keys_done[0] = True
 
         def loaded():
+            if os.name == "nt":
+                taskbar_identity()
             if not navigated.is_set():
                 return                            # local startup HTML is not a pod or the real app
             try:

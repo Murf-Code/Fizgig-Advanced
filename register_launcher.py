@@ -16,6 +16,13 @@ def main():
         env = dict(os.environ, FIZGIG_LAUNCH_EXE=str(exe), FIZGIG_LAUNCH_ICON=str(exe) + ",0", FIZGIG_LAUNCH_DIR=str(ROOT))
         script = "$s=New-Object -ComObject WScript.Shell; $p=Join-Path ([Environment]::GetFolderPath('Programs')) 'Fizgig Advanced.lnk'; $l=$s.CreateShortcut($p); $l.TargetPath=$env:FIZGIG_LAUNCH_EXE; $l.IconLocation=$env:FIZGIG_LAUNCH_ICON; $l.WorkingDirectory=$env:FIZGIG_LAUNCH_DIR; $l.Save()"
         subprocess.run(["powershell.exe","-NoProfile","-NonInteractive","-Command",script], env=env, check=True)
+        # Use the real Start menu folder, including redirected user profiles.
+        script = "[Environment]::GetFolderPath('Programs')"
+        programs = subprocess.check_output(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                                           text=True).strip()
+        sys.path.insert(0, str(ROOT / "src"))
+        from fizgig.web.windows_taskbar import set_shortcut_identity
+        set_shortcut_identity(Path(programs) / "Fizgig Advanced.lnk")
     elif sys.platform.startswith("linux"):
         import platform
         exe = ROOT / "fizgig"
