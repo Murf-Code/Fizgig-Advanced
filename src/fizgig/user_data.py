@@ -149,6 +149,9 @@ def write_json(path, data, *, indent=2, default=None):
         if previous is None:
             _preserve_bad(path, raw)
         slots = _backups(path)
+        # A repeated autosave must not consume a backup generation.
+        if raw == payload and any(_decode(_raw(slot), expected) is not None for slot in slots):
+            return
         snapshots = []
         if previous is not None:
             snapshots.append(raw)
