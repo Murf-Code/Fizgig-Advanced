@@ -3793,6 +3793,8 @@ class Handler(BaseHTTPRequestHandler):
                     "/style.css", "/caption_tagbench_theme.css", "/qrcode.js"):
             return self._file(os.path.join(STATIC_DIR, path[1:]),
                               "application/javascript; charset=utf-8" if path.endswith(".js") else "text/css")
+        if path == "/pigeon-frames.json":
+            return self._file(os.path.join(STATIC_DIR, "pigeon-frames.json"), "application/json")
         if path == "/startup-pigeon.gif":
             return self._file(os.path.join(STATIC_DIR, "startup-pigeon.gif"), "image/gif")
         if path == "/icon.png":

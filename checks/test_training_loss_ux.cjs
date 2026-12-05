@@ -103,7 +103,7 @@ assert.ok(css.includes('.lg-summary-row { display:flex; align-items:center; just
   assert.equal(nodes.trainingLogLatest.hidden,true);
   S.run.state="failed";f.trainingLogStatus();assert.equal(nodes.trainingLogBadge.dataset.state,"failed");
 }
-for(const anchor of ['src:"/startup-pigeon.gif"','S.lossRequest!==request','trainingGraphKey(S.run)!==key','trainingStartupRun(r)','trainingOpenLog(true)','S.logFollowing=trainingLogAtEnd'])assert.ok(app.includes(anchor),anchor);
+for(const anchor of ['fetch("/pigeon-frames.json")','S.lossRequest!==request','trainingGraphKey(S.run)!==key','trainingStartupRun(r)','trainingOpenLog(true)','S.logFollowing=trainingLogAtEnd'])assert.ok(app.includes(anchor),anchor);
 assert.ok(css.includes(".fg-wait-pigeon"));assert.ok(css.includes(".fg-log-badge[data-state=failed]"));
 console.log("Startup placeholder, real run stages, run identity and log-follow regressions passed.");
 

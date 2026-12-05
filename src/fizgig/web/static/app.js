@@ -995,9 +995,42 @@ function trainingSignalField(live=false,variant="signal-field") {
   }
   return field;
 }
+// Render the original coloured ASCII frames, not a raster GIF. Render once
+// per mount; CSS switches frames without a polling timer or a background loop.
+let trainingPigeonFrames;
+function trainingAsciiPigeon() {
+  const node=el("div",{class:"fg-wait-pigeon","aria-hidden":"true"});
+  const fallback=el("pre",{class:"fg-pigeon-fallback",text:"   __\n <(o )___\n  ( ._> /\n   `---'"});
+  node.append(fallback);
+  if(!trainingPigeonFrames)trainingPigeonFrames=fetch("/pigeon-frames.json")
+    .then(r=>{if(!r.ok)throw Error("ASCII frames unavailable");return r.json();})
+    .catch(e=>{trainingPigeonFrames=null;throw e;});
+  trainingPigeonFrames.then(data=>{
+    if(!node.isConnected)return;
+    const {cols,rows,palette,frames,duration_ms}=data;
+    if(!Array.isArray(frames)||frames.length!==8||cols!==51||rows!==39)return;
+    const canvases=frames.map((frame,i)=>{
+      const canvas=el("canvas",{class:"fg-pigeon-frame",width:cols*12,height:rows*18});
+      const ctx=canvas.getContext("2d");
+      if(!ctx)throw Error("Canvas unavailable");
+      ctx.font="18px monospace";ctx.textBaseline="middle";ctx.textAlign="center";
+      for(let y=0;y<rows;y++)for(let x=0;x<cols;x++){
+        const ch=frame.text[y][x];
+        if(!ch||ch===" ")continue;
+        ctx.fillStyle=palette[frame.colors[y][x]];
+        ctx.fillText(ch,x*12+6,y*18+9);
+      }
+      canvas.style.setProperty("--pigeon-period",frames.length*duration_ms+"ms");
+      canvas.style.setProperty("--pigeon-delay",-((frames.length-i)%frames.length)*duration_ms+"ms");
+      return canvas;
+    });
+    node.replaceChildren(...canvases);
+  }).catch(()=>{}); // keep a small ASCII fallback if the local asset is unavailable
+  return node;
+}
 function trainingWaitingContent(message, mascot=false, live=false, scan=false) {
   return el("div",{class:"fg-wait-content"},...(mascot?[
-    el("img",{class:"fg-wait-pigeon",src:"/startup-pigeon.gif",alt:"","aria-hidden":"true"})]:scan?[trainingSignalField(live,typeof scan==="string"?scan:"signal-field")]:[]),
+    trainingAsciiPigeon()]:scan?[trainingSignalField(live,typeof scan==="string"?scan:"signal-field")]:[]),
     el("span",{class:"fg-wait-message",text:message}));
 }
 function trainingWaitingPlot(message, mascot=false, live=false, scan=false) {

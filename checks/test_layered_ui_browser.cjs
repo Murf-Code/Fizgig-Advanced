@@ -61,6 +61,11 @@ const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default
   assert.equal(new Set(colors).size,3);
   await page.locator(".tm-zone").nth(1).click();
   assert.equal(await page.locator(".tm-zone").nth(1).getAttribute("aria-pressed"),"true");
+  // Serve the real local ASCII asset in the isolated browser fixture.
+  await page.evaluate(data=>{
+    const original=window.fetch;
+    window.fetch=(url,...args)=>url==="/pigeon-frames.json"?Promise.resolve({ok:true,json:async()=>data}):original(url,...args);
+  },JSON.parse(fs.readFileSync(path.join(dir,"pigeon-frames.json"),"utf8")));
   // Exercise the actual empty-chart renderer for idle, first cache stage and run failure.
   await page.addScriptTag({content:"(()=>{"+slice("/* TRAINING_STARTUP_BEGIN */","/* TRAINING_STARTUP_END */")+slice("function drawTrainingLoss(","async function runLossTick(")+"\nconst S={run:{state:'idle'}};const $=id=>document.getElementById(id);const activeTab=()=> 'training';const closeTrainingGraph=()=>{};window.testStartup=(run)=>{S.run=run;drawTrainingLoss(null);};})();"});
   await page.evaluate(()=>{
@@ -82,6 +87,8 @@ const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default
   await page.evaluate(()=>window.testStartup({state:"running",lora:"new",stage:"Cache Preparation",progress:{note:"Caching pictures: 2 of 5"}}));
   assert.equal(await shells.count(),5);
   assert.equal(await page.locator("#runLoss .fg-wait-pigeon").count(),1);
+  await page.waitForFunction(()=>document.querySelectorAll("#runLoss .fg-pigeon-frame").length===8);
+  assert.equal(await page.locator("#runLoss img.fg-wait-pigeon").count(),0);
   assert.equal(await page.locator("#runLoss .fg-wait-message").first().textContent(),"Waiting for training data");
   assert.equal(await page.locator("#runLoss .fg-startup-note,.fg-startup-detail,.fg-startup-log-link").count(),0);
   assert.equal(await page.locator("#runLoss .fg-signal-field.is-live").count(),4);
