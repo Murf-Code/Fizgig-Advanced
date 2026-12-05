@@ -313,7 +313,11 @@ function trainingMotionEntrance(node, kind) {
       .sort((a,b)=>parseFloat(a.style.left)-parseFloat(b.style.left)).forEach((segment,i)=>trainingAnimate(segment,
         [{transform:"scaleX(0)"},{transform:"scaleX(1)"}],{duration:400,delay:Math.min(i,8)*18,fill:"backwards"}));
   } else if (kind==="loss") {
-    trainingAnimate(node.querySelector("svg"),[{clipPath:"inset(0 100% 0 0)"},{clipPath:"inset(0 0 0 0)"}],{duration:580});
+    const svg=node.querySelector("svg");
+    // Fade axes separately; reveal the plotted series without obscuring readouts.
+    // Use an SVG class with a common viewport clip, avoiding per-point animations.
+    svg.classList.add("fg-series-reveal");
+    trainingAnimate(svg,[{opacity:.68},{opacity:1}],{duration:240});
   } else if (kind==="progress") {
     const arc = node.querySelector(".training-progress-arc");
     if (arc) trainingAnimate(arc,[{strokeDashoffset:"100"},{strokeDashoffset:arc.style.strokeDashoffset}],{duration:560});
@@ -344,7 +348,7 @@ function trainingMotionScan() {
   const leaf = $("trainingLeaves")?.dataset.leaf;
   const front = $(leaf==="training"?"trainingMonitorLeaf":"trainingSettingsLeaf");
   if (!front || !$("tab-training").classList.contains("active")) return;
-  for (const node of front.querySelectorAll("[data-training-motion], .timestep-map, .total-vram-bar, .training-progress-ring, #runTiles, #runSummary, .training-log-card")) {
+  for (const node of front.querySelectorAll("[data-training-motion], .timestep-map, .total-vram-bar, .training-progress-ring, #runTiles, #runSummary, .training-log-card, .training-core-card, .training-model-preset, .training-more-settings")) {
     const kind = node.dataset.trainingMotion || (node.matches(".timestep-map")?"timestep":node.matches(".total-vram-bar")?"memory":
       node.matches(".training-progress-ring")?"progress":node.id==="runTiles"?"tiles":"card");
     trainingMotionWatch(node,kind);
@@ -391,10 +395,10 @@ function trainingLeaf(page, {focus = false, restore = true} = {}) {
   back.inert = true; back.setAttribute("aria-hidden","true");
   $("trainingSettingsTab").setAttribute("aria-pressed", String(settings));
   $("trainingMonitorTab").setAttribute("aria-pressed", String(!settings));
-  $("trainingEdgeLabel").textContent = settings ? "Training" : "Settings";
+  $("trainingEdgeLabel").textContent = settings ? "Training" : "Setup";
   const edge = $("trainingLeafEdge");
   edge.setAttribute("aria-controls", back.id);
-  edge.setAttribute("aria-label", settings ? "Bring Training forward" : "Bring Settings forward");
+  edge.setAttribute("aria-label", settings ? "Bring Training forward" : "Bring Setup forward");
   edge.querySelector(".training-edge-arrow").textContent = settings ? "›" : "‹";
   $("trainingEdgeProgress").hidden = !settings;
   if (old !== page && visible) {
@@ -3657,8 +3661,15 @@ function stopConfirmReset() {
 const RUN_LABELS = {idle: "Idle", starting: "Starting", running: "Running", pausing: "Pausing", paused: "Paused",
                     completed: "Finished", failed: "Failed", stopped: "Stopped", moved: "Moved"};
 
+function trainingLiveIndicator() {
+  const r = S.run || {}, live = !!(r.running || r.state === "starting");
+  for (const id of ["trainingTabLive","trainingLeafLive"]) {
+    const node=$(id); if(node) node.hidden=!live;
+  }
+}
 async function pollRun() {
   try { S.run = await api("/api/run"); } catch (e) { return; }
+  trainingLiveIndicator();
   startupOffer();
   resumeMarks();
   jobPillShow();
@@ -7452,7 +7463,7 @@ function trainingLossStats(data,pts,sm,em,val,vgRows,nGroups) {
 }
 /* TRAINING_LOSS_UX_END */
 
-function lossGraph(data, {trainingMotion = false, reveal = false} = {}) {
+function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChange = null} = {}) {
   const box = el("div", {class: "loss-graph"});
   const pts = (data && data.points || []).filter((p) => isFinite(p[2]));
   if (pts.length < 2) {
@@ -7495,6 +7506,7 @@ function lossGraph(data, {trainingMotion = false, reveal = false} = {}) {
     lgSave(set);
     legendFill();
     draw();
+    onSettingsChange?.();
   };
   for (const i of [smooth, log, clip, lrOn, pfOn, emOn, raOn, valOn, vgOn, rawOn, smoothOn]) i.addEventListener("input", redraw);
   // what each line and mark is
@@ -7853,6 +7865,231 @@ function lossGraph(data, {trainingMotion = false, reveal = false} = {}) {
   return box;
 }
 
+function fgExpandButton(card, title, state = null) {
+  const btn = el("button",{type:"button",class:"btn btn-sm fg-graph-expand",text:"↗",title:"Expand "+title,"aria-label":"Expand "+title,"aria-pressed":"false"});
+  const set = expanded => {
+    if (state) { state.expanded = state.expanded || new Set(); if (expanded) state.expanded.add(title); else state.expanded.delete(title); }
+    card.classList.toggle("fg-chart-expanded",expanded);
+    btn.textContent = expanded ? "↙" : "↗";
+    btn.title = (expanded ? "Restore " : "Expand ") + title;
+    btn.setAttribute("aria-label",btn.title); btn.setAttribute("aria-pressed",String(expanded));
+  };
+  if (state && state.expanded && state.expanded.has(title)) set(true);
+  btn.addEventListener("click",()=>set(!card.classList.contains("fg-chart-expanded")));
+  return btn;
+}
+const TRAIN_VALIDATION_MODE = "fizgig_training_validation_mode";
+
+function splitTrainingGraphs(data, dashboard) {
+  const grid = el("div", {class:"fg-category-grid"});
+  const valid = (v) => v != null && Number.isFinite(Number(v));
+  const rows = (a, i) => (a || []).filter(p => valid(p[0]) && valid(p[i]));
+  const pts = rows(data.points, 2), em = rows(data.epoch_mean, 2), ra = rows(data.running_avg, 1);
+  const val = rows(data.val, 2), lr = rows(pts, 3), pf = rows(data.polora, 1);
+  if (pts.length < 2) return el("div", {class: "field-hint", text: "The graphs fill in as the run trains."});
+  const settings = lgSet();
+  const x0 = Math.min(pts[0][0], val.length ? val[0][0] : pts[0][0]);
+  const x1 = Math.max(pts[pts.length - 1][0], val.length ? val[val.length - 1][0] : x0);
+  const starts = data.epochs || [], emAt = new Map(em.map(p => [p[1], p[0]]));
+  const ends = starts.map((p, i) => [p[0], emAt.get(p[0]) ?? (i + 1 < starts.length ? starts[i + 1][1] - 1 : null)])
+    .filter(p => p[1] != null && p[1] >= x0 && p[1] <= x1);
+  const series = (name, cls, source, yi, dots = false, parts = null) => ({
+    name, cls, dots, parts: (parts || [source]).map(part => part.map(p => [Number(p[0]), Number(p[yi])]))
+  });
+  const lowest = (a) => a.reduce((best, p) => !best || p[2] < best[2] ? p : best, null);
+  const ns = "http://www.w3.org/2000/svg";
+  const mk = (tag, attrs) => {
+    const node = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+    return node;
+  };
+  const fmt = (v, rate) => rate ? Number(v).toExponential(2) : Number(v).toPrecision(4);
+  function chart(title, lines, options = {}, target = grid) {
+    const panel = el("div", {class:"fg-dashboard-card fg-category-card"});
+    if (options.wide) panel.classList.add("fg-chart-wide");
+    const legend = el("div", {class: "lg-legend"});
+    const read = el("div", {class: "field-hint loss-graph-read"});
+    const host = el("div", {class: "loss-graph-plot"});
+    panel.append(el("div", {class:"fg-card-heading"}, el("span",{text:title}), fgExpandButton(options.expandTarget || panel,title,dashboard)), host, legend, read);
+    target.append(panel);
+    if (!lines.some(s => s.parts.some(p => p.length))) {
+      host.append(el("div", {class: "field-hint", text: options.empty || "Waiting for data."}));
+      host.style.padding = "12px";
+      return;
+    }
+    const W = 620, H = 210, L = 62, R = 14, T = 12, B = 27;
+    const log = !!options.log;
+    const tf = v => log ? Math.log10(Math.max(v, 1e-8)) : v;
+    const values = lines.flatMap(s => s.parts.flatMap(p => p.map(q => q[1])));
+    let range = options.range || trendRange(options.fit || values, log, options.minFrac || 0.05);
+    if (!range) range = [0, 1];
+    const [lo, hi] = range;
+    const X = x => L + (W - L - R) * (x1 === x0 ? .5 : (x - x0) / (x1 - x0));
+    const Y = v => T + (H - T - B) * (1 - (tf(v) - lo) / (hi - lo));
+    const svg = mk("svg", {viewBox: "0 0 620 210", class: "loss-graph-svg", role: "img", "aria-label": title});
+    const addText = (x, y, label, anchor = "end") => {
+      const n = mk("text", {x, y, class: "lg-axis", "text-anchor": anchor});
+      n.textContent = label; svg.append(n);
+    };
+    for (const f of [0, .5, 1]) {
+      const v = lo + (hi - lo) * f, y = T + (H - T - B) * (1 - f);
+      svg.append(mk("line", {x1: L, x2: W - R, y1: y, y2: y, class: "lg-grid"}));
+      addText(L - 6, y + 4, fmt(log ? 10 ** v : v, options.rate));
+    }
+    const every = Math.max(1, Math.ceil(ends.length / 8));
+    ends.forEach(([ep, step], i) => {
+      svg.append(mk("line", {x1: X(step), x2: X(step), y1: T, y2: H - B, class: "lg-epoch"}));
+      if (i % every === 0) addText(X(step) - 2, H - 8, "e" + ep);
+    });
+    if (!ends.length) { addText(L, H - 8, String(x0), "start"); addText(W - R, H - 8, String(x1)); }
+    const id = "lg-clip-" + (++lgClipN), cp = mk("clipPath", {id});
+    cp.append(mk("rect", {x: L, y: T, width: W - L - R, height: H - T - B}));
+    svg.append(cp);
+    const plot = mk("g", {"clip-path": "url(#" + id + ")", class:"fg-category-series"}); svg.append(plot);
+    const entries = [];
+    for (const s of lines) {
+      const all = s.parts.flat().sort((a,b)=>a[0]-b[0]);
+      if (!all.length) continue;
+      legend.append(el("span", {class: "lg-key"}, s.group != null ? vgSwatch(s.group) :
+        el("i", {class: "lg-sw lg-sw-" + s.cls.replace("lg-", "")}), s.name));
+      entries.push([s, all]);
+      for (const part of s.parts) {
+        if (part.length > 1) plot.append(mk("polyline", {class: s.cls,
+          points: part.map(p => X(p[0]).toFixed(1) + "," + Y(p[1]).toFixed(1)).join(" ")}));
+        if (s.dots || part.length === 1) for (const p of part) {
+          const dot = s.group != null ? vgMark(mk, s.group, X(p[0]), Y(p[1]), "lg-vg-dot lg-vg-dot-" + (s.group + 1)) :
+            mk("circle", {cx: X(p[0]), cy: Y(p[1]), r: 3, class: s.cls + "-dot", fill: "var(--accent)"});
+          const t = mk("title", {}); t.textContent = s.name + " · step " + p[0] + ": " + fmt(p[1], options.rate);
+          dot.append(t); plot.append(dot);
+        }
+      }
+    }
+    if (options.best) {
+      const p = options.best;
+      const dot = mk("circle", {cx: X(p[0]), cy: Y(p[2]), r: 5, class: "lg-best"});
+      const t = mk("title", {}); t.textContent = "Best · step " + p[0] + ": " + fmt(p[2]);
+      dot.append(t); plot.append(dot);
+    }
+    if (data.stop && data.stop.step >= x0 && data.stop.step <= x1) {
+      const x = X(data.stop.step);
+      const mark = mk("line", {x1: x, x2: x, y1: T, y2: H - B, class: "lg-stop"});
+      const t = mk("title", {}); t.textContent = "Early stop at step " + data.stop.step; mark.append(t); svg.append(mark);
+    }
+    const cursor = mk("line", {y1: T, y2: H - B, class: "lg-cursor", style: "display:none"});
+    svg.append(cursor); host.append(svg);
+    host._categoryKey = title;
+    if (dashboard.seen.has(title) || options.modeChange) host._trainingEntered = true;
+    else host.dataset.trainingMotion = "loss";
+    if (options.modeChange) requestAnimationFrame(()=>trainingAnimate(svg,[{opacity:.45},{opacity:1}],{duration:180}));
+    else if (!host._trainingEntered) requestAnimationFrame(()=>trainingMotionWatch(host,"loss"));
+    const base = () => { read.textContent = entries.map(([s, a]) => s.name + " " + fmt(a[a.length - 1][1], options.rate)).join(" · "); };
+    const nearest = (a, step) => {
+      let l = 0, h = a.length - 1;
+      while (l < h) { const m = Math.floor((l + h) / 2); if (a[m][0] < step) l = m + 1; else h = m; }
+      return l > 0 && Math.abs(a[l-1][0] - step) <= Math.abs(a[l][0] - step) ? a[l-1] : a[l];
+    };
+    svg.addEventListener("pointermove", ev => {
+      const r = svg.getBoundingClientRect();
+      if (!r.width) return;
+      const step = x0 + (x1 - x0) * Math.max(0, Math.min(1, ((ev.clientX-r.left)/r.width*W-L)/(W-L-R)));
+      cursor.setAttribute("x1", X(step)); cursor.setAttribute("x2", X(step)); cursor.style.display = "";
+      read.textContent = entries.map(([s, a]) => { const p = nearest(a, step); return s.name + " " + fmt(p[1], options.rate) + " (step " + p[0] + ")"; }).join(" · ");
+    });
+    svg.addEventListener("pointerleave", () => { cursor.style.display = "none"; base(); });
+    base();
+  }
+  let avg = null;
+  const smooth = pts.map(p => [p[0], avg = avg == null ? Number(p[2]) : settings.smooth * avg + (1 - settings.smooth) * Number(p[2])]);
+  let fit = pts.map(p => Number(p[2])).concat(smooth.map(p => p[1]));
+  if (settings.clip && pts.length > 20) {
+    const sorted = pts.map(p => Number(p[2])).sort((a,b) => a-b);
+    fit = [sorted[Math.floor(sorted.length*.01)], sorted[Math.ceil(sorted.length*.99)-1]].concat(smooth.map(p => p[1]));
+  }
+
+  // One validation category, with separately fitted views of real loss values.
+  // Keep sections separate if a resume changes the validation configuration.
+  const sections = valSections(val);
+  const average = series("Average", "lg-val", val, 2, true, sections);
+  const vgRows = (data.val_groups || []).filter(g => Array.isArray(g[2]));
+  const nGroups = vgRows.reduce((m,g) => Math.max(m,g[2].length),0);
+  const groups = nGroups > 1 && val.length ? Array.from({length: nGroups}, (_,gi) => ({
+    ...series("Group " + (gi+1), "lg-vg lg-vg-" + (gi+1), [], 2, true, valGroupParts(val,vgRows,gi)), group: gi
+  })).filter(s => s.parts.some(p => p.length)) : [];
+  const validationPanel = el("div", {class:"fg-validation-card fg-chart-wide"});
+  const validationBody = el("div", {});
+  const modes = [["all", "All"], ["average", "Avg. validation"], ["groups", "Groups"]];
+  const toolbar = el("div", {class:"fg-segmented"});
+  toolbar.setAttribute("aria-label", "Validation graph view");
+  const indicator = el("span",{class:"fg-segment-indicator","aria-hidden":"true"});
+  toolbar.append(indicator);
+  const buttons = modes.map(([id, label]) => {
+    const btn = el("button", {class: "btn btn-sm", type: "button", text: label});
+    if (id === "groups" && !groups.length) { btn.disabled = true; btn.title = "No validation group data"; }
+    toolbar.append(btn);
+    btn.addEventListener("click", () => showValidation(id, true));
+    return [id, btn];
+  });
+  let mode = "all";
+  try {
+    const saved = localStorage.getItem(TRAIN_VALIDATION_MODE);
+    if (modes.some(([id]) => id === saved)) mode = saved;
+  } catch (_) {}
+  function showValidation(next, persist = false) {
+    if (next === "groups" && !groups.length) next = "all";
+    if (persist) try { localStorage.setItem(TRAIN_VALIDATION_MODE, next); } catch (_) {}
+    for (const [id, btn] of buttons) {
+      btn.setAttribute("aria-pressed", String(id === next));
+      btn.style.fontWeight = id === next ? "600" : "";
+    }
+    indicator.style.transform = "translateX(" + (100 * modes.findIndex(([id])=>id===next)) + "%)";
+    const lines = next === "average" ? [average] : next === "groups" ? groups : [average, ...groups];
+    for (const old of validationBody.querySelectorAll(".loss-graph-plot")) trainingMotionObserver?.unobserve(old);
+    if (persist) dashboard.seen.add("Validation loss");
+    validationBody.replaceChildren();
+    chart("Validation loss", lines, {log: settings.log, minFrac: .01,
+      best: next === "groups" ? null : lowest(sections[sections.length - 1] || []),
+      empty: "No validation checks recorded yet.", expandTarget:validationPanel, modeChange:persist}, validationBody);
+  }
+  validationPanel.append(toolbar, validationBody);
+  grid.append(validationPanel);
+  showValidation(mode);
+  chart("Epoch & running averages", [series("Epoch average", "lg-emean", em, 2, true), series("Running average", "lg-ravg", ra, 1)],
+    {fit: em.map(p => p[2]).concat(raFit(ra, starts).map(p => p[1])), log: settings.log, best: lowest(em), empty: "Waiting for epoch averages."});
+  chart("Training loss", [series("Step loss", "lg-raw", pts, 2), series("Smoothed", "lg-smooth", smooth, 1)], {fit, log: settings.log});
+  if (lr.length) chart("Learning rate", [series("Learning rate", "lg-lr", lr, 3)], {range: [0, lrAxis(lr.map(p => p[3])).top], rate: true});
+  if (pf.length) chart("PoLoRA factor size", [series("Factor size", "lg-pf", pf, 1)], {range: [0, Math.max(...pf.map(p => p[1])) * 1.1 || 1]});
+  return grid;
+}
+
+// Category charts are supplementary; the existing compact combined chart remains authoritative.
+function trainingLossDashboard(data, {reveal = false, state}) {
+  const root = el("div",{class:"fg-training-dashboard"});
+  const categories = el("div",{class:"fg-category-area"});
+  const detail = el("details",{class:"fg-category-disclosure"},
+    el("summary",{text:"Category graphs"}),categories);
+  detail.open = state.open !== false;
+  const remember = () => {
+    for (const plot of categories.querySelectorAll(".loss-graph-plot")) {
+      if (plot._trainingEntered && plot._categoryKey) state.seen.add(plot._categoryKey);
+      trainingMotionObserver?.unobserve(plot);
+    }
+  };
+  const refresh = () => {
+    remember();
+    categories.replaceChildren(splitTrainingGraphs(data,state));
+    if (detail.open) requestAnimationFrame(trainingMotionScan);
+  };
+  detail.addEventListener("toggle",()=>{
+    state.open = detail.open;
+    if (detail.open) requestAnimationFrame(trainingMotionScan);
+  });
+  const combined = lossGraph(data,{trainingMotion:true,reveal,onSettingsChange:refresh});
+  root.append(combined,detail);
+  refresh();
+  root._disposeLoss = () => { combined._disposeLoss?.(); remember(); };
+  return root;
+}
+
 // the run card's graph: the run training now (here or in the desktop app), every 10 s while it trains
 function drawTrainingLoss(d) {
   if (activeTab() !== "training" || document.hidden) return;
@@ -7868,11 +8105,17 @@ function drawTrainingLoss(d) {
   if (host._lossSignature === signature && graph) {host._lossData=d;return;}
   // The new series is rendered using its own real axes. Do not tween data
   // coordinates across a changed scale or fabricate intermediate loss values.
+  const runKey = String(S.run?.lora || "") + ":" + String(S.run?.started_at || "");
+  if (!host._categoryState || host._categoryState.runKey !== runKey || host._categoryState.step > d.points[d.points.length-1][0]) {
+    host._categoryState = {runKey,seen:new Set(),expanded:new Set(),open:true};
+    host._lossRevealed = false;
+  }
+  host._categoryState.step = d.points[d.points.length-1][0];
   const oldPlot = graph?.querySelector(".loss-graph-plot");
   if (oldPlot?._trainingEntered) host._lossRevealed = true;
   const reveal = !host._lossRevealed;
   graph?._disposeLoss?.();
-  host.replaceChildren(lossGraph(d,{trainingMotion:true,reveal}));
+  host.replaceChildren(trainingLossDashboard(d,{reveal,state:host._categoryState}));
   host._lossSignature = signature;
   host._lossData = d;
 }
