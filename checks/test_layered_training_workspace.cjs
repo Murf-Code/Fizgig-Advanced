@@ -174,8 +174,9 @@ assert.ok(app.includes('text: name || label, title: name || label'));
   const begin=app.indexOf("const TRAINING_CORE_CARDS ="),end=app.indexOf("function trainingCoreSlot(",begin);
   const cards=new Function(app.slice(begin,end)+"\nreturn TRAINING_CORE_CARDS;")();
   const keys=cards.find(c=>c.id==="learning").keys;
-  assert.equal(keys.slice(-6).join(","),"FAMILY_EMA,KREA2_TRAINING_METHOD,KREA2_SELECTIVE_BLOCK_CHECK,KREA2_DIRECTION_EDIT,KREA2_SELECTIVE_COMPENSATION,KREA2_DIRECTION_TARGET_TAGS");
-  for(const k of ["KREA2_SELECTIVE_BLOCK_CHECK","KREA2_DIRECTION_EDIT","KREA2_SELECTIVE_COMPENSATION","KREA2_DIRECTION_TARGET_TAGS"])
+  assert.equal(keys.slice(-5).join(","),"FAMILY_EMA,KREA2_TRAINING_METHOD,KREA2_SELECTIVE_BLOCK_CHECK,KREA2_DIRECTION_EDIT,KREA2_DIRECTION_TARGET_TAGS");
+  assert.ok(!keys.includes("KREA2_SELECTIVE_COMPENSATION"));
+  for(const k of ["KREA2_SELECTIVE_BLOCK_CHECK","KREA2_DIRECTION_EDIT","KREA2_DIRECTION_TARGET_TAGS"])
     assert.equal(cards.flatMap(c=>c.keys).filter(x=>x===k).length,1);
   assert.ok(app.includes('TRAINING_CORE_CARDS.filter(card => card.id !== "memory").flatMap(card => card.keys)'));
   assert.ok(app.includes('slot.hidden=!!(owner?.style.display==="none"||!row||row.style.display==="none"||slot.firstElementChild?.hidden)'));
@@ -280,4 +281,36 @@ assert.ok(app.includes('text: name || label, title: name || label'));
   assert.equal(renamed.rows,original.rows);
   assert.ok(app.includes('target:placedControl||(control&&row.contains(control)?control:null)'));
   assert.ok(app.includes('section:core?.querySelector(":scope > .card-title")?.textContent||sec.title'));
+}
+
+// The improved Selective default is a fresh web-form choice, not a saved-run migration.
+{
+  const decide=new Function(app.slice(app.indexOf("function selectiveCompensationDefault("),app.indexOf("function onValue("))+"\nreturn selectiveCompensationDefault;")();
+  const base={OPTIMIZER_TYPE:"muon",KREA2_TRAINING_METHOD:"Global replay",KREA2_SELECTIVE_BLOCK_CHECK:true,
+    KREA2_SELECTIVE_COMPENSATION:false,FAMILY_KIND:"Standard LoRA",NETWORK_TYPE:"LoRA (standard)",OPTIMIZER_ARGS:"adjust_lr_fn=match_rms_adamw"};
+  const d=(change={},key="KREA2_SELECTIVE_BLOCK_CHECK",prev=false,fresh=true)=>decide({...base,...change},key,prev,fresh);
+  assert.equal(d(),true);
+  assert.equal(d({OPTIMIZER_ARGS:""}),true);
+  for(const opt of ["muon_me","polora","polaris_me","lora_tsd","vesper_me","adamw","puresoap"])assert.equal(d({OPTIMIZER_TYPE:opt}),false);
+  assert.equal(d({OPTIMIZER_ARGS:"adjust_lr_fn=original"}),false);
+  assert.equal(d({NETWORK_TYPE:"LoKR (Kronecker)"}),false);
+  assert.equal(d({KREA2_DIRECTION_EDIT:true}),false);
+  assert.equal(d({RESUME_TRAINING:"checkpoint"}),undefined);
+  assert.equal(d({},"KREA2_SELECTIVE_BLOCK_CHECK",false,false),undefined);
+  assert.equal(d({},"KREA2_SELECTIVE_BLOCK_CHECK",true),undefined);
+  assert.equal(d({},"KREA2_SELECTIVE_COMPENSATION",true),undefined);
+  assert.equal(d({},"OPTIMIZER_TYPE","adamw"),true);
+  assert.equal(d({OPTIMIZER_TYPE:"adamw"},"OPTIMIZER_TYPE","muon"),false);
+  assert.equal(d({KREA2_SELECTIVE_BLOCK_CHECK:false}),undefined);
+  assert.equal(d({KREA2_TRAINING_METHOD:"Standard"}),undefined);
+  const begin=app.indexOf("const TRAINING_MORE_FOLDERS="),end=app.indexOf("function trainingMoreCardVisible(",begin);
+  const sections=new Function(app.slice(begin,end)+"\nreturn trainingUiSections;")();
+  const row={key:"KREA2_SELECTIVE_COMPENSATION",kind:"check",default:false};
+  const input=[{id:"optimizer",tab:"training",rows:[]},{id:"other",tab:"training",rows:[row,{key:"KREA2_SELECTIVE_BLOCK_CHECK"}]}];
+  const output=sections(input);
+  assert.equal(output[0].rows[0].key,row.key);
+  assert.equal(output[0].rows[0].default,false);
+  assert.equal(output[1].rows.length,1);
+  assert.equal(input[1].rows.length,2);
+  assert.ok(app.includes('ctxKind()==="draft"&&!ctxIsLiveRun()'));
 }
