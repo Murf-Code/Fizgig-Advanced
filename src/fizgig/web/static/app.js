@@ -11932,17 +11932,21 @@ function detectorsShow(models) {
   const addName = el("input", {type: "text", placeholder: "Name (optional)"});
   const addKind = el("select", {}, el("option", {value: "", text: "Choose detector type…"}), el("option", {value: "body", text: "Body parts"}),
     el("option", {value: "watermark", text: "Watermarks"}));
-  const addModel = (p,original) => {
-    const kind=addKind.value;
+  const captureCustom = () => ({kind:addKind.value,label:addName.value.trim()});
+  const addModel = (p,original,destination=captureCustom()) => {
+    const kind=destination.kind;
     if(!kind){$("prepFaceMsg").textContent="Choose Body parts or Watermarks first.";return false;}
-    const label=addName.value.trim()||(original?original.replace(/\.(pt|onnx)$/i,""):"");
+    const label=destination.label||(original?original.replace(/\.(pt|onnx)$/i,""):"");
     return detectorImport(p,{type:"custom",kind,label},
       q=>faceSettingsSave({detector_add:{path:q,label,kind}},"Model added to the list."));
   };
-  const addUpload=uploadButton({kind:"path",key:"CUSTOM_DETECTOR",accept:detectorAccept(),detector:true},addPath,addModel);
+  const addUpload=uploadButton({kind:"path",key:"CUSTOM_DETECTOR",accept:detectorAccept(),detector:true,captureDestination:captureCustom},addPath,addModel);
   const add = el("div", {class: "field-row prep-opts det-add"}, el("span", {class: "field-label", text: "Add model:"}),
     addKind, addName, addPath, el("button", {class: "btn btn-sm", text: "Choose…", title: "Choose an ONNX or YOLO .pt detector",
-      onclick: () => pick(addPath.value, false, (p) => { addPath.value = p; if(detectorPt(p))addModel(p); })}),
+      onclick: () => {
+        const destination=captureCustom();
+        pick(addPath.value, false, (p) => { addPath.value = p; if(detectorPt(p))addModel(p,undefined,destination); });
+      }}),
     addUpload.btn, addUpload.status, el("button", {class: "btn btn-sm", text: "Add model", onclick: () => {
       if (!addPath.value.trim()) { $("prepFaceMsg").textContent = "Pick a model file or folder first."; return; }
       addModel(addPath.value.trim());
@@ -21536,6 +21540,7 @@ function uploadButton(r, input, set) {
     const mb = (n) => (n / 2 ** 20).toFixed(n < 10 * 2 ** 20 ? 1 : 0);
     try {
       const original = tidyName(f.name);
+      const destination = r.captureDestination?.(); // snapshot before the first asynchronous upload step
       const uploadName = r.detector ? detectorUploadName(original) : original;
       const res = await uploadResumable({single: 1, folder: "", name: uploadName}, f,
         (sent, note) => say(`Uploading ${f.name}: ${mb(sent)} of ${mb(f.size)} MB` + (note ? ` (${note})` : "")));
@@ -21543,7 +21548,7 @@ function uploadButton(r, input, set) {
       if(r.detector){
         input.value=res.data.path;
         say(detectorPt(res.data.path)?"Uploaded · converting to ONNX…":"Uploaded · registering detector…");
-        const ok=await set(res.data.path,original);
+        const ok=await set(res.data.path,original,destination);
         say(ok===true?"Detector ready.":"Detector registration or conversion failed. See Image Prep status.",ok!==true);
         return;
       }
