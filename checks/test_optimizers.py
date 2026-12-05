@@ -452,6 +452,7 @@ const saveStateSoon = () => {};
 const sampleLiveSoon = () => {};
 const saveTriggerSoon = () => {};
 const ctxIsLiveRun = () => false;   // upstream 9.7: the form is not the live run here
+const ctxKind = () => "draft";       // a fresh setup, not a queued or live run
 const $ = () => ({value: ""});
 // The isolated optimizer handler also references the timestep-map keys in the full page.
 const keyStart = code.indexOf("const timestepMapKeys =");
@@ -494,7 +495,8 @@ if (S.values.LEARNING_RATE !== "1e-6") throw new Error("Expected LR 1e-6 for aut
 if (S.values.OPTIMIZER_ARGS !== "") throw new Error("Expected args cleared for automagic3, got " + S.values.OPTIMIZER_ARGS);
 console.log("JS_OK");
 """
-    res = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
+    res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr
     assert "JS_OK" in res.stdout
 
 

@@ -76,7 +76,21 @@ def test_a_box_writes_its_word_into_the_args():
     assert 'POLORA_BOXES = {POLORA_MAGNITUDE: "magnitude_scale", POLORA_CURVATURE: "curvature_beta", ' \
            'POLORA_COMPILE: "compile"}' in src
     assert "function choiceText(r, c)" in src and "function choiceTip(r, c)" in src
-    assert "text: choiceText(r, c)" in src
+    # Execute the real schema choice renderer, including the Vesper display override.
+    helpers = re.search(r"function choiceText\(r, c\) \{.*?\n\}\nfunction choiceTip\(r, c\) \{.*?\n\}", src, re.S).group()
+    renderer = re.search(r"for \(const c of opts\) \{\s*const o = el\(.*?input.append\(o\);\s*\}", src, re.S).group()
+    js = helpers + """
+const r = {choice_labels: {polora: "PoLoRA"}, choice_tips: {polora: "PoLoRA help"}};
+const opts = ["polora", "vesper_me", "adamw"];
+const rendered = [];
+const input = {append: o => rendered.push(o)};
+const el = (tag, attrs) => ({tag, ...attrs});
+""" + renderer + "\\nconsole.log(JSON.stringify(rendered));"
+    options = json.loads(subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout)
+    assert [(o["value"], o["text"]) for o in options] == [
+        ("polora", "PoLoRA"), ("vesper_me", "Vesper-ME"), ("adamw", "adamw")]
+    assert options[0]["title"] == "PoLoRA help"
+    assert "Round 13" in options[1]["title"]
 
 
 def _standard_lora(desc):
