@@ -1707,72 +1707,99 @@ function syncInputs(keys) {
   if (typeof updateTimestepMap === "function" && keys.some(k => timestepMapKeys.includes(k))) updateTimestepMap();
 }
 
+// Compact block-swap summary. The dedicated Memory & Precision visualizer
+// owns the capacity bar; this disclosure distinguishes peak use from launch policy.
+function blockSwapMemorySummary(plan) {
+  const fmt = n => Number(n).toFixed(2);
+  const c = vramCapacityBreakdown(plan);
+  const free = Number.isFinite(plan.free_gb) ? plan.free_gb : null;
+  const budget = Number.isFinite(plan.total_gb) ? plan.total_gb : null;
+  const peak = c && Number.isFinite(c.total) ? c.total : null;
+  const hostPeak = Number.isFinite(plan.host_peak_gib) ? plan.host_peak_gib : null;
+  const hostFree = Number.isFinite(plan.host_available_gib) ? plan.host_available_gib : null;
+  const headroom = peak !== null && free !== null ? free-peak : null;
+  const launchOver = budget !== null && free !== null ? Math.max(0,budget-free) : null;
+  const rows = [];
+  const warnings = [];
+  const add = (label, value, tone = "") => rows.push({label,value,tone});
+  const warn = (text,tone = "caution") => warnings.push({text,tone});
+  if (peak !== null && free !== null) {
+    add("Training VRAM",fmt(peak)+" / "+fmt(free)+" GiB free");
+    if (headroom < -1e-8) warn(fmt(-headroom)+" GiB estimated VRAM spill","danger");
+    else if (plan.gpu_storage_fit === false) warn("Model weights exceed free VRAM","danger");
+    else add("VRAM headroom",fmt(Math.max(0,headroom))+" GiB",headroom < .5 ? "caution":"good");
+  } else if (peak !== null) add("Training VRAM",fmt(peak)+" GiB · free unknown");
+  else add("Training VRAM",free !== null ? "Uncalibrated · "+fmt(free)+" GiB free":"Estimate unavailable");
+  if (hostPeak !== null && hostFree !== null) {
+    add("System RAM",fmt(hostPeak)+" / "+fmt(hostFree)+" GiB free",plan.host_fit===false?"danger":"");
+  } else if (hostFree !== null) add("System RAM","Peak unknown · "+fmt(hostFree)+" GiB free");
+  else if (hostPeak !== null) add("System RAM",fmt(hostPeak)+" GiB · free unknown");
+  if (plan.host_fit === false) warn("Insufficient system RAM","danger");
+  if (plan.gpu_storage_fit === false && !(peak !== null && free !== null)) warn("Model weights exceed free VRAM","danger");
+  if (plan.eligibility_reason) warn(plan.eligibility_reason,"danger");
+  if (plan.conditional_preview) warn("Global replay preview only — current settings incompatible","danger");
+  if (plan.optimizer_unqualified) warn("Optimizer memory model not supported for Refined INT4","danger");
+  if (!plan.exact_targets) warn("Target map unverified");
+  if (plan.auto_no_fit) warn("Auto found no fitting configuration","danger");
+  if (launchOver !== null && launchOver > 1e-8)
+    warn("Launch safety budget: "+fmt(launchOver)+" GiB short"+(plan.manual_vram_advisory?" · manual launch allowed":""));
+  else if (plan.fits === false && !warnings.length) warn("Launch requirements not met");
+  if (headroom !== null && headroom >= 0 && headroom < .5 && !warnings.length)
+    warn("Tight VRAM fit — usage may vary");
+  return {rows,warnings,peak,free,budget,hostPeak,hostFree,launchOver};
+}
+
 function showVramPlan(note, plan) {
-  // Replace only the estimate, not the surrounding form hints.
-  note.querySelector(".vram-plan-live")?.remove();
+  // Preserve schema-provided notes, and remember disclosure across async estimates.
+  const previous = note.querySelector(".vram-plan-live");
+  const wasOpen = previous?.querySelector("details")?.open ?? !!S._vramDetailsOpen;
+  previous?.remove();
+  note.classList.toggle("block-swap-memory-note",!!plan && !plan.optimizer_only);
   if (!plan || plan.optimizer_only) return;
   const live = el("div",{class:"vram-plan-live"});
   note.append(live);
-  note = live;
-  if (plan.pending) { note.append(el("div", {text: "Estimating memory…"})); return; }
-  if (plan.unavailable) { note.append(el("div",{text:plan.reason || "Memory estimate unavailable."})); return; }
-  const fmt = (n) => Number(n).toFixed(2) + " GiB";
-  const panel = el("div", {class: "row-note"});
-  const knownVram = Number.isFinite(plan.total_gb) && Number.isFinite(plan.free_gb);
-  if (knownVram) {
-    panel.append(el("div", {}, el("b", {text: "Launch VRAM budget: " + fmt(plan.total_gb)}),
-      " / " + fmt(plan.free_gb) + " free (includes allowances)"));
-    const bar = el("progress", {max: Math.max(plan.free_gb, 0.01), value: Math.max(0, plan.total_gb)});
-    bar.style.width = "100%";
-    bar.setAttribute("aria-label", "Conservative launch VRAM budget relative to available memory");
-    panel.append(bar);
-  } else {
-    panel.append(el("div", {text: "Estimated VRAM: not calibrated" +
-      (Number.isFinite(plan.free_gb) ? " / " + fmt(plan.free_gb) + " free" : "")}));
+  if (plan.pending) { live.append(el("div",{class:"block-memory-pending",text:"Estimating memory…"})); return; }
+  if (plan.unavailable) { live.append(el("div",{class:"block-memory-pending",text:plan.reason || "Memory estimate unavailable."})); return; }
+  const summary = blockSwapMemorySummary(plan);
+  const fmt = n => Number(n).toFixed(2)+" GiB";
+  const panel = el("div",{class:"block-memory-summary","aria-label":"Block swap memory estimate"});
+  const title = el("div",{class:"block-memory-title",text:"Memory estimate"});
+  panel.append(title);
+  const rows = el("div",{class:"block-memory-rows"});
+  for (const row of summary.rows) rows.append(el("div",{class:"block-memory-row"},
+    el("span",{text:row.label}),el("b",{class:row.tone?"block-memory-"+row.tone:"",text:row.value})));
+  panel.append(rows);
+  for (const warning of summary.warnings) panel.append(el("div",{
+    class:"block-memory-warning block-memory-"+warning.tone,text:warning.text}));
+  const detail = el("details",{class:"block-memory-details"});
+  detail.open = wasOpen;
+  detail.addEventListener("toggle",()=>{S._vramDetailsOpen=detail.open;});
+  detail.append(el("summary",{text:"Memory details"}));
+  const body = el("div",{class:"block-memory-detail-body"});
+  const line = (label,value) => body.append(el("div",{class:"block-memory-row"},el("span",{text:label}),el("b",{text:value})));
+  line("Configuration",vramPlanLabel(plan));
+  if (summary.budget !== null) line("Launch budget (with allowances)",fmt(summary.budget));
+  if (summary.free !== null) line("Free VRAM",fmt(summary.free));
+  if (Number.isFinite(plan.card_gb)) line("Dedicated VRAM",fmt(plan.card_gb));
+  if (Number.isFinite(plan.host_total_gib)) line("Total system RAM",fmt(plan.host_total_gib));
+  if (plan.reason) body.append(el("div",{class:"field-hint",text:plan.reason}));
+  const breakdown=(plan.breakdown || []).filter(r=>Array.isArray(r)&&Number.isFinite(r[1]));
+  if (breakdown.length) {
+    body.append(el("div",{class:"block-memory-detail-title",text:"Launch budget breakdown"}));
+    for (const [label,value] of breakdown) line(label,fmt(value));
   }
-  const precisionName = plan.precision === "refined_int4" ? "Refined INT4" : String(plan.precision).toUpperCase();
-  const fitText = plan.host_fit === false ? "system RAM shortfall" :
-    plan.gpu_storage_fit === false ? "GPU weight-storage shortfall" :
-    !plan.exact_targets ? "target map unverified" : !knownVram ? "peak fit unknown" :
-    plan.fits ? (plan.provisional ? "estimated RAM and VRAM fit" : "estimated VRAM fit") :
-    plan.manual_vram_advisory ? "manual · conservative VRAM warning" : "launch budget not met";
-  panel.append(el("div", {text: vramPlanLabel(plan) + " · " + fitText}));
-  if (plan.conditional_preview) panel.append(el("div",{text:"Global replay preview only — current settings are incompatible."}));
-  if (plan.optimizer_unqualified) panel.append(el("div",{text:"Optimizer estimate only — Refined INT4 optimizer has no supported LoRA memory model."}));
-  if (Number.isFinite(plan.display_peak_gb) && Number.isFinite(plan.free_gb)) {
-    const c=vramCapacityBreakdown(plan);
-    if (c) panel.append(el("div",{class:"field-hint",text:"Training estimate: "+fmt(c.total)+" · "+vramSpillStatus(plan,c).text}));
-  }
-  if (Number.isFinite(plan.host_available_gib) && Number.isFinite(plan.host_total_gib)) {
-    const estimate = Number.isFinite(plan.host_peak_gib) ? "Estimated RAM: " + fmt(plan.host_peak_gib) + " · " : "";
-    panel.append(el("div", {text: estimate + "System RAM: " + fmt(plan.host_available_gib) +
-      " available / " + fmt(plan.host_total_gib) + " total" +
-      (plan.host_fit === true ? " · estimated fit" : plan.host_fit === false ? (plan.provisional ? " · estimated RAM shortfall" : " · insufficient for known weights") : " · peak estimate unavailable")}));
-  }
-  if ((plan.precision === "refined_int4" || plan.provisional) && plan.reason) panel.append(el("div", {class: "field-hint", text: plan.reason}));
-  const detail = el("details", {});
-  detail.open = !!S._vramDetailsOpen;
-  detail.addEventListener("toggle", () => { S._vramDetailsOpen = detail.open; });
-  detail.append(el("summary", {text: "Memory breakdown"}));
-  if (knownVram) {
-    for (const [label, value] of plan.breakdown || []) {
-      if (Number.isFinite(value)) detail.append(el("div", {text: label + ": " + fmt(value)}));
-    }
-    detail.append(el("div", {class: "field-hint", text: plan.provisional ? "Provisional estimates from research measurements, exact block sizes and engineering allowances. Actual peaks may vary." : "Measured baseline plus configuration adjustments; actual peak may vary."}));
-  }
-  const storage = plan.storage_components;
+  const storage=plan.storage_components;
   if (storage) {
-    for (const [label, key] of [
-      ["Main weights on GPU", "gpu_main_weights_gib"], ["CPU master weights", "host_masters_gib"],
-      ["Maximum staged transfer pool", "host_staging_max_gib"],
-      ["Modeled CPU replay snapshots", "host_replay_modeled_gib"]
-    ]) {
-      if (Number.isFinite(storage[key])) detail.append(el("div", {text: label + ": " + fmt(storage[key])}));
-    }
-    detail.append(el("div", {class: "field-hint", text: "Storage components only, not total peak RAM or VRAM. Do not sum with the measured baseline."}));
+    body.append(el("div",{class:"block-memory-detail-title",text:"Weight storage"}));
+    for (const [label,key] of [["Main weights on GPU","gpu_main_weights_gib"],["CPU master weights","host_masters_gib"],
+      ["Maximum staged transfer pool","host_staging_max_gib"],["Modeled CPU replay snapshots","host_replay_modeled_gib"]])
+      if (Number.isFinite(storage[key])) line(label,fmt(storage[key]));
+    body.append(el("div",{class:"field-hint",text:"Storage components are already included where applicable; do not add them to the peak estimate."}));
   }
-  panel.append(detail);
-  note.append(panel);
+  body.append(el("div",{class:"field-hint",text:plan.provisional?
+    "Provisional research-based estimate, including engineering allowances. Actual peaks may vary.":
+    "Estimated from a measured baseline and configuration adjustments. Actual peaks may vary."}));
+  detail.append(body); panel.append(detail); live.append(panel);
 }
 
 // VRAM_CAPACITY_MATH_BEGIN
