@@ -88,3 +88,11 @@ for(const id of ["btnStart","btnQueue"]){
   assert.ok(shared.includes('id="'+id+'"'),id);
   assert.ok(!settings.includes('id="'+id+'"'),id);
 }
+
+// Queue selector uses one status label for paused-only runs and stable native controls.
+assert.ok(app.includes('state==="paused"&&!items.length?"":state'));
+assert.ok(app.includes('if(button.dataset.viewSig!==signature)'));
+assert.ok(app.includes('class:"job-pill-name",text:displayName'));
+assert.ok(app.includes('"aria-current": on?"true":null'));
+assert.ok(css.includes('.side-queue-list:empty { display:none; }'));
+assert.ok(html.includes('<span>Manage queue</span>'));

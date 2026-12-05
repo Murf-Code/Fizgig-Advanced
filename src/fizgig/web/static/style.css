@@ -6919,3 +6919,24 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training .training-loss-compact .loss-graph-read:empty { display:none; }
 #tab-training .lg-summary-row { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:4px 12px; min-width:0; }
 #tab-training .lg-summary-row .lg-metadata { margin-left:auto; justify-content:flex-end; }
+
+/* Compact queue: one outer surface, clear selected view, no repeated paused status. */
+.side-queue { gap:7px; padding:9px 10px; }
+.side-queue:hover { border-color:var(--border); }
+.side-queue.held,.side-queue.held:hover { border-color:var(--warning); }
+.side-queue-head { align-items:center; }
+.side-queue-head .run-badge:empty,.side-queue-list:empty { display:none; }
+.side-queue .job-pill-text { padding:7px 8px; border-color:transparent; background:var(--bg-inset); border-radius:7px; gap:8px; }
+.side-queue .job-pill-text:hover,.side-queue .job-pill-text[aria-expanded=true] { border-color:var(--accent); background:var(--bg-hover); }
+.side-queue .job-pill.attention .job-pill-text { border-color:var(--pulse); }
+.job-pill-name { display:block; font-weight:600; line-height:1.35; overflow-wrap:anywhere; }
+.side-queue .job-pill-state { margin-top:2px; text-transform:none; line-height:1.25; }
+.side-queue .job-pill-caret { font-size:17px; line-height:1; }
+.side-queue .job-pill-menu { padding:3px; gap:2px; }
+.side-queue .job-pill-row { flex-direction:row; align-items:center; gap:6px; padding:6px 7px; }
+.job-pill-row-copy { display:flex; flex:1 1 auto; min-width:0; flex-direction:column; gap:2px; }
+.job-pill-check { flex:none; color:var(--accent-text); font-size:13px; }
+.side-queue .side-queue-open { display:flex; align-items:center; justify-content:space-between; gap:8px; width:100%; box-sizing:border-box; padding:5px 2px 1px; border-top:1px solid var(--border); color:var(--text-secondary); font-size:11.5px; }
+.side-queue .side-queue-open:hover { color:var(--accent-text); text-decoration:none; }
+.side-queue :is(.job-pill-text,.job-pill-row,.side-queue-open):focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+@media(max-width:580px) { .side-queue { padding:6px 8px; gap:4px; } }

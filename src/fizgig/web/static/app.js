@@ -4938,8 +4938,7 @@ function jobPillShow() {
   const show = sideQueueVisible({items},S.run);
   $("sideQueue").hidden = !show;
   if (!show) jobPillMenu(false);
-  // Always "Viewing: <what the tabs show>": a job's name, or "not yet queued" (the form is no job yet). After it,
-  // what that is doing (training, paused, queued 2, finished) - or, when it is no job yet, what is going on meanwhile
+  // The selector names the current view; the queue header describes the queue itself.
   const same = ctxSetupIsRun(), doing = paused() ? "paused" : "training";
   const [name, state] = c.ended ? [c.lora, "finished"] :
     c.kind === "run" ? [c.lora, doing] :
@@ -4949,12 +4948,21 @@ function jobPillShow() {
     ["not yet queued", [live ? `${paused() ? "Paused" : "Training"}: ${S.run.lora}` : "",
       items.length ? `${items.length} queued` : ""].filter(Boolean).join(" · ")];
   p.classList.toggle("attention", !!c.ended);
-  $("jobPillText").replaceChildren(el("span", {class: "job-pill-label"}, el("b", {text: "Viewing: "}), name || "",
-    el("span", {class: "job-pill-state", text: " · " + state})), el("span", {class: "job-pill-caret", text: "▾"}));
-  $("jobPillText").title = c.ended
-    ? `${c.lora} is finished` + (c.next ? `, and ${c.next} is training. Press to switch.` : ".")
-    : (c.kind === "draft" && !same ? "These tabs show a run that is not yet queued or started. Press to look at a job instead."
-    : "The job these tabs show. Press to switch to another, or back to the normal view.");
+  const button=$("jobPillText"), draft=c.kind==="draft"&&!same;
+  const displayName=draft?"New run setup":name || "Current run";
+  // The paused-only queue already has a Paused badge: don't repeat it in the selector.
+  // A queued or finished view is distinct from the queue status and keeps its own label.
+  const displayState=draft?"Not queued":state==="paused"&&!items.length?"":state;
+  const signature=JSON.stringify([displayName,displayState]);
+  if(button.dataset.viewSig!==signature){
+    button.dataset.viewSig=signature;
+    button.replaceChildren(el("span",{class:"job-pill-label"},
+      el("span",{class:"job-pill-name",text:displayName}),
+      displayState?el("span",{class:"job-pill-state",text:displayState}):null),
+      el("span",{class:"job-pill-caret","aria-hidden":"true",text:"⌄"}));
+  }
+  button.setAttribute("aria-label","Viewing "+displayName+(state?", "+state:"")+". Switch run view");
+  button.title="Viewing "+displayName+(state?" · "+state:"")+". Press to switch views.";
   // the line at the top of each tab saying whose content it is, while it is another job's than your own setup
   const say = c.kind === "run" ? (c.ended ? `${c.lora} is finished` + (c.next ? `, and ${c.next} is training now.` : ".") +
       " These tabs still show it until you change tab or switch with the pill."
@@ -4987,8 +4995,11 @@ function jobPillMenu(open) {
   const c = S.ctx || {kind: "draft"}, live = jobAlive() && S.run && S.run.lora;
   const items = (S.run && S.run.web_queue && S.run.web_queue.items) || [];
   const row = (label, name, on, go, strong) => el("button", {class: "job-pill-row" + (on ? " on" : "") + (strong ? " strong" : ""),
-    type: "button", onclick: on ? () => jobPillMenu(false) : go},
-    el("span", {class: "job-pill-row-k", text: label}), el("span", {class: "job-pill-row-v", text: name || ""}));
+    type: "button", "aria-current": on?"true":null, onclick: on ? () => { jobPillMenu(false); $("jobPillText").focus(); } : go},
+    el("span",{class:"job-pill-row-copy"},
+      el("span", {class: "job-pill-row-v", text: name || label}),
+      name?el("span", {class: "job-pill-row-k", text: label}):null),
+    on?el("span",{class:"job-pill-check","aria-hidden":"true",text:"✓"}):null);
   const rows = [], same = ctxSetupIsRun();
   if (c.ended && live) rows.push(row("Switch this tab to", S.run.lora, false, () => ctxSwitch({kind: "run"}), true));
   if (c.ended) rows.push(row("Finished", c.lora, true));
@@ -20819,7 +20830,13 @@ function wire() {
     if (!$("jobPill").contains(e.target)) jobPillMenu(false);
   });
   $("startupLater").addEventListener("click", () => { $("startupCard").style.display = "none"; });
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") jobPillMenu(false); });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !$("jobPillMenu").hidden) {
+      const restore=$("jobPill").contains(document.activeElement);
+      jobPillMenu(false);
+      if(restore)$("jobPillText").focus();
+    }
+  });
   $("styBtn").addEventListener("click", async () => {       // the Style score on or off for the shown run's folder
     const dir = S.lik && S.lik.dir;
     if (!dir) return;
