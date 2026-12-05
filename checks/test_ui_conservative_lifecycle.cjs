@@ -57,3 +57,33 @@ console.log("Form retry coalescing, earlier deadline and stale generation passed
   const c=panel.fetchOne();panel.dispose();requests[3].resolve(response("b","0.5",3));await c;assert.equal(draws,1);
   console.log("Actual map data merge rejects stale picture/level and disposed-view responses.");
 })().catch(e=>{console.error(e);process.exitCode=1;});
+
+(async()=>{
+  // Exercise the actual folder-trigger read/write code with out-of-order reads,
+  // independent folder timers and serialized writes to the same folder.
+  const S={imageFolder:"A",values:{}},requests=[],tasks=new Map(),shown={value:""};let timer=0;
+  const f=new Function("S","api","$","syncInputs","setTimeout","clearTimeout",
+    cut("let triggerReadRevision=0;","function defaults()")+"return {loadTrigger,saveTriggerSoon};");
+  const p=f(S,(path,body)=>new Promise(resolve=>requests.push({path,body,resolve})),()=>shown,()=>{},
+    (cb)=>{const id=++timer;tasks.set(id,cb);return id;},id=>tasks.delete(id));
+  const tick=()=>{const [id,cb]=tasks.entries().next().value;tasks.delete(id);cb();};
+  const a=p.loadTrigger();S.imageFolder="B";const b=p.loadTrigger();
+  requests[1].resolve({word:"B"});await b;requests[0].resolve({word:"A"});await a;assert.equal(shown.value,"B");
+  const read=p.loadTrigger();p.saveTriggerSoon("B-new");requests[2].resolve({word:"stale"});await read;assert.equal(shown.value,"B");
+  S.imageFolder="A";p.saveTriggerSoon("A-new");assert.equal(tasks.size,2);
+  tick();tick();assert.deepEqual(requests[3].body,{folder:"B",word:"B-new"});assert.deepEqual(requests[4].body,{folder:"A",word:"A-new"});
+  p.saveTriggerSoon("A-latest");tick();assert.equal(requests.length,5);
+  requests[4].resolve({ok:true});await Promise.resolve();assert.deepEqual(requests[5].body,{folder:"A",word:"A-latest"});
+  await p.loadTrigger();assert.equal(shown.value,"A-latest");requests[3].resolve({ok:true});requests[5].resolve({ok:true});
+  console.log("Trigger reads, folder-bound debounce and same-folder write ordering passed.");
+})().catch(e=>{console.error(e);process.exitCode=1;});
+(async()=>{
+  const S={st:{}},nodes=Object.fromEntries(["stRender","stFamily","ryRenderChoice","ryFamily","pfRenderChoice","pfFamily"].map(k=>[k,{value:"krea2"}]));
+  const requests=[],drawn=[];
+  const refresh=new Function("S","$","api","renderChoiceDraw",cut("async function renderChoiceRefresh()","// ---- moving a run")+"return renderChoiceRefresh;")(
+    S,k=>nodes[k],path=>new Promise(resolve=>requests.push({path,resolve})),(id,r)=>drawn.push([id,r.render_choice]));
+  let a=refresh();requests[0].resolve({key:"krea2",render_choice:"one"});await a;assert.equal(requests.length,1);assert.equal(drawn.length,3);
+  a=refresh();const b=refresh();requests[2].resolve({key:"krea2",render_choice:"new"});await b;requests[1].resolve({key:"krea2",render_choice:"stale"});await a;
+  assert.equal(drawn.length,6);assert.ok(drawn.slice(3).every(x=>x[1]==="new"));
+  console.log("Shared workbench render-choice refresh uses one request per model and ignores superseded responses.");
+})().catch(e=>{console.error(e);process.exitCode=1;});

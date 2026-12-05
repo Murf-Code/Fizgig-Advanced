@@ -443,16 +443,43 @@ async function chooseFamily(key, fresh = false) {
 
 // the trigger word is the training folder's (both apps keep one per folder): the Captions tab's box and the
 // Training tab's auto-recaption box show it; typing in either keeps it for this folder
+let triggerReadRevision=0;
+const triggerEdits=new Map();
 async function loadTrigger() {
-  const r = await api("/api/trigger?folder=" + encodeURIComponent(S.imageFolder || "")).catch(() => ({word: ""}));
-  showTrigger(r.word || "");
+  const folder=S.imageFolder||"", revision=++triggerReadRevision;
+  const pending=triggerEdits.get(folder);
+  if(pending){showTrigger(pending.word);return;}
+  const r=await api("/api/trigger?folder="+encodeURIComponent(folder)).catch(()=>({word:""}));
+  if(revision===triggerReadRevision && (S.imageFolder||"")===folder)showTrigger(r.word||"");
 }
 function showTrigger(word) {
   S.trigger = word.replace(/,+$/, "").trim();
   $("capTrigger").value = word;
   if (S.values) { S.values.CAPTION_TRIGGER_WORD = S.trigger; syncInputs(["CAPTION_TRIGGER_WORD"]); }
 }
-const saveTriggerSoon = debounce((word) => api("/api/trigger", {folder: S.imageFolder || "", word}).catch(() => {}), 500);
+// Bind an edit to its original folder; a later folder switch must not send
+// the old word to the new dataset. Serialize writes within a folder, keeping
+// the existing debounce and independent edits to other folders.
+async function flushTriggerEdit(folder,entry) {
+  if(entry.sending || entry.timer!==null)return;
+  const word=entry.word, revision=entry.revision;
+  entry.sending=true;
+  try{await api("/api/trigger",{folder,word});}catch(e){/* preserve existing silent save-error policy */}
+  finally{
+    entry.sending=false;
+    if(entry.revision===revision && entry.timer===null)triggerEdits.delete(folder);
+    else if(entry.timer===null)void flushTriggerEdit(folder,entry);
+  }
+}
+function saveTriggerSoon(word) {
+  const folder=S.imageFolder||"";
+  triggerReadRevision++;
+  let entry=triggerEdits.get(folder);
+  if(!entry){entry={word,revision:0,timer:null,sending:false};triggerEdits.set(folder,entry);}
+  entry.word=word;entry.revision++;
+  if(entry.timer!==null)clearTimeout(entry.timer);
+  entry.timer=setTimeout(()=>{entry.timer=null;void flushTriggerEdit(folder,entry);},500);
+}
 
 function defaults() {
   const v = {};
@@ -5154,10 +5181,16 @@ function renderChoiceDraw(id, L) {
 
 // every tab's box (and Studio's note) after a change, or a tab's model changing
 async function renderChoiceRefresh() {
+  const revision=S._renderChoiceRevision=(S._renderChoiceRevision||0)+1;
+  const requests=new Map(); // reuse only within this refresh, never across preference changes
   for (const [id, sel] of [["stRender", "stFamily"], ["ryRenderChoice", "ryFamily"], ["pfRenderChoice", "pfFamily"]]) {
-    if (!$(id) || !$(sel) || !$(sel).value) continue;
-    const r = await api("/api/studio/render_choice?family=" + encodeURIComponent($(sel).value)).catch(() => null);
-    if (!r) continue;
+    if(revision!==S._renderChoiceRevision)return;
+    const family=$(sel)?.value;
+    if(!$(id)||!family)continue;
+    if(!requests.has(family))requests.set(family,api("/api/studio/render_choice?family="+encodeURIComponent(family)).catch(()=>null));
+    const r=await requests.get(family);
+    if(revision!==S._renderChoiceRevision)return;
+    if(!r || $(sel)?.value!==family || !$(id))continue;
     renderChoiceDraw(id, r);
     if (id === "stRender" && S.st.layout && S.st.layout.key === r.key) {
       Object.assign(S.st.layout, r);
