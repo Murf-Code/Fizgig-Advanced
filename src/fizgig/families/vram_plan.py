@@ -148,7 +148,8 @@ def _state_inventory(factors, opt, args, *, factor_itemsize=4):
             # Prodigy does not allocate the first moment when beta1 is zero.
             betas = args.get("betas", (0.9, 0.999))
             first = not (isinstance(betas, (tuple, list)) and len(betas) == 2 and betas[0] == 0)
-            total += (8 if first else 4)*n + 8*sliced
+            # Native Prodigy allocates its moments and sliced anchors in p.dtype.
+            total += factor_itemsize*((2 if first else 1)*n + 2*sliced)
         elif opt in ("automagic3", "automagic4"):
             window = min(64, max(2, _int_arg(args, "polarity_history", 8, 0)))
             # Automagic's packed history is uint8, row/column moments use
@@ -156,9 +157,15 @@ def _state_inventory(factors, opt, args, *, factor_itemsize=4):
             total += window*((n+7)//8) + factor_itemsize*(a+b) + 4
             if opt == "automagic4":
                 total += 8  # one per-parameter sensitivity scalar plus conservative group share
+        elif opt == "muon":
+            # BatchedMuon and Muon initialize momentum with zeros_like(grad).
+            total += factor_itemsize*n
+        elif opt == "adamw":
+            # torch.optim.AdamW uses parameter-dtype moments, unlike AdamW-ME.
+            total += factor_itemsize*n*(3 if args.get("amsgrad") is True else 2) + 4
         else:
             total += n*state_bytes(opt)
-            if opt in ("adamw", "adamw_me"):
+            if opt == "adamw_me":
                 total += 4 + (4*n if args.get("amsgrad") is True else 0)
     if quantized:
         total += 1024*(1 if moments == 1 else 2)
@@ -607,12 +614,17 @@ def recipe_key(desc_key, precision, run, inventory, *, megapixels, pictures):
         options=run.get("family_options") or {}, global_replay=bool(run.get("global_replay")),
         selective=bool(run.get("selective_global_replay")),
         reclaim=bool(run.get("auto_reclaim")),
-        checkpointing=run.get("gradient_checkpointing"),
+        checkpointing=None if run.get("gradient_checkpointing") in (None, "auto") else run.get("gradient_checkpointing"),
         accumulation=run.get("gradient_accumulation_steps", 1),
         model=file_identity(run.get("dit_path")),
         archive=file_identity(run.get("refined_archive")) if precision == "refined_int4" else None,
         frozen=[file_identity(run.get(k)) for k in ("training_adapter", "context_lora_path")],
         mp=round(float(megapixels), 6), pictures=int(pictures))
+    # Preserve the historic default fingerprint; explicit compile overrides
+    # must not share corrections with Auto or with one another.
+    compile_mode = str(run.get("compile_blocks") or "auto").lower()
+    if compile_mode != "auto":
+        payload["compile_blocks"] = compile_mode
     token = hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()[:24]
     return key(desc_key, precision, run.get("network_type"), run.get("optimizer_type")) + "|" + token
 
