@@ -5259,20 +5259,20 @@ function trainingActionMotion(host) {
       const unavailable=trainingActionUnavailable(btn), absent=btn.style.display==="none";
       if(absent){
         clearTimeout(slot._hideTimer);slot._hideTimer=null;setOpen(btn,slot,false);
-      }else if(!unavailable){
+      }else if(!unavailable || (btn.id==="btnPause" && btn.dataset.keepVisible==="true")){
         clearTimeout(slot._hideTimer);slot._hideTimer=null;
         setOpen(btn,slot,true);slot.style.width=btn.offsetWidth+"px";
       }else if(slot.dataset.open==="true" && !slot._hideTimer){
         slot._hideTimer=setTimeout(()=>{
           slot._hideTimer=null;
-          if(trainingActionUnavailable(btn))setOpen(btn,slot,false);
+          if(trainingActionUnavailable(btn) && !(btn.id==="btnPause" && btn.dataset.keepVisible==="true"))setOpen(btn,slot,false);
         },750);
       }else if(slot.dataset.open==="false")slot.inert=true;
     }
   };
   const observer=new MutationObserver(sync);
   for(const btn of slots.keys())observer.observe(btn,{subtree:true,attributes:true,
-    attributeFilter:["disabled","aria-disabled","style"],childList:true,characterData:true});
+    attributeFilter:["disabled","aria-disabled","style","data-keep-visible"],childList:true,characterData:true});
   sync();
 }
 function trainingStatusText(r) {
@@ -5552,6 +5552,7 @@ async function pollRun(signal) {
   // alone: that flag also remains true while the checkpoint is being written.
   pb.textContent = savedPause ? "Saved" :
     !pausing ? "Pause" : r.save_stop ? "Saving…" : epochPauseOnly ? "Pausing…" : "Save & stop";
+  pb.dataset.keepVisible = String(pausing || savedPause);
   pb.disabled = savedPause || !r.running || (pausing && (!!r.save_stop || !!epochPauseOnly));
   pb.classList.toggle("is-saved", savedPause);
   pb.title = savedPause ? "Restore point saved. Use Continue to resume training." :
