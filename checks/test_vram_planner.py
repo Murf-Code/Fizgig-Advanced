@@ -1227,3 +1227,40 @@ def test_qualified_bf16_shared_adjustments_preserve_legacy_budget_and_fp32_ema()
         coarse, _ = vp.extra_gb(bf, "header", "lora", rank, opt, shapes=shapes, ema=True)
         assert math.isclose(current, coarse)
 
+def test_independent_preview_survives_total_estimator_failure(monkeypatch):
+    from types import SimpleNamespace
+    from fizgig.web import batch_plan
+    desc = SimpleNamespace(own_plan=False, train_memory=True)
+    run = {"network_type": "lora"}
+    req = ("int8", 0, 1., 1)
+    def broken(_):
+        raise RuntimeError("simulated total failure")
+    inventory = {"optimizer": "muon_me", "weights_gib": 0.1}
+    monkeypatch.setattr(batch_plan, "optimizer_preview",
+                        lambda *args: {"optimizer_components": inventory})
+    got = batch_plan.preview_plan_result(desc, None, run, req, broken, free=10, card_gb=12)
+    assert got["unavailable"] and got["optimizer_components"] == inventory
+    assert not got.get("fits")
+    desc.own_plan = True
+    driver = SimpleNamespace(memory_preview=lambda *args, **kwargs: broken(None))
+    got = batch_plan.preview_plan_result(desc, driver, run, req, broken, free=10, card_gb=12)
+    assert got["unavailable"] and got["optimizer_components"] == inventory
+    desc.own_plan = False
+    desc.train_memory = False
+    got = batch_plan.preview_plan_result(desc, None, run, req, broken, free=10, card_gb=12)
+    assert got["unavailable"] and got["optimizer_components"] == inventory
+
+
+def test_total_preview_survives_optimizer_inventory_failure(monkeypatch):
+    from types import SimpleNamespace
+    from fizgig.web import batch_plan
+    desc = SimpleNamespace(own_plan=False, train_memory=True)
+    def broken(*args):
+        raise RuntimeError("simulated inventory failure")
+    monkeypatch.setattr(batch_plan, "optimizer_preview", broken)
+    got = batch_plan.preview_plan_result(
+        desc, None, {"network_type": "lora"}, ("int8", 0, 1., 1),
+        lambda _: {"total_gb": 8., "fits": True}, free=10, card_gb=12)
+    assert got["total_gb"] == 8. and got["fits"] is True
+    assert got["optimizer_reason"] and not got.get("unavailable")
+
