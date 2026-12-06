@@ -1627,3 +1627,26 @@ def test_incomplete_video_inventory_never_shortens_estimate(monkeypatch, tmp_pat
         raise AssertionError("Incomplete inventory must not probe a shorter estimate")
     monkeypatch.setattr(clips,"probe",unexpected)
     assert bp.resolve_video_reference(desc,ref)["pixel_frames"] == desc.clip_spec.max_frames
+
+
+def test_clip_metadata_alternating_large_inventories_converge(monkeypatch, tmp_path):
+    import sqlite3
+    from fizgig.families import clip_metadata as cm
+    monkeypatch.setattr(cm, "MAX_ROWS", 50)
+    a = [str(tmp_path / f"a{i}.mp4") for i in range(83)]
+    b = [str(tmp_path / f"b{i}.mp4") for i in range(83)]
+    c = [str(tmp_path / f"c{i}.mp4") for i in range(83)]
+    calls = []
+    def probe(path, **kw):
+        calls.append(path)
+        return {"duration": 1., "fps": 24.}
+    kw = dict(cache_path=str(tmp_path / "alternate.sqlite"), max_new=32)
+    revision = lambda p: (p, 1)
+    for count in (32, 64, 83, 83):
+        assert len(cm.read_many(a, revision, probe, **kw)) == count
+        assert len(cm.read_many(b, revision, probe, **kw)) == count
+    assert len(calls) == 166
+    assert len(cm.read_many(c, revision, probe, **kw)) == 32
+    with sqlite3.connect(kw["cache_path"]) as db:
+        assert db.execute("SELECT COUNT(*) FROM working_sets").fetchone()[0] == 2
+        assert db.execute("SELECT COUNT(*) FROM metadata").fetchone()[0] == 115

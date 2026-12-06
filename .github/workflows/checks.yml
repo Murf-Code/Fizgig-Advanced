@@ -51,7 +51,7 @@ jobs:
           node checks/test_web_polling_order.cjs
           node checks/test_ui_conservative_lifecycle.cjs
           python -m pytest -q checks/test_console_log.py
-          python -m pytest --durations=10 -q checks/test_vram_planner.py -k "optimizer_panel_components or shared_planner_cap_changes or catalog_optimizer_memory_inventory or joint_history or memory_preview or local_memory_calibration_malformed_fields or large_active_clip_metadata or incomplete_video_inventory or clip_metadata_incremental or video_reference_frame_grids"
+          python -m pytest --durations=10 -q checks/test_vram_planner.py -k "optimizer_panel_components or shared_planner_cap_changes or catalog_optimizer_memory_inventory or joint_history or memory_preview or local_memory_calibration_malformed_fields or large_active_clip_metadata or clip_metadata_alternating_large_inventories or incomplete_video_inventory or clip_metadata_incremental or video_reference_frame_grids"
           python -m pytest --durations=10 -q checks/test_refined_int4_launch.py
       - name: Shared GPU memory and phase timing regressions
         run: python -m pytest --durations=10 -q checks/test_shared_gpu_memory.py

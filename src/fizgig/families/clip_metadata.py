@@ -2,12 +2,54 @@
 
 Metadata is only an estimate; actual cache/decode validation remains authoritative.
 """
+import hashlib
 import json
 import os
 import sqlite3
 import time
 
 MAX_ROWS = 50000
+MAX_WORKING_SETS = 2
+
+
+def _retain_working_sets(db, paths):
+    """Protect the two most recent independent inventories without growing forever.
+
+    A subset/superset replaces its prior inventory (e.g. changing a folder filter).
+    The membership table is rewritten only for a new inventory, not each preview.
+    """
+    keys = sorted({os.fspath(p) for p in paths})
+    if not keys:
+        return
+    inventory = hashlib.sha256(json.dumps(keys, separators=(",", ":")).encode()).hexdigest()
+    db.execute("CREATE TABLE IF NOT EXISTS working_sets (id TEXT PRIMARY KEY, touched REAL NOT NULL, n INTEGER NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS working_paths (id TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY(id,path))")
+    db.execute("CREATE INDEX IF NOT EXISTS working_paths_path ON working_paths(path)")
+    db.execute("BEGIN IMMEDIATE")
+    if db.execute("SELECT 1 FROM working_sets WHERE id=?", (inventory,)).fetchone() is None:
+        db.executemany("INSERT INTO working_paths VALUES (?,?)", ((inventory, p) for p in keys))
+        # A filtered or expanded inventory supersedes the previous view of that dataset.
+        overlaps = db.execute("""SELECT s.id, s.n, COUNT(*) FROM working_sets s
+            JOIN working_paths old ON old.id=s.id
+            JOIN working_paths cur ON cur.id=? AND cur.path=old.path
+            GROUP BY s.id, s.n""", (inventory,)).fetchall()
+        for old_id, old_n, overlap in overlaps:
+            if overlap == min(old_n, len(keys)):
+                db.execute("DELETE FROM working_paths WHERE id=?", (old_id,))
+                db.execute("DELETE FROM working_sets WHERE id=?", (old_id,))
+    db.execute("INSERT OR REPLACE INTO working_sets VALUES (?,?,?)", (inventory, time.time(), len(keys)))
+    expired = db.execute("SELECT id FROM working_sets ORDER BY touched DESC, id DESC LIMIT -1 OFFSET ?", (MAX_WORKING_SETS,)).fetchall()
+    db.executemany("DELETE FROM working_paths WHERE id=?", expired)
+    db.executemany("DELETE FROM working_sets WHERE id=?", expired)
+    total = db.execute("SELECT COUNT(*) FROM metadata").fetchone()[0]
+    protected = db.execute("SELECT COUNT(*) FROM metadata m WHERE EXISTS (SELECT 1 FROM working_paths w WHERE w.path=m.path)").fetchone()[0]
+    excess = total - max(MAX_ROWS, protected)
+    if excess > 0:
+        db.execute("""DELETE FROM metadata WHERE path IN (
+            SELECT m.path FROM metadata m WHERE NOT EXISTS
+                (SELECT 1 FROM working_paths w WHERE w.path=m.path)
+            ORDER BY m.saved ASC LIMIT ?)""", (excess,))
+    db.commit()
 
 
 def read_many(paths, revision, probe, *, cache_path=None, max_new=32, seconds=12):
@@ -82,23 +124,9 @@ def read_many(paths, revision, probe, *, cache_path=None, max_new=32, seconds=12
         if db is not None:
             try:
                 flush_rows()
-                total = db.execute("SELECT COUNT(*) FROM metadata").fetchone()[0]
-                if total > MAX_ROWS:
-                    # Never evict the dataset currently being resolved. A dataset
-                    # larger than the normal cache limit needs room for its own
-                    # records; inactive records still share the normal bound.
-                    db.execute("CREATE TEMP TABLE active_paths (path TEXT PRIMARY KEY)")
-                    db.executemany("INSERT OR IGNORE INTO active_paths VALUES (?)",
-                                   ((os.fspath(path),) for path in paths))
-                    active = db.execute("SELECT COUNT(*) FROM metadata JOIN active_paths USING(path)").fetchone()[0]
-                    excess = total - max(MAX_ROWS, active)
-                    if excess > 0:
-                        db.execute("""DELETE FROM metadata WHERE path IN (
-                            SELECT m.path FROM metadata m LEFT JOIN active_paths a ON m.path=a.path
-                            WHERE a.path IS NULL ORDER BY m.saved ASC LIMIT ?)""", (excess,))
-                db.commit()
+                _retain_working_sets(db, paths)
             except sqlite3.Error:
-                pass
+                db.rollback()
     finally:
         if db is not None:
             db.close()
