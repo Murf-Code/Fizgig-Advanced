@@ -204,3 +204,14 @@ assert.ok(app.includes('dataFolder.querySelectorAll(".section-card[data-section]
  nodes.trainingForm.inert=false;button.hidden=true;assert.equal(open(),false);
  button.hidden=false;nodes.trainingSettingsLeaf.inert=true;assert.equal(open(),false);
 }
+
+
+// Data & captions shares the model dialog's responsive dimensions and uses
+// only local presentation rules; all three original schema cards remain.
+assert.ok(!/\.training-data-dialog\s*\{[^}]*\b(?:width|max-height):/.test(css));
+assert.match(css,/\.training-data-dialog \.training-model-dialog-body\s*\{\s*container:training-data \/ inline-size/);
+assert.match(css,/\.training-data-dialog \.training-more-folder > \.section-card\s*\{[^}]*border-left:1px solid var\(--border\)/);
+assert.match(css,/@container training-data \(max-width:540px\)\s*\{[\s\S]*?grid-template-columns:minmax\(0,1fr\)/);
+assert.match(css,/\.training-data-dialog[^\n]*\.form-row\.kind-check:has\(input:checked\)\s*\{[^}]*border-color:var\(--accent-border\)/);
+assert.ok(src.includes('sections:["subjects","masks","captions"]'));
+assert.ok(src.includes('class:"training-model-dialog training-data-dialog"'));
