@@ -973,7 +973,7 @@ POLORA_FACTOR_EVERY = 25           # PoLoRA: its factor sizes go to the graph an
 SEND_ONLY_LOW_RAM_GB = 33.0   # system RAM at or under this (a "32 GB" PC reports about 31.8): too little room to spare
 SEND_ONLY_MIN_BLOCKS = 6      # fewer blocks swapped than this: little copying to save
 SEND_ONLY_MAX_MP = 1.0        # pictures bigger than this (megapixels): each step's work hides the copying anyway
-SEND_ONLY_FORCE_TIP = ("To use it anyway, tick \"Even when it won't help\" under Preferences > Training memory.")
+SEND_ONLY_FORCE_TIP = ("To use it anyway, tick \"Override automatic eligibility checks\" under Preferences > Training memory.")
 
 
 def _system_ram_gb():
@@ -1019,7 +1019,7 @@ def send_only_plan(wanted, blocks_to_swap, precision, gradient_checkpointing, gc
     if gc_off_blocks:
         logger.info(f"[block swap] send-only off: {gc_off_blocks} block(s) run un-checkpointed - classic swap")
         return False
-    if wont_help:                     # send_only_wont_help's reason (Preferences' "Even when it won't help": none)
+    if wont_help:                     # send_only_wont_help's reason (Preferences' "Override automatic eligibility checks": none)
         say(logger, f"[block swap] Faster block swap is off for this run: {wont_help}, so it won't help. "
                     f"{SEND_ONLY_FORCE_TIP}")
         return False
@@ -4084,6 +4084,16 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             pending = 0                    # every parameter already stepped from its own gradient hook
             lr_acc.clear()
             return
+        # Each backward was divided by the configured accumulation count.
+        # A short window needs the mean of the completed backwards instead.
+        # Keep the batch-1 LoRA correction local to Krea 2; no gradient is
+        # created for a suspended parameter and full windows are unchanged.
+        if (desc.key == "krea2" and bsz == 1 and ftr is None and not slider
+                and str(network_type).lower() == "lora" and 0 < pending < accum):
+            scale = accum / pending
+            for p in params:
+                if p.grad is not None:
+                    p.grad.mul_(scale)
         pre = checked_clip_grad_norm(params, max_grad_norm, f"step {global_step + 1}")
         if max_grad_norm:
             _later(_gn_done, gn=pre, clip=bool(adaptive is not None and adaptive.clip_signal))   # read next step
