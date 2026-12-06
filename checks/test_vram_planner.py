@@ -1391,3 +1391,68 @@ def test_preview_configuration_cache_and_history_keys(tmp_path):
     for change in ({"gradient_checkpointing":True},{"gradient_accumulation_steps":4},{"compile_blocks":"off"}):
         assert history({**default,**change}) != history(default), change
 
+def test_rotation_reference_diagnostics_preserve_layout():
+    from fizgig.krea2.rotation import plan_component_windows
+    kwargs = dict(span=range(8), n_blocks=8, comp_gb={"attn":0.5,"mlp":0.75},
+                  overhead_gb=8., trunk_gb_per_block=0.5, slots_gb=1.)
+    for budget in (1., 7., 10., 15., 30.):
+        for cap in (0, 1):
+            details = {}
+            expected = plan_component_windows(budget, max_parts=cap, **kwargs)
+            actual = plan_component_windows(budget, max_parts=cap, details=details, **kwargs)
+            assert actual == expected
+            assert details["planned"] == bool(actual[0])
+            assert details["window_count"] == len(actual[0] or ())
+            assert details["window_cost_gb"] > 0
+            if actual[0]:
+                assert details["window_peak_gb"] <= budget + 1e-9
+
+
+def test_finetune_reference_from_header_and_optimizer(tmp_path):
+    from types import SimpleNamespace
+    from fizgig.families.ft import FTSpec
+    from fizgig.web import batch_plan as bp
+    import math
+    p = tmp_path/"ft.safetensors"
+    save_file({f"blocks.{i}.{name}.weight": torch.zeros((32,64),dtype=torch.bfloat16)
+               for i in range(4) for name in ("attn","mlp")}, str(p))
+    spec = FTSpec(components=("attn","mlp"), overhead_gb=6., trunk_gb_per_block=.1)
+    driver = SimpleNamespace(ft_spec=lambda _: spec)
+    desc = SimpleNamespace(key="synthetic", batch_gb=(.2,.1))
+    run = {"dit_path":str(p),"finetune":True,"ft_optimizer":"adamw","ft_max_parts":1,"margin_gb":.3}
+    got = bp.finetune_preview(desc,driver,run,.25,1,24.,24.)
+    assert got["reference_only"] and got["fits"] is None
+    assert got["ft_window_count"] == 2
+    assert math.isclose(got["ft_window_weights_gib"], 4*32*64*2/2**30)
+    assert math.isclose(got["ft_state_gib"],2*got["ft_window_weights_gib"])
+    assert math.isclose(sum(v for _,v in got["breakdown"]),got["total_gb"])
+    more = bp.finetune_preview(desc,driver,{**run,"ft_held_grads":True},.25,2,24.,24.)
+    assert more["total_gb"] > got["total_gb"]
+    low = bp.finetune_preview(desc,driver,run,.25,1,1.,12.)
+    assert low["ft_window_count"] == 0 and low["fits"] is None
+    assert low["total_gb"] > low["free_gb"]
+
+
+def test_video_reference_frame_grids_and_clip_budget(monkeypatch):
+    from types import SimpleNamespace
+    from fizgig.families.registry import get
+    from fizgig.web import batch_plan as bp
+    from fizgig.minimax.rotation_ft import ft_clip_activation_gb
+    from fizgig.families import launch
+    monkeypatch.setattr(launch,"dataset_media",lambda *args: {"photo","clip"})
+    values = {"image_folder":"dataset","CLIP_MEGAPIXELS":"0.25"}
+    h3 = bp.video_reference(get("minimax"),values)
+    vimoo = bp.video_reference(get("vimoo"),values)
+    assert h3 == {"pixel_frames":124,"latent_frames":37,"spatial_mp":.25}
+    assert vimoo == {"pixel_frames":241,"latent_frames":61,"spatial_mp":.25}
+    assert bp.video_reference(get("minimax"),{**values,"CLIP_MEGAPIXELS":"nan"}) == {"invalid":True}
+    run = {"dit_path":"header","finetune":True,"ft_optimizer":"adafactor","ft_max_parts":1}
+    desc = get("minimax")
+    got = bp.finetune_preview(desc,SimpleNamespace(),{**run,"video_reference":h3},.25,1,24.,24.)
+    act, frag = ft_clip_activation_gb(37,.25)
+    assert got["reference_only"] and got["fits"] is None
+    assert abs(got["ft_clip_activation_gib"] - act*1e9/2**30) < 1e-9
+    assert abs(got["margin_gb"] - (1.5+frag)*1e9/2**30) < 1e-9
+    monkeypatch.setattr(launch,"dataset_media",lambda *args: {"photo"})
+    assert bp.video_reference(desc,values) is None
+
