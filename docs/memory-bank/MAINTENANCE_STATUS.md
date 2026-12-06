@@ -24,6 +24,10 @@ Durable persistence covers preferences, training settings and folder selection, 
 - Eight already retired branches are listed in the archive index. Samples refresh is a [preserved plan](../SAMPLES_REFRESH_PLAN.md), not an implemented feature.
 - Keep the 85 archived research snapshots immutable; historical references are not live feature status. Do not reopen settled research without evidence or approval.
 
+## Global Replay transfer research retirement — 2026-12-05
+
+[Closeout, measurements and exact source pins](REPLAY_TRANSFER_CLOSEOUT_20261205.md): final-hidden retention and bounded eight-block input residency failed the measured throughput gate on the 4070 Ti; keep production replay unchanged. PR #18 is to be closed without merge. Retire `research/replay-final-hidden-batch1`, `test/replay-final-hidden-4070ti` and `research/replay-block-residency-4070ti` after tagging the unique source tips. The first two contain reusable benchmark infrastructure; preserve it as archived research rather than porting unqualified code. The earlier result summaries were recovered but original ZIPs were not re-opened here; no new CUDA/parity claims. Branch deletions are a separate user action.
+
 ## Deferred optimization proposals
 Shared memory-planner scheduling, broader incremental DOM updates, persistent run-history indexing, cache-policy recalibration, training-kernel changes and major app.js/server.py decomposition require separate review/evidence rather than speculative maintenance edits. No new feature or research code is authorized by this note.
 

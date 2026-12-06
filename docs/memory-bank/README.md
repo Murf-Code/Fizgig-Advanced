@@ -122,3 +122,7 @@ Original commit: [196baaad](https://github.com/Murf-Code/Fizgig-Advanced/tree/19
 - `experiment/constellation-revamp` is unfinished and stays isolated; comparison against WIP found no unique Markdown changes. Preserve its source, not a speculative feature merge.
 
 - Canonical-name migration at `fb43ade` preserved the full old WIP history; all six migration CI workflows passed. The user subsequently removed the redundant `WIP` remote ref, verified absent in the GitHub branch list. Continue development solely on `Murf-Code/Fizgig-Advanced` / `fizgig-wip`; no new code was imported or rolled back during the rename. See [maintenance status](MAINTENANCE_STATUS.md#canonical-branch-migration--2026-12-05) for the comparison and audit evidence.
+
+### Global Replay transfer research closeout — 2026-12-05
+
+- [4070 Ti final-hidden and bounded eight-block residency results, source pins and limitations](REPLAY_TRANSFER_CLOSEOUT_20261205.md). Both experiments were throughput-neutral and are closed; no production merge. Preserve the three exact source tips via archival tags before retiring the branch refs. Raw result ZIPs remain local.
