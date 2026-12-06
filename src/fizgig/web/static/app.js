@@ -9539,9 +9539,7 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
           el("div",{class:"lg-smoothing-head"},el("span",{text:"Smoothing"}),smoothingValue),smooth,
           tip(ctl("Step loss",rawOn),"Show individual training steps. Hiding this line does not change the graph scale."),
           ctl("Log scale",log),ctl("Clip outliers",clip),
-          ctl("Snap to epochs",snapOn),
-          el("div",{class:"lg-settings-note",text:"Display only. Training data and saved checkpoints are not changed."})),
-        el("div",{class:"lg-settings-footer"},el("span",{text:"Escape to close"}))));
+          ctl("Snap to epochs",snapOn))));
     dismissSettings=e=>{
       if(settingsPanel.open&&!settingsPanel.contains(e.target))settingsPanel.open=false;
     };

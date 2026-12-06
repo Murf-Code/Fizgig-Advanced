@@ -21,6 +21,10 @@ assert.ok(app.includes("const fields=trainingHoverFields(pts[i]);"));
 assert.ok(css.includes("flex:1 1 0; min-width:0; max-width:100%; min-height:0; height:1.4em"));
 
 for(const anchor of ['rawOn.checked','smoothOn.checked','settingsPanel.open=false','document.removeEventListener("pointerdown",dismissSettings,true)','graph?.querySelector(".lg-settings[open]")','vgSwatch(s.group)','else box.append(el("div", {class: "field-row loss-graph-ctl"}'])assert.ok(app.includes(anchor),anchor);
+assert.ok(!app.includes('class:"lg-settings-note"'));
+assert.ok(!app.includes('class:"lg-settings-footer"'));
+assert.ok(app.includes('if(e.key==="Escape"&&settingsPanel.open)'));
+assert.ok(app.includes('aria-label":"Close graph settings"'));
 assert.ok(css.includes("backdrop-filter:blur(14px)"));assert.ok(css.includes("prefers-reduced-motion:reduce"));
 console.log("Loss graph UX: legend toggles, accurate metric values, validation group segment matching, optional series, settings cleanup and legacy layout checks passed.");
 
