@@ -709,7 +709,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 preview_mp=run.get("preview_mp", 1.), calibrated_replay=calibrated_replay)
             estimated, assessed = choose_replay_estimate(candidates,
                 Budget(free_gb, host["host_available_gib"], safety, REPLAY_HOST_MARGIN_GIB),
-                precision=precision, swap=swap)
+                precision=precision, swap=swap, pressure_trial=calibrated_replay)
     # If all comparable candidates have known shortfalls, report the least
     # over-budget candidate as no-fit. Do not silently select it.
     if estimated is None and assessed and all(a.status == "no_fit" for a in assessed):
@@ -960,7 +960,8 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     return dict(ema_storage_gib=ema_storage, manual_vram_advisory=manual_vram_advisory,
                 runtime_allowance_gib=(1.0 if calibrated_replay else REPLAY_DEVICE_ALLOWANCE_GIB) if estimated is not None else None,
                 display_runtime_allowance_gib=(0. if display_calibration else
-                    REPLAY_DEVICE_ALLOWANCE_GIB if estimated is not None else None),
+                    (1.0 if calibrated_replay else REPLAY_DEVICE_ALLOWANCE_GIB)
+                    if estimated is not None else None),
                 display_calibration=display_calibration,
                 auto_no_fit=bool(auto_requested and over_budget), **host, host_peak_gib=(estimated.host_peak_gib + REPLAY_HOST_MARGIN_GIB
                 if estimated is not None else None), host_fit=host_fit, gpu_storage_fit=gpu_storage_fit,

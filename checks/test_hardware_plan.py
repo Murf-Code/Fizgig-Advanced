@@ -262,3 +262,45 @@ def test_auto_budget_unknown_is_not_launch_permission():
     with pytest.raises(RuntimeError,match="Auto requires"):
         enforce_launch_assessment(dict(precision="int8",total_gb=None,free_gb=10.,fits=False),
                                   require_auto_budget=True)
+
+
+def test_replay_pressure_trial_retains_native_when_healthy():
+    from fizgig.families.hardware_plan import choose_replay_estimate
+    budget = Budget(12., 32., .3, 2.)
+    native = recipe("int8", 22, 10., 25.)
+    packed = recipe("refined_int4", 22, 9., 20.)
+    assert choose_replay_estimate([native, packed], budget,
+                                  pressure_trial=True)[0].candidate == native
+
+
+@pytest.mark.parametrize("gpu,host", [(11.4, 25.), (10., 29.)])
+def test_replay_pressure_trial_can_choose_packed(gpu, host):
+    from fizgig.families.hardware_plan import choose_replay_estimate
+    budget = Budget(12., 32., .3, 2.)
+    native = recipe("int8", 22, gpu, host)
+    packed = recipe("refined_int4", 22, 9., 20.)
+    assert choose_replay_estimate([native, packed], budget)[0].candidate == native
+    assert choose_replay_estimate([native, packed], budget,
+                                  pressure_trial=True)[0].candidate == packed
+    assert choose_replay_estimate([native, packed], budget, precision="int8",
+                                  pressure_trial=True)[0].candidate == native
+    assert choose_replay_estimate([native, packed], budget, swap=22,
+                                  pressure_trial=True)[0].candidate == packed
+
+
+def test_replay_pressure_trial_prefers_healthy_native_and_never_waives_budget():
+    from fizgig.families.hardware_plan import choose_replay_estimate
+    budget = Budget(12., 32., .3, 2.)
+    tight = recipe("int8", 22, 11.4, 25.)
+    healthy = recipe("int8", 26, 9., 26.)
+    packed = recipe("refined_int4", 20, 9., 20.)
+    bad_host = recipe("refined_int4", 22, 9., 31.)
+    bad_gpu = recipe("refined_int4", 24, 12., 20.)
+    assert choose_replay_estimate([tight, healthy, packed], budget,
+                                  pressure_trial=True)[0].candidate == healthy
+    assert choose_replay_estimate([tight, bad_host, bad_gpu], budget,
+                                  pressure_trial=True)[0].candidate == tight
+    assert choose_replay_estimate([tight, healthy, packed], budget, swap=22,
+                                  pressure_trial=True)[0].candidate == tight
+    assert choose_replay_estimate([bad_host, bad_gpu], budget,
+                                  pressure_trial=True)[0] is None

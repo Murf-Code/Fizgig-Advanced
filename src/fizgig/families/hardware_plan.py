@@ -311,7 +311,8 @@ def replay_precision_delta(inventory, swap, megapixels, rank):
     change in resident main-block bytes relative to that anchor. Rank and
     resolution differences are bounded to the observed Phase 15 range;
     no extra savings are credited for extrapolated rank/resolution changes.
-    Phase 13 at 22 swaps observed -696 MiB reserved (different run); the
+    Phase 13 at 22 swaps observed about -743 MiB allocated (native arm
+    guard-stopped; not reserved or dedicated memory); the
     exact-byte extrapolation is approximate, not a calibrated device peak.
     """
     native = krea2_replay_storage(inventory, "int8", swap, megapixels)
@@ -457,11 +458,34 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
     return tuple(candidates)
 
 
-def choose_replay_estimate(candidates, budget, *, precision="auto", swap=-1):
-    """Keep native preference where it fits both budgets.
+def choose_replay_estimate(candidates, budget, *, precision="auto", swap=-1,
+                           pressure_trial=False):
+    """Prefer native unless the narrow calibration trial has a tight fit.
 
-    No comparable speed model for different GPUs/swap counts. Prefer the
-    existing native base, then fewer transfers within each fitting precision.
+    These pressure thresholds are engineering policy, not measured speed or
+    spill predictions. Only choose an alternative that fits both physical
+    budgets and leaves extra headroom on both. Never credit shared GPU RAM
+    or change an explicitly requested precision/swap.
     """
-    return choose(candidates, budget, precision=precision, swap=swap,
-                  preferred=("int8", "refined_int4"))
+    selected, results = choose(candidates, budget, precision=precision, swap=swap,
+                               preferred=("int8", "refined_int4"))
+    if (not pressure_trial or precision != "auto" or selected is None
+            or selected.candidate.precision != "int8"):
+        return selected, results
+
+    def spare(a):
+        return (budget.gpu_free_gib - budget.gpu_margin_gib - a.gpu_peak_gib,
+                budget.host_available_gib - budget.host_margin_gib - a.host_peak_gib)
+
+    gpu, host = spare(selected)
+    if gpu >= .5 and host >= 2.:
+        return selected, results
+
+    # First try to retain native precision with a healthier swap layout.
+    # A move to packed weights is useful only if it resolves the pressure.
+    healthy = [a for a in results if a.status == "fits"
+               and spare(a)[0] >= .5 and spare(a)[1] >= 2.]
+    if healthy:
+        selected = min(healthy, key=lambda a: (
+            a.candidate.precision != "int8", a.candidate.swap))
+    return selected, results

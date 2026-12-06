@@ -261,6 +261,15 @@
       "resolution_growth": "positive area difference above 1024 squared times the larger of measured slope or 1.5 GiB/MP; replay snapshot host storage scales with area",
       "actual_bucket_policy": "recheck max of requested and actual cached bucket MP before model loading",
       "limits": "No joint high-rank/high-MP GPU measurement; estimates only. No fixed rank or resolution cap; valid settings subject to joint budgets. Legacy manual rank32 <=1024² unknown-fit exception only; higher workloads require known fit."
+    },
+    "cold_start_trial": {
+      "scope": "PR #15: rank32 near-1MP compact Vesper replay with EMA, no frozen adapters or compile; trial only, not GPU-qualified.",
+      "device_allowance_gib": 1,
+      "legacy_native_floor": false,
+      "preview_and_host_allowances": "Unchanged.",
+      "pressure_policy": "Auto precision only: retain native if at least 0.5 GiB GPU and 2 GiB host remain beyond configured margins. If not, prefer a fitting native layout meeting both additional headroom thresholds, otherwise fitting Refined INT4 meeting both; retain original fitting choice if no healthier layout exists. Explicit precision and swap constraints remain honored. Policy thresholds are not measured spill thresholds.",
+      "downward_learning": "Disabled: existing training history is torch allocator-reserved, not incremental dedicated GPU peak. Require matching dedicated-memory phase measurements (load, train, probes, validation, preview) before relaxing this rule.",
+      "phase13_interpretation": "At 22 swaps, allocated difference is about 743 MiB, not reserved. Native stopped at the guard. 26-to-22 refined median step was 8.07 to 8.18 seconds; fewer swaps are not proven faster."
     }
   }
 }
