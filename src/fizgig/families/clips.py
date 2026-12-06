@@ -49,13 +49,17 @@ def ffmpeg() -> str:
     return exe
 
 
-def probe(path: str) -> dict:
+def probe(path: str, *, timeout=None) -> dict:
     """Container facts, read from ffmpeg's own stream banner. No decode.
 
     ffmpeg with no output exits non-zero and prints the streams to stderr; that is the documented way to get this
     without ffprobe, which imageio-ffmpeg does not bundle."""
-    out = subprocess.run([ffmpeg(), "-hide_banner", "-i", path], capture_output=True, text=True).stderr
+    out = subprocess.run([ffmpeg(), "-hide_banner", "-i", path], capture_output=True, text=True, timeout=timeout).stderr
     info = {"fps": None, "width": None, "height": None, "has_audio": False, "sample_rate": None, "channels": None}
+    duration = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", out)
+    if duration:
+        h, m, sec = map(float, duration.groups())
+        info["duration"] = h*3600 + m*60 + sec
     m = re.search(r"Stream #\d+:\d+.*?: Video: .*?(\d{2,5})x(\d{2,5})", out, re.S)
     if m:
         info["width"], info["height"] = int(m.group(1)), int(m.group(2))

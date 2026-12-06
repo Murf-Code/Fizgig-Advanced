@@ -95,17 +95,40 @@ def models(desc, lookup):
     return {k: lookup(k) or "" for k in keys}
 
 
-def video_reference(desc, values):
-    """Supported maximum-length clip scenario, not a scan of decoded data.
+def video_folders(desc, values):
+    """Mirror the active dataset blocks, including subjects and regularisation."""
+    from fizgig.families import form, launch
+    v = {**form.DEFAULTS, **values}
+    kind = form._kind(desc, v)
+    multi = bool(v.get("FAMILY_MULTICONCEPT")) and desc.multi_concept and kind not in ("edit", "slider")
+    st = {**v, "subfolders": bool(v.get("TRAIN_SUBFOLDERS")), "multiconcept": multi,
+          "extra_folders": [v.get(d) for d, _, _ in form.CONCEPT_ROWS[:form.concept_count(v)-1]] if multi else []}
+    if launch.lora_reg_on(desc, st):
+        st.update(multiconcept=False, extra_folders=[], FAMILY_DOP=False, FAMILY_MULTI_PERSON=False)
+    return sorted({os.path.abspath(f) for f in
+                   [st.get("image_folder"), *st["extra_folders"], launch.reg_folder(desc, st),
+                    *(p for _, p in launch.run_subfolders(desc, st))] if f})
 
-    The trainer measures cached per-item shapes later; the UI deliberately
-    uses a labeled conservative scenario before cache creation.
-    """
+
+def _video_files(folders):
+    from fizgig.families.clips import is_video
+    paths = set()
+    for folder in folders:
+        try:
+            with os.scandir(folder) as entries:
+                paths.update(e.path for e in entries if is_video(e.name) and e.is_file())
+        except OSError:
+            continue
+    return sorted(paths)
+
+
+def video_reference(desc, values):
+    """Capture dataset revision without decoding or running ffmpeg in the server."""
     if getattr(desc, "key", "") not in ("minimax", "vimoo"):
         return None
-    from fizgig.families import launch
-    folder = values.get("image_folder") or ""
-    if not folder or "clip" not in launch.dataset_media(folder, bool(values.get("TRAIN_SUBFOLDERS"))):
+    folders = video_folders(desc, values)
+    files = _video_files(folders)
+    if not files:
         return None
     raw = values.get("CLIP_MEGAPIXELS") or values.get("DATASET_MEGAPIXELS") or "0.25"
     try:
@@ -116,7 +139,42 @@ def video_reference(desc, values):
         return {"invalid": True}
     frames = int(desc.clip_spec.max_frames)
     latent = 2+5*((frames-5)//17) if desc.key == "minimax" else 1+(frames-1)//4
-    return dict(pixel_frames=frames, latent_frames=latent, spatial_mp=mp)
+    revision = hashlib.sha256(repr([(p, _file_revision(p)) for p in files]).encode()).hexdigest()
+    return dict(pixel_frames=frames, latent_frames=latent, spatial_mp=mp, folders=folders,
+                clip_count=len(files), dataset_revision=revision, duration_source="maximum fallback")
+
+
+def resolve_video_reference(desc, video):
+    """Probe durations in the planner subprocess, not the GUI. Unknown or
+    unprobed clips retain the supported-maximum reference, never a short guess."""
+    if not video or video.get("invalid") or not video.get("folders"):
+        return video
+    from fizgig.families import clips
+    files = _video_files(video["folders"])
+    grid = clips.grid_frames(desc.clip_spec)
+    if not files or len(files) > 32:
+        return video
+    revision = hashlib.sha256(repr([(p, _file_revision(p)) for p in files]).encode()).hexdigest()
+    if revision != video.get("dataset_revision"):
+        return video
+    counts = []
+    for path in files:
+        try:
+            info = clips.probe(path, timeout=2)
+            duration, fps = info.get("duration"), info.get("fps")
+            if not duration or not fps or abs(fps-desc.clip_spec.fps) > .01:
+                return video
+            raw = duration * fps
+            if not math.isfinite(raw) or raw <= 0 or raw > grid[-1]+.5:
+                return video
+            frames = next((n for n in grid if n >= raw-.5), grid[-1])
+            counts.append(frames)
+        except Exception:
+            return video
+    frames = max(counts)
+    latent = 2+5*((frames-5)//17) if desc.key == "minimax" else 1+(frames-1)//4
+    return {**video, "pixel_frames":frames, "latent_frames":latent,
+            "duration_source":"container duration estimate"}
 
 
 def ft_run_for(desc, values, dit, margin_gb):
@@ -127,6 +185,7 @@ def ft_run_for(desc, values, dit, margin_gb):
                 ft_optimizer=launch.ft_optimizer(values),
                 ft_max_parts=launch.ft_max_parts(values),
                 ft_held_grads=not bool(values.get("FAMILY_FT_FUSED", True)) or bool(launch.dop_on(desc, values)),
+                ft_fused=bool(values.get("FAMILY_FT_FUSED", True)),
                 margin_gb=margin_gb, video_reference=video_reference(desc, values))
 
 
@@ -352,7 +411,8 @@ def finetune_preview(desc, driver, run, mp, batch, free, card_gb):
     scale = 1e9 / 2**30
     free_decimal = free / scale
     extra = quant.batch_extra(desc, mp, batch)
-    opt = run.get("ft_optimizer", "adafactor")
+    requested_opt = run.get("ft_optimizer", "adafactor")
+    opt = "adafactor" if desc.key == "minimax" else requested_opt
     state_factor = FT_OPTIMIZERS.get(opt, 0.)
     detail = {}
     act = frag = 0.
@@ -399,10 +459,10 @@ def finetune_preview(desc, driver, run, mp, batch, free, card_gb):
               if windows else "Minimum one-block reference budget; no rotation layout fits this reference on the selected card.")
     if desc.key == "minimax":
         reason += " H3 uses historical still-image calibration; optimizer and held-gradient costs are not independently qualified."
-        if opt != "adafactor":
-            reason += " The selected optimizer state is not included in the H3 reference budget."
+        if requested_opt != opt:
+            reason += f" Requested {requested_opt}; the current H3 backend resolves to {opt} at Start."
     if video:
-        reason += f" Clip scenario: {video['pixel_frames']} pixel frames ({video['latent_frames']} latent) at {video['spatial_mp']:g} MP; actual cached shapes may differ."
+        reason += f" Clip {video.get('duration_source', 'scenario')}: {video['pixel_frames']} pixel frames ({video['latent_frames']} latent) at {video['spatial_mp']:g} MP; actual cached shapes may differ."
         if batch > 1:
             reason += " Clip batch memory is not calibrated."
     rows = [["Other estimated training memory", max(0., peak-window-act*scale)],
@@ -419,6 +479,7 @@ def finetune_preview(desc, driver, run, mp, batch, free, card_gb):
                 exact_targets=False, card_gb=card_gb, free_gb=free,
                 total_gb=peak+safety, peak_gb=peak, margin_gb=safety, breakdown=rows,
                 ft_window_count=len(windows or ()), ft_streamed=bool(stream),
+                ft_windows=windows or [], ft_requested_optimizer=requested_opt,
                 ft_window_weights_gib=window, ft_optimizer=opt,
                 ft_state_gib=window*state_factor if desc.key != "minimax" and state_factor else None,
                 ft_clip_activation_gib=act*scale if video else None,
@@ -449,7 +510,7 @@ def preview_plan_result(desc, driver, run, req, shared, *, free, card_gb):
                 result.update(reference_only=True, fits=None, provisional=True,
                               video_reference=video,
                               batch_memory_calibrated=int(batch)==1,
-                              reference_reason=f"H3 clip scenario: {video['pixel_frames']} pixel frames ({video['latent_frames']} latent) at {video['spatial_mp']:g} MP; actual cached shapes, clip previews and peak memory are unverified.")
+                              reference_reason=f"H3 clip {video.get('duration_source', 'scenario')}: {video['pixel_frames']} pixel frames ({video['latent_frames']} latent) at {video['spatial_mp']:g} MP; actual cached shapes, clip previews and peak memory are unverified.")
             else:
                 result = driver.memory_preview(precision, int(swap), megapixels=float(mp),
                                                pictures=int(batch), run=run)
@@ -467,7 +528,7 @@ def preview_plan_result(desc, driver, run, req, shared, *, free, card_gb):
                     result.update(reference_only=True, fits=None, auto_no_fit=False,
                                   manual_vram_advisory=False, provisional=True,
                                   video_reference=video, batch_memory_calibrated=int(batch)==1,
-                                  reference_reason=f"Vimoo clip scenario: {video['pixel_frames']} pixel frames ({video['latent_frames']} latent) at {video['spatial_mp']:g} MP. Token-load extrapolation; actual cached shapes, preview peaks and fit are unverified.")
+                                  reference_reason=f"Vimoo clip {video.get('duration_source', 'scenario')}: {video['pixel_frames']} pixel frames ({video['latent_frames']} latent) at {video['spatial_mp']:g} MP. Token-load extrapolation; actual cached shapes, preview peaks and fit are unverified.")
             if run.get("reference_only"):
                 result.update(reference_only=True, fits=None, auto_no_fit=False, manual_vram_advisory=False,
                               reference_reason="Reference LoRA memory only; LoKR-specific runtime and optimizer memory are not calibrated.")
@@ -698,6 +759,8 @@ if __name__ == "__main__":        # the subprocess: [family, precision, blocks_t
     driver = desc.load_driver()
     if run is not None:
         driver.set_options(run.get("family_options") or {})
+        if previewing and run.get("video_reference"):
+            run["video_reference"] = resolve_video_reference(desc, run["video_reference"])
     if previewing and run and run.get("optimizer_preview_only"):
         print(json.dumps(optimizer_preview(desc, driver, run)))
         raise SystemExit

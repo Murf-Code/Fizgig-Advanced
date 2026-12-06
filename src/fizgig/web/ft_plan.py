@@ -1,16 +1,9 @@
-"""The fine-tune card's plan line (the desktop's _family_ft_plan_refresh): how a rotation splits on this card, worked
-out from the model file's header and the free GPU memory now - no model loads. The planner imports torch and reads
-the card, so it runs in a short subprocess (`python -m fizgig.web.ft_plan ...`), never in the web server; the answer
-is kept per setup, and line() says "working it out" until it is in."""
+"""Fine-tune schedule text derived from the shared web memory preview."""
 import json
 import os
-import subprocess
 import sys
-import threading
 
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
-_lock = threading.Lock()
-_cache = {}                     # key -> (windows, stream, free) | None (no plan) | "running"
 
 
 def _num(values, key, default):
@@ -32,68 +25,33 @@ def _options(desc, values):
     return out
 
 
-def _run(key, family, path, mp, options, max_parts, env, batch_gb=0.0):
-    try:
-        r = subprocess.run([sys.executable, "-m", "fizgig.web.ft_plan", family, path, str(mp or ""),
-                            json.dumps(options), str(max_parts), f"{batch_gb:g}"], capture_output=True, text=True, timeout=120,
-                           cwd=BASE_DIR, env=env,
-                           **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}))
-        got = json.loads((r.stdout.strip().splitlines() or ["null"])[-1])
-    except (OSError, ValueError, subprocess.SubprocessError):
-        got = None
-    with _lock:
-        _cache[key] = tuple(got) if got else None
-
-
-def line(desc, values, model_path, env):
-    """(text, pending) for the fine-tune card: pending while the plan is being worked out."""
-    from fizgig.families.launch import ft_max_parts
+def line(desc, values, model_path, env=None, *, result=None):
+    """Schedule text from the SAME preview result as the graph. No second planner/cache."""
     rot, every, per = (_num(values, "FAMILY_FT_ROTATIONS", 10), _num(values, "FAMILY_FT_SAVE_EVERY", 1),
                        _num(values, "FAMILY_FT_ROTATE_EVERY", 1))
     if None in (rot, every, per):
         return "Rotations, checkpoint cadence and epochs per part are whole numbers of 1 or more.", False
     fallback = (f"{rot} rotation(s), a checkpoint + preview every {every}. How many parts a rotation has is planned "
                 "from the free memory at Start; the log shows the epochs.")
-    if not model_path or not os.path.isfile(model_path):
-        return fallback, False
-    try:
-        mp = float(str(values.get("DATASET_MEGAPIXELS") or "").split()[0])
-    except (ValueError, IndexError):
-        mp = None
-    options = _options(desc, values)
-    cap = ft_max_parts({"FAMILY_FT_MAX_PARTS": values.get("FAMILY_FT_MAX_PARTS", "")})
-    from fizgig.families.launch import batch_size
-    fixed, per_mp = getattr(desc, "batch_gb", None) or (0.0, 0.0)      # quant.batch_extra (no torch in the server)
-    extra = max(0, batch_size(desc, values) - 1) * (float(fixed) + float(per_mp) * float(mp or 0.25))
-    key = (desc.key, model_path, mp, tuple(sorted(options.items())), cap, round(extra, 2))
-    with _lock:
-        plan = _cache.get(key, "new")
-        if plan == "new":
-            _cache[key] = "running"
-            threading.Thread(target=_run, args=(key, desc.key, model_path, mp, options, cap, env, extra),
-                             daemon=True).start()
-    if plan in ("new", "running"):
+    result = result or {}
+    if result.get("pending"):
         return "Working out how a rotation splits on this card…", True
-    if not plan or not plan[0]:
+    count = result.get("ft_window_count", 0)
+    if not count or result.get("unavailable"):
         return fallback, False
-    windows, stream, free = plan
-    cyc = len(windows) * per
-    total = rot * cyc
-    at = list(range(cyc * every, total + 1, cyc * every))
-    if at and at[-1] != total:
-        at.append(total)
-    shown = ", ".join(str(e) for e in at[:5]) + (f", ... {at[-1]}" if len(at) > 5 else "")
+    cyc, total = count * per, rot * count * per
+    at = range(cyc * every, total + 1, cyc * every)
+    shown = ", ".join(str(e) for e in at[:5]) + (f", ... {at[-1]}" if len(at)>5 else "")
+    free = result.get("free_gb")
+    prefix = f"On this card ({free:.1f} GiB free): " if isinstance(free, (int, float)) else "Reference: "
     try:
         gb = os.path.getsize(model_path) / 1e9
-    except OSError:
+    except (OSError, TypeError):
         gb = 0
-    return ((f"On this card ({free:.0f} GB free): every part trains at once, nothing rotates - a rotation is "
-             f"{per} epoch(s)" if len(windows) == 1 and isinstance(windows[0], list) else
-             f"On this card ({free:.0f} GB free): a rotation is {len(windows)} window(s) x {per} epoch(s) = {cyc} "
-             f"epochs" + (" (several parts train together in a window)" if any(isinstance(w, list) for w in windows)
-                          else ""))
-            + (" - parts outside the one training stream from system memory, so steps are slower" if stream else "")
-            + f". {rot} rotation(s) = {total} epochs. Checkpoint + preview at epoch {shown}"
+    return (prefix + f"a rotation is {count} window(s) x {per} epoch(s) = {cyc} epochs"
+            + (" - frozen blocks stream from system memory" if result.get("ft_streamed") else "")
+            + f". {rot} rotation(s) = {total} epochs."
+            + (f" Checkpoint + preview at epoch {shown}" if shown else " No periodic checkpoint before the final output")
             + (f" (~{gb:.0f} GB each)" if gb else "") + ". The log confirms the plan at Start."), False
 
 

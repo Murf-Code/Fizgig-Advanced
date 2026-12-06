@@ -5198,7 +5198,7 @@ class Handler(BaseHTTPRequestHandler):
                     from fizgig.web import ft_plan
                     st["notes"]["FAMILY_FT_ROTATIONS"], ft_pending = ft_plan.line(
                         desc, vals, pref_path(prefs, desc.pref_for("dit")),
-                        gpu_env(dict(os.environ, PYTHONPATH=os.path.join(BASE_DIR, "src")), prefs))
+                        result=st["vram_plan"])
                     st["pending"] = st.get("pending") or ft_pending
                 return self.json(st)
             if path == "/api/captions/write_all":     # Edit / Slider pairs: one line as every photo's caption

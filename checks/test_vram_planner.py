@@ -1433,18 +1433,25 @@ def test_finetune_reference_from_header_and_optimizer(tmp_path):
     assert low["total_gb"] > low["free_gb"]
 
 
-def test_video_reference_frame_grids_and_clip_budget(monkeypatch):
+def test_video_reference_frame_grids_and_clip_budget(monkeypatch, tmp_path):
     from types import SimpleNamespace
     from fizgig.families.registry import get
     from fizgig.web import batch_plan as bp
     from fizgig.minimax.rotation_ft import ft_clip_activation_gb
     from fizgig.families import launch
-    monkeypatch.setattr(launch,"dataset_media",lambda *args: {"photo","clip"})
-    values = {"image_folder":"dataset","CLIP_MEGAPIXELS":"0.25"}
+    (tmp_path/"clip.mp4").write_bytes(b"video")
+    values = {"image_folder":str(tmp_path),"CLIP_MEGAPIXELS":"0.25"}
     h3 = bp.video_reference(get("minimax"),values)
     vimoo = bp.video_reference(get("vimoo"),values)
-    assert h3 == {"pixel_frames":124,"latent_frames":37,"spatial_mp":.25}
-    assert vimoo == {"pixel_frames":241,"latent_frames":61,"spatial_mp":.25}
+    assert (h3["pixel_frames"],h3["latent_frames"],h3["spatial_mp"]) == (124,37,.25)
+    assert (vimoo["pixel_frames"],vimoo["latent_frames"],vimoo["spatial_mp"]) == (241,61,.25)
+    from fizgig.families import clips
+    spec = get("minimax").clip_spec
+    monkeypatch.setattr(clips, "probe", lambda path, **kw: {"duration":22/spec.fps,"fps":spec.fps})
+    short = bp.resolve_video_reference(get("minimax"),h3)
+    assert short["pixel_frames"] == 22 and short["latent_frames"] == 7
+    (tmp_path/"clip.mp4").write_bytes(b"replacement clip")
+    assert bp.video_reference(get("minimax"),values)["dataset_revision"] != h3["dataset_revision"]
     assert bp.video_reference(get("minimax"),{**values,"CLIP_MEGAPIXELS":"nan"}) == {"invalid":True}
     run = {"dit_path":"header","finetune":True,"ft_optimizer":"adafactor","ft_max_parts":1}
     desc = get("minimax")
@@ -1453,6 +1460,17 @@ def test_video_reference_frame_grids_and_clip_budget(monkeypatch):
     assert got["reference_only"] and got["fits"] is None
     assert abs(got["ft_clip_activation_gib"] - act*1e9/2**30) < 1e-9
     assert abs(got["margin_gb"] - (1.5+frag)*1e9/2**30) < 1e-9
-    monkeypatch.setattr(launch,"dataset_media",lambda *args: {"photo"})
+    (tmp_path/"clip.mp4").unlink()
     assert bp.video_reference(desc,values) is None
 
+
+
+def test_rotation_note_uses_graph_result(tmp_path):
+    from fizgig.web import ft_plan
+    from fizgig.families.registry import get
+    values = {"FAMILY_FT_ROTATIONS":3,"FAMILY_FT_ROTATE_EVERY":2,"FAMILY_FT_SAVE_EVERY":1}
+    note, pending = ft_plan.line(get("anima"),values,str(tmp_path/"model"),result={"pending":True})
+    assert pending
+    note, pending = ft_plan.line(get("anima"),values,str(tmp_path/"model"),
+                                 result={"ft_window_count":4,"ft_streamed":True,"free_gb":12.})
+    assert not pending and "4 window(s)" in note and "24 epochs" in note and "8, 16, 24" in note

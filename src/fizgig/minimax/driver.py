@@ -190,16 +190,22 @@ class MiniMaxDriver(FamilyDriver):
                             mode, T._RESIDENT_PRUNED_GB if pruned else T._RESIDENT_GB)
             transient = T._INT8_TRANSIENT_GB if mode == "int8" else 0.
             need = T._ckpt_need_gb(mp, 1, resident, transient, adapter)
+            fallback_gib = streamed_gib = None
             if n > 0:
-                if mode == "int8" and ("H2D-only" in why or blocks_to_swap >= 0):
-                    need += T._H2D_TRANSIENT_GB - n * T._H2D_PER_BLOCK_GB
+                classic = need + T._SWAP_TRANSIENT_GB - n * T._PER_BLOCK_GB
+                if mode == "int8":
+                    streamed = need + T._H2D_TRANSIENT_GB - n * T._H2D_PER_BLOCK_GB
+                    streamed_gib, fallback_gib = max(0., streamed*factor), max(0., classic*factor)
+                    need = max(streamed, classic)
                 else:
-                    need += T._SWAP_TRANSIENT_GB - n * T._PER_BLOCK_GB
+                    need = classic
             margin = T._RESERVE_GB * factor
             total = max(0., need * factor)
             return dict(precision=mode, swap=n, pictures=bsz, reason=why, census=params > 0,
                         exact_targets=False, reference_only=True, fits=None,
-                        reference_reason="MiniMax H3 checkpointed still-image reference; clips, preview peaks and actual checkpointing are not resolved.",
+                        reference_reason=("MiniMax H3 checkpointed still-image reference; clips, preview peaks and actual checkpointing are not resolved."
+                            + (f" INT8 H2D estimate {streamed_gib:.2f} GiB; classic parking fallback {fallback_gib:.2f} GiB. Graph shows the larger budget." if fallback_gib is not None else "")),
+                        h2d_reference_gib=streamed_gib, classic_fallback_gib=fallback_gib,
                         card_gb=quant.card_gb(), free_gb=min(quant.card_gb(), free*factor),
                         total_gb=total, peak_gb=max(0., total-margin), margin_gb=margin,
                         breakdown=[["Legacy checkpointed training budget", max(0., total-margin)], ["Safety margin", margin]])
