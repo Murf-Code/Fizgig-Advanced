@@ -4,8 +4,14 @@ const src=fs.readFileSync("src/fizgig/web/static/app.js","utf8");
 const cut=(a,b)=>{const i=src.indexOf(a),j=src.indexOf(b,i+a.length);assert.ok(i>=0&&j>i,a);return src.slice(i,j);};
 function node(tag,attrs={},...children){
   const n={tag,children,className:attrs.class||"",title:attrs.title||"",textContent:attrs.text||"",style:{},isConnected:true,onclick:attrs.onclick,
-    addEventListener(name,cb){this["on"+name]=cb;},replaceChildren(...c){this.children=c;this.rebuilds=(this.rebuilds||0)+1;},
+    addEventListener(name,cb){this["on"+name]=cb;},setAttribute(k,v){this[k]=v;},
+    append(...c){for(const x of c.filter(Boolean)){x.parentNode=this;this.children.push(x);}},
+    contains(x){return this===x||this.children.some(c=>c&&c.contains?.(x));},
+    remove(){const p=this.parentNode;if(p){p.children=p.children.filter(c=>c!==this);this.parentNode=null;}},
+    replaceWith(x){const p=this.parentNode;if(p){p.children[p.children.indexOf(this)]=x;x.parentNode=p;this.parentNode=null;}},
+    replaceChildren(...c){for(const x of this.children.filter(Boolean))x.parentNode=null;this.children=[];this.append(...c);this.rebuilds=(this.rebuilds||0)+1;},
     get firstElementChild(){return this.children[0];},get firstChild(){return this.children[0];},get classList(){return {contains:x=>this.className.split(" ").includes(x)};}};
+  for(const c of children.filter(Boolean))if(typeof c==="object")c.parentNode=n;
   return n;
 }
 const taps=[];
@@ -93,17 +99,24 @@ console.log("Form retry coalescing, earlier deadline and stale generation passed
       values:{OPTIMIZER_TYPE:"muon",NETWORK_DIM:32},progress:{epoch:1,total_epochs:1,loss:0.2}},schema:{families:[{key:"krea2",display_name:"Krea 2"}]},stats:{}};
   let now=20000;
   const box=node("div"),empty=node("div");
-  const render=new Function("S","$","el","Date","epochStepsLeft","trainingMotionWatch",cut("function runSummary()","// the sidebar run card's loss line")+"return runSummary;")(
-    S,id=>id==="runSummary"?box:empty,node,{now:()=>now},()=>"",()=>{});
-  render();const first=box.firstElementChild;
+  const document={createElementNS:(_ns,tag)=>node(tag)};
+  const render=new Function("S","$","el","Date","epochStepsLeft","trainingMotionWatch","document",cut("function runSummary()","// the sidebar run card's loss line")+"return runSummary;")(
+    S,id=>id==="runSummary"?box:empty,node,{now:()=>now},()=>"",()=>{},document);
+  render();const first=box.firstElementChild,body=box._summaryView.body;
   for(let i=0;i<10;i++){now+=2000;render();}
   assert.equal(box.rebuilds,1);assert.equal(box.firstElementChild,first);
-  S.rsSpec=true;render();assert.equal(box.rebuilds,2);
-  S.rsShut={Time:true};render();assert.equal(box.rebuilds,3);
-  S.run.progress.loss=.1;render();assert.equal(box.rebuilds,4);
-  S.run.state="running";S.run.running=true;render();assert.equal(box.rebuilds,5);
-  now+=2000;render();assert.equal(box.rebuilds,6);
-  console.log("Run summary skips unchanged completed snapshots; spec, fold, loss and elapsed changes redraw.");
+  S.rsSpec=true;render();const full=box._summaryView.full,pre=full.children[0],copy=full.children[1];
+  assert.ok(box.contains(full));assert.equal(pre.style.userSelect,"text");assert.equal(typeof copy.onclick,"function");
+  const time=box._summaryView.liveSections[0];
+  S.rsShut={Time:true};render();assert.notEqual(box._summaryView.liveSections[0],time);
+  S.run.progress.loss=.1;render();assert.equal(box._summaryView.full,full);
+  S.run.state="running";S.run.running=true;render();
+  now+=2000;render();assert.equal(box._summaryView.full,full);assert.equal(full.children[0],pre);
+  assert.equal(box._summaryView.body,body);assert.equal(box.rebuilds,1);
+  S.rsSpec=false;render();assert.ok(!box.contains(full));
+  S.rsSpec=true;render();assert.notEqual(box._summaryView.full,full);
+  S.run.lora="another";render();assert.equal(box.rebuilds,2);assert.notEqual(box._summaryView.body,body);
+  console.log("Run summary preserves full spec and selection nodes across live refresh, fold and elapsed changes.");
 })();
 (()=>{
   const S={},timers=[],pane={scrollTop:0};let max=0,positions=[];
