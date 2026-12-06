@@ -399,7 +399,8 @@ async function boot() {
   const runTick = nonOverlappingPoll(pollRun), statsTick = nonOverlappingPoll(pollStats);
   runTick(); statsTick(); followLog();
   setInterval(runTick, 2000); setInterval(statsTick, 2000);
-  // Sample thumbnails are expensive to fetch and rebuild; refresh only while the Samples view is open.
+  // Sample thumbnails are expensive to fetch and rebuild; refresh only while their view is open.
+  setInterval(() => { if (!document.hidden && activeTab() === "training" && !$("trainingPreviewsDetail").hidden) loadTrainingLatestPreviews(); }, 15000);
   setInterval(() => { if (activeTab() === "samples" && !document.hidden) galleryRefresh(); }, 15000);
   // F5 / Ctrl+R reload the page in the app window as in a browser (the window has no reload of its own)
   document.addEventListener("keydown", (e) => {
@@ -1313,6 +1314,7 @@ function wireTrainingWorkspace() {
       const next=trainingMonitorSelect(secondary,tab.getAttribute("aria-controls"));
       if(next)requestAnimationFrame(trainingMotionScan);
       if(next==="trainingLogDetail")trainingOpenLog(false);
+      if(next==="trainingPreviewsDetail")loadTrainingLatestPreviews();
       trainingLogStatus();
     });
     tab.addEventListener("keydown",e=>{
@@ -6479,6 +6481,33 @@ function clearPreviewGallery(host) {
 
 // the 15 s refresh: a refresh that fails says so under the previews (and in the console) instead of leaving the
 // gallery silently frozen at its last good draw - an app-window gallery once stopped at epoch 36 with no clue why
+async function loadTrainingLatestPreviews() {
+  const host=$("trainingLatestPreviews"), info=$("trainingLatestPreviewInfo");
+  if(!host || !info || $("trainingPreviewsDetail").hidden)return;
+  const r=S.run||{}, run=r.lora, out=r.output_dir;
+  const key=JSON.stringify([out,run,r.history_id]);
+  if(host._runKey!==key){host._runKey=key;host._previewSig=null;host.replaceChildren();}
+  if(!run||!out){info.textContent="No previews yet. They appear here as the run makes them.";return;}
+  if(host._loadingKey===key)return;
+  const token={};host._loadingKey=key;host._request=token;
+  const dir=out+(out.includes("\\")?"\\":"/")+"sample";
+  try {
+    const g=await api(`/api/samples?dir=${encodeURIComponent(dir)}&run=${encodeURIComponent(run)}`);
+    if(host._request!==token||JSON.stringify([S.run.output_dir,S.run.lora,S.run.history_id])!==key)return;
+    const items=(g.items||[]).filter(it=>it.run===run);
+    // The API returns newest files first; show the newest available epoch.
+    const epoch=items[0]?.epoch;
+    const latest=epoch!=null?items.filter(it=>it.epoch===epoch):items.slice(0,8);
+    const sig=JSON.stringify([key,latest,g.epoch_prompts,g.prompts,g.loras]);
+    info.textContent=latest.length?(epoch!=null?`Latest previews · Epoch ${epoch}`:"Latest previews"):"No previews yet. They appear here as the run makes them.";
+    if(host._previewSig===sig||[...host.querySelectorAll("video,audio")].some(m=>!m.paused))return;
+    host.replaceChildren(...latest.map(it=>previewFigure(withLora(it,g.loras,r.family),g.prompts,new Set(latest.slice(0,8)),g.epoch_prompts)));
+    host._previewSig=sig;
+  }catch(e){
+    if(host._request===token)info.textContent="Couldn't refresh previews: "+e.message;
+  }finally{if(host._request===token)host._loadingKey=null;}
+}
+
 async function galleryRefresh() {
   const request = loadGallery();
   const requestId = S._galleryRequestId;
@@ -23213,6 +23242,7 @@ function wire() {
   document.querySelectorAll("#galleryView button").forEach((b) => b.addEventListener("click", () => {
     S.galleryView = b.dataset.view; loadGallery(); }));
   $("btnViewPreviews").addEventListener("click", async () => {   // the Samples tab, at its previews
+    S.galleryFor=currentRunName(); S.galleryRun=currentRunName();
     showTab("samples");
     const go = () => $("galleryCard").scrollIntoView({block: "start"});
     requestAnimationFrame(go);
