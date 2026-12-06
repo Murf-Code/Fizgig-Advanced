@@ -34,10 +34,14 @@ def read_many(paths, revision, probe, *, cache_path=None, max_new=32, seconds=12
             key = json.dumps(rev)
             if db is not None:
                 try:
-                    row = db.execute("SELECT facts FROM metadata WHERE path=? AND revision=?", (path,key)).fetchone()
+                    row = db.execute("SELECT facts, saved FROM metadata WHERE path=? AND revision=?", (path,key)).fetchone()
                     if row:
-                        seen[path] = json.loads(row[0])
-                        continue
+                        facts = json.loads(row[0])
+                        if facts is not None:
+                            seen[path] = facts
+                            continue
+                        if time.time() - row[1] < 300:
+                            continue  # transient unreadable clip: try again later, do not starve later files
                 except (ValueError, sqlite3.Error):
                     pass
             remaining = deadline-time.monotonic()
@@ -49,8 +53,9 @@ def read_many(paths, revision, probe, *, cache_path=None, max_new=32, seconds=12
                 if revision(path) != rev:
                     continue
             except Exception:
-                continue
-            seen[path] = facts
+                facts = None
+            if facts is not None:
+                seen[path] = facts
             if db is not None:
                 try:
                     db.execute("INSERT OR REPLACE INTO metadata VALUES (?,?,?,?)", (path,key,json.dumps(facts),time.time()))

@@ -1381,13 +1381,21 @@ class _FineTune:
             logger.warning(f"[finetune] {desc.display_name}'s fine-tune plans its memory for Adafactor - training "
                            f"with Adafactor, not {opt}")
             opt = "adafactor"
-        if opt != "adafactor":
-            try:                               # built once here, so a missing package says so before the first step
-                ft.make_optimizer([torch.zeros(8, device=device, requires_grad=True)], lr, opt)
-            except Exception as e:
-                logger.warning(f"[finetune] {opt} could not be built ({type(e).__name__}: {e}) - training with "
-                               f"Adafactor")
-                opt = "adafactor"
+        # Resolve the actual implementation BEFORE sizing the window. In
+        # particular Adafactor's dependency fallback may allocate Adam state.
+        try:
+            probe, resolved = ft.make_optimizer([torch.zeros(8, device=device, requires_grad=True)], lr, opt)
+        except Exception as e:
+            if opt == "adafactor":
+                raise
+            logger.warning(f"[finetune] {opt} could not be built ({type(e).__name__}: {e}) - resolving Adafactor fallback")
+            probe, resolved = ft.make_optimizer([torch.zeros(8, device=device, requires_grad=True)], lr, "adafactor")
+        del probe
+        if resolved not in FT_OPTIMIZERS:
+            raise RuntimeError(f"[finetune] optimizer {resolved} has no window memory model")
+        if resolved != opt:
+            logger.warning(f"[finetune] requested {opt}; resolved {resolved}. Planning its actual optimizer state.")
+        opt = resolved
         self.opt = self.opt_kind = opt
         if FT_OPTIMIZERS[opt]:
             logger.info(f"[finetune] {opt}: windows planned with its optimizer state (+{FT_OPTIMIZERS[opt]:g} GB per "
@@ -5225,6 +5233,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             optimizer.zero_grad(set_to_none=True)
         if validator is not None and not share_worker and not validation_every_steps:
             _validate(epoch + 1)
+            if _memory_cal_run is not None:
+                _vram_record()
         if share_worker and epoch + 1 < int((share_now[0].get("epochs") or [share_now[0]["epoch"]])[-1]):
             continue                         # a round of several epochs: the LoRA goes back after its last
         if share_now[0] is not None and share_worker:

@@ -1547,3 +1547,22 @@ def test_local_calibration_does_not_mix_resolved_runtime(tmp_path):
     result = mc.annotate({"peak_gb":8.},recipe,path=tmp_path)["local_calibration"]
     assert "training_reserved_gib" not in result and len(result["variants"]) == 2
     assert {x["training_reserved_gib"] for x in result["variants"]} == {9.,12.}
+
+
+def test_video_inventory_form_and_planner_match_secondary_subject(tmp_path):
+    from fizgig.families import form, launch
+    from fizgig.families.registry import get
+    from fizgig.web import batch_plan as bp
+    desc = get("minimax")
+    primary, secondary = tmp_path/"primary", tmp_path/"secondary"
+    primary.mkdir(); secondary.mkdir()
+    (secondary/"clip.mp4").write_bytes(b"clip")
+    values = {**form.DEFAULTS, "FAMILY_MULTICONCEPT":True,
+              "FAMILY_CONCEPT_DIR":str(secondary), "FAMILY_CONCEPT_COUNT":"2 subjects",
+              "CLIP_MEGAPIXELS":"0.25"}
+    state = form.state(desc, values, str(primary))
+    assert "CLIP_MEGAPIXELS" not in state["hidden"]
+    folders = launch.form_dataset_folders(desc,{**values,"image_folder":str(primary)})
+    assert str(secondary) in folders
+    ref = bp.video_reference(desc,{**values,"image_folder":str(primary)})
+    assert ref["clip_count"] == 1 and str(secondary) in ref["folders"]
