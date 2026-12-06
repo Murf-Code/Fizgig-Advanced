@@ -352,3 +352,25 @@ console.log(JSON.stringify(out));
     assert abs(out["dipG1"] - out["dipVal"]) < 1e-12
     assert abs(out["shiftSpan"] - out["valSpan"]) < 1e-12
     assert out["rawSpan"] > 0.04 and out["shiftSpan"] < 0.005
+
+
+def test_offer_retains_all_and_checks_snapshot_owner(tmp_path):
+    keys = ["a", "b", "c", "d"]
+    path = str(tmp_path / "owned.pt")
+    v = FixedValidation(keys, images=4)
+    v.snapshot_owner = "a"
+    v.snapshot_identity = [("cache", 1)]
+    v.snapshot_path = path
+    latents = torch.arange(8).reshape(4, 2)
+    v.offer({"item_keys": keys, "latents": latents})
+    assert v.ready and all(torch.equal(v.batches[k]["latents"], latents[i:i+1]) for i,k in enumerate(keys))
+    other = FixedValidation(keys, images=4)
+    other.snapshot_owner = "b"
+    other.snapshot_identity = v.snapshot_identity
+    assert other.restore(path) == "none" and not other.batches
+    other.snapshot_owner = "a"
+    assert other.restore(path) == "kept"
+    changed = FixedValidation(keys, images=4)
+    changed.snapshot_owner = "a"
+    changed.snapshot_identity = [("cache", 2)]
+    assert changed.restore(path) == "changed" and changed.seg == 1 and not changed.batches

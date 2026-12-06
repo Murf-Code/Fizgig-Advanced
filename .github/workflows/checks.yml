@@ -153,7 +153,7 @@ jobs:
       - name: Save cadence rolling-best toggle UI wiring
         run: node checks/test_save_best_cadence.cjs
       - name: Rolling best checkpoint scores and CLI
-        run: python -m pytest --durations=10 checks/test_best_checkpoint.py checks/test_update_cadence.py -q
+        run: python -m pytest --durations=10 checks/test_best_checkpoint.py checks/test_update_cadence.py checks/test_early_stop.py checks/test_validation_groups.py -q
       - name: Cache preflight and resume cache integrity
         run: python -m pytest --durations=10 checks/test_cache_stages.py -q
       - name: Compile Caption Studio changed Python modules

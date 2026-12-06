@@ -1668,6 +1668,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         raise RuntimeError(f"unknown or untrainable family {family!r}")
     _meta_t0 = time.time()                     # the saved LoRA's training time (training_metadata)
     _meta_best = [None, None]                  # best validation loss and its epoch, with or without early stop
+    _meta_best_seg = None
     validate_output_name(output_name)          # before any model loads, not at the first save an epoch in (#70)
     # none given: a LoRA trains with AdamW, a fine-tune with Adafactor (#312). Fine-tune > Optimizer
     # (--ft_optimizer, including CMuon) wins when it is a real fine-tune optimizer other than the
@@ -3105,6 +3106,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     start_epoch = global_step = 0
     resume_mid = None                # a Save & stop restore point: where inside its epoch the run stopped
     resume_es = None                 # the early stop's count, from the resumed state
+    resume_validation_snapshot = None
+    validation_snapshot_token = None
+    resume_validation_best = None
     best_run_id = os.environ.get("FIZGIG_RUN_ID") or uuid.uuid4().hex
     resume_validation_cadence = None
     es = None                        # early stopping on the validation loss (training/early_stop.py)
@@ -3152,6 +3156,11 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         # its saved identity; an explicitly different web run remains isolated.
         if not os.environ.get("FIZGIG_RUN_ID") and meta.get("best_run_id"):
             best_run_id = str(meta["best_run_id"])
+        if meta.get("best_run_id") == best_run_id:
+            resume_validation_snapshot = meta.get("validation_snapshot")
+            resume_validation_best = meta.get("validation_best")
+        else:
+            resume_es = None
         resume_validation_cadence = meta.get("validation_cadence")
         if adaptive:
             adaptive.load_state_dict(meta.get("adaptive_lr_state"))
@@ -3933,6 +3942,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                    "best_run_id": best_run_id,
                                    "ema_schedule": "short" if _short_ema else "fixed",
                                    "validation_cadence": validation_cadence.snapshot(),
+                                   "validation_snapshot": {"token": validation_snapshot_token, "seg": validator.seg}
+                                   if validator is not None else None,
+                                   "validation_best": {"score": _meta_best[0], "epoch": _meta_best[1],
+                                                       "seg": _meta_best_seg},
                                    **({"refined_int4_base": refined_base} if refined_base is not None else {}),
                                    **({"resolved_krea2_base": resolved_krea2_base} if resolved_krea2_base is not None else {}),
                                    "gradient_accumulation_steps": accum,
@@ -4269,9 +4282,13 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         """Early stop: the best check's LoRA becomes the final one (name.safetensors). The normal saves stay; the
         stop's own epoch is left unnumbered when it stopped inside it (every-N-steps checks)."""
         whole = not stop_mid[0]                     # stopped at an epoch's end, its saves made
-        if es.best_saved and os.path.isfile(best_path):
-            shutil.copyfile(best_path, final)
-            os.remove(best_path)                    # the final is the best now: one file, not two
+        if es.best_saved:
+            from fizgig.training.best_checkpoint import install_checkpoint
+            from fizgig.training.early_stop import owned_best_path
+            best_path = owned_best_path(output_dir, output_name, best_run_id, es.best_token)
+            if not best_path or not os.path.isfile(best_path):
+                raise RuntimeError("[early stop] run-owned best weights are missing; final output was not replaced")
+            install_checkpoint(final, lambda tmp: shutil.copyfile(best_path, tmp))
             logger.info(f"[early stop] Final LoRA = best validation, step {es.best_step} (epoch {es.best_epoch}): "
                         f"{os.path.basename(final)}")
         else:
@@ -4418,20 +4435,44 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                             + " / ".join(str(len(g)) for g in validator.groups) + " image(s): each group is its own "
                             "line on the graph, and early stop and Adaptive LR go by the average of them all")
             # its snapshot (the images with the captions they had when first kept): a resume checks the same again
-            _vsnap = os.path.join(output_dir, f".fizgig_val_{output_name}.pt")
-            if resume_state_dir:
-                _vs = validator.restore(_vsnap)
-                if _vs == "kept":
-                    logger.info("[validation] Resumed with the same validation images and captions as before.")
-                elif _vs == "changed":
-                    say(logger, "[validation] Your validation settings changed, so the validation line starts a new "
-                                f"section from epoch {start_epoch + 1}.")
-            else:
-                validator.snapshot_path = _vsnap
+            from fizgig.training.best_checkpoint import run_metadata_path
+            validator.snapshot_owner = best_run_id
+            # Check selected latent-cache identity. Captions intentionally stay frozen
+            # across a genuine continuation.
+            _val_items = {str(it.item_key): it for ds in getattr(group, "datasets", [])
+                          for b in getattr(getattr(ds, "batch_manager", None), "buckets", {}).values() for it in b}
+            _val_items.update({k: it for k, (_, it) in val_held.items()})
+            _identity = []
+            for k in validator.wanted:
+                p = getattr(_val_items.get(k), "latent_cache_path", None)
                 try:
-                    os.remove(_vsnap)        # an earlier run of this name's: this run keeps its own
-                except OSError:
-                    pass
+                    st = os.stat(p)
+                    _identity.append((k, os.path.realpath(p), st.st_size, st.st_mtime_ns))
+                except (OSError, TypeError):
+                    _identity.append((k, str(p), None, None))
+            validator.snapshot_identity = _identity
+            _prior = resume_validation_snapshot if isinstance(resume_validation_snapshot, dict) else {}
+            _token = _prior.get("token")
+            _prior_seg = _prior.get("seg", 0)
+            _prior_seg = _prior_seg if type(_prior_seg) is int and _prior_seg >= 0 else 0
+            _vs = "none"
+            _vsnap = os.path.join(output_dir, f".fizgig_val_{output_name}.pt")
+            if (resume_state_dir and isinstance(_token, str) and len(_token) == 32
+                    and all(c in "0123456789abcdef" for c in _token)):
+                _vs = validator.restore(run_metadata_path(_vsnap, best_run_id + ":" + _token))
+            if _vs == "kept":
+                validation_snapshot_token = _token
+                logger.info("[validation] Resumed with the same validation images and captions as before.")
+                if isinstance(resume_validation_best, dict) and resume_validation_best.get("seg") == validator.seg:
+                    _meta_best[:] = [resume_validation_best.get("score"), resume_validation_best.get("epoch")]
+                    _meta_best_seg = validator.seg
+            else:
+                validation_snapshot_token = uuid.uuid4().hex
+                validator.snapshot_path = run_metadata_path(_vsnap, best_run_id + ":" + validation_snapshot_token)
+                if resume_state_dir:
+                    validator.seg = max(validator.seg, _prior_seg + 1)
+                    say(logger, "[validation] Original validation snapshot unavailable or changed; starting a new "
+                                f"section from epoch {start_epoch + 1}.")
             if val_held and not validator.ready:   # held out: never drawn by training, so kept straight from the cache
                 validator.prefill([], val_held)
     if calibration_active and calibration_info and not calibration_info.get("resume"):
@@ -4499,7 +4540,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             os.remove(stale)
     if calibration_info and calibration_info.get("_temporary_dir"):
         shutil.rmtree(calibration_info["_temporary_dir"], ignore_errors=True)
-    best_path = os.path.join(output_dir, f"{output_name}-best.safetensors")
+    best_path = None
     best_tracker = None
     best_auto_path = best_auto_meta = ""
     best_auto_previous = None
@@ -4532,12 +4573,19 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     if validation_early_stop and validator is None:
         logger.info("[early stop] off: it needs Image Validation, which this run doesn't have")
     elif validation_early_stop:
-        from fizgig.training.early_stop import EarlyStop
+        from fizgig.training.early_stop import EarlyStop, owned_best_path
         es = EarlyStop(validation_patience, validation_min_delta)
-        if resume_es is not None and not es.load_state_dict(resume_es):
-            logger.info("[early stop] continuing after an early stop: counting afresh from the best so far")
-        logger.info(f"[early stop] on: stops after {es.patience} checks without a better validation loss. The "
-                    f"best check's LoRA is kept as {os.path.basename(best_path)}")
+        if isinstance(resume_es, dict) and _vs == "kept":
+            continuing = not es.load_state_dict(resume_es)
+            best_path = owned_best_path(output_dir, output_name, best_run_id, es.best_token)
+            if not es.best_saved or es.seg != validator.seg or not best_path or not os.path.isfile(best_path):
+                es = EarlyStop(validation_patience, validation_min_delta)
+                best_path = None
+                logger.warning("[early stop] prior best weights could not be verified; establishing a new best")
+            elif continuing:
+                logger.info("[early stop] continuing after an early stop: counting afresh from the best so far")
+        logger.info(f"[early stop] on: stops after {es.patience} checks without a better validation loss. "
+                    "The best check's LoRA is kept in a run-owned checkpoint.")
     stop_now = [False]                # early stop: validation stopped improving, the run finishes
     stop_mid = [False]                # ... inside an epoch (a check every N steps): that epoch isn't whole
 
@@ -4586,7 +4634,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         return True
 
     def _validate(epoch_no):
-        nonlocal validator
+        nonlocal validator, best_path, _meta_best_seg
         if validator is None or not validator.batches:
             return
         _tv = time.time()
@@ -4611,8 +4659,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         v, per_t, sec = r
         require_finite_score(v, f"validation loss at step {global_step}")
         last_val[0] = v                   # adaptive LR judges on it at this epoch's end
-        if _meta_best[0] is None or v < _meta_best[0]:
-            _meta_best[0], _meta_best[1] = v, epoch_no
+        if _meta_best_seg != validator.seg or _meta_best[0] is None or v < _meta_best[0]:
+            _meta_best[0], _meta_best[1], _meta_best_seg = v, epoch_no, validator.seg
         steplog.add_validation(step_off + global_step, epoch_no, v, per_t, sec, seg=validator.seg,
                                groups=getattr(validator, "last_groups", None))
         logger.info(f"[validation] step {step_off + global_step} (epoch {epoch_no}): loss {v:.5f}  "
@@ -4624,15 +4672,23 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 _save_best_auto(score, epoch_no, seg=validator.seg)
         if es is None:
             return
+        prior_es = es.state_dict()
         verdict = es.observe(v, step_off + global_step, epoch_no, seg=validator.seg)
         if verdict == "best":
+            from fizgig.training.early_stop import keep_best
             _tb = time.time()
-            try:                              # the best so far, kept: it becomes the final LoRA if the run stops
-                save_lora(best_path, epoch_no)
+            try:
+                es.best_token, best_path = keep_best(output_dir, output_name, best_run_id,
+                                                    lambda tmp: save_lora(tmp, epoch_no))
                 es.best_saved = True
+            except NumericalError:
+                raise
             except (OSError, RuntimeError) as e:
+                es.load_state_dict(prior_es)
                 logger.warning(f"[early stop] couldn't keep the best LoRA ({e}); training goes on")
-            progress.start_t += time.time() - _tb
+                return
+            finally:
+                progress.start_t += time.time() - _tb
             logger.info(f"[early stop] best so far: {v:.5f} at step {es.best_step}")
         elif verdict == "wait":
             logger.info(f"[early stop] no better for {es.bad}/{es.patience} checks (best {es.best:.5f} at step "
@@ -5375,7 +5431,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     if stop_now[0]:
         return _early_final(final, epoch)
     save_lora(final, max_train_epochs)
-    if es is not None and es.best_saved and os.path.isfile(best_path):
+    if es is not None and es.best_saved and best_path and os.path.isfile(best_path):
         logger.info(f"[early stop] didn't stop early. Best validation was step {es.best_step} (epoch "
                     f"{es.best_epoch}): {os.path.basename(best_path)}")
     # the last epoch under its number too (#176): a resumed run that extends this one ends on the same plain name, and

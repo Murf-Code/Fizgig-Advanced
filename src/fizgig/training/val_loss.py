@@ -138,18 +138,20 @@ class FixedValidation:
         self.seg = 0                 # the validation line's section: +1 when a resume changes what's checked
         self.snapshot_path = None    # where the kept batches are saved once all are kept (the trainer sets it)
         self._saved = False
+        self.snapshot_owner = None
+        self.snapshot_identity = None
 
     def offer(self, batch):
         """Keep a copy of this training batch when it is one of the picked images and not kept yet."""
+        original = None
         for i, k in enumerate(str(x) for x in (batch.get("item_keys") or [])):
             if k in self.wanted and k not in self.batches:
-                # always the image's own caption, as written: never a shuffled, tag-dropped or empty variant; at
-                # Batch size above 1, that picture alone (its batch's captions may differ in length)
-                from fizgig.dataset.image_dataset import original_text_batch
-                self.batches[k] = {n: _cpu(v) for n, v in one_picture(original_text_batch(batch), i).items()}
-                if self.ready:
-                    self.save()
-                return
+                if original is None:
+                    from fizgig.dataset.image_dataset import original_text_batch
+                    original = original_text_batch(batch)
+                self.batches[k] = {n: _cpu(v) for n, v in one_picture(original, i).items()}
+        if self.ready:
+            self.save()
 
     def prefill(self, datasets, held=None):
         """Keep the picked images' batches straight from the cache, before training (the step-0 baseline): each its
@@ -177,13 +179,19 @@ class FixedValidation:
         """The snapshot to snapshot_path, once (never fatal)."""
         if self._saved or not self.snapshot_path or not self.ready:
             return
-        self._saved = True
+        tmp = self.snapshot_path + ".tmp"
         try:
-            tmp = self.snapshot_path + ".tmp"
-            torch.save({"version": 1, **self._setup(), "seg": self.seg, "batches": self.batches}, tmp)
+            torch.save({"version": 1, **self._setup(), "seg": self.seg, "batches": self.batches,
+                        "owner": self.snapshot_owner, "identity": self.snapshot_identity}, tmp)
             os.replace(tmp, self.snapshot_path)
+            self._saved = True
         except Exception:
             logger.debug("[validation] could not save the validation snapshot", exc_info=True)
+        finally:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
 
     def restore(self, path):
         """A resumed run: its snapshot back -> "kept" (same settings: the same images, captions and noise as before),
@@ -196,11 +204,13 @@ class FixedValidation:
                 return "none"
         except Exception:
             return "none"
+        if self.snapshot_owner is not None and snap.get("owner") != self.snapshot_owner:
+            return "none"
         prev_seg = int(snap.get("seg") or 0)
         cur = self._setup()
         # a snapshot from before the groups had none: the one group of every picture
         was_groups = snap.get("groups") or [snap.get("wanted")]
-        if any(snap.get(k) != cur[k] for k in ("wanted", "ts", "seed")) or was_groups != cur["groups"] or \
+        if (self.snapshot_owner is not None and snap.get("identity") != self.snapshot_identity) or any(snap.get(k) != cur[k] for k in ("wanted", "ts", "seed")) or was_groups != cur["groups"] or \
                 not isinstance(snap.get("batches"), dict) or set(snap["batches"]) != set(self.wanted):
             self.seg = prev_seg + 1
             return "changed"

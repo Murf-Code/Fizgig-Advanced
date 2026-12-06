@@ -71,7 +71,7 @@ def test_every_n_steps_through_save_and_stop_and_resume(tiny, tmp_path, caplog):
     es = json.loads((out / "t-000002-state" / "training_state.json").read_text())["early_stop"]
     best, bad = es["best_step"], es["bad"]
     assert best <= SPE and bad == (SPE + 2 - best) // 2 and 0 < bad < 3   # the restore point holds the count
-    assert (out / "t-best.safetensors").exists()                     # its step has no numbered LoRA: kept on its own
+    assert list(out.glob("t-best-early-*-run*.safetensors"))
     os.remove(out / ".pause_requested")
     caplog.set_level("INFO")
     assert _run(T, cfg, out, resume=str(out / "t-000002-state"), **args) == "done"
@@ -91,7 +91,7 @@ def test_still_improving_runs_to_the_end_and_keeps_the_best(tiny, tmp_path, capl
     assert _run(T, cfg, out, validation_loss=True, validation_images=2, validation_early_stop=True,
                 validation_patience=2, learning_rate=1e-3) == "done"
     assert "stopping" not in caplog.text and "[early stop] didn't stop early" in caplog.text
-    assert (out / "t-best.safetensors").exists() and (out / "t-000003.safetensors").exists()
+    assert list(out.glob("t-best-early-*-run*.safetensors")) and (out / "t-000003.safetensors").exists()
 
 
 def test_off_without_validation(tiny, tmp_path, caplog):
@@ -148,3 +148,31 @@ def test_server_note_and_outputs():
     assert 'and not _run.get("early_stop"))' in src                      # a pending Pause doesn't turn it into one
     js = open(os.path.join(ROOT, "src/fizgig/web/static/app.js"), encoding="utf-8").read()
     assert "const es = data.stop;" in js and '"lg-stop"' in js
+
+
+def test_owned_best_versions(tmp_path):
+    import pytest
+    from pathlib import Path
+    from fizgig.training.early_stop import keep_best, owned_best_path
+    a, ap = keep_best(tmp_path, "t", "run-a", lambda p: Path(p).write_bytes(b"A"))
+    b, bp = keep_best(tmp_path, "t", "run-b", lambda p: Path(p).write_bytes(b"B"))
+    assert ap != bp and not Path(owned_best_path(tmp_path, "t", "run-b", a)).exists()
+    assert owned_best_path(tmp_path, "t", "run-a", "../bad") is None
+    def fail(p):
+        Path(p).write_bytes(b"partial")
+        raise OSError("disk full")
+    with pytest.raises(OSError):
+        keep_best(tmp_path, "t", "run-a", fail)
+    assert Path(ap).read_bytes() == b"A" and Path(bp).read_bytes() == b"B"
+    assert len(list(tmp_path.glob("*.safetensors"))) == 2
+
+
+def test_continue_retains_original_best(tiny, tmp_path):
+    T, cfg = tiny
+    out = tmp_path / "continuation"
+    args = {**PLATEAU, "save_state_on_train_end": True}
+    assert _run(T, cfg, out, **args) == "done"
+    original = out / "original.safetensors"
+    original.write_bytes((out / "t.safetensors").read_bytes())
+    assert _run(T, cfg, out, resume=str(out / "t-000003-state"), **args) == "done"
+    assert _same(original, out / "t.safetensors")

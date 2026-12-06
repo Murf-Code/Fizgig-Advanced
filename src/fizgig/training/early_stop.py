@@ -7,6 +7,26 @@ saved with the run's resume state); a run continued after it stopped early start
 changed what validation checks (a new section of the validation line) starts a new best.
 """
 
+import os
+import uuid
+
+from fizgig.training.best_checkpoint import run_metadata_path, install_checkpoint
+
+
+def owned_best_path(folder, name, run_id, token):
+    """Resolve only a version explicitly referenced by this run's continuation."""
+    if not run_id or not isinstance(token, str) or len(token) != 32 or any(c not in "0123456789abcdef" for c in token):
+        return None
+    return run_metadata_path(os.path.join(folder, f"{name}-best-early-{token}.safetensors"), run_id)
+
+
+def keep_best(folder, name, run_id, write):
+    token = uuid.uuid4().hex
+    path = owned_best_path(folder, name, run_id, token)
+    install_checkpoint(path, write)
+    return token, path
+
+
 PATIENCE = 3              # checks without a better validation loss before the run stops
 MIN_DELTA = 0.001         # what counts as better: below the best by more than 0.1% of it
 
@@ -21,7 +41,8 @@ class EarlyStop:
         self.bad = 0              # checks in a row since then without a better one
         self.seg = 0              # the validation line's section the best belongs to
         self.stopped = False
-        self.best_saved = False   # the best check's LoRA is on disk (name-best.safetensors)
+        self.best_saved = False   # the best check's LoRA is on disk
+        self.best_token = None
 
     def observe(self, v, step, epoch, seg=0):
         """One check's loss -> "best" (a new best: keep its LoRA), "wait" (not better yet) or "stop"."""
@@ -31,6 +52,7 @@ class EarlyStop:
         if self.best is None or v < self.best - self.min_delta * abs(self.best):
             self.best, self.best_step, self.best_epoch, self.bad = v, int(step), int(epoch), 0
             self.best_saved = False
+            self.best_token = None
             return "best"
         self.bad += 1
         if self.bad >= self.patience:
@@ -40,14 +62,14 @@ class EarlyStop:
 
     def state_dict(self):
         return {k: getattr(self, k) for k in ("best", "best_step", "best_epoch", "bad", "seg", "stopped",
-                                              "best_saved")}
+                                              "best_saved", "best_token")}
 
     def load_state_dict(self, d):
         """A resume's count back. One that had stopped early (a Continue for more epochs) counts afresh from its
         best; False then, else True."""
         if not isinstance(d, dict):
             return True
-        for k in ("best", "best_step", "best_epoch", "bad", "seg", "best_saved"):
+        for k in ("best", "best_step", "best_epoch", "bad", "seg", "best_saved", "best_token"):
             if k in d:
                 setattr(self, k, d[k])
         if d.get("stopped"):
