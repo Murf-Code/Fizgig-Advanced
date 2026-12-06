@@ -3084,23 +3084,24 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     f"emergency floor={adaptive_lr_min:.3e} ceiling={adaptive_lr_max:.3e}; "
                     f"legacy Min/Max ignored; optimizer {optimizer_type}; "
                     f"following {'validation loss when it runs' if adaptive_lr_on_val else 'smoothed training loss'}")
+    accum = 1 if slider else max(1, int(gradient_accumulation_steps or 1))
     ema = None
     from fizgig.training.epoch_safety import TransactionalEMA
     from fizgig.training.ema import EMAWeights
     _ema_class = TransactionalEMA if desc.key == "krea2" else EMAWeights
-    if str(ema_decay).lower().startswith("short"):
+    _short_ema = str(ema_decay).lower().startswith("short")
+    if _short_ema:
         # short-run mode (from H3): the normal ramp never reaches 0.98 on a short run, so the window is sized to the
         # run instead - decay 1 - 4/steps (about the last quarter), fast ramp
-        _total = max(1, int(group.num_train_items) * max(1, int(max_train_epochs)))
-        ema_decay = min(0.995, max(0.5, 1.0 - 4.0 / _total))
+        from fizgig.training.update_cadence import short_ema_schedule
+        _total, ema_decay = short_ema_schedule(steps_per_epoch, accum, max_train_epochs)
         ema = _ema_class(net, ema_decay, ramp=2)
-        logger.info(f"[ema] SHORT-RUN mode: {_total} steps -> decay {ema_decay:.3f} (window ~ a quarter of the run), "
+        logger.info(f"[ema] SHORT-RUN mode: {_total} optimizer updates -> decay {ema_decay:.3f} (window ~ a quarter of the run), "
                     f"fast ramp - checkpoints and previews use the average")
     elif ema_decay and float(ema_decay) > 0:
         ema = _ema_class(net, float(ema_decay))
         logger.info(f"[ema] ON at decay {float(ema_decay):g} - checkpoints and previews use the running average")
 
-    accum = 1 if slider else max(1, int(gradient_accumulation_steps or 1))
     start_epoch = global_step = 0
     resume_mid = None                # a Save & stop restore point: where inside its epoch the run stopped
     resume_es = None                 # the early stop's count, from the resumed state
@@ -3167,8 +3168,12 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     _sh[meta["legacy_perm"][_i]] = _t
                 _esd["shadow"] = _sh
             require_finite_tensors(tensor_leaves(_esd), "loaded resume EMA")
+            if _short_ema and meta.get("ema_schedule", "short") == "short":
+                from fizgig.training.update_cadence import restored_short_ema
+                ema.decay, ema.ramp = restored_short_ema(_esd)
+                ema_decay = ema.decay
             if vesper_candidate and float(_esd.get("decay", .98)) != ema.decay:
-                raise RuntimeError("Vesper resume requires the original fixed EMA decay")
+                raise RuntimeError("Vesper resume requires the original EMA decay")
             if len(_esd["shadow"]) != len(ema.shadow) or any(a.shape != b.shape for a, b in zip(_esd["shadow"], ema.shadow)):
                 raise NumericalError("[resume] EMA shadow layout mismatch")
             ema.load_state_dict(_esd)
@@ -3926,6 +3931,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                             calibration_path=calibration_file, training_generator=gen, vesper_payload=vesper_payload,
                             extra={"learning_rate": box_learning_rate,
                                    "best_run_id": best_run_id,
+                                   "ema_schedule": "short" if _short_ema else "fixed",
                                    "validation_cadence": validation_cadence.snapshot(),
                                    **({"refined_int4_base": refined_base} if refined_base is not None else {}),
                                    **({"resolved_krea2_base": resolved_krea2_base} if resolved_krea2_base is not None else {}),

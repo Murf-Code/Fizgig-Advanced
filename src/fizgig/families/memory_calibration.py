@@ -128,8 +128,10 @@ def matching(recipe, *, path=None):
     for p in root.glob("*.json"):
         try:
             row = json.loads(p.read_text(encoding="utf-8"))
-            if (row.get("complete") and _json(row.get("profile")) == _json(recipe)
-                    and _finite(row.get("training_reserved_gib"))):
+            if (isinstance(row, dict) and row.get("complete") and _json(row.get("profile")) == _json(recipe)
+                    and _finite(row.get("training_reserved_gib"))
+                    and isinstance(row.get("resolved", {}), dict)):
+                _json(row.get("resolved", {}))  # reject malformed runtime JSON in this record only
                 rows.append(row)
         except (OSError, ValueError, TypeError, AttributeError):
             continue
@@ -148,7 +150,8 @@ def annotate(result, recipe, *, path=None):
         peak = max(r["training_reserved_gib"] for r in group)
         phases = {}
         for row in group:
-            for phase, value in row.get("phase_peaks_gib", {}).items():
+            phase_values = row.get("phase_peaks_gib")
+            for phase, value in (phase_values if isinstance(phase_values, dict) else {}).items():
                 if _finite(value):
                     phases[phase] = max(phases.get(phase, 0.), value)
         variants.append({"runtime": json.loads(key), "runs": len(group),

@@ -38,7 +38,8 @@ assert.match(app,/const end=Math.min\(items.length,studioThumbIndex\(offsets,bot
 assert.match(app,/thumbs\.revealPath=path=>revealIndex\(/);
 assert.match(app,/S\.cap\.studioThumbScrollTop=priorRail\.scrollTop/);
 assert.match(app,/thumbs\.addEventListener\("scroll",queueWindow,\{passive:true\}\)/);
-assert.match(app,/thumbs\.dataset\.rendered=String\(end-start\)/);
+assert.match(app,/CaptionThumbRail\.reconcile\(windowRows,mountedThumbs,start,end,/);
+assert.match(app,/thumbs\.dataset\.rendered=String\(mountedThumbs\.size\)/);
 assert.doesNotMatch(app,/const moreThumbs=el\(/);
 assert.match(css,/\.studio-thumb-rail\.is-windowed \.studio-thumb-window\{/);
 

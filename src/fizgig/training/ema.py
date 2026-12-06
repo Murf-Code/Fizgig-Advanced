@@ -65,7 +65,7 @@ class EMAWeights:
         self.n = 0
 
     def state_dict(self):
-        return {"n": self.n, "decay": self.decay,
+        return {"n": self.n, "decay": self.decay, "ramp": self.ramp,
                 "shadow": [s.detach().cpu() for s in self.shadow]}
 
     def load_state_dict(self, sd):

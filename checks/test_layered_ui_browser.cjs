@@ -291,8 +291,12 @@ const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default
     for(const label of labels)assert.ok(text.some(t=>t.startsWith(label+" ")),title+": "+text.join(" | "));
     assert.ok(text.every(t=>!/^Epoch \d+$/.test(t)));
     if(title==="Learning rate")assert.equal(text[0],"Learning rate 1.00e-3");
-    await svg.evaluate(n=>n.dispatchEvent(new PointerEvent("pointerleave")));
-    assert.equal(await badge.isVisible(),false);
+    // A stationary real mouse may re-enter after a responsive layout change.
+    const dismissed=await svg.evaluate(n=>{
+      n.dispatchEvent(new PointerEvent("pointerleave"));
+      return getComputedStyle(n.querySelector(".lg-hover-values")).display;
+    });
+    assert.equal(dismissed,"none");
   };
   await inspectCategory(categories,"Learning rate",["Learning rate"]);
   await inspectCategory(categories,"Training loss",["Step loss","Smoothed"]);

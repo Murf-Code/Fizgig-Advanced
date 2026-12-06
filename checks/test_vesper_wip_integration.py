@@ -51,7 +51,7 @@ def test_launch_refuses_incompatible_vesper(tmp_path, changes, message):
     assert problems(values) == []
     for accum in ("2", "4"):
         assert problems({**values, "GRADIENT_ACCUMULATION": accum}) == []
-    for decay in ("Off", "0.95", "0.99"):
+    for decay in ("Off", "0.95", "0.99", form.EMA_SHORT):
         assert problems({**values, "FAMILY_EMA": decay}) == []
     assert any(message in e for e in problems({**values, **changes}))
     for lr in (".004", ".005", ".006", "0.00025"):

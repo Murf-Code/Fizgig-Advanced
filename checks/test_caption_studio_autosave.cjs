@@ -19,7 +19,7 @@ const build=new Function("S","current","ext","capItemFolder","capItemName","draf
   autosave+"\nreturn {autoTask,queueAutosave,cacheKey};");
 const historyBody=between(
   "  const hist=histories.get(current.path)",
-  "  const word=el(\"div\",{class:\"field-hint\"}");
+  "  const word=el(\"div\",{class:\"field-hint studio-caption-token-count\"");
 const buildHistory=new Function("histories","current","ta","autoTask","drafts",
   "cacheKey","queueAutosave","localStorage","locked","say","redraw",
   "clearTimeout","setTimeout",

@@ -38,7 +38,10 @@ const S = {lb: {list: [], at: 0}};
 const document = {activeElement: {tagName: "BODY"}, addEventListener: (_, fn) => { handler = fn; }};
 const box = {style: {display: ""}};
 const $ = id => id === "lightbox" ? box : captionText;
-vm.runInNewContext(listener[0], {S, document, $, sampleLightboxNeighbor: neighbor,
+const ownership=app.match(/function captionTextOwnsKeys\(event, focused\) \{[\s\S]*?\n\}/);
+assert.ok(ownership);
+const captionTextOwnsKeys=vm.runInNewContext("("+ownership[0]+")");
+vm.runInNewContext(listener[0], {S, document, $, sampleLightboxNeighbor: neighbor,captionTextOwnsKeys,
   lightboxStep: i => { moved = i; }, lightboxClose: () => {}});
 let captionCases = 0;
 for (const cols of [1, 3, 5]) {

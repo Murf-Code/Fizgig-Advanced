@@ -1566,3 +1566,21 @@ def test_video_inventory_form_and_planner_match_secondary_subject(tmp_path):
     assert str(secondary) in folders
     ref = bp.video_reference(desc,{**values,"image_folder":str(primary)})
     assert ref["clip_count"] == 1 and str(secondary) in ref["folders"]
+
+
+def test_local_memory_calibration_malformed_fields_preserve_valid_records(tmp_path):
+    import json
+    from fizgig.families import memory_calibration as mc
+    profile = {"family": "minimax", "v": 2}
+    for name, row in (
+        ("valid", {"resolved": {"streaming": "resident"}, "phase_peaks_gib": {"training": 8.0}}),
+        ("null_phase", {"resolved": {"streaming": "resident"}, "phase_peaks_gib": None}),
+        ("bad_runtime", {"resolved": ["wrong"], "phase_peaks_gib": {"training": 99.0}}),
+    ):
+        (tmp_path / (name + ".json")).write_text(json.dumps({
+            "profile": profile, "complete": True, "training_reserved_gib": 8.0, **row
+        }), encoding="utf-8")
+    result = mc.annotate({"peak_gb": 9.0}, profile, path=tmp_path)
+    info = result["local_calibration"]
+    assert info["runs"] == 2
+    assert info["variants"][0]["phase_peaks_gib"] == {"training": 8.0}

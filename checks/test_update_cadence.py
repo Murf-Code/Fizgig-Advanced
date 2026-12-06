@@ -30,3 +30,21 @@ def test_pending_validation_survives_resume_and_readiness():
     c.served(12)
     assert c.snapshot()["next_step"] == 15
     assert not ValidationCadence(0).due(100)
+
+
+@pytest.mark.parametrize("steps,accum,epochs,updates,decay", [
+    (32,1,10,320,.9875),(16,1,10,160,.975),(16,4,10,40,.9),
+    (8,4,10,20,.8),(5,4,10,20,.8),(3,4,1,1,.5)])
+def test_short_ema_update_schedule(steps, accum, epochs, updates, decay):
+    from fizgig.training.update_cadence import short_ema_schedule
+    actual, weight = short_ema_schedule(steps,accum,epochs)
+    assert actual == updates
+    assert weight == pytest.approx(decay)
+
+
+def test_resume_keeps_resolved_short_ema_schedule():
+    from fizgig.training.update_cadence import restored_short_ema
+    assert restored_short_ema({"decay":.9,"ramp":2}) == (.9,2)
+    assert restored_short_ema({"decay":.8}) == (.8,2)
+    with pytest.raises(ValueError):
+        restored_short_ema({"decay":float("nan")})

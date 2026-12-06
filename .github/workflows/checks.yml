@@ -51,7 +51,7 @@ jobs:
           node checks/test_web_polling_order.cjs
           node checks/test_ui_conservative_lifecycle.cjs
           python -m pytest -q checks/test_console_log.py
-          python -m pytest --durations=10 -q checks/test_vram_planner.py -k "optimizer_panel_components or shared_planner_cap_changes or catalog_optimizer_memory_inventory or joint_history or memory_preview"
+          python -m pytest --durations=10 -q checks/test_vram_planner.py -k "optimizer_panel_components or shared_planner_cap_changes or catalog_optimizer_memory_inventory or joint_history or memory_preview or local_memory_calibration_malformed_fields"
           python -m pytest --durations=10 -q checks/test_refined_int4_launch.py
       - name: Shared GPU memory and phase timing regressions
         run: python -m pytest --durations=10 -q checks/test_shared_gpu_memory.py
@@ -153,7 +153,7 @@ jobs:
       - name: Save cadence rolling-best toggle UI wiring
         run: node checks/test_save_best_cadence.cjs
       - name: Rolling best checkpoint scores and CLI
-        run: python -m pytest --durations=10 checks/test_best_checkpoint.py -q
+        run: python -m pytest --durations=10 checks/test_best_checkpoint.py checks/test_update_cadence.py -q
       - name: Cache preflight and resume cache integrity
         run: python -m pytest --durations=10 checks/test_cache_stages.py -q
       - name: Compile Caption Studio changed Python modules
@@ -175,7 +175,11 @@ jobs:
       - name: All browser scripts are served by HTTP routes
         run: node checks/test_web_static_routes.cjs
       - name: Caption Studio tag-query unit checks
-        run: node checks/test_caption_studio_tags.cjs
+        run: |
+          node checks/test_caption_studio_tags.cjs
+          node checks/test_caption_studio_autosave.cjs
+          node checks/test_caption_workbench_focus.cjs
+          node checks/test_sample_lightbox_navigation.cjs
       - name: Caption AI presets and append routing
         run: node checks/test_caption_ai_presets.cjs
       - name: Progressive Caption Workbench loading

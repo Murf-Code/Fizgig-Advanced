@@ -26,3 +26,21 @@ class ValidationCadence:
 
     def snapshot(self):
         return {"interval": self.interval, "next_step": self.next_step}
+
+
+def short_ema_schedule(steps_per_epoch, accumulation, epochs):
+    """Plan in completed updates, including the partial window in each epoch."""
+    accumulation = max(1, int(accumulation))
+    steps = max(0, int(steps_per_epoch))
+    updates = max(1, ((steps + accumulation - 1) // accumulation) * max(1, int(epochs)))
+    return updates, min(0.995, max(0.5, 1.0 - 4.0 / updates))
+
+
+def restored_short_ema(state):
+    """Old short-run checkpoints used ramp=2 but did not serialize it."""
+    import math
+    decay = float(state["decay"])
+    ramp = state.get("ramp", 2)
+    if not math.isfinite(decay) or not 0 <= decay < 1 or type(ramp) is not int or ramp < 1:
+        raise ValueError("Invalid saved short-run EMA schedule")
+    return decay, ramp
