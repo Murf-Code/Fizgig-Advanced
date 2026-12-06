@@ -98,3 +98,71 @@ def telemetry(out_dir, env):
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
+
+
+def export_results(group, *, compare=False):
+    """Export only the known arm logs/reports; retain raw weights and tensors locally."""
+    import tempfile
+    import zipfile
+    root = Path(group)
+    if not root.is_dir():
+        raise ValueError("Choose an existing replay experiment folder.")
+    comparisons = []
+    if compare:
+        first = root / "06-parity-baseline" / "replay-parity-baseline.pt"
+        repeat = root / "07-parity-baseline-repeat" / "replay-parity-baseline.pt"
+        candidate = root / "08-parity-keep-final" / "replay-parity-keep-final.pt"
+        for label, other in (("baseline-repeat", repeat), ("keep-final", candidate)):
+            row = {"comparison": label}
+            if not first.is_file() or not other.is_file():
+                row.update(status="missing", reason="Missing gradient artifact")
+            else:
+                try:
+                    kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+                    proc = subprocess.run([sys.executable, "-m", "fizgig.scripts.replay_bench_report",
+                                           "compare", str(first), str(other)], capture_output=True,
+                                          text=True, encoding="utf-8", errors="replace", timeout=300, **kw)
+                    row.update(status="compared" if proc.returncode == 0 else "failed",
+                               returncode=proc.returncode, stdout=proc.stdout, stderr=proc.stderr)
+                except (OSError, subprocess.SubprocessError) as exc:
+                    row.update(status="failed", reason=str(exc))
+            comparisons.append(row)
+        (root / "gradient-comparisons.json").write_text(json.dumps(comparisons, indent=2), encoding="utf-8")
+    manifest = []
+    target = root / "Replay-Results.zip"
+    fd, temp = tempfile.mkstemp(prefix=".replay-results-", suffix=".zip", dir=root)
+    os.close(fd)
+    try:
+        with zipfile.ZipFile(temp, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            for label, mode in ARMS:
+                arm = root / label
+                names = ["training.log", "telemetry.jsonl", "telemetry.log"]
+                if not mode.startswith("parity-"):
+                    names.append("replay-" + mode + ".json")
+                present = []
+                for name in names:
+                    path = arm / name
+                    if path.is_file():
+                        archive.write(path, "Results-Summary/" + label + "/" + name)
+                        present.append(name)
+                manifest.append(dict(arm=label, mode=mode, included=present,
+                                     missing=[name for name in names if name not in present],
+                                     artifact_problem=check_artifact(arm, mode)))
+            comparison_path = root / "gradient-comparisons.json"
+            if comparison_path.is_file():
+                archive.write(comparison_path, "Results-Summary/gradient-comparisons.json")
+            archive.writestr("Results-Summary/manifest.json", json.dumps(manifest, indent=2))
+        os.replace(temp, target)
+    finally:
+        if os.path.exists(temp):
+            os.remove(temp)
+    logger.info("Compact replay results: %s", target)
+    return target
+
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="Export an existing replay test group without raw tensors.")
+    parser.add_argument("group")
+    args = parser.parse_args()
+    print(export_results(args.group, compare=True))

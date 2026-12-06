@@ -2398,6 +2398,11 @@ def _run_stages(stages, out_dir):
                     shutil.copyfile(log_path, os.path.join(out_dir, "training.log"))
                 except OSError:
                     logger.exception("Could not copy replay benchmark log")
+    try:
+        # Export after the sampler stops, not inside the measured window.
+        replay_queue.export_results(os.path.dirname(out_dir), compare=os.path.basename(out_dir) == replay_queue.ARMS[-1][0])
+    except Exception:
+        logger.exception("Could not export compact replay benchmark results")
 
 
 def _run_stages_inner(stages, out_dir):

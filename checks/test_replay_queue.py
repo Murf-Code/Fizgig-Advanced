@@ -42,3 +42,19 @@ def test_dataset_gate_excludes_mask_sidecars(tmp_path):
     assert "24.jpg" in replay_queue.dataset_problem(str(tmp_path))
     (tmp_path / "24.txt").touch()
     assert not replay_queue.dataset_problem(str(tmp_path))
+
+
+def test_compact_export_excludes_weights(tmp_path):
+    import zipfile
+    arm = tmp_path / replay_queue.ARMS[0][0]
+    arm.mkdir()
+    (arm / "training.log").write_text("test")
+    (arm / "huge.safetensors").touch()
+    (arm / "replay-parity-baseline.pt").touch()
+    path = replay_queue.export_results(tmp_path)
+    with zipfile.ZipFile(path) as archive:
+        assert set(archive.namelist()) == {
+            "Results-Summary/01-baseline/training.log", "Results-Summary/manifest.json"}
+    assert (arm / "huge.safetensors").exists()
+    assert (arm / "replay-parity-baseline.pt").exists()
+    assert replay_queue.export_results(tmp_path) == path
