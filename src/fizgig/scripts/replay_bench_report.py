@@ -17,12 +17,17 @@ def sample(args):
                 gpu = None
                 try:
                     p = subprocess.run(["nvidia-smi", "-i", args.gpu,
-                        "--query-gpu=name,memory.total,memory.free,memory.used",
+                        "--query-gpu=name,memory.total,memory.free,memory.used,clocks.sm,clocks.mem",
                         "--format=csv,noheader,nounits"], capture_output=True, text=True,
                         check=True, timeout=5)
-                    name, total, free, used = p.stdout.strip().split(",")
+                    name, total, free, used, sm, mem = p.stdout.strip().split(",")
+                    def clock(value):
+                        try:
+                            return float(value)
+                        except ValueError:
+                            return None
                     gpu = dict(name=name.strip(), total_mib=float(total), free_mib=float(free),
-                               used_mib=float(used))
+                               used_mib=float(used), sm_mhz=clock(sm), memory_mhz=clock(mem))
                 except (OSError, subprocess.SubprocessError, ValueError):
                     pass
                 ram = psutil.virtual_memory()
@@ -97,11 +102,29 @@ def compare(args):
         if r: worst_rel=max(worst_rel,math.sqrt(e/r))
         if not torch.equal(x,y):
             mismatches.append(k)
+    update = {"status": "not captured (legacy artifact)"}
+    if all(k in arm for arm in (a,b) for k in ("initial_parameters", "updated_parameters")):
+        if set(a["initial_parameters"]) != set(b["initial_parameters"]) or any(set(arm["initial_parameters"]) != set(arm["updated_parameters"]) for arm in (a,b)):
+            raise RuntimeError("Optimizer parameter names differ")
+        e2, r2, mx, worst = 0., 0., 0., 0.
+        for key, initial in a["initial_parameters"].items():
+            bi = b["initial_parameters"][key]
+            ap, bp = a["updated_parameters"][key], b["updated_parameters"][key]
+            if not torch.equal(initial, bi) or any(x.shape != initial.shape or x.dtype != initial.dtype or not torch.isfinite(x).all() for x in (initial, bi, ap, bp)):
+                raise RuntimeError("Invalid or unmatched optimizer parameter " + key)
+            da, db = ap.double()-initial.double(), bp.double()-bi.double()
+            diff = da-db
+            err, ref = float(diff.square().sum()), float(da.square().sum())
+            e2 += err; r2 += ref; mx = max(mx, float(diff.abs().max()))
+            if ref:
+                worst = max(worst, math.sqrt(err/ref))
+        update = dict(status="compared", max_absolute=mx, relative_l2=math.sqrt(e2/r2) if r2 else None,
+                      worst_nonzero_factor_relative_l2=worst)
     print(json.dumps(dict(loss_baseline=a["loss"],loss_candidate=b["loss"],
           loss_absolute_difference=abs(a["loss"]-b["loss"]), compared_factors=count,
           unequal_factors=len(mismatches), absent_gradient_mismatches=missing,
           gradient_max_absolute=largest, gradient_relative_l2=math.sqrt(err2/ref2) if ref2 else None,
-          worst_nonzero_factor_relative_l2=worst_rel),indent=2))
+          worst_nonzero_factor_relative_l2=worst_rel, optimizer_update=update),indent=2))
     if missing or not count:
         raise RuntimeError("Gradient availability comparison failed")
     # No invented numerical tolerance: compare repeated baseline runs before

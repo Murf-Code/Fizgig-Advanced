@@ -2324,6 +2324,11 @@ def _popen(cmd):
     env = gpu_env(dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1"))
     mode = (_run.get("values") or {}).get("__replay_bench")
     if mode and _run.get("stage") == "Training":
+        try:
+            revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=BASE_DIR, text=True, timeout=5).strip()
+        except (OSError, subprocess.SubprocessError):
+            revision = "unknown"
+        env["FIZGIG_REPLAY_REVISION"] = revision
         env.update(FIZGIG_REPLAY_BENCH=str(mode), FIZGIG_REPLAY_WARMUP="5",
                    FIZGIG_REPLAY_STEPS="20", FIZGIG_REPLAY_PARITY_AT="1", FIZGIG_PHASE_TIMING="0")
     kw = {}
@@ -2387,7 +2392,7 @@ def _run_stages(stages, out_dir):
     # The sampler is independent of the trainer and stopped even after failure.
     with replay_queue.telemetry(out_dir, gpu_env(dict(os.environ))):
         try:
-            return _run_stages_inner(stages, out_dir)
+            _run_stages_inner(stages, out_dir)
         finally:
             with _lock:
                 log_path = _run_log.get("path")
@@ -2400,7 +2405,8 @@ def _run_stages(stages, out_dir):
                     logger.exception("Could not copy replay benchmark log")
     try:
         # Export after the sampler stops, not inside the measured window.
-        replay_queue.export_results(os.path.dirname(out_dir), compare=os.path.basename(out_dir) == replay_queue.ARMS[-1][0])
+        archive = replay_queue.export_results(os.path.dirname(out_dir), compare=os.path.basename(out_dir) == replay_queue.ARMS[-1][0])
+        logger.info("Replay results archive ready: %s", archive)
     except Exception:
         logger.exception("Could not export compact replay benchmark results")
 
@@ -5333,7 +5339,7 @@ class Handler(BaseHTTPRequestHandler):
                             return self.json({"error": "Finish or stop the current run first."}, 400)
                     if webqueue.status()["items"]:
                         return self.json({"error": "Finish or clear the existing queue first."}, 400)
-                    group = os.path.join(default_output_dir(), "replay_4070ti", datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(3))
+                    group = os.path.join(default_output_dir(), "replay_block_residency_4070ti", datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(3))
                     entries = []
                     for vals in replay_queue.settings(group):
                         _, inputs, plan = _plan("krea2", vals, folder)

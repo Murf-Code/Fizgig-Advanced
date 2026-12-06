@@ -9,7 +9,7 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-ARMS = (
+LEGACY_ARMS = (
     ("01-baseline", "baseline"),
     ("02-diagnostic", "diagnostic"),
     ("03-keep-final", "keep-final"),
@@ -18,6 +18,15 @@ ARMS = (
     ("06-parity-baseline", "parity-baseline"),
     ("07-parity-baseline-repeat", "parity-baseline"),
     ("08-parity-keep-final", "parity-keep-final"),
+)
+ARMS = (
+    ("01-baseline", "baseline"),
+    ("02-keep-blocks", "keep-blocks"),
+    ("03-keep-blocks-repeat", "keep-blocks"),
+    ("04-baseline-repeat", "baseline"),
+    ("05-parity-baseline", "parity-baseline"),
+    ("06-parity-baseline-repeat", "parity-baseline"),
+    ("07-parity-keep-blocks", "parity-keep-blocks"),
 )
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 
@@ -68,6 +77,8 @@ def check_artifact(out_dir, mode):
             data = json.loads(path.read_text(encoding="utf-8"))
             if data["summary"]["n"] != 20 or len(data["rows"]) != 25:
                 return "Incomplete 25-update benchmark."
+            if mode == "keep-blocks" and any(r.get("residency", {}).get("retained_count") != 8 or not 0 < r["residency"]["retained_bytes"] <= 288*1024*1024 for r in data["rows"]):
+                return "Candidate did not retain eight inputs within the fixed byte cap."
         except (OSError, KeyError, TypeError, ValueError):
             return "Invalid benchmark report."
     return ""
@@ -107,12 +118,13 @@ def export_results(group, *, compare=False):
     root = Path(group)
     if not root.is_dir():
         raise ValueError("Choose an existing replay experiment folder.")
+    legacy = (root / "02-diagnostic").is_dir()
+    arms = LEGACY_ARMS if legacy else ARMS
     comparisons = []
     if compare:
-        first = root / "06-parity-baseline" / "replay-parity-baseline.pt"
-        repeat = root / "07-parity-baseline-repeat" / "replay-parity-baseline.pt"
-        candidate = root / "08-parity-keep-final" / "replay-parity-keep-final.pt"
-        for label, other in (("baseline-repeat", repeat), ("keep-final", candidate)):
+        parity = [(root / label / ("replay-" + mode + ".pt"), mode) for label, mode in arms if mode.startswith("parity-")]
+        first = parity[0][0]
+        for label, other in (("baseline-repeat", parity[1][0]), (parity[2][1], parity[2][0])):
             row = {"comparison": label}
             if not first.is_file() or not other.is_file():
                 row.update(status="missing", reason="Missing gradient artifact")
@@ -134,7 +146,7 @@ def export_results(group, *, compare=False):
     os.close(fd)
     try:
         with zipfile.ZipFile(temp, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            for label, mode in ARMS:
+            for label, mode in arms:
                 arm = root / label
                 names = ["training.log", "telemetry.jsonl", "telemetry.log"]
                 if not mode.startswith("parity-"):

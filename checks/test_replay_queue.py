@@ -3,8 +3,9 @@ from fizgig.web import replay_queue
 
 def test_matched_replay_recipe(tmp_path):
     jobs = replay_queue.settings(str(tmp_path))
-    assert len(jobs) == 8
-    assert len({v["LORA_OUTPUT_DIR"] for v in jobs}) == 8
+    assert len(jobs) == 7
+    assert len({v["LORA_OUTPUT_DIR"] for v in jobs}) == 7
+    assert [v["__replay_bench"] for v in jobs[:4]] == ["baseline", "keep-blocks", "keep-blocks", "baseline"]
     assert [v["__replay_bench"] for v in jobs].count("parity-baseline") == 2
     for v in jobs:
         assert v["BATCH_SIZE"] == v["GRADIENT_ACCUMULATION"] == "1"
@@ -58,3 +59,14 @@ def test_compact_export_excludes_weights(tmp_path):
     assert (arm / "huge.safetensors").exists()
     assert (arm / "replay-parity-baseline.pt").exists()
     assert replay_queue.export_results(tmp_path) == path
+
+
+def test_candidate_requires_bounded_eight_inputs(tmp_path):
+    import json
+    p = tmp_path / "replay-keep-blocks.json"
+    data = {"summary": {"n": 20}, "rows": [{"residency": {"retained_count": 8, "retained_bytes": 288*1024*1024}} for _ in range(25)]}
+    p.write_text(json.dumps(data))
+    assert not replay_queue.check_artifact(tmp_path, "keep-blocks")
+    data["rows"][0]["residency"]["retained_bytes"] += 1
+    p.write_text(json.dumps(data))
+    assert replay_queue.check_artifact(tmp_path, "keep-blocks")
