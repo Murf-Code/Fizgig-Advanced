@@ -184,7 +184,10 @@ assert.ok(css.includes('.training-mode-page:has(input:disabled)'));
 assert.ok(css.includes(':is(.training-mode-page,.training-mode-edge,.training-mode-face) { transition:none!important; }'));
 
 // Data and captions use the existing modal idiom, with a mask-only label when appropriate.
-assert.ok(src.includes('id:"trainingDataOpen"'));
+assert.ok(src.includes('body.append(el("button",{type:"button",id:"trainingDataOpen"'));
+assert.ok(!src.includes('body.prepend(el("button",{type:"button",id:"trainingDataOpen"'));
+assert.ok(src.indexOf('for(const key of def.keys)trainingCoreSlot(host,key,body);') <
+          src.indexOf('body.append(el("button",{type:"button",id:"trainingDataOpen"'));
 assert.ok(src.includes('id:"trainingDataDialog"'));
 assert.ok(app.includes('if(!openTrainingDataDialog())return;'));
 assert.ok(app.includes('if(on)$("trainingDataDialog")?.close()'));
