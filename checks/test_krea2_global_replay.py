@@ -634,7 +634,8 @@ def test_masked_global_replay_matches_standard_loss_gradients_and_optimizer_step
 
 @pytest.mark.parametrize("optimizer_id", ["muon_me", "polaris_me"])
 @pytest.mark.parametrize("selective", [False, True])
-def test_me_optimizer_replay_lifecycle(optimizer_id, selective):
+@pytest.mark.parametrize("batch", [1, 2, 4, 8])
+def test_me_optimizer_replay_lifecycle(optimizer_id, selective, batch):
     """Actual Krea2 replay, real factory, bounded updates and disk-format continuation.
 
     Selective is an engineering test, not yet enabled at the trainer boundary.
@@ -672,7 +673,8 @@ def test_me_optimizer_replay_lifecycle(optimizer_id, selective):
     def update(dit, driver, pairs, opt, latents, cond, seed):
         active = set(driver.selective_active_blocks()) if selective else set(range(len(pairs)))
         opt.zero_grad(set_to_none=True)
-        driver.training_loss(dit, latents, cond, torch.Generator().manual_seed(seed))
+        loss_fn = driver.training_loss if batch == 1 else driver.training_loss_batch
+        loss_fn(dit, latents, cond, torch.Generator().manual_seed(seed))
         driver.backward_training_loss()
         for i, pair in enumerate(pairs):
             for p in pair:
@@ -694,6 +696,8 @@ def test_me_optimizer_replay_lifecycle(optimizer_id, selective):
     dit, driver, pairs, opt = build()
     torch.manual_seed(51)
     latents, cond = _replay_inputs()
+    latents = latents.repeat(batch, 1, 1, 1)
+    cond = {k: v.repeat((batch,) + (1,) * (v.ndim - 1)) for k, v in cond.items()}
     before = [[p.detach().clone() for p in pair] for pair in pairs]
     update(dit, driver, pairs, opt, latents, cond, 101)
     for i, pair in enumerate(pairs):
@@ -807,7 +811,8 @@ def test_exact_selective_state_rejects_bad_anchor_and_probe_phase():
 
 @pytest.mark.parametrize("reclaim", [False, True])
 @pytest.mark.parametrize("selective", [False, True])
-def test_packed_q4_lora_with_real_global_replay_and_muon_me(reclaim, selective):
+@pytest.mark.parametrize("batch", [1, 2, 4, 8])
+def test_packed_q4_lora_with_real_global_replay_and_muon_me(reclaim, selective, batch):
     """Small real Krea2 driver graph using the packed CPU reference backend."""
     from fizgig.krea2 import refined_int4_runtime as rt
     from fizgig.families.lora import LoRALinear, TRAINABLE
@@ -844,14 +849,15 @@ def test_packed_q4_lora_with_real_global_replay_and_muon_me(reclaim, selective):
         from types import SimpleNamespace
         net = SimpleNamespace(wrapped={f"blocks.{i}.mlp.gate":b.mlp.gate for i,b in enumerate(dit.blocks)})
         driver.configure_selective_global_replay(dit,net,warmup_updates=1,reactivate_every=3)
-    latents = torch.randn(1, 2, 4, 4)
-    cond = {"hidden_states": torch.randn(1, 3, 1, 64),
-            "attention_mask": torch.tensor([[True, True, True]])}
+    latents = torch.randn(batch, 2, 4, 4)
+    cond = {"hidden_states": torch.randn(batch, 3, 1, 64),
+            "attention_mask": torch.tensor([[True, True, True]] * batch)}
     for seed in (1, 2, 3):
         opt.zero_grad(set_to_none=True)
         before = [p.detach().clone() for p in params]
-        loss, info = driver.training_loss(dit, latents, cond, torch.Generator().manual_seed(seed))
-        assert info["block_local"] and torch.isfinite(loss)
+        loss_fn = driver.training_loss if batch == 1 else driver.training_loss_batch
+        loss, info = loss_fn(dit, latents, cond, torch.Generator().manual_seed(seed))
+        assert driver._pending_block_local is not None and torch.isfinite(loss)
         driver.backward_training_loss()
         active = [p.requires_grad for p in params]
         assert all((p.grad is not None)==a for p,a in zip(params,active))
