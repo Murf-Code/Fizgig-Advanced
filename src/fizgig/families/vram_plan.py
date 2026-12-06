@@ -163,6 +163,18 @@ def _state_inventory(factors, opt, args):
     return total
 
 
+def factor_storage_bytes(desc, optimizer):
+    """Qualified native factor storage; unverified optimizer layouts stay conservative."""
+    opt = str(optimizer or "").strip().lower()
+    return 2 if (getattr(desc, "trainable_dtype", "fp32") == "bf16"
+                 and opt in ("muon_me", "adamw_me", "lion_me", "ademamix_me", "puresoap")) else 4
+
+
+def ema_shadow_gb(shapes, rank):
+    """EMAWeights and TransactionalEMA keep FP32 shadows even for BF16 factors."""
+    return EMA_BYTES * sum(max(1, int(rank)) * (o + i) for o, i in shapes) / 2**30
+
+
 def adapter_gb(shapes, rank, optimizer, *, optimizer_args="", factor_itemsize=4) -> float:
     """GB a rank-`rank` LoRA on every Linear of `shapes` holds with `optimizer`: weights, gradients, its state."""
     rank = max(1, int(rank))
@@ -503,21 +515,34 @@ def extra_gb(desc, dit_path, network_type, rank, optimizer, *, optimizer_args=""
         optimizer_args = f"{optimizer_args} polarity_history={desc.automagic_sign_window}".strip()
     if shapes:
         ref_rank, ref_opt = getattr(desc, "train_memory_recipe", None) or TRAIN_MEMORY_RECIPE
-        resident = adapter_gb(shapes, rank, opt, optimizer_args=optimizer_args) - adapter_gb(shapes, ref_rank, ref_opt)
-        scratch = step_gb(shapes, rank, opt, optimizer_args=optimizer_args) - step_gb(shapes, ref_rank, ref_opt)
+        ref_resident = adapter_gb(shapes, ref_rank, ref_opt)
+        ref_scratch = step_gb(shapes, ref_rank, ref_opt)
+        itemsize = factor_storage_bytes(desc, opt)
+        resident = adapter_gb(shapes, rank, opt, optimizer_args=optimizer_args, factor_itemsize=itemsize) - ref_resident
+        scratch = step_gb(shapes, rank, opt, optimizer_args=optimizer_args, factor_itemsize=itemsize) - ref_scratch
         d = resident + scratch
+        # Keep the old FP32 budget as a conservative floor until matched BF16
+        # whole-run CUDA peaks qualify a lower launch budget.
+        unqualified_headroom = 0.
+        if itemsize == 2:
+            legacy = (adapter_gb(shapes, rank, opt, optimizer_args=optimizer_args) - ref_resident
+                      + step_gb(shapes, rank, opt, optimizer_args=optimizer_args) - ref_scratch)
+            unqualified_headroom = max(0., legacy - d)
         if details:
             terms.append(("LoRA, gradients and optimizer state adjustment", resident))
             terms.append(("Optimizer workspace adjustment", scratch))
-            if d < ADAPTER_FLOOR_GB:
-                terms.append(("Conservative adapter floor", ADAPTER_FLOOR_GB - d))
+            if unqualified_headroom:
+                terms.append(("Uncalibrated BF16 runtime headroom", unqualified_headroom))
+            if d + unqualified_headroom < ADAPTER_FLOOR_GB:
+                terms.append(("Conservative adapter floor", ADAPTER_FLOOR_GB - d - unqualified_headroom))
         else:
-            terms.append((f"rank {int(rank)} {opt} vs the figures' rank {ref_rank} {ref_opt}", max(ADAPTER_FLOOR_GB, d)))
+            terms.append((f"rank {int(rank)} {opt} vs the figures' rank {ref_rank} {ref_opt}",
+                          max(ADAPTER_FLOOR_GB, d + unqualified_headroom)))
         if optimizer_compiles(opt, optimizer_args):
             c = _peak_weights(shapes, rank, "group") * COMPILE_BYTES[opt] / 1024 ** 3 + COMPILE_FIXED_GB
             terms.append((f"{opt} compile", c))
         if ema:
-            terms.append(("EMA", sum(max(1, int(rank)) * (o + i) for o, i in shapes) * EMA_BYTES / 1024 ** 3))
+            terms.append(("EMA", ema_shadow_gb(shapes, rank)))
     step = getattr(desc, "bucket_step", None) or 16
     for f in frozen_files or ():
         if f:
@@ -973,7 +998,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         preview_reference = train_reference
     # Absolute modeled tensor inventory, partitioned out of the existing
     # display peak by the UI. Never add these a second time to a peak.
-    ema_storage = (optimizer_inventory["weights_gib"] if ema else 0.) if optimizer_inventory and exact else None
+    ema_storage = (ema_shadow_gb(shapes, rank) if ema else 0.) if optimizer_inventory and exact else None
     from fizgig.families.hardware_plan import REPLAY_DEVICE_ALLOWANCE_GIB, REPLAY_HOST_ALLOWANCE_GIB
     return dict(ema_storage_gib=ema_storage, manual_vram_advisory=manual_vram_advisory,
                 runtime_allowance_gib=(1.0 if calibrated_replay else REPLAY_DEVICE_ALLOWANCE_GIB) if estimated is not None else None,
@@ -1039,7 +1064,7 @@ def optimizer_workspace_reference(opt, rank, args):
 
 
 def optimizer_components(desc, shapes, rank, optimizer, *, optimizer_args="", exact=False):
-    """Absolute modeled FP32 LoRA tensor inventory, not an extra charge to peak VRAM.
+    """Absolute modeled LoRA tensor inventory, not an extra charge to peak VRAM.
 
     Reuse the same state and workspace formulas as extra_gb. Unverified
     header-wide shapes are indicative only, never an exact target count.
@@ -1054,14 +1079,14 @@ def optimizer_components(desc, shapes, rank, optimizer, *, optimizer_args="", ex
         args = f"{args} polarity_history={desc.automagic_sign_window}".strip()
     # Only qualified arithmetic layouts are modeled here; preserve the existing
     # estimate for native optimizers pending a separate state-dtype audit.
-    factor_itemsize = 2 if (getattr(desc, "trainable_dtype", "fp32") == "bf16"
-                            and opt in ("muon_me", "adamw_me", "lion_me", "ademamix_me", "puresoap")) else 4
+    factor_itemsize = factor_storage_bytes(desc, opt)
     weights = factor_itemsize * sum(a*b for a,b in _factor_shapes(shapes, rank)) / 2**30
     resident = adapter_gb(shapes, rank, opt, optimizer_args=args, factor_itemsize=factor_itemsize)
     workspace = step_gb(shapes, rank, opt, optimizer_args=args, factor_itemsize=factor_itemsize)
     compile_gb = (_peak_weights(shapes, rank, "group") * COMPILE_BYTES[opt] / 2**30 + COMPILE_FIXED_GB
                   if optimizer_compiles(opt, args) else 0.0)
     return dict(optimizer=opt, rank=rank, exact_targets=bool(exact),
+                factor_storage_bytes=factor_itemsize, ema_shadow_gib=ema_shadow_gb(shapes, rank),
                 weights_gib=weights, gradients_gib=weights,
                 state_gib=max(0., resident-2*weights), workspace_gib=workspace,
                 compile_gib=compile_gb, resident_gib=resident,
