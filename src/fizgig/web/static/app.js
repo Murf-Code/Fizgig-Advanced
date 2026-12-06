@@ -22818,6 +22818,14 @@ function wire() {
     try { await loadGallery(); } catch (e) { /* the previews show when they can */ }
     go();                                    // again with the previews in (their tiles keep a fixed shape)
   });
+  $("btnReplayTests").addEventListener("click", held($("btnReplayTests"), async () => {
+    try {
+      const r = await api("/api/queue/replay-tests", runBody());
+      if (!r.ok) return showProblems(r.problems || [r.error || "Could not create replay tests."]);
+      showProblems([], `Started ${r.count} matched replay tests. Results: ${r.output_dir}`);
+      await pollRun();
+    } catch (e) { showProblems([e.message]); }
+  }));
   $("btnQueue").addEventListener("click", async () => {
     try {
       const ed = S.editQueue;

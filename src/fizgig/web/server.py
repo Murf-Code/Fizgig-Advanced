@@ -1293,6 +1293,9 @@ def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=
     name = str(values.get("LORA_NAME") or "").strip() or "my_lora"
     out_dir = str(values.get("LORA_OUTPUT_DIR") or "").strip() or default_output_dir()
     values.update(LORA_OUTPUT_DIR=out_dir, DATASET_CONFIG=os.path.join(DATASET_DIR, f"{_safe(name)}_web.toml"))
+    if values.get("__replay_bench"):
+        # Matrix-style fixed recipe: never silently change the measured layout.
+        prefs = {**prefs, "auto_reclaim_vram": "0", "send_only_block_swap": "1", "send_only_force": "1"}
     captioner = captioner_for(prefs)
     raw_ovr = prefs.get("caption_qwen_instructions")
     inputs = form.inputs(
@@ -2319,6 +2322,10 @@ def _popen(cmd):
     """As the desktop's run_subprocess: UTF-8, unbuffered, the chosen GPU, its own process group (and below-normal
     priority on Windows, so the desktop stays smooth)."""
     env = gpu_env(dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1"))
+    mode = (_run.get("values") or {}).get("__replay_bench")
+    if mode and _run.get("stage") == "Training":
+        env.update(FIZGIG_REPLAY_BENCH=str(mode), FIZGIG_REPLAY_WARMUP="5",
+                   FIZGIG_REPLAY_STEPS="20", FIZGIG_REPLAY_PARITY_AT="1", FIZGIG_PHASE_TIMING="0")
     kw = {}
     if os.name == "nt":
         kw["creationflags"] = (subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
@@ -2373,6 +2380,27 @@ def _progress_dict(upd):
 
 
 def _run_stages(stages, out_dir):
+    mode = (_run.get("values") or {}).get("__replay_bench")
+    if not mode:
+        return _run_stages_inner(stages, out_dir)
+    from fizgig.web import replay_queue
+    # The sampler is independent of the trainer and stopped even after failure.
+    with replay_queue.telemetry(out_dir, gpu_env(dict(os.environ))):
+        try:
+            return _run_stages_inner(stages, out_dir)
+        finally:
+            with _lock:
+                log_path = _run_log.get("path")
+                if _run_log.get("file"):
+                    _run_log["file"].flush()
+            if log_path and os.path.isfile(log_path):
+                try:
+                    shutil.copyfile(log_path, os.path.join(out_dir, "training.log"))
+                except OSError:
+                    logger.exception("Could not copy replay benchmark log")
+
+
+def _run_stages_inner(stages, out_dir):
     from fizgig.training.progress import TrainingProgressTracker
     append_log(f"\n=== Fizgig run, {datetime.datetime.now():%Y-%m-%d %H:%M:%S} ===\n")
     with _lock:
@@ -2462,6 +2490,13 @@ def _run_stages(stages, out_dir):
                         if upd.get("kind") == "training":
                             history.feed_loss(_run.get("history_id"), upd.get("epoch"), upd.get("average_loss_text"))
         ret = proc.wait()
+        mode = (_run.get("values") or {}).get("__replay_bench")
+        if mode and stage.name == "Training" and ret == 0:
+            from fizgig.web import replay_queue
+            problem = replay_queue.check_artifact(out_dir, mode)
+            if problem:
+                append_log("\n[replay-bench] " + problem + "\n")
+                ret = 1
         with _lock:
             stopped = _run["state"] == "stopped"
         if stopped:
@@ -2478,6 +2513,10 @@ def _run_stages(stages, out_dir):
             with _lock:
                 _run.update(state="failed", proc=None, ended_at=time.time())
             history.end(_run.get("history_id"), "failed", _run.get("progress"))
+            if (_run.get("values") or {}).get("__replay_bench"):
+                push_notifications.emit("oom" if kind else "failed", _run.get("lora"))
+                webqueue.hold("Replay experiment failed; inspect the log before continuing matched tests.")
+                return
             if kind and _oom_recover(kind, stage.name, mem.plan):
                 return                           # it carries on by itself: the queue waits for that run
             push_notifications.emit("oom" if kind else "failed", _run.get("lora"))
@@ -5272,10 +5311,45 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json({"error": f"{name} is already there."}, 400)
                 os.makedirs(new)
                 return self.json({"ok": True, "path": new})
+            if path == "/api/queue/replay-tests":
+                from fizgig.web import replay_queue
+                from fizgig.krea2.refined_int4_archive import pin_launch
+                folder = str(b.get("image_folder") or "").strip()
+                if b.get("family") != "krea2":
+                    return self.json({"error": "Select Krea 2 and a captioned dataset."}, 400)
+                problem = replay_queue.dataset_problem(folder)
+                if problem:
+                    return self.json({"error": problem}, 400)
+                if any(h.get("share") for h in (load_prefs().get("helpers") or [])):
+                    return self.json({"error": "Disable shared training helpers for matched replay tests."}, 400)
+                with _claim:
+                    with _lock:
+                        if _run["state"] in ("starting", "running", "paused") or (_run["proc"] is not None and _run["proc"].poll() is None):
+                            return self.json({"error": "Finish or stop the current run first."}, 400)
+                    if webqueue.status()["items"]:
+                        return self.json({"error": "Finish or clear the existing queue first."}, 400)
+                    group = os.path.join(default_output_dir(), "replay_4070ti", datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(3))
+                    entries = []
+                    for vals in replay_queue.settings(group):
+                        _, inputs, plan = _plan("krea2", vals, folder)
+                        if plan.problems:
+                            return self.json({"problems": plan.problems}, 400)
+                        vals = pin_launch(vals, inputs.get("models") or {})
+                        out, name = inputs["LORA_OUTPUT_DIR"], inputs["LORA_NAME"]
+                        if os.path.exists(out) or name_taken(vals, inputs):
+                            return self.json({"error": "Replay test output already exists."}, 400)
+                        entries.append(("krea2", vals, folder, name, out))
+                    items = webqueue.add_many_held(entries)
+                webqueue.release(_queue_starter)
+                return self.json({"ok": True, "count": len(items), "output_dir": group})
             if path in ("/api/queue/add", "/api/queue/update"):   # Add to queue (or a queued run edited): checked
                 fam, vals, folder = b.get("family", ""), b.get("values") or {}, b.get("image_folder") or ""  # like Start
                 editing = str(b.get("id") or "") if path == "/api/queue/update" else ""
                 existing = webqueue.get(editing) if editing else None
+                if existing and (existing.get("values") or {}).get("__replay_bench"):
+                    return self.json({"error": "Replay test recipes are fixed; do not edit individual arms."}, 400)
+                if vals.get("__replay_bench"):
+                    return self.json({"error": "Use Start replay tests to create matched experiment jobs."}, 400)
                 if path == "/api/queue/update" and existing is None:
                     return self.json({"error": "That run has left the queue (it started, or was removed) - add "
                                                "this as a new one instead."}, 400)
