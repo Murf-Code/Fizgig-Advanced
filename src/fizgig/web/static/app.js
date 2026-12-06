@@ -1039,8 +1039,8 @@ function trainingCoffeeGlyphs(frame,rows) {
     glyphs.push({x:x+1,y:rim+y,ch,color:ch==="#"||ch==="1"?"#e8e8e8":y===1&&"~-".includes(ch)?"#eaa258":"#b78491"});
   }
   const steamColors=["#b78491","#a478a2","#8a68ab","#7358b6","#604b9c","#5040a6","#4e3fa9","#392a29"];
-  for(let w=0;w<2;w++){
-    const age=(frame+w*4)%8;
+  for(let w=0;w<2;w++)for(let p=0;p<3;p++){
+    const age=(frame+w*4+p*2)%8;
     const x=4+w*4+Math.round(Math.sin(age*Math.PI/3));
     glyphs.push({x,y:rim-1-age,ch:["(","s",")","~","(",")",".","."][age],color:steamColors[age]});
   }
