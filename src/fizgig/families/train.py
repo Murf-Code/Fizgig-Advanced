@@ -4099,6 +4099,16 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             pending = 0                    # every parameter already stepped from its own gradient hook
             lr_acc.clear()
             return
+        # Each backward was divided by the configured accumulation count.
+        # A short window needs the mean of the completed backwards instead.
+        # Keep the batch-1 LoRA correction local to Krea 2; no gradient is
+        # created for a suspended parameter and full windows are unchanged.
+        if (desc.key == "krea2" and bsz == 1 and ftr is None and not slider
+                and str(network_type).lower() == "lora" and 0 < pending < accum):
+            scale = accum / pending
+            for p in params:
+                if p.grad is not None:
+                    p.grad.mul_(scale)
         pre = checked_clip_grad_norm(params, max_grad_norm, f"step {global_step + 1}")
         if max_grad_norm:
             _later(_gn_done, gn=pre, clip=bool(adaptive is not None and adaptive.clip_signal))   # read next step

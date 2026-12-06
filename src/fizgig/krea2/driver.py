@@ -701,7 +701,6 @@ class Krea2Driver(FamilyDriver):
 
             # Recompute one block at a time in reverse order. Each replay receives the downstream gradient, so the
             # LoRA gradients are the same chain-rule gradients as an ordinary full-model backward pass.
-            from contextlib import nullcontext
             scope = nullcontext
             if getattr(dit, "_refined_int4", False):
                 from fizgig.krea2.refined_int4_runtime import replay_scope
