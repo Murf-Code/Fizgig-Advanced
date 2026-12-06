@@ -200,3 +200,26 @@ assert.ok(source.includes("Could not refresh training settings:"),"Expose form r
   }
   console.log(scenarios+" training form indexing and group visibility cases passed.");
 }
+
+ // Compact disclosure renders the actual launch budget separately from
+ // training estimates, including shortfalls and unknown telemetry.
+ {
+   const compact = vm.runInNewContext(extract("function compactLaunchDetails(", "function launchAdvancedDetails(")+"\ncompactLaunchDetails",
+     {el,vramPlanLabel:()=> "Auto: INT8 · Block swap: Auto (26 blocks)"});
+   const flatten=n=>[n.textContent,...n.children.flatMap(flatten)].join(" ");
+   const plan={margin_gb:.3};
+   const info={peak:9.85,free:10.8,budget:10.74,hostPeak:32.07,hostFree:49.04,
+     rows:[],warnings:[{text:"Tight VRAM fit — usage may vary",tone:"caution"}]};
+   let view=compact(plan,info);
+   assert.match(flatten(view),/9\.85 GiB \/ 10\.80 GiB available/);
+   assert.match(flatten(view),/Remaining launch headroom 0\.06 GiB/);
+   assert.match(flatten(view),/32\.07 GiB \/ 49\.04 GiB available/);
+   assert.match(flatten(view),/Tight VRAM fit/);
+   view=compact(plan,{...info,budget:11.2});
+   assert.match(flatten(view),/Launch budget shortfall 0\.40 GiB/);
+   view=compact(plan,{...info,free:null,hostFree:null});
+   assert.doesNotMatch(flatten(view),/Remaining launch headroom|NaN/);
+   assert.ok(source.includes("detail.append(advanced);"));
+   assert.ok(source.includes("advanced.append(residency);"));
+   console.log("Compact launch summary and retained advanced diagnostics passed.");
+ }

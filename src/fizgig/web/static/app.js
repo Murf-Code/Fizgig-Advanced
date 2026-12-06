@@ -2844,6 +2844,52 @@ function showVramPlan(note, plan) {
   detail.append(memoryPlannerDetails(plan,summary)); panel.append(detail); live.append(panel);
 }
 
+// Compact launch summary: keep the full source diagnostics one level deeper.
+function compactLaunchDetails(plan, info) {
+  const fmt = n => n.toFixed(2)+" GiB";
+  const known = n => Number.isFinite(n) && n >= 0;
+  const body = el("div",{class:"launch-memory-compact"});
+  const row = (label,value,tone="") => body.append(el("div",{class:"block-memory-row"},
+    el("span",{text:label}),el("b",{class:tone?"block-memory-"+tone:"",text:value})));
+  const meter = (label, used, available, fallback) => {
+    const valid = known(used) && known(available);
+    row(label, valid ? fmt(used)+" / "+fmt(available)+" available" : fallback,
+      valid && used > available ? "danger" : "");
+    if (valid && available > 0) {
+      const track = el("div",{class:"launch-memory-track","aria-hidden":"true"});
+      const fill = el("div",{class:"launch-memory-fill"+(used>available?" over":"")});
+      fill.style.width = Math.min(100,100*used/available)+"%";
+      track.append(fill); body.append(track);
+    }
+  };
+  row("Configuration",vramPlanLabel(plan));
+  meter("Training VRAM",info.peak,info.free,
+    info.rows.find(r=>r.label==="Training VRAM")?.value || "Estimate unavailable");
+  if (known(info.hostPeak) || known(info.hostFree))
+    meter("System RAM (launch budget)",info.hostPeak,info.hostFree,
+      info.rows.find(r=>r.label==="System RAM")?.value || "Estimate unavailable");
+  const policy = el("div",{class:"launch-memory-policy"});
+  body.append(policy);
+  if (known(info.budget)) row("Conservative launch budget",fmt(info.budget));
+  if (known(plan.margin_gb)) row("Safety margin",fmt(plan.margin_gb));
+  if (known(info.free) && known(info.budget)) {
+    const spare = info.free-info.budget;
+    row(spare < 0 ? "Launch budget shortfall" : "Remaining launch headroom",
+      fmt(Math.abs(spare)),spare < 0 ? "danger" : spare < .5 ? "caution" : "good");
+  }
+  for (const warning of info.warnings)
+    body.append(el("div",{class:"block-memory-warning block-memory-"+warning.tone,text:warning.text}));
+  return body;
+}
+
+function launchAdvancedDetails() {
+  const detail = el("details",{class:"launch-memory-advanced"},
+    el("summary",{text:"Advanced diagnostics"}));
+  detail.open = !!S._vramAdvancedDetailsOpen;
+  detail.addEventListener("toggle",()=>{if(detail.isConnected) S._vramAdvancedDetailsOpen=detail.open;});
+  return detail;
+}
+
 // Shared planner disclosure, with unmodified source quantities. These values
 // are not additive allocations; launch policy is separate from display peak.
 function memoryPlannerDetails(plan, summary, {consolidated=false}={}) {
@@ -3244,8 +3290,11 @@ function renderTotalVram(host, plan) {
       const detail = el("details",{class:"total-vram-detail"},el("summary",{text:"Launch & memory details"}));
       detail.open = !!S._vramDetailsOpen;
       detail.addEventListener("toggle",()=>{S._vramDetailsOpen=detail.open;});
-      detail.append(memoryPlannerDetails(plan,info,{consolidated:true}));
-      if (plan.auto_no_fit) detail.append(el("div",{class:"optimizer-vram-sub",text:"Auto: no fitting configuration within the launch budget."}));
+      detail.append(compactLaunchDetails(plan,info));
+      const advanced = launchAdvancedDetails();
+      advanced.append(memoryPlannerDetails(plan,info,{consolidated:true}));
+      if (plan.auto_no_fit) advanced.append(el("div",{class:"optimizer-vram-sub",text:"Auto: no fitting configuration within the launch budget."}));
+      detail.append(advanced);
       lower.append(detail); lower.hidden=false;
     }
     return;
@@ -3327,17 +3376,19 @@ function renderTotalVram(host, plan) {
   const detail = el("details",{class:"total-vram-detail"},el("summary",{text:"Launch & memory details"}));
   detail.open = wasOpen;
   detail.addEventListener("toggle",()=>{S._vramDetailsOpen=detail.open;});
-  detail.append(...secondary);
-  detail.append(memoryPlannerDetails(plan,plannerSummary,{consolidated:true}));
+  detail.append(compactLaunchDetails(plan,plannerSummary));
+  const advanced = launchAdvancedDetails();
+  advanced.append(...secondary);
+  advanced.append(memoryPlannerDetails(plan,plannerSummary,{consolidated:true}));
   if (c.launchFree !== null) {
-    detail.append(el("div",{class:"optimizer-vram-sub",text:"Configured safety margin: "+fmt(plan.margin_gb || 0)+
+    advanced.append(el("div",{class:"optimizer-vram-sub",text:"Configured safety margin: "+fmt(plan.margin_gb || 0)+
       " · additional conservative difference: "+fmt(Math.max(0,c.launchRequired-c.total-(plan.margin_gb || 0)))}));
   }
   if (plan.display_calibration === "matched_replay_delta") {
-    detail.append(el("div",{class:"optimizer-vram-sub",text:"Matched replay estimate: both precisions use the native training reference; Refined INT4 adjusts for paired reserved-memory observations and resident weight bytes. Not a measured dedicated-memory peak. Training display excludes preview-only allowances."}));
-    if (plan.runtime_allowance_gib > 0) detail.append(el("div",{class:"optimizer-vram-sub",text:fmt(plan.runtime_allowance_gib)+" unmeasured device allowance retained in conservative launch model, not an additional measured allocation."}));
+    advanced.append(el("div",{class:"optimizer-vram-sub",text:"Matched replay estimate: both precisions use the native training reference; Refined INT4 adjusts for paired reserved-memory observations and resident weight bytes. Not a measured dedicated-memory peak. Training display excludes preview-only allowances."}));
+    if (plan.runtime_allowance_gib > 0) advanced.append(el("div",{class:"optimizer-vram-sub",text:fmt(plan.runtime_allowance_gib)+" unmeasured device allowance retained in conservative launch model, not an additional measured allocation."}));
   }
-  if (launchWarning) detail.append(el("div",{class:"optimizer-vram-sub",text:launchWarning}));
+  if (launchWarning) advanced.append(el("div",{class:"optimizer-vram-sub",text:launchWarning}));
   const keys = (S.fam?.form?.sections || []).flatMap(s=>s.rows || []).filter(Boolean).map(r=>r.key);
   const actions = vramReductionActions(plan,c,S.values,keys);
   if (actions.length) {
@@ -3353,24 +3404,25 @@ function renderTotalVram(host, plan) {
   }
   if (!plan.exact_targets || plan.provisional) lower.append(el("div",{class:"optimizer-vram-sub",text:
     [plan.provisional ? "Estimated, not measured" : "",!plan.exact_targets ? "Target inventory unverified" : ""].filter(Boolean).join(" · ")}));
-  detail.append(residency);
+  advanced.append(residency);
   updateVramResidency(residency,plan);
-  detail.append(el("div",{class:"optimizer-vram-sub",text:plan.display_calibration === "matched_replay_delta" ?
+  advanced.append(el("div",{class:"optimizer-vram-sub",text:plan.display_calibration === "matched_replay_delta" ?
     "Common provisional training reference plus modeled precision, rank, optimizer and EMA changes. Launch budget remains separate." : plan.provisional ?
     (Number.isFinite(plan.display_peak_gb) ? "Provisional measured reference plus modeled rank, optimizer and EMA changes. Reductions are not validated peak savings; the conservative launch budget is unchanged." :
      "Provisional combined phase estimate; component allocations are not separately calibrated.") :
     c.aggregate ? "Combined estimate; detailed allocation breakdown unavailable." :
     "Baseline includes model and reference training. Adjustments are relative, not separate absolute allocations."}));
-  if (c.adjusted) detail.append(el("div",{class:"optimizer-vram-sub",text:"Reductions are already subtracted from the baseline segment."}));
+  if (c.adjusted) advanced.append(el("div",{class:"optimizer-vram-sub",text:"Reductions are already subtracted from the baseline segment."}));
   for (const [label,value] of c.reductions) {
-    detail.append(el("div",{class:"total-vram-item total-vram-reduction"},
+    advanced.append(el("div",{class:"total-vram-item total-vram-reduction"},
       el("span",{text:"−","aria-hidden":"true"}),el("span",{text:label}),el("b",{text:"−"+fmt(-value)})));
   }
   const weights = vramWeightResidency(plan);
-  if (weights && weights.hostMasters !== null && !Number.isFinite(plan.storage_components?.host_masters_gib)) detail.append(el("div",{class:"optimizer-vram-sub",
+  if (weights && weights.hostMasters !== null && !Number.isFinite(plan.storage_components?.host_masters_gib)) advanced.append(el("div",{class:"optimizer-vram-sub",
     text:"CPU master weight copies: "+fmt(weights.hostMasters)+" (includes overlapping ring copies; not additive to GPU storage)."}));
-  detail.append(el("div",{class:"optimizer-vram-sub",text:"Block swap is already included in the training peak. Main-block GPU storage is partitioned out of the reference segment where possible; other training memory is a combined residual, not individually measured allocations. Offloaded weights are not added to the GPU total."}));
-  detail.append(el("div",{class:"optimizer-vram-sub",text:"Capacity bar includes device-wide existing VRAM use (installed minus free), not a per-app measurement. Explicit launch margin is separate. The fixed track represents installed GPU capacity; black is unused estimated capacity, and a red extension beyond its right edge indicates estimated overflow. Spill risk compares training to currently free VRAM. Other memory is a residual, not measured activation/CUDA allocations. Optimizer workspace is a transient peak shown separately in Optimizer. Actual training peaks and Windows shared-memory behavior may differ."}));
+  advanced.append(el("div",{class:"optimizer-vram-sub",text:"Block swap is already included in the training peak. Main-block GPU storage is partitioned out of the reference segment where possible; other training memory is a combined residual, not individually measured allocations. Offloaded weights are not added to the GPU total."}));
+  advanced.append(el("div",{class:"optimizer-vram-sub",text:"Capacity bar includes device-wide existing VRAM use (installed minus free), not a per-app measurement. Explicit launch margin is separate. The fixed track represents installed GPU capacity; black is unused estimated capacity, and a red extension beyond its right edge indicates estimated overflow. Spill risk compares training to currently free VRAM. Other memory is a residual, not measured activation/CUDA allocations. Optimizer workspace is a transient peak shown separately in Optimizer. Actual training peaks and Windows shared-memory behavior may differ."}));
+  detail.append(advanced);
   lower.append(detail);
 }
 

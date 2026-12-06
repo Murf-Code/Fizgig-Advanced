@@ -6347,6 +6347,17 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 .vram-spill-muted { color:var(--text-secondary); }
 .total-vram-detail { font-size:11px; color:var(--text-secondary); }
 .total-vram-detail summary { cursor:pointer; }
+.total-vram-detail > summary { padding:7px 9px; border:1px solid var(--border); border-radius:6px; color:var(--text-primary); font-weight:600; }
+.total-vram-detail > summary:hover, .launch-memory-advanced > summary:hover { color:var(--text-primary); background:var(--surface-hover,transparent); }
+.launch-memory-compact { display:grid; gap:6px; padding:8px 2px; }
+.launch-memory-compact .block-memory-row { gap:12px; }
+.launch-memory-track { height:5px; border-radius:4px; overflow:hidden; background:var(--border); }
+.launch-memory-fill { height:100%; border-radius:4px; background:var(--accent); }
+.launch-memory-fill.over { background:var(--danger,#e66b73); }
+.launch-memory-policy { border-top:1px solid var(--border); margin-top:3px; }
+.launch-memory-advanced { border-top:1px solid var(--border); padding:7px 2px 0; }
+.launch-memory-advanced > summary { padding:4px 0; }
+.launch-memory-advanced > div { margin-top:5px; }
 .total-vram-detail[open] > div { margin-top:4px; }
 
 /* One compact memory panel, three selectable views. Retained nodes slide between estimates. */
