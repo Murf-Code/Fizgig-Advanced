@@ -722,6 +722,8 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         reason = ("Provisional joint RAM/VRAM estimate from Phase 13–16 and exact block storage"
                   if run.get("global_replay") else
                   "Provisional Standard estimate: full checkpoint boundaries, replay anchor and native training floor; not a measured Standard peak")
+        if pictures > 1:
+            reason += "; fixed batch activation cost is provisional, not CUDA-qualified"
         if estimated.status != "fits":
             reason += "; " + estimated.reason
     elif precision == "refined_int4":
@@ -924,6 +926,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     # Preserve Auto (including previously resolved Auto) and batch policies.
     manual_storage = storage_shortfalls(display_storage, free_gb, host["host_available_gib"])
     manual_vram_advisory = bool(desc.key == "krea2" and p in ("int8", "refined_int4")
+        and not (pictures > 1 and (p == "refined_int4" or batched_native))
         and not auto_requested and not run.get("refined_auto_resolved") and not run.get("auto_batch")
         and exact and display_storage and not manual_storage
         and not eligibility_reason and host_fit is not False
