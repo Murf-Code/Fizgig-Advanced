@@ -933,3 +933,62 @@ def test_batched_replay_clears_failed_readout_and_discard():
     driver.discard_training_loss()
     assert driver._pending_block_local is None
     assert all(p.grad is None for p in dit.parameters())
+
+
+@pytest.mark.parametrize("batch", [2, 4, 8])
+def test_compact_vesper_updates_from_batched_replay(batch):
+    from fizgig.training import vesper
+    from fizgig.training.optimizers import create_optimizer, polora_pairs
+    torch.manual_seed(328)
+    dit, net = _polora_lora_dit()
+    driver = Krea2Driver()
+    driver.set_options({"training_method": "global_replay", "selective_block_check": "1"})
+    driver.configure_selective_global_replay(dit, net, warmup_updates=1, reactivate_every=3)
+    pairs = polora_pairs(net)
+    opt, _ = create_optimizer("lora_tsd", pairs, .005, vesper.COMPACT_ARGS)
+    opt.set_adapter_scales([1.] * len(pairs))
+    assert opt.clips_internally
+    latents = torch.randn(batch, 2, 4, 4)
+    cond = {"hidden_states": torch.randn(batch, 3, 1, 16),
+            "attention_mask": torch.ones(batch, 3, dtype=torch.bool)}
+    for seed in (1, 2):
+        opt.zero_grad(set_to_none=True)
+        if seed == 2:
+            driver._selective_active = {0, 2}
+            driver._set_selective_active_parameters()
+        active = set(driver.selective_active_blocks())
+        before = [[p.detach().clone() for p in pair] for pair in pairs]
+        loss, _ = driver.training_loss_batch(dit, latents, cond, torch.Generator().manual_seed(seed))
+        assert torch.isfinite(loss)
+        driver.backward_training_loss()
+        for index, pair in enumerate(pairs):
+            assert all((p.grad is not None) == (index in active) for p in pair)
+        opt.step()
+        for index, pair in enumerate(pairs):
+            assert all(torch.isfinite(p).all() for p in pair)
+            if index not in active:
+                assert all(torch.equal(p, q) for p, q in zip(pair, before[index]))
+        # This small graph exercises actual compact optimizer math, not the
+        # 28-block dual-selector qualification gate of the production trainer.
+        driver.finish_selective_optimizer_step(None)
+
+def test_loss_watch_replay_coefficients_and_empty_retained_batch():
+    from fizgig.families.loss_watch import Watch
+    class FakeWatch:
+        def is_excluded(self, keys):
+            return keys == ["excluded"]
+        def multiplier(self, keys):
+            return 2.
+    watch = object.__new__(Watch)
+    watch.watch = FakeWatch()
+    watch.reg = {"reg"}
+    per = torch.tensor([2., 9., 4.], requires_grad=True)
+    scaled, raw, kept, coeff = watch.weigh({"per": per}, ["image", "excluded", "reg"],
+        {"reg"}, .25, coefficients=True)
+    assert kept == [0, 2]
+    assert coeff == [1., 0., .125]
+    assert float(raw) == 3.
+    scaled.backward()
+    torch.testing.assert_close(per.grad, torch.tensor(coeff))
+    assert watch.weigh({"per": torch.tensor([2.])}, ["excluded"], coefficients=True)[2:] == ([], [0.])
+    assert watch.weigh({"per": torch.tensor([2.])}, ["image"], coefficients=True)[2:] == ([0], [2.])
