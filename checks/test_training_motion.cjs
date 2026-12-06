@@ -110,3 +110,27 @@ assert.match(css,/\.fg-startup-combined \.fg-wait-content:has\(> \.fg-wait-pigeo
 assert.match(css,/\.fg-startup-combined \.fg-wait-pigeon\s*\{[^}]*grid-column:2;[^}]*height:100%; max-height:none/);
 assert.match(css,/\.fg-startup-combined \.fg-wait-content:has\(> \.fg-wait-pigeon\) > \.fg-wait-message\s*\{[^}]*grid-column:1;[^}]*text-align:center/);
 assert.match(css,/\.fg-pigeon-frame\s*\{[^}]*object-fit:contain/);
+
+// The coffee is painted with ASCII glyphs on the existing pigeon frames,
+// not a raster overlay or independently scheduled animation.
+{
+  const data=JSON.parse(fs.readFileSync(path.join(root,"pigeon-frames.json"),"utf8"));
+  const source=app.slice(app.indexOf("const PIGEON_COFFEE_COLS="),app.indexOf("function trainingWaitingContent("));
+  const coffee=new Function(source+"\nreturn {trainingCoffeeGlyphs,PIGEON_COFFEE_COLS};")();
+  const frames=Array.from({length:8},(_,i)=>coffee.trainingCoffeeGlyphs(i,data.rows));
+  const rim=data.rows-6;
+  const stable=frames[0].filter(g=>g.y>=rim&&g.y!==rim+1);
+  for(const glyphs of frames){
+    assert.ok(glyphs.every(g=>g.x>=0&&g.x<coffee.PIGEON_COFFEE_COLS&&g.y>=0&&g.y<data.rows&&/^[\x20-\x7e]$/.test(g.ch)));
+    assert.deepEqual(glyphs.filter(g=>g.y>=rim&&g.y!==rim+1),stable);
+    assert.equal(glyphs.filter(g=>g.y===rim+3&&"#1".includes(g.ch)).map(g=>g.ch).join(""),"#1");
+    assert.equal(Math.max(...glyphs.map(g=>g.y)),data.rows-1);
+    assert.equal(glyphs.filter(g=>g.y<rim).length,6);
+  }
+  assert.equal(new Set(frames.map(g=>JSON.stringify(g.filter(p=>p.y<rim)))).size,8);
+  assert.deepEqual(coffee.trainingCoffeeGlyphs(8,data.rows),frames[0]);
+  assert.ok(app.includes("width:(cols+PIGEON_COFFEE_COLS)*12,height:rows*18"));
+  assert.ok(app.includes("ctx.fillText(glyph.ch,glyph.x*12+6,glyph.y*18+9)"));
+  console.log("ASCII coffee: grounded mug, #1, six rising steam glyphs and seamless eight-frame loop passed.");
+}
+
