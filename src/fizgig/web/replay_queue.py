@@ -111,6 +111,44 @@ def telemetry(out_dir, env):
                 proc.wait()
 
 
+def paired_speed_results(root):
+    """ABBA speed comparison: reject mismatched initialization, order and layout."""
+    import statistics
+    reports = []
+    for label, mode in ARMS[:4]:
+        path = Path(root) / label / ("replay-" + mode + ".json")
+        if not path.is_file():
+            return {"status": "incomplete"}
+        problem = check_artifact(path.parent, mode)
+        if problem:
+            return {"status": "invalid", "reason": problem}
+        reports.append(json.loads(path.read_text(encoding="utf-8")))
+    first = reports[0]
+    for report in reports[1:]:
+        if report.get("initial_sha256") != first.get("initial_sha256") or report.get("metadata") != first.get("metadata"):
+            return {"status": "unmatched", "reason": "Initial adapter or run metadata differ."}
+        if [(r["step"], r["item_sha256"]) for r in report["rows"]] != [(r["step"], r["item_sha256"]) for r in first["rows"]]:
+            return {"status": "unmatched", "reason": "Measured item order differs."}
+    pairs = []
+    for ai, bi in ((0,1), (3,2)):
+        a = [r for r in reports[ai]["rows"] if r["warm"]]
+        b = [r for r in reports[bi]["rows"] if r["warm"]]
+        if len(a) != 20 or len(b) != 20:
+            return {"status": "invalid", "reason": "Incomplete warm sample."}
+        for x,y in zip(a,b):
+            xr,yr = x["residency"],y["residency"]
+            if xr["retained_count"] != 0 or yr["retained_count"] != 8 or xr["block_d2h_bytes"] != yr["block_d2h_bytes"] + yr["retained_bytes"] or xr["final_d2h_bytes"] != yr["final_d2h_bytes"]:
+                return {"status": "invalid", "reason": "Snapshot payload mismatch."}
+        am,bm = statistics.median(r["seconds"] for r in a),statistics.median(r["seconds"] for r in b)
+        pairs.append(dict(baseline=ARMS[ai][0], candidate=ARMS[bi][0], baseline_median=am,
+                          candidate_median=bm, percent_faster=100*(am-bm)/am,
+                          paired_median_seconds_saved=statistics.median(x["seconds"]-y["seconds"] for x,y in zip(a,b)),
+                          baseline_p90=reports[ai]["summary"].get("p90_seconds"),
+                          candidate_p90=reports[bi]["summary"].get("p90_seconds")))
+    return {"status": "matched", "pairs": pairs, "threshold_percent": 3.0,
+            "repeatable_speed_gate": all(p["percent_faster"] >= 3.0 for p in pairs)}
+
+
 def export_results(group, *, compare=False):
     """Export only the known arm logs/reports; retain raw weights and tensors locally."""
     import tempfile
@@ -163,6 +201,12 @@ def export_results(group, *, compare=False):
             comparison_path = root / "gradient-comparisons.json"
             if comparison_path.is_file():
                 archive.write(comparison_path, "Results-Summary/gradient-comparisons.json")
+            if not legacy and compare:
+                try:
+                    speed = paired_speed_results(root)
+                except (OSError, ValueError, KeyError, TypeError, ZeroDivisionError) as exc:
+                    speed = {"status": "invalid", "reason": str(exc)}
+                archive.writestr("Results-Summary/paired-speed.json", json.dumps(speed, indent=2))
             archive.writestr("Results-Summary/manifest.json", json.dumps(manifest, indent=2))
         os.replace(temp, target)
     finally:

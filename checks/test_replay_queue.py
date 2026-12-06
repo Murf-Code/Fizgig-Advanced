@@ -70,3 +70,50 @@ def test_candidate_requires_bounded_eight_inputs(tmp_path):
     data["rows"][0]["residency"]["retained_bytes"] += 1
     p.write_text(json.dumps(data))
     assert replay_queue.check_artifact(tmp_path, "keep-blocks")
+
+
+def test_paired_speed_gate(tmp_path):
+    import json
+    for label, mode in replay_queue.ARMS[:4]:
+        arm = tmp_path / label
+        arm.mkdir()
+        candidate = mode == "keep-blocks"
+        retained = 288*1024*1024 if candidate else 0
+        rows = [dict(step=i, item_sha256=str(i), warm=i>=5, seconds=5.5 if candidate else 6.0,
+                     residency=dict(retained_count=8 if candidate else 0, retained_bytes=retained,
+                         block_d2h_bytes=1008*1024*1024-retained, final_d2h_bytes=36*1024*1024)) for i in range(25)]
+        (arm / ("replay-"+mode+".json")).write_text(json.dumps(dict(initial_sha256="same", metadata={"seed":42},
+                                    summary={"n":20}, rows=rows)))
+    report = replay_queue.paired_speed_results(tmp_path)
+    assert report["status"] == "matched" and report["repeatable_speed_gate"]
+
+
+def test_stage_wrapper_exports_before_releasing_queue(tmp_path, monkeypatch):
+    import ast
+    import contextlib
+    import os
+    import shutil
+    import threading
+    from pathlib import Path
+    events = []
+    @contextlib.contextmanager
+    def telemetry(*args):
+        events.append("start")
+        yield
+        events.append("stop")
+    monkeypatch.setattr(replay_queue, "telemetry", telemetry)
+    monkeypatch.setattr(replay_queue, "export_results", lambda *a, **k: events.append("export") or "zip")
+    class Q:
+        def on_run_ended(self, *a):
+            events.append("queue")
+        def hold(self, *a):
+            events.append("hold")
+    path = Path(replay_queue.__file__).parent / "server.py"
+    node = next(n for n in ast.parse(path.read_text(encoding="utf-8")).body
+                if isinstance(n, ast.FunctionDef) and n.name == "_run_stages")
+    ns = dict(_run={"values":{"__replay_bench":"baseline"}}, _lock=threading.Lock(), _run_log={},
+              gpu_env=lambda e:e, os=os, shutil=shutil, _run_stages_inner=lambda *a:True,
+              append_log=lambda *a:None, logger=replay_queue.logger, webqueue=Q(), _queue_starter=None)
+    exec(compile(ast.Module(body=[node], type_ignores=[]), str(path), "exec"), ns)
+    ns["_run_stages"]([], str(tmp_path / "arm"))
+    assert events == ["start", "stop", "export", "queue"]

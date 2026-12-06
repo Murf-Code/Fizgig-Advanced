@@ -2389,26 +2389,29 @@ def _run_stages(stages, out_dir):
     if not mode:
         return _run_stages_inner(stages, out_dir)
     from fizgig.web import replay_queue
-    # The sampler is independent of the trainer and stopped even after failure.
-    with replay_queue.telemetry(out_dir, gpu_env(dict(os.environ))):
+    # Export after sampler teardown, even when the inner stage returns early.
+    with _lock:
+        log_path = _run_log.get("path")
+        lora = _run.get("lora")
+    completed = False
+    try:
+        with replay_queue.telemetry(out_dir, gpu_env(dict(os.environ))):
+            completed = _run_stages_inner(stages, out_dir) is True
+    finally:
         try:
-            _run_stages_inner(stages, out_dir)
-        finally:
             with _lock:
-                log_path = _run_log.get("path")
-                if _run_log.get("file"):
+                if _run_log.get("path") == log_path and _run_log.get("file"):
                     _run_log["file"].flush()
             if log_path and os.path.isfile(log_path):
-                try:
-                    shutil.copyfile(log_path, os.path.join(out_dir, "training.log"))
-                except OSError:
-                    logger.exception("Could not copy replay benchmark log")
-    try:
-        # Export after the sampler stops, not inside the measured window.
-        archive = replay_queue.export_results(os.path.dirname(out_dir), compare=os.path.basename(out_dir) == replay_queue.ARMS[-1][0])
-        logger.info("Replay results archive ready: %s", archive)
-    except Exception:
-        logger.exception("Could not export compact replay benchmark results")
+                shutil.copyfile(log_path, os.path.join(out_dir, "training.log"))
+            archive = replay_queue.export_results(os.path.dirname(out_dir), compare=os.path.basename(out_dir) == replay_queue.ARMS[-1][0])
+            append_log("\n[replay-bench] Compact results: " + str(archive) + "\n")
+        except Exception:
+            logger.exception("Could not export compact replay benchmark results")
+            webqueue.hold("Replay export failed; inspect the log before continuing.")
+            completed = False
+        if completed:
+            webqueue.on_run_ended("finished", lora, _queue_starter)
 
 
 def _run_stages_inner(stages, out_dir):
@@ -2566,10 +2569,14 @@ def _run_stages_inner(stages, out_dir):
         return
     history.end(_run.get("history_id"), "paused" if paused else "finished", _run.get("progress"))
     push_notifications.emit("paused" if paused else "finished", _run.get("lora"))
-    webqueue.on_run_ended("paused" if paused else "finished", _run.get("lora"), _queue_starter)
+    replay_completed = not paused and bool((_run.get("values") or {}).get("__replay_bench"))
+    if not replay_completed:
+        webqueue.on_run_ended("paused" if paused else "finished", _run.get("lora"), _queue_starter)
     append_log(("\n⏸ Restore point saved and training stopped. Resume continues from it.\n" if _run.get("save_stop")
                 else "\n⏸ Paused. Resume continues from the saved state.\n") if paused else
                f"\n✔ Run complete. {_run['early_stop']}\n" if _run.get("early_stop") else "\n✔ Run complete.\n")
+    if replay_completed:
+        return True  # queue advances only after the research export finishes
     from fizgig.web import helpers as _h
     if not paused and not webqueue.status()["items"] and not _h.moved_in_waiting(out_dir):
         from fizgig.web import pod_stop                    # the last run done: a pod can stop billing (a run moved

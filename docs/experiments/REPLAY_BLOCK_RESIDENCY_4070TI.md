@@ -1,0 +1,7 @@
+# Bounded block-input residency (4070 Ti)
+
+Baseline fizgig-wip c7d14d5d; previous final-hidden test was neutral. This research-only follow-up keeps exact BF16 inputs of the last eight blocks on CUDA within 288 MiB, copying to independent contiguous storage and releasing each after backward replay. Final hidden follows the baseline CPU path in both arms. No production default or batch-2 change.
+
+Start replay tests on the same 32-image captioned dataset. Fixed 0.75 MP, Refined INT4, rank/alpha 32, Muon-ME 0.00045, batch/accumulation 1, 26 requested swaps, H2D ring, Selective off. Queue: baseline, candidate, candidate, baseline, baseline parity, repeat baseline parity, candidate parity. 5 warmup + 20 measured steps per speed arm. Candidate must retain exactly eight inputs within cap in every measured row. No silent OOM recovery. Stop if gain is not repeatably approximately 3% or headroom is materially worse. Paired timings, p90, ordinary training logs, sampled physical memory/clocks and optimizer-update parity are collected. Outer weight-wait instrumentation is incomplete and not a measure of total stalls. No intrusive diagnostic in this suite.
+
+Automatic compact ZIP in replay_block_residency_4070ti/<group>/Replay-Results.zip. The last arm adds gradient/optimizer comparisons and paired speed JSON; legacy artifacts lack post-update capture. Existing old groups can be exported with python -m fizgig.web.replay_queue "<old group>". Raw tensors remain local. CUDA and actual queue execution pending.
