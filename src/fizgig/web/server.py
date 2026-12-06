@@ -3853,12 +3853,24 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return {}
 
+    def _await_startup(self):
+        """Static assets may arrive early, but backend requests must see restored state."""
+        done = getattr(getattr(self, "server", None), "startup_done", None)
+        if done is None:
+            return True
+        if done.wait(60) and self.server.startup_ok:
+            return True
+        self.json({"error": "Fizgig's backend did not finish starting. Restart Fizgig or check its startup log."}, 503)
+        return False
+
     # -- GET
     def _get(self):
         if not self._host_ok():
             return self.json({"error": "bad host"}, 403)
         u = urlparse(self.path)
         path, qs = u.path, parse_qs(u.query)
+        if path.startswith("/api/") and not self._await_startup():
+            return
         if path.startswith("/api/") and not path.startswith("/api/app/"):
             _page_seen[0] = time.time()          # a page is open (it asks for /api/run every 2 s)
         if path in ("/", "/index.html"):
@@ -4915,6 +4927,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self._host_ok():
             return self.json({"error": "bad host"}, 403)
         path = urlparse(self.path).path
+        if not self._await_startup():
+            return
         if path in ("/api/app/busy", "/api/app/stop_run"):   # the window, closing: is a run training? stop it
             if not self._app_window():
                 return self.json({"error": "no"}, 403)
@@ -6735,46 +6749,9 @@ def run_server(host, port=None, password=None, password_arg=False, open_browser=
         if str(load_prefs().get("web_port") or "") != str(port):
             update_prefs({"web_port": str(port)})
     _SRV[0] = srv
-    if history.close_orphans():                        # a run left "running" by a stopped or crashed server
-        logger.info("A run from before was still recorded as running: it is recorded as stopped now")
-        if history.last_orphan[0]:
-            save_state({"interrupted": history.last_orphan[0]})
-    webqueue.load()                                    # held if it holds anything: a restart never launches a run
-    _startup["offer"] = _startup_offer()               # the run that was cut off: the page asks what to do
-    _restore_pause()                                   # a run paused before the restart can still be resumed
-    __import__("fizgig.web.helpers", fromlist=["x"]).ensure_home()   # pods' checkpoints still coming home
-    __import__("fizgig.web.helpers", fromlist=["x"]).local_restore()  # this computer's other GPU, as a helper
-    __import__("fizgig.web.helpers", fromlist=["x"]).ensure_auto()    # your RunPod pods, as helpers by themselves
-    if os.environ.get("FIZGIG_PARENT_PID"):          # this is that second Fizgig: it goes when the first does
-        threading.Thread(target=_follow_first, daemon=True).start()
-    if str(load_prefs().get("update_check", "1")) != "0":     # Preferences > Network: Check for new releases
-        __import__("fizgig.web.update_check", fromlist=["x"]).start()   # a newer release? (the About button says)
-    threading.Thread(target=_poll_stats_loop, daemon=True).start()
-    if os.name == "nt":
-        threading.Thread(target=_poll_shared_gpu_loop, daemon=True, name="fizgig-wddm-memory").start()
-    # the page's first ask is the schema, and its first build imports torch (block maps, the optimizer list): seconds,
-    # more on a slow disk. Built now, while the window or browser opens, the page has it sooner (#249)
-    def _warm():
-        try:
-            get_schema(ref_dit_set=False)
-        except Exception:                      # the page's own ask says what's wrong
-            pass
-    threading.Thread(target=_warm, daemon=True).start()
-    if password and not on_pod() and host not in ("127.0.0.1", "localhost", "::1"):
-        _LAN_PORT[0] = port                    # Preferences > Network can switch the answering on and off
-        if __import__("fizgig.web.lan", fromlist=["x"]).enabled(load_prefs()):
-            _lan_announce(port)                # other computers' Pods tabs find this one by themselves
-    shown = "localhost" if host in ("127.0.0.1", "::1") else host
-    logger.info(f"Fizgig web UI on http://{shown}:{port}/" + (" (password required)" if password else ""))
-    if open_browser:                           # Fizgig in browser: the page, once this is listening
-        import webbrowser
-        def open_when_ready():
-            from fizgig.web.startup_ready import ready
-            try:
-                webbrowser.open(f"http://127.0.0.1:{port}/")
-            finally:
-                ready()
-        threading.Timer(0.5, open_when_ready).start()
+    # Early static serving is limited to Windows launches by the desktop app.
+    early = os.name == "nt" and parent.isdigit() and bool(os.environ.get("FIZGIG_APP_KEY"))
+    serving = None
     def _term(*_a):                            # a service manager's stop: end the run with it, as Ctrl+C does
         raise KeyboardInterrupt
     try:
@@ -6782,10 +6759,75 @@ def run_server(host, port=None, password=None, password_arg=False, open_browser=
     except (ValueError, OSError):
         pass
     try:
-        srv.serve_forever()
+        if early:
+            srv.startup_done = threading.Event()
+            srv.startup_ok = False
+            serving = threading.Thread(target=srv.serve_forever, daemon=True, name="fizgig-http")
+            serving.start()
+        if history.close_orphans():                        # a run left "running" by a stopped or crashed server
+            logger.info("A run from before was still recorded as running: it is recorded as stopped now")
+            if history.last_orphan[0]:
+                save_state({"interrupted": history.last_orphan[0]})
+        webqueue.load()                                    # held if it holds anything: a restart never launches a run
+        _startup["offer"] = _startup_offer()               # the run that was cut off: the page asks what to do
+        _restore_pause()                                   # a run paused before the restart can still be resumed
+        __import__("fizgig.web.helpers", fromlist=["x"]).ensure_home()   # pods' checkpoints still coming home
+        __import__("fizgig.web.helpers", fromlist=["x"]).local_restore()  # this computer's other GPU, as a helper
+        __import__("fizgig.web.helpers", fromlist=["x"]).ensure_auto()    # your RunPod pods, as helpers by themselves
+        if os.environ.get("FIZGIG_PARENT_PID"):          # this is that second Fizgig: it goes when the first does
+            threading.Thread(target=_follow_first, daemon=True).start()
+        if str(load_prefs().get("update_check", "1")) != "0":     # Preferences > Network: Check for new releases
+            __import__("fizgig.web.update_check", fromlist=["x"]).start()   # a newer release? (the About button says)
+        threading.Thread(target=_poll_stats_loop, daemon=True).start()
+        if os.name == "nt":
+            threading.Thread(target=_poll_shared_gpu_loop, daemon=True, name="fizgig-wddm-memory").start()
+        # the page's first ask is the schema, and its first build imports torch (block maps, the optimizer list): seconds,
+        # more on a slow disk. Built now, while the window or browser opens, the page has it sooner (#249)
+        def _warm():
+            try:
+                get_schema(ref_dit_set=False)
+            except Exception:                      # the page's own ask says what's wrong
+                pass
+        threading.Thread(target=_warm, daemon=True).start()
+        if password and not on_pod() and host not in ("127.0.0.1", "localhost", "::1"):
+            _LAN_PORT[0] = port                    # Preferences > Network can switch the answering on and off
+            if __import__("fizgig.web.lan", fromlist=["x"]).enabled(load_prefs()):
+                _lan_announce(port)                # other computers' Pods tabs find this one by themselves
+        shown = "localhost" if host in ("127.0.0.1", "::1") else host
+        logger.info(f"Fizgig web UI on http://{shown}:{port}/" + (" (password required)" if password else ""))
+        if open_browser:                           # Fizgig in browser: the page, once this is listening
+            import webbrowser
+            def open_when_ready():
+                from fizgig.web.startup_ready import ready
+                try:
+                    webbrowser.open(f"http://127.0.0.1:{port}/")
+                finally:
+                    ready()
+            threading.Timer(0.5, open_when_ready).start()
+        if early:
+            srv.startup_ok = True
+            srv.startup_done.set()
+    except BaseException:
+        if early:
+            # Release waiters without exposing a partially restored backend.
+            srv.startup_done.set()
+            if serving is not None and serving.is_alive():
+                srv.shutdown()
+            srv.server_close()
+        raise
+    try:
+        if serving is None:
+            srv.serve_forever()
+        else:
+            # Keep signal handling and normal cleanup on the main thread.
+            while serving.is_alive():
+                serving.join(0.25)
     except KeyboardInterrupt:
         pass
     finally:
+        if serving is not None and serving.is_alive():
+            srv.shutdown()
+            serving.join()
         _stop()
         captions.unload()
         srv.server_close()
