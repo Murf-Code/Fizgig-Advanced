@@ -2755,19 +2755,9 @@ a.pick-pill-vast:hover { border-color: var(--success); }
 .boot-cover { position: fixed; inset: 0; z-index: 1500; background: var(--bg-deep); display: flex; flex-direction: column;
   align-items: center; justify-content: center; gap: 14px; color: var(--text-secondary); font-size: 11pt; }
 .boot-cover.done { display: none; }
-.boot-spin { width: 28px; height: 28px; border-width: 3px; }
 .boot-cover.has-pigeon { background: #0d0c10; color: #c7bfcf; }
 #bootCoverText { font-size:13pt; font-weight:500; }
-/* The original GIF includes transparent-looking space below the pigeon. Move the text into that space. */
-.boot-cover.has-pigeon > :is(#bootCoverText,.boot-tip) { position:relative; top:calc(-1 * min(13vh,130px)); }
 @media (prefers-reduced-motion:reduce) {
-  .boot-cover.has-pigeon > :is(#bootCoverText,.boot-tip) { top:0; }
-}
-.boot-pigeon { display:block; width:auto; height:auto; max-width:min(80vw,309px); max-height:min(62vh,623px); object-fit:contain; }
-.boot-pigeon[hidden], .boot-spin[hidden] { display:none; }
-@media (prefers-reduced-motion:reduce) {
-  .boot-pigeon { display:none; }
-  .boot-spin { animation:none; }
   .boot-tip { animation:none; }
 }
 .boot-tip { display: flex; align-items: center; gap: 10px; max-width: calc(100% - 32px); margin: 18px 16px 0;

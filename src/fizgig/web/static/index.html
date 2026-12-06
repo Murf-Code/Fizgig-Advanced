@@ -38,6 +38,7 @@
     }
   </script>
   <link rel="stylesheet" href="/style.css" onerror="fizgigRetry(this)">
+  <link rel="stylesheet" href="/startup-pigeon.css" onerror="fizgigRetry(this)">
   <link rel="stylesheet" href="/caption_tagbench_theme.css" onerror="fizgigRetry(this)">
 <style>
   img.sample-blur-pending { opacity: 0 !important; }
@@ -54,12 +55,14 @@
     </div>
   </header>
   <!-- over the page until its forms are built: a slow start looks like a start, not a broken page (#249) -->
-  <div class="boot-cover" id="bootCover"><span class="me-spin boot-spin" aria-hidden="true"></span>
-    <img class="boot-pigeon" src="/startup-pigeon.gif" alt="" hidden
-      onload="this.hidden=false;this.parentElement.classList.add('has-pigeon');this.previousElementSibling.hidden=true"
-      onerror="this.hidden=true;this.parentElement.classList.remove('has-pigeon');this.previousElementSibling.hidden=false">
+  <div class="boot-cover has-pigeon" id="bootCover">
+    <div id="startupPigeon" class="boot-pigeon" aria-hidden="true"><pre class="boot-pigeon-fallback">   __
+ &lt;(o )___
+  ( ._&gt; /
+   &#96;---&#39;</pre></div>
     <span id="bootCoverText">Starting Fizgig…</span>
     <p class="boot-tip"><b>Tip</b><span id="bootTip"></span></p></div>
+  <script src="/startup-pigeon.js" async></script>
   <script>
     // a tip under the loading line, a random one each start
     (function () {

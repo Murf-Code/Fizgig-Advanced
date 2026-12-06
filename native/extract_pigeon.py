@@ -2,7 +2,13 @@ from PIL import Image
 import numpy as np,json,collections
 from pathlib import Path
 STATIC=Path(__file__).resolve().parents[1]/"src/fizgig/web/static"
-im=Image.open(STATIC/'startup-pigeon.gif')
+# Offline historical conversion; runtime ships ASCII only.
+import argparse
+parser=argparse.ArgumentParser(description="Reconstruct ASCII from an explicit historical source GIF")
+parser.add_argument("source", type=Path)
+parser.add_argument("--output", type=Path, default=STATIC/"pigeon-frames.json")
+args=parser.parse_args()
+im=Image.open(args.source)
 frames=[]; counts=collections.Counter()
 # Original glyphs were rasterized onto 51 columns / 39 rows. Sample each cell individually.
 for f in range(im.n_frames):
@@ -35,4 +41,4 @@ for f in frames:
  f['colors']=[[c for c in row] for row in f['colors']]
 palette=sorted(set(c for f in frames for row in f['colors'] for c in row));print('quant',len(palette)); idx={c:i for i,c in enumerate(palette)}
 for f in frames: f['colors']=[[idx[c] for c in row] for row in f['colors']]
-with open(STATIC/'pigeon-frames.json','w') as out:json.dump({'duration_ms':250,'cols':51,'rows':39,'palette':palette,'frames':frames},out,separators=(',',':'))
+with open(args.output,'w',encoding='utf-8') as out:json.dump({'duration_ms':250,'cols':51,'rows':39,'palette':palette,'frames':frames},out,separators=(',',':'))

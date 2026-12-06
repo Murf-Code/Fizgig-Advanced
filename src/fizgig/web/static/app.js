@@ -23041,7 +23041,6 @@ boot().catch((e) => {             // a start that fails says so, rather than sit
   if (e && e.message === "login") return;
   $("bootCoverText").textContent = "Fizgig didn't finish starting: " + (e && e.message || e) +
     ". Reload the page; if it happens again, the console window says why.";
-  document.querySelector("#bootCover .boot-spin").style.display = "none";
   const pigeon = document.querySelector("#bootCover .boot-pigeon");
-  if (pigeon) pigeon.style.display = "none";
+  if (pigeon) pigeon.hidden = true;
 });

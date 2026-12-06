@@ -1,0 +1,42 @@
+/* Shared optional startup mascot: actual colored ASCII, no raster asset. */
+(() => {
+  const host=document.getElementById("startupPigeon");
+  if (!host) return;
+  const mount=data=>{
+    const {cols,rows,palette,frames,duration_ms}=data;
+    if(cols!==51||rows!==39||duration_ms!==250||!Array.isArray(frames)||frames.length!==8||!Array.isArray(palette))
+      throw Error("Invalid ASCII frames");
+    const canvases=frames.map((frame,i)=>{
+      if(!Array.isArray(frame.text)||frame.text.length!==rows||!Array.isArray(frame.colors)||frame.colors.length!==rows)
+        throw Error("Invalid ASCII rows");
+      const canvas=document.createElement("canvas");
+      canvas.className="boot-pigeon-frame"; canvas.width=cols*12; canvas.height=rows*18;
+      const ctx=canvas.getContext("2d");
+      if(!ctx)throw Error("Canvas unavailable");
+      ctx.font="18px monospace"; ctx.textBaseline="middle"; ctx.textAlign="center";
+      for(let y=0;y<rows;y++){
+        if(typeof frame.text[y]!=="string"||frame.text[y].length!==cols||
+           !Array.isArray(frame.colors[y])||frame.colors[y].length!==cols)throw Error("Invalid ASCII columns");
+        for(let x=0;x<cols;x++){
+          const ch=frame.text[y][x];
+          if(ch===" ")continue;
+          const color=palette[frame.colors[y][x]];
+          if(!/^[\x20-\x7e]$/.test(ch)||typeof color!=="string"||!/^#[0-9a-f]{6}$/i.test(color))
+            throw Error("Invalid ASCII glyph");
+          ctx.fillStyle=color; ctx.fillText(ch,x*12+6,y*18+9);
+        }
+      }
+      canvas.style.setProperty("--pigeon-period",frames.length*duration_ms+"ms");
+      canvas.style.setProperty("--pigeon-delay",-((frames.length-i)%frames.length)*duration_ms+"ms");
+      return canvas;
+    });
+    // All frames must be ready before replacing the static text fallback.
+    if(host.isConnected&&!host.hidden&&!host.closest(".done"))host.replaceChildren(...canvases);
+  };
+  const embedded=document.getElementById("startupPigeonData");
+  Promise.resolve().then(()=>embedded?JSON.parse(embedded.textContent):
+    fetch("/pigeon-frames.json").then(r=>{
+      if(!r.ok)throw Error("ASCII frames unavailable");
+      return r.json();
+    })).then(mount).catch(()=>{}); // leave static ASCII on failure
+})();
