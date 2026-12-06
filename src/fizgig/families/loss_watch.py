@@ -806,13 +806,13 @@ class Watch:
 
     # ---- Batch Size above 1: each picture its own weight and record, as its own step would have them (the driver
     # hands back each picture's loss, info["per"] - the idea from @Murf-Code's Fizgig Advanced) ------------------
-    def weigh(self, info, keys, reg_keys=(), reg_mult=1.0):
+    def weigh(self, info, keys, reg_keys=(), reg_mult=1.0, *, coefficients=False):
         """(loss to backpropagate, the step's recorded loss, kept indices) for a batched step: each picture at its
         per-image LR / look warm-up (a regularisation picture at reg_mult), an excluded one at 0 and left out of the
         average and the records; None when the step has no per-picture losses."""
         per = info.get("per") if isinstance(info, dict) else None
         keys = [str(k) for k in keys or []]
-        if per is None or len(keys) < 2 or int(per.shape[0]) != len(keys):
+        if per is None or len(keys) < (1 if coefficients else 2) or int(per.shape[0]) != len(keys):
             return None
         raw = info.get("per_raw") or [float(x) for x in per.detach().float().cpu()]
         blocked = getattr(self, "removed_keys", set()) | getattr(self, "invalid_mask_keys", set()) | getattr(self, "unsupported_media_keys", set()) | getattr(self, "stale_caption_keys", set())
@@ -824,7 +824,10 @@ class Watch:
             scaled = per.mean()
         else:
             scaled = (per * torch.tensor(mult, device=per.device, dtype=per.dtype)).sum() / max(1, len(kept))
-        return scaled, torch.tensor(sum(raw[i] for i in kept) / max(1, len(kept))), kept
+        result = (scaled, torch.tensor(sum(raw[i] for i in kept) / max(1, len(kept))), kept)
+        if coefficients:
+            return (*result, [m / max(1, len(kept)) for m in mult])
+        return result
 
     def observe_each(self, epoch, step, keys, ts, raw, kept):
         """One record per kept picture of a batched step, with its own t and raw loss."""

@@ -531,12 +531,26 @@ def test_shared_auto_joint_budget_prefers_packed_only_when_native_cannot_fit(tmp
     run = dict(dit_path=str(raw), network_type="lora", network_dim=32,
                optimizer_type="muon_me", ema_decay=.98, global_replay=True,
                refined_auto=True, refined_archive=str(packed))
-    def plan(host, gpu=24., swap=-1, rank=32, mp=1., precision="auto"):
+    def plan(host, gpu=24., swap=-1, rank=32, mp=1., precision="auto", pictures=1):
         monkeypatch.setattr(hardware_plan, "host_memory_snapshot",
             lambda: {"host_available_gib": host, "host_total_gib": 32. if host <= 32 else 64.})
         return vram_plan.shared_plan(desc, object(), precision, swap, run={**run, "network_dim": rank},
-            megapixels=mp, free_gb=gpu, card_gb=32., margin_gb=1.5,
+            megapixels=mp, pictures=pictures, free_gb=gpu, card_gb=32., margin_gb=1.5,
             use_history=False, include_adapter=False)
+    for precision in ("int8", "refined_int4"):
+        # Native fixed batch 1 historically uses the legacy planner, so compare
+        # only joint multi-image plans here; neither may hide the host costs.
+        two = plan(48., gpu=40., swap=26, precision=precision, pictures=2)
+        four = plan(48., gpu=40., swap=26, precision=precision, pictures=4)
+        assert two["provisional"] and four["provisional"]
+        assert two["total_gb"] < four["total_gb"]
+        # Full RAW load can dominate the whole-run host peak. Train phase
+        # must grow, while the maximum over phases must not decrease.
+        assert two["host_peak_gib"] <= four["host_peak_gib"]
+        assert two["phase_peaks"]["train"]["host_gib"] < four["phase_peaks"]["train"]["host_gib"]
+        assert not two["manual_vram_advisory"]
+        assert two["storage_components"]["host_replay_modeled_gib"] * 2 == four["storage_components"]["host_replay_modeled_gib"]
+        assert not plan(4., gpu=40., precision=precision, pictures=2)["fits"]
     tight = plan(19.)
     assert tight["provisional"] and tight["fits"] and tight["host_fit"]
     assert tight["precision"] == "refined_int4" and tight["swap"] == 0

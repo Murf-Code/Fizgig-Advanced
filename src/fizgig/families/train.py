@@ -1739,7 +1739,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                            or training_adapter or context_lora_path))) and auto_device_supported())
         if explicit_packed_auto_swap and not deferred_joint:
             raise RuntimeError("Refined INT4 Auto block swap could not be resolved; "
-                               "check optimizer, fixed batch 1, archive and CUDA support.")
+                               "check optimizer, fixed batch size, archive and CUDA support.")
         if precision != "refined_int4" and not deferred_joint:
             refined_int4_archive = None
     refined_base = None if deferred_joint else qualification_recipe(
@@ -1791,7 +1791,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if share_worker is not None:
             unsupported.append("shared/helper training")
         if unsupported:
-            raise RuntimeError("Krea 2 Global replay needs a plain batch-1 LoRA run; unsupported: "
+            raise RuntimeError("Krea 2 Global replay needs a plain LoRA run; unsupported: "
                                + ", ".join(unsupported) + ".")
         if compile_blocks not in (None, "", "off", "Off"):
             logger.info("[global-replay] torch.compile is off: this method replays individual blocks.")
@@ -2077,6 +2077,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             for i, c in enumerate(conds):
                 shapes.setdefault(tuple((k, tuple(v.shape)) for k, v in c.items() if torch.is_tensor(v)), []).append(i)
             groups = [(ix, driver.stack_conds([conds[i] for i in ix])) for ix in shapes.values()]
+        if (global_replay or refined_base is not None) and len(groups) != 1:
+            raise RuntimeError("Batched Krea 2 replay/Refined INT4 requires compatible cached conditioning shapes; recache captions.")
         lm = _loss_mask(batch)
         total, ts = 0.0, []
         per, raw, tpic = [None] * n, [None] * n, [None] * n      # each picture's own, in the batch's order
@@ -2154,9 +2156,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if not bucket_areas or stage_dataset_config:
             raise RuntimeError("Refined INT4 qualification requires a verified fixed-size bucket inventory")
         qualify_workload(network_dim, network_alpha, max(bucket_areas))
-    if global_replay and bsz != 1:
-        raise RuntimeError("Krea 2 Global replay needs Batch Size = 1. Use gradient accumulation "
-                           "for an effective batch instead.")
+    if global_replay and bsz > 1 and precision not in ("auto", "int8", "refined_int4"):
+        raise RuntimeError("Batched Krea 2 replay requires Native INT8 or Refined INT4.")
     if bsz != 1 and not desc.batch_training:
         raise RuntimeError("Fizgig trains one image at a time: set batch_size = 1 in the dataset config. For a "
                            "larger effective batch use --gradient_accumulation_steps (the same averaged "
@@ -2413,12 +2414,15 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     state_arch += ":refined-int4-v1"
             if desc.key == "krea2":
                 from fizgig.families.hardware_plan import enforce_launch_assessment
-                gate = enforce_launch_assessment(planned, qualification=refined_base is not None and
+                _fixed_batch_joint = bsz > 1 and (global_replay or refined_base is not None)
+                if _fixed_batch_joint and not (planned.get("provisional") and planned.get("fits") and planned.get("host_fit") is True):
+                    raise RuntimeError("Memory preflight: fixed batched Krea 2 needs a known fitting joint GPU/RAM estimate; " + planned["reason"])
+                gate = enforce_launch_assessment(planned, qualification=bsz == 1 and refined_base is not None and
                                           requested_precision != "auto" and requested_swap >= 0
                                           and network_dim == 32 and _vram_mp <= 1.048576,
                                           require_auto_budget=requested_precision == "auto" or requested_swap == -1
-                                              or auto_joint_resolved,
-                                          manual_vram=requested_precision != "auto" and requested_swap >= 0
+                                              or auto_joint_resolved or _fixed_batch_joint,
+                                          manual_vram=not _fixed_batch_joint and requested_precision != "auto" and requested_swap >= 0
                                               and not auto_joint_resolved and not batch_size_auto)
                 if gate == "manual_vram_warning":
                     say(logger, f"[vram] Manual precision/block swap: conservative launch budget {planned['total_gb']:.2f} GiB "
@@ -2481,7 +2485,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                         else ("ENABLED" if do_compile else "off"), why)
         elif why:
             logger.info("[compile] %s", why)
-    if auto_precision and not auto_joint_resolved and not do_compile:
+    if auto_precision and not auto_joint_resolved and not do_compile and not (global_replay and bsz > 1):
         alt = driver.auto_uncompiled_precision(dit_path, precision)
         if alt and alt != precision:
             logger.info(f"[precision] Auto: {desc.precision_labels.get(alt, alt)} instead of {precision} - this run "
@@ -2723,14 +2727,16 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                    finetune, wont_help="" if send_only_force else send_only_wont_help(blocks_to_swap, _mp))
     if refined_base is not None:
         from fizgig.krea2.refined_int4_loader import load_refined_base
-        if bsz != 1 or str(network_type).lower() != "lora" or finetune or slider or share_worker is not None or dop or int8_rotated_backward:
-            raise RuntimeError("Refined INT4 requires ordinary fixed batch-1 LoRA training")
+        if str(network_type).lower() != "lora" or finetune or slider or share_worker is not None or dop or int8_rotated_backward:
+            raise RuntimeError("Refined INT4 requires ordinary fixed-batch LoRA training")
         dit, swapped = load_refined_base(driver, dit_path, refined_int4_archive, device,
                                          blocks_to_swap, send_only=bool(blocks_to_swap))
     else:
         load_mode = planned.get("native_load_mode") if planned is not None and precision == "int8" else None
         dit, swapped = quant.load_base(driver, dit_path, device, precision, blocks_to_swap, send_only=send_only,
                                         **({"native_load_mode": load_mode} if load_mode else {}))
+    if global_replay and bsz > 1 and swapped and not hasattr(getattr(dit, "offloader", None), "copier"):
+        raise RuntimeError("Batched Krea 2 replay requires H2D-only block streaming; classic fallback is not qualified")
     if resolved_krea2_base is not None:
         resolved_krea2_base["swap"] = int(swapped)
     if int8_rotated_backward:            # experimental, opt-in (modules/int8_train.py): an INT8 backward too
@@ -3075,6 +3081,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if isinstance(meta.get("mid_epoch"), dict) and meta["own_state"]:
             resume_mid = meta["mid_epoch"]
         saved_batch_size = int(meta.get("batch_size", 1))
+        if desc.key == "krea2" and (global_replay or refined_base is not None) and max(bsz, saved_batch_size) > 1:
+            if saved_batch_size != bsz or int(meta.get("gradient_accumulation_steps", 1)) != accum:
+                raise RuntimeError("Batched Krea 2 replay/Refined INT4 resume requires unchanged batching and accumulation.")
         if global_step is None:
             # Old state files did not always record global_step. A Save & stop point also has already-trained batches
             # inside its epoch; include them so the live counter and loss-log cutoff stay on the same step.
@@ -3950,6 +3959,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     between = [None]          # when the last epoch's steps ended: the time until the next epoch's is left out of s/it
     dit.train()
     pending = 0                            # micro-batches backpropagated since the last optimizer step
+    _batched_krea = desc.key == "krea2" and bsz > 1 and (global_replay or refined_base is not None)
+    _window_images = 0
     lr_acc = []                            # this window's per-step LR multipliers (driver.step_policy)
 
     _block_params = {}
@@ -4079,7 +4090,15 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             adaptive.record_clip(gn, max_grad_norm)
 
     def _update():
-        nonlocal pending
+        nonlocal pending, _window_images
+        if _batched_krea:
+            if _window_images <= 0:
+                raise RuntimeError("Batched Krea 2 update has no retained images")
+            if accum > 1:
+                for p in params:
+                    if p.grad is not None:
+                        p.grad.div_(_window_images)
+            _window_images = 0
         if ftr is not None and ftr.fused is not None:
             pending = 0                    # every parameter already stepped from its own gradient hook
             lr_acc.clear()
@@ -4837,7 +4856,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             latents = batch["latents"].to(device)
             # a batched step only when this step really holds more than one item: a single-item bucket in a batched
             # run (an H3 clip or voice, which always train alone, or a bucket's last picture) takes the one-item path
-            _many = bsz > 1 and len(batch.get("item_keys") or [None] * latents.shape[0]) > 1
+            _many = _batched_krea or (bsz > 1 and len(batch.get("item_keys") or [None] * latents.shape[0]) > 1)
             if slider:
                 # both poles backpropagate before the strength flips: checkpointed blocks recompute their forward
                 # in backward, at whatever strength is set then. The family's per-step freeze applies as on any step
@@ -4877,73 +4896,114 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     _p.requires_grad_(True)
                 loss, _info = torch.tensor(_l), {"t": _t}
             else:
-                if _many:
-                    _frozen_now = _step_freeze(driver.step_frozen_blocks(batch))
-                    loss, _info = _batch_loss(batch, latents)
-                else:
-                    cond = driver.batch_cond(batch, device)
-                    # caption dropout: this step's draw from the step number, so a resumed run drops the same steps
-                    if uncond is not None and random.Random(global_step * 7919 + 17).random() < caption_dropout:
-                        cond = {**cond, **{k: v.to(device) for k, v in uncond.items()}}
-                    refs = [batch[k].to(device) for k in sorted((k for k in batch if k.startswith("latents_control_")),
-                                                                key=lambda k: int(k.rsplit("_", 1)[1]))]
-                    # per-step routing (a family's step_frozen_blocks): those blocks' trainable weights sit out this
-                    # step's forward and backward, so the backward stops at the first trained block and they get no grad
-                    _frozen_now = _step_freeze(driver.step_frozen_blocks(batch))
-                    _lm = _loss_mask(batch)
-                    loss, _info = driver.training_loss(dit, latents, cond, gen, min_t=min_timestep, max_t=max_timestep,
-                                                       **({"refs": refs} if refs else {}),
-                                                       **({"loss_mask": _lm} if _lm is not None else {}),
-                                                       **({"prior": prior} if prior is not None and _lm is not None
-                                                          and not any(side_by_side(k) for k in
-                                                                      batch.get("item_keys") or [])
-                                                          else {}))
-                require_finite(loss, f"forward loss ({_where})")
-                if "lr_mult" in _info and lr_acc:
-                    lr_acc[-1] *= _info["lr_mult"]     # where the step landed (the H3 noise-band LR)
-                if pending == 0 and optimizer is not None:
-                    optimizer.zero_grad(set_to_none=True)
-                _fw = folder_loss_mult(batch.get("item_keys"), folder_weights)
-                _wb = watch.weigh(_info, batch.get("item_keys"), reg_keys, reg_lr_multiplier) if _many else None
-                if _wb is not None:                # a batch: each picture at its own weight (loss_watch.Watch.weigh)
-                    _scaled, loss, _kept = _wb
-                    if _fw != 1.0:
-                        _scaled = _scaled * _fw      # folder weight: recorded loss stays the unweighted mean
-                    mult = _fw
-                else:
-                    if reg_keys and all(str(k) in reg_keys for k in batch.get("item_keys") or [None]):
-                        mult = reg_lr_multiplier * _fw  # a regularisation image: a fixed nudge, never the watch's
+                _frozen_now = []
+                try:
+                    if _many:
+                        _frozen_now = _step_freeze(driver.step_frozen_blocks(batch))
+                        loss, _info = _batch_loss(batch, latents)
                     else:
-                        mult = watch.multiplier(batch) * _fw  # per-image LR: the raw loss is still what's recorded
-                    _scaled = loss * mult if mult != 1.0 else loss
-                _dc = dop_cond_for(batch, cond) if dop_cond and global_step % dop_every == 0 else None
-                _dk = str((batch.get("item_te_paths") or [None])[0])
-                if _dc is not None and ftr is not None and dop_ft and _dk in dop_ft:
-                    # one backward for both: the free-each-gradient fine-tune steps each weight as its gradient
-                    # lands, so a second backward would be a second optimizer step
-                    _dl = _dop_ft_loss(driver, dit, dop_ft[_dk], _dc, device)
-                    _scaled = _scaled + dop_weight * _dl
-                    dop_sum[0] += _dl.item()
-                    dop_sum[1] += 1
-                    _dc = None
-                if ftr is not None and ftr.fused is not None:
-                    ftr.fused.scale = lr_acc[-1] if lr_acc else 1.0   # each weight steps in this backward's hooks
-                require_finite(_scaled, f"weighted loss ({_where})")
-                if phase is not None:
-                    phase.mark("forward_prepare")
-                if getattr(driver, "manual_loss_backward", False):
-                    if _wb is not None:
-                        raise RuntimeError("Global replay does not support batched loss weighting.")
-                    driver.backward_training_loss(float(mult) / (accum if accum > 1 else 1))
-                else:
-                    (_scaled / accum if accum > 1 else _scaled).backward()
-                if _dc is not None and ftr is None:
-                    dop_sum[0] += _dop_step(driver, dit, net, latents, _dc, gen, weight=dop_weight,
-                                            min_t=min_timestep, max_t=max_timestep, accum=accum,
-                                            swapped=bool(swapped))
-                    dop_sum[1] += 1
-                for _p in _frozen_now:
-                    _p.requires_grad_(True)
+                        cond = driver.batch_cond(batch, device)
+                        # caption dropout: this step's draw from the step number, so a resumed run drops the same steps
+                        if uncond is not None and random.Random(global_step * 7919 + 17).random() < caption_dropout:
+                            cond = {**cond, **{k: v.to(device) for k, v in uncond.items()}}
+                        refs = [batch[k].to(device) for k in sorted((k for k in batch if k.startswith("latents_control_")),
+                                                                    key=lambda k: int(k.rsplit("_", 1)[1]))]
+                        # per-step routing (a family's step_frozen_blocks): those blocks' trainable weights sit out this
+                        # step's forward and backward, so the backward stops at the first trained block and they get no grad
+                        _frozen_now = _step_freeze(driver.step_frozen_blocks(batch))
+                        _lm = _loss_mask(batch)
+                        loss, _info = driver.training_loss(dit, latents, cond, gen, min_t=min_timestep, max_t=max_timestep,
+                                                           **({"refs": refs} if refs else {}),
+                                                           **({"loss_mask": _lm} if _lm is not None else {}),
+                                                           **({"prior": prior} if prior is not None and _lm is not None
+                                                              and not any(side_by_side(k) for k in
+                                                                          batch.get("item_keys") or [])
+                                                              else {}))
+                    require_finite(loss, f"forward loss ({_where})")
+                    if "lr_mult" in _info and lr_acc:
+                        lr_acc[-1] *= _info["lr_mult"]     # where the step landed (the H3 noise-band LR)
+                    if pending == 0 and optimizer is not None:
+                        optimizer.zero_grad(set_to_none=True)
+                    _fw = folder_loss_mult(batch.get("item_keys"), folder_weights)
+                    _coeff = None
+                    if _batched_krea:
+                        _weighted = watch.weigh(_info, batch.get("item_keys"), reg_keys, reg_lr_multiplier, coefficients=True)
+                        if _weighted is None:
+                            if global_replay:
+                                driver.discard_training_loss()
+                            raise RuntimeError("Batched Krea 2 loss is missing per-image data")
+                        _wb = _weighted[:3]
+                        _coeff = _weighted[3]
+                        if not _wb[2]:
+                            if global_replay:
+                                driver.discard_training_loss()
+                            for _p in _frozen_now:
+                                _p.requires_grad_(True)
+                            lr_acc.pop()
+                            recorder.drop(step=i)
+                            global_step += 1
+                            progress.update(1)
+                            continue
+                    else:
+                        _wb = watch.weigh(_info, batch.get("item_keys"), reg_keys, reg_lr_multiplier) if _many else None
+                    if _wb is not None:                # a batch: each picture at its own weight (loss_watch.Watch.weigh)
+                        _scaled, loss, _kept = _wb
+                        if _fw != 1.0:
+                            _scaled = _scaled * _fw      # folder weight: recorded loss stays the unweighted mean
+                        mult = _fw
+                    else:
+                        if reg_keys and all(str(k) in reg_keys for k in batch.get("item_keys") or [None]):
+                            mult = reg_lr_multiplier * _fw  # a regularisation image: a fixed nudge, never the watch's
+                        else:
+                            mult = watch.multiplier(batch) * _fw  # per-image LR: the raw loss is still what's recorded
+                        _scaled = loss * mult if mult != 1.0 else loss
+                    _dc = dop_cond_for(batch, cond) if dop_cond and global_step % dop_every == 0 else None
+                    _dk = str((batch.get("item_te_paths") or [None])[0])
+                    if _dc is not None and ftr is not None and dop_ft and _dk in dop_ft:
+                        # one backward for both: the free-each-gradient fine-tune steps each weight as its gradient
+                        # lands, so a second backward would be a second optimizer step
+                        _dl = _dop_ft_loss(driver, dit, dop_ft[_dk], _dc, device)
+                        _scaled = _scaled + dop_weight * _dl
+                        dop_sum[0] += _dl.item()
+                        dop_sum[1] += 1
+                        _dc = None
+                    if ftr is not None and ftr.fused is not None:
+                        ftr.fused.scale = lr_acc[-1] if lr_acc else 1.0   # each weight steps in this backward's hooks
+                    require_finite(_scaled, f"weighted loss ({_where})")
+                    if phase is not None:
+                        phase.mark("forward_prepare")
+                    if _batched_krea:
+                        _count = len(_kept)
+                        # Accumulation 1 already has the final denominator. Avoid
+                        # multiplying and dividing around BF16 backward in that case.
+                        _sum_scale = _count if accum > 1 else 1
+                        if global_replay:
+                            driver.backward_training_loss(float(_fw) * _sum_scale, coefficients=_coeff)
+                        else:
+                            (_scaled * _sum_scale).backward()
+                        _window_images += _count
+                    elif getattr(driver, "manual_loss_backward", False):
+                        if _wb is not None:
+                            raise RuntimeError("Global replay does not support batched loss weighting.")
+                        driver.backward_training_loss(float(mult) / (accum if accum > 1 else 1))
+                    else:
+                        (_scaled / accum if accum > 1 else _scaled).backward()
+                    if _dc is not None and ftr is None:
+                        dop_sum[0] += _dop_step(driver, dit, net, latents, _dc, gen, weight=dop_weight,
+                                                min_t=min_timestep, max_t=max_timestep, accum=accum,
+                                                swapped=bool(swapped))
+                        dop_sum[1] += 1
+                    for _p in _frozen_now:
+                        _p.requires_grad_(True)
+                except BaseException:
+                    if _batched_krea:
+                        if global_replay:
+                            driver.discard_training_loss()
+                        if optimizer is not None:
+                            optimizer.zero_grad(set_to_none=True)
+                        for _p in _frozen_now:
+                            _p.requires_grad_(True)
+                    raise
             if phase is not None:
                 phase.mark("backward_replay")
             pending += 1

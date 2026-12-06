@@ -1333,7 +1333,7 @@ function buildTrainingBento(host,strip,links) {
       el("div",{class:"card-title",text:def.title}),body);
     for(const key of def.keys)trainingCoreSlot(host,key,body);
     if(def.id==="parameters"){
-      body.prepend(el("button",{type:"button",id:"trainingDataOpen",
+      body.append(el("button",{type:"button",id:"trainingDataOpen",
         class:"btn training-model-open training-data-open",hidden:true,
         "aria-haspopup":"dialog","aria-controls":"trainingDataDialog","aria-expanded":"false",
         title:"Open data and captions settings",onclick:openTrainingDataDialog},

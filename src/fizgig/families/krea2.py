@@ -50,7 +50,7 @@ KREA2 = FamilyDescription(
                       ("Global replay", "First runs the whole model once to get the real loss, then replays it one "
                        "block at a time to work out each block's update. Only one block's working memory is held at "
                        "once, so it's faster and lighter on VRAM when blocks are swapped, and nothing is "
-                       "approximated. Needs batch 1 and a standard LoRA.")),
+                       "approximated. Needs a standard LoRA.")),
         summary="{}",
     ), FamilyOption(
         key="KREA2_SELECTIVE_BLOCK_CHECK",

@@ -7269,8 +7269,59 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training .training-mode-page:has(input:checked) .training-mode-face { opacity:1; transform:none; transition-delay:95ms; }
 @media(prefers-reduced-motion:reduce) { #tab-training :is(.training-mode-page,.training-mode-edge,.training-mode-face) { transition:none!important; } }
 
-/* Compact data settings popup, sharing the model dialog design. */
-#tab-training .training-data-dialog { width:min(620px,calc(100vw - 24px),max(65vw,420px)); max-height:min(850px,calc(100dvh - 24px),max(65dvh,360px)); }
+/* Data & captions uses the same sizing, surfaces and theme as Training &
+   model. Its own content width determines the columns, not the obscured
+   training page behind the top-layer dialog. */
+#tab-training .training-data-dialog .training-model-dialog-body {
+  container:training-data / inline-size;
+}
+#tab-training .training-data-dialog .training-more-folder > .section-card {
+  grid-column:1/-1; border-left:1px solid var(--border); min-width:0;
+}
+#tab-training #trainingForm .training-data-dialog :is(#sec-masks,#sec-captions,#sec-subjects) > .card-content:not(.collapsed) {
+  grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px 16px;
+  padding:14px 16px 16px; align-items:start;
+}
+#tab-training .training-data-dialog :is(#sec-masks,#sec-captions,#sec-subjects) .form-row {
+  min-width:0;
+}
+#tab-training .training-data-dialog :is(#sec-masks,#sec-captions,#sec-subjects) .form-row.kind-check {
+  align-self:start; padding:10px 12px; border:1px solid var(--border);
+  border-radius:var(--radius-sm); background:var(--bg-raised);
+}
+#tab-training .training-data-dialog :is(#sec-masks,#sec-captions,#sec-subjects) .form-row.kind-check:has(input:checked) {
+  border-color:var(--accent-border);
+}
+#tab-training .training-data-dialog :is(#sec-masks,#sec-captions,#sec-subjects) .form-row.kind-check .checkbox-label {
+  font-weight:600; line-height:1.35;
+}
+#tab-training .training-data-dialog :is(#sec-masks,#sec-captions,#sec-subjects) .form-row .field-row > :is(input,select,textarea) {
+  min-width:0; max-width:100%; box-sizing:border-box;
+}
+#tab-training .training-data-dialog #sec-subjects .radio-row label {
+  white-space:normal; overflow-wrap:anywhere; max-width:100%; box-sizing:border-box;
+}
+#tab-training .training-data-dialog #sec-subjects > .card-content > :is(.sec-video-compact,.form-row[data-key="_subjects_intro"],.form-row[data-key="FAMILY_SUBJECTS"],.form-row[data-key="_subject1_folder"]) {
+  grid-column:auto; min-width:0;
+}
+/* The per-subject caption examples are informational, rather than an
+   amber warning. Actual validation and compatibility notes keep their
+   existing styling; no note text or settings are removed. */
+#tab-training .training-data-dialog #sec-subjects .form-row:is([data-key="_subject1_as"],[data-key="_subject2_as"],[data-key="_subject3_as"],[data-key="_subject4_as"]) {
+  grid-column:1/-1;
+}
+#tab-training .training-data-dialog #sec-subjects .form-row:is([data-key="_subject1_as"],[data-key="_subject2_as"],[data-key="_subject3_as"],[data-key="_subject4_as"]) .row-note.note-lines:not(:empty) {
+  background:var(--bg-inset); border-color:var(--border); color:var(--text-secondary);
+  overflow-wrap:anywhere; padding:10px 12px;
+}
+@container training-data (max-width:540px) {
+  #tab-training #trainingForm .training-data-dialog :is(#sec-masks,#sec-captions,#sec-subjects) > .card-content:not(.collapsed) {
+    grid-template-columns:minmax(0,1fr); gap:8px; padding:10px 12px 12px;
+  }
+  #tab-training .training-data-dialog #sec-subjects > .card-content > :is(.sec-video-compact,.form-row[data-key="_subjects_intro"],.form-row[data-key="FAMILY_SUBJECTS"],.form-row[data-key="_subject1_folder"]) {
+    grid-column:1/-1;
+  }
+}
 
 /* Interpolate the full-border overlay independently of the live pointer glow. */
 @property --fg-near-hover {

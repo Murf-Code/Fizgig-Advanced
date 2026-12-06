@@ -77,7 +77,7 @@ def qualification_recipe(*, family, precision, archive_path, global_replay,
     if type(swap) is not int or not (0 <= swap <= 26 or (allow_auto_swap and swap == -1)):
         problems.append("block swap must be within 0–26" + (" or Auto" if allow_auto_swap else ""))
     if auto_batch:
-        problems.append("set a fixed batch size of 1")
+        problems.append("set an explicitly selected fixed batch size")
     # Reclaim relocates frozen packed storage between optimizer steps.
     if problems:
         raise ValueError("Refined INT4: " + "; ".join(problems))

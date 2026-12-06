@@ -642,8 +642,8 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 archive_path=run.get("refined_archive"), global_replay=bool(run.get("global_replay")),
                 selective=selective, optimizer=str(opt), swap=swap, allow_auto_swap=True,
                 auto_batch=bool(run.get("auto_batch")), auto_reclaim=bool(run.get("auto_reclaim")))
-            if pictures != 1 or str(network).lower() != "lora":
-                raise ValueError("Refined INT4 requires ordinary fixed batch-1 LoRA")
+            if type(pictures) is not int or pictures < 1 or str(network).lower() != "lora":
+                raise ValueError("Refined INT4 requires ordinary fixed-batch LoRA")
             if not available_archive(run.get("refined_archive")):
                 raise ValueError("Refined INT4 archive is missing or has the wrong size")
         except ValueError as exc:
@@ -652,10 +652,11 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                     (precision == "refined_int4" or run.get("refined_auto") or run.get("refined_auto_resolved")))
     full_joint_inventory = (target_inventory(driver, dit, global_replay=True)
                             if packed_joint and not run.get("global_replay") else inventory)
-    if (desc.key == "krea2" and full_joint_inventory is not None and inventory is not None and pictures == 1
+    batched_native = desc.key == "krea2" and pictures > 1 and bool(run.get("global_replay")) and precision in ("auto", "int8")
+    if (desc.key == "krea2" and full_joint_inventory is not None and inventory is not None and pictures >= 1
             and math.isfinite(megapixels) and megapixels > 0
             and (precision == "refined_int4" or (precision == "auto" and run.get("refined_auto"))
-                 or (precision == "int8" and run.get("refined_auto_resolved")))):
+                 or (precision == "int8" and run.get("refined_auto_resolved")) or batched_native)):
         from fizgig.krea2.refined_int4_archive import available_archive, auto_device_supported
         try:
             raw_gib = os.path.getsize(dit)/2**30
@@ -663,7 +664,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
             raw_gib = 0.
         refined_ok = (precision in ("int8", "refined_int4") or
                       (not packed_problem and available_archive(run.get("refined_archive")) and auto_device_supported()))
-        if refined_ok and raw_gib > 0:
+        if (refined_ok or batched_native) and raw_gib > 0:
             # The empirical anchor already includes rank32 Muon-ME and EMA.
             # Only charge additional workspace/residency above that recipe.
             anchor_extra, _ = extra_gb(desc, dit, "lora", 32, "muon_me", ema=True,
@@ -689,7 +690,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 return None if native is None else native + max(0., floor)
             # Trial only within the measured replay workload envelope. Do not
             # relax Standard, unfamiliar optimizers, frozen adapters or compile.
-            calibrated_replay = bool(include_adapter and run.get("global_replay")
+            calibrated_replay = bool(pictures == 1 and include_adapter and run.get("global_replay")
                 and int(rank) == 32 and 0.95 <= megapixels <= 1.05
                 and ema and not run.get("context_lora_path") and not run.get("training_adapter")
                 and str(opt).lower() == "lora_tsd"
@@ -698,7 +699,9 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 and current["compile_gib"] == 0.)
             candidates = krea2_estimated_candidates(full_joint_inventory, raw_gib, megapixels,
                 native_peak=native_peak, global_replay=bool(run.get("global_replay")),
-                refined_available=True, adjustment_gib=delta, rank=int(rank),
+                refined_available=refined_ok and (precision == "refined_int4" or bool(run.get("refined_auto")) or bool(run.get("refined_auto_resolved"))),
+                adjustment_gib=delta, rank=int(rank), pictures=pictures,
+                batch_extra_gib=quant.batch_extra(desc, megapixels, pictures),
                 optimizer_growth_gib=optimizer_growth,
                 selective_host_gib=selector_anchor+3*selector_block,
                 selective_gpu_gib=2*selector_block,
@@ -733,6 +736,8 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         reason = ("Trial measured-anchor replay estimate with 1 GiB device allowance" if calibrated_replay else "Provisional joint RAM/VRAM estimate from Phase 13–16 and exact block storage"
                   if run.get("global_replay") else
                   "Provisional Standard estimate: full checkpoint boundaries, replay anchor and native training floor; not a measured Standard peak")
+        if pictures > 1:
+            reason += "; fixed batch activation cost is provisional, not CUDA-qualified"
         if estimated.status != "fits":
             reason += "; " + estimated.reason
     elif precision == "refined_int4":
@@ -741,8 +746,8 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         if desc.key != "krea2":
             raise ValueError("Refined INT4 is only a Krea 2 precision")
         p, n = precision, swap
-        if pictures != 1:
-            why_unknown = "requires batch size 1"
+        if pictures < 1:
+            why_unknown = "requires a positive fixed batch size"
         elif inventory is None:
             why_unknown = "could not match the RAW model's LoRA target inventory"
         elif not math.isfinite(megapixels) or megapixels <= 0:
@@ -754,6 +759,9 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         else:
             why_unknown = "could not resolve both GPU and host memory budgets"
         reason = "Refined INT4: " + why_unknown
+    elif batched_native:
+        p, n, reason = "int8", swap, "Batched replay: joint memory estimate unavailable"
+        packed_problem = reason
     else:
         p, n, reason = quant.plan(desc, driver, precision, swap, free_gb=free_gb,
                                   margin_gb=safety, megapixels=megapixels, pictures=pictures,
@@ -891,7 +899,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
             if math.isfinite(visual_peak) and reference >= 0 and visual_peak >= 0:
                 display_peak, display_breakdown = visual_peak, visual
                 display_calibration = "matched_replay_delta"
-    eligibility_reason = packed_problem if p == "refined_int4" else ""
+    eligibility_reason = packed_problem if p == "refined_int4" or (batched_native and estimated is None) else ""
     if eligibility_reason:
         reason += "; " + eligibility_reason
     phase_peaks = None
@@ -932,6 +940,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     # Preserve Auto (including previously resolved Auto) and batch policies.
     manual_storage = storage_shortfalls(display_storage, free_gb, host["host_available_gib"])
     manual_vram_advisory = bool(desc.key == "krea2" and p in ("int8", "refined_int4")
+        and not (pictures > 1 and (p == "refined_int4" or batched_native))
         and not auto_requested and not run.get("refined_auto_resolved") and not run.get("auto_batch")
         and exact and display_storage and not manual_storage
         and not eligibility_reason and host_fit is not False

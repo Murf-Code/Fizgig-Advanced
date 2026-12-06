@@ -2590,6 +2590,10 @@ def precision_problems(desc, inputs):
         problem = krea2_swap_problem(inputs.get("blocks_swap", inputs.get("BLOCKS_SWAP")))
         if problem:
             return [problem]
+    if (getattr(desc, "key", "") == "krea2" and batch_size(desc, inputs) > 1
+            and prec not in ("auto", "int8", "refined_int4")
+            and "training_method=global_replay" in option_tokens(desc, inputs)[0]):
+        return ["Batched Krea 2 replay requires Native INT8 or Refined INT4."]
     if len(desc.precisions) < 2 or not desc.driver:
         return []
     if prec == "refined_int4":
@@ -2612,9 +2616,8 @@ def precision_problems(desc, inputs):
         if archive and (not os.path.isfile(archive) or os.path.getsize(archive) != ARCHIVE_BYTES):
             errors.append("Refined INT4 archive is missing or has the wrong size. Set the locked local file in Preferences.")
         if (ft_on(desc, inputs) or slider_on(desc, inputs) or edit_on(desc, inputs)
-                or batch_size(desc, inputs) != 1
                 or str(inputs.get("NETWORK_TYPE") or "").startswith("LoKR")):
-            errors.append("Refined INT4 qualification needs ordinary batch-1 LoRA training.")
+            errors.append("Refined INT4 qualification needs ordinary fixed-batch LoRA training.")
         return errors
     if ft_on(desc, inputs) or prec == "auto":
         return []

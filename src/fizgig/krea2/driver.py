@@ -564,7 +564,7 @@ class Krea2Driver(FamilyDriver):
             loss = with_prior(loss, prior, base, (pred.float() - base).pow(2).mean(dim=-1), mask_weight)
         return loss
 
-    def _block_local_training_loss(self, dit, latents, noise, t, cond, *, loss_mask=None, prior=None):
+    def _block_local_training_loss(self, dit, latents, noise, t, cond, *, loss_mask=None, prior=None, per=False):
         """Run a no-grad Krea 2 forward and save CPU activations for one-block-at-a-time backward replay.
 
         The returned loss is the ordinary full-model Krea 2 flow-matching loss from ``dit.last``;
@@ -631,7 +631,12 @@ class Krea2Driver(FamilyDriver):
 
             # This is the exact readout used by normal training, validation, and sampling.
             pred = dit.last(combined, t_emb)[:, :imglen, :]
-            loss = self._block_local_objective(pred, target, mask_weight, base, prior).detach()
+            if per:
+                if base is not None:
+                    raise RuntimeError("Batched replay does not support masked prior preservation")
+                loss = picture_losses((pred.float() - target.float()).pow(2).mean(dim=-1), mask_weight).detach()
+            else:
+                loss = self._block_local_objective(pred, target, mask_weight, base, prior).detach()
             final_hidden = combined.detach().to("cpu").contiguous()
 
         self._pending_block_local = {
@@ -648,10 +653,14 @@ class Krea2Driver(FamilyDriver):
             "prior": prior if base is not None else None,
             "imglen": imglen,
             "device": device,
+            "per": per,
         }
         return loss
 
-    def backward_training_loss(self, scale=1.0):
+    def discard_training_loss(self):
+        self._pending_block_local = None
+
+    def backward_training_loss(self, scale=1.0, *, coefficients=None):
         """Exact global-loss gradient, replayed one transformer block at a time in reverse."""
         state = getattr(self, "_pending_block_local", None)
         if state is None:
@@ -668,8 +677,20 @@ class Krea2Driver(FamilyDriver):
             final_hidden = state["final_hidden"].to(state["device"], non_blocking=True).detach().requires_grad_(True)
             with torch.autocast(device_type=state["device"].type, dtype=DTYPE):
                 pred = dit.last(final_hidden, state["t_emb"])[:, :state["imglen"], :]
-                global_loss = self._block_local_objective(
-                    pred, state["target"], state["mask_weight"], state["prior_base"], state["prior"])
+                if state.get("per"):
+                    per = picture_losses((pred.float() - state["target"].float()).pow(2).mean(dim=-1), state["mask_weight"])
+                    if coefficients is None:
+                        global_loss = per.mean()
+                    else:
+                        coeff = torch.as_tensor(coefficients, device=per.device, dtype=per.dtype)
+                        if coeff.shape != per.shape or not bool(torch.isfinite(coeff).all()):
+                            raise ValueError("Invalid batched replay loss coefficients")
+                        global_loss = (per * coeff).sum()
+                else:
+                    if coefficients is not None:
+                        raise ValueError("Per-image coefficients require batched replay")
+                    global_loss = self._block_local_objective(
+                        pred, state["target"], state["mask_weight"], state["prior_base"], state["prior"])
             (global_loss * float(scale)).backward()
             grad = final_hidden.grad
             if grad is None:
@@ -762,7 +783,10 @@ class Krea2Driver(FamilyDriver):
             noises.append(torch.randn(latents[i:i + 1].shape, generator=generator))
             ts.append(self._sample_t(n_tokens, generator, min_t, max_t, self.timestep_spread))
         t = torch.cat(ts)
-        per = self.loss_at(dit, latents, torch.cat(noises), t, cond, loss_mask=loss_mask, per=True)
+        if self.global_replay and torch.is_grad_enabled():
+            per = self._block_local_training_loss(dit, latents, torch.cat(noises), t, cond, loss_mask=loss_mask, per=True)
+        else:
+            per = self.loss_at(dit, latents, torch.cat(noises), t, cond, loss_mask=loss_mask, per=True)
         return per.mean(), {"t": float(t.mean()), "per": per, "ts": [float(v) for v in t]}
 
     def noise_latents(self, latents, generator, *, min_t=0.0, max_t=1.0):
