@@ -136,7 +136,7 @@ def run_for(desc, values, files, *, margin_gb=None):
     dit = desc.model_path("dit", (files or {}).get)
     if not dit or not os.path.isfile(dit):
         return None
-    if launch.ft_on(desc, values):
+    if getattr(desc, "finetune", False) and launch.ft_on(desc, values):
         return ft_run_for(desc, values, dit, margin_gb)
     ema = str(values.get("FAMILY_EMA", "") or desc.ema_default).split(" ")[0] if desc.ema_default else "Off"
     try:
@@ -341,6 +341,13 @@ def finetune_preview(desc, driver, run, mp, batch, free, card_gb):
     video = run.get("video_reference")
     if video and video.get("invalid"):
         return {"unavailable": True, "reason": "Enter a valid clip target megapixel setting."}
+    if free is None or not math.isfinite(free) or free < 0:
+        return {"unavailable": True, "reason": "GPU free memory is unavailable."}
+    source_check = getattr(driver, "ft_source_unfit", None)
+    if callable(source_check):
+        issue = source_check(run["dit_path"])
+        if issue:
+            return {"unavailable": True, "reason": str(issue)}
     scale = 1e9 / 2**30
     free_decimal = free / scale
     extra = quant.batch_extra(desc, mp, batch)
@@ -389,6 +396,8 @@ def finetune_preview(desc, driver, run, mp, batch, free, card_gb):
               if windows else "Minimum one-block reference budget; no rotation layout fits this reference on the selected card.")
     if desc.key == "minimax":
         reason += " H3 uses historical still-image calibration; optimizer and held-gradient costs are not independently qualified."
+        if opt != "adafactor":
+            reason += " The selected optimizer state is not included in the H3 reference budget."
     if video:
         reason += f" Clip scenario: {video['pixel_frames']} pixel frames ({video['latent_frames']} latent) at {video['spatial_mp']:g} MP; actual cached shapes may differ."
         if batch > 1:
@@ -402,7 +411,7 @@ def finetune_preview(desc, driver, run, mp, batch, free, card_gb):
     if abs(sum(v for _,v in rows)-peak) > 1e-6:
         rows = [["Estimated rotation peak (combined)", peak]]
     rows.append(["Safety margin", safety])
-    return dict(finetune=True, precision="nf4", pictures=batch, reference_only=True,
+    return dict(finetune=True, pictures=batch, reference_only=True,
                 reference_reason=reason, provisional=True, fits=None, census=True,
                 exact_targets=False, card_gb=card_gb, free_gb=free,
                 total_gb=peak+safety, peak_gb=peak, margin_gb=safety, breakdown=rows,
