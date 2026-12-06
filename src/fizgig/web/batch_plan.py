@@ -275,6 +275,10 @@ def refined_preview_issue(desc, values, req, run):
     from fizgig.families import launch
     from fizgig.krea2.refined_int4_archive import available_archive
     precision, swap, _, batch = req
+    if (desc.key == "krea2" and run.get("global_replay") and batch > 1
+            and precision not in ("auto", "int8", "refined_int4")):
+        return dict(precision=precision, swap=swap, swap_auto=swap == -1, unavailable=True,
+                    reason="Batched Krea 2 replay requires Native INT8 or Refined INT4.")
     if precision != "refined_int4":
         return None
     def issue(reason, action=None):
