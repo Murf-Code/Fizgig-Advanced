@@ -75,6 +75,7 @@ def check_artifact(out_dir, mode):
 def telemetry(out_dir, env):
     """Collect device/host/shared memory outside the measured trainer."""
     proc = None
+    Path(out_dir).mkdir(parents=True, exist_ok=True)
     path = Path(out_dir) / "telemetry.jsonl"
     gpu = env.get("CUDA_VISIBLE_DEVICES", "0").split(",")[0].strip() or "0"
     try:
