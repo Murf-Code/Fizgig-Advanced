@@ -77,3 +77,58 @@ def test_desktop_splash_embeds_ascii_before_server_without_miniature_fallback(tm
     assert 'id="startupPigeon"' in fallback and 'boot-pigeon-fallback' not in fallback
     assert 'Starting Fizgig' in fallback
     assert 'startupPigeonData' not in fallback
+
+
+def test_early_startup_waits_for_backend_and_fails_closed():
+    import threading
+    from types import SimpleNamespace
+    from fizgig.web.server import Handler
+
+    handler = object.__new__(Handler)
+    replies = []
+    handler.json = lambda body, code: replies.append((body, code))
+    # Normal servers have no startup barrier.
+    handler.server = SimpleNamespace()
+    assert handler._await_startup()
+    handler.server = SimpleNamespace(startup_done=threading.Event(), startup_ok=False)
+    entered = threading.Event()
+    result = []
+
+    def request():
+        entered.set()
+        result.append(handler._await_startup())
+
+    worker = threading.Thread(target=request, daemon=True)
+    worker.start()
+    try:
+        assert entered.wait(1)
+        assert worker.is_alive() and not result
+    finally:
+        handler.server.startup_ok = True
+        handler.server.startup_done.set()
+        worker.join(1)
+    assert result == [True] and not replies
+    # Failed restoration must not authorize backend requests.
+    handler.server.startup_ok = False
+    assert not handler._await_startup()
+    assert replies[-1][1] == 503
+
+
+def test_early_startup_get_post_route_barrier():
+    from fizgig.web.server import Handler
+
+    handler = object.__new__(Handler)
+    handler._host_ok = lambda: True
+    handler._await_startup = lambda: False
+    handler.path = "/api/schema"
+    assert handler._get() is None
+    handler.path = "/api/app/stop_run"
+    assert handler._post() is None
+    handler.path = "/api/run"
+    assert handler._post() is None
+    # Static startup assets remain available while the backend is restoring.
+    files = []
+    handler._file = lambda path, ctype=None: files.append(path)
+    handler.path = "/startup-pigeon.js"
+    handler._get()
+    assert files and files[0].endswith("startup-pigeon.js")
