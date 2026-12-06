@@ -628,8 +628,8 @@ def test_optimizer_panel_components_rank_and_auto_labels():
     manual = preview_display(desc, ("refined_int4", 22, 1., 1), got)
     assert not manual["swap_auto"] and not manual["precision_auto"]
     unresolved = preview_display(desc, ("auto", -1, 1., 1), {**got, "card_gb": 48.}, auto_batch=True)
-    assert unresolved["optimizer_only"] and unresolved["swap"] == 22
-    assert unresolved["swap_auto"] and "total_gb" not in unresolved
+    assert unresolved["conditional_batch_preview"] and unresolved["swap"] == 22
+    assert unresolved["swap_auto"] and unresolved["total_gb"] == 10. and unresolved["fits"] is None
 
 
 def test_optimizer_panel_components_batch_breakdown(monkeypatch):
@@ -1163,3 +1163,14 @@ def test_memory_preview_invalid_numeric_rank_and_area(tmp_path, monkeypatch):
     for mp in ("1e308", "1e-20"):
         assert bp.request(desc, {"DATASET_MEGAPIXELS": mp}, preview=True) is None
     assert bp.request(desc, {"DATASET_MEGAPIXELS": "1"}, preview=True)[2] == 0.984064
+
+
+def test_all_registered_families_can_request_memory_preview():
+    from fizgig.families.registry import training_families
+    from fizgig.families import form
+    from fizgig.web import batch_plan
+    for desc in training_families():
+        values = {**form.DEFAULTS, "FAMILY_FT": False, "FAMILY_SLIDER": False,
+                  "FAMILY_KIND":"standard", "DATASET_MEGAPIXELS":"1.0",
+                  "NETWORK_TYPE":"LoRA (standard)", "BATCH_SIZE":"1"}
+        assert batch_plan.request(desc, values, preview=True) is not None, desc.key

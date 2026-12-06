@@ -5163,7 +5163,7 @@ class Handler(BaseHTTPRequestHandler):
                                               bool(vals.get("FAMILY_MULTI_PERSON")))
                     st["placeholders"] = mpn.pop("__placeholders", {})
                     st["notes"].update(mpn)
-                if st["kind"] != "finetune" and desc.train_memory and not desc.own_plan:
+                if st["kind"] != "finetune":
                     from fizgig.web import batch_plan
                     with _lock:
                         busy = (_run["proc"] is not None and _run["proc"].poll() is None

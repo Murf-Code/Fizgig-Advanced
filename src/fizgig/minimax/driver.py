@@ -116,7 +116,11 @@ class MiniMaxDriver(FamilyDriver):
         Batch size note, and the batch a moved run takes on a pod)."""
         return self._plan(precision, blocks_to_swap, run, megapixels, megapixels, pictures, quiet=True)[:2]
 
-    def _plan(self, precision, blocks_to_swap, run, mp, still_mp, bsz, quiet=False):
+    def memory_preview(self, precision, blocks_to_swap, *, megapixels, pictures, run):
+        """Display the same legacy still-image planner candidate; never change launch decisions."""
+        return self._plan(precision, blocks_to_swap, run, megapixels, megapixels, pictures, quiet=True, preview=True)
+
+    def _plan(self, precision, blocks_to_swap, run, mp, still_mp, bsz, quiet=False, preview=False):
         """(precision, blocks_to_swap, why) for the heaviest item at mp and `bsz` pictures a step at still_mp."""
         from fizgig.minimax import common as T
         from fizgig.utils.device import plannable_free_vram
@@ -157,6 +161,29 @@ class MiniMaxDriver(FamilyDriver):
             n, _ckpt = T.plan_vram(free, mp=mp, resident_gb=resident,
                                    transient_gb=T._INT8_TRANSIENT_GB if mode == "int8" else 0.0, adapter_gb=adapter)
             why = f"base precision pinned to {mode} by the user"
+        if preview:
+            # Legacy H3 planner figures are decimal GB, whereas the UI uses GiB.
+            # This is its checkpointed still-image budget, not a measured phase peak.
+            from fizgig.families import quant
+            factor = 1e9 / 2**30
+            resident = {"int8": T._RESIDENT_INT8_GB,
+                        "hqq": T._RESIDENT_HQQ_PRUNED_GB if pruned else T._RESIDENT_HQQ_GB}.get(
+                            mode, T._RESIDENT_PRUNED_GB if pruned else T._RESIDENT_GB)
+            transient = T._INT8_TRANSIENT_GB if mode == "int8" else 0.
+            need = T._ckpt_need_gb(mp, 1, resident, transient, adapter)
+            if n > 0:
+                if mode == "int8" and "H2D-only" in why:
+                    need += T._H2D_TRANSIENT_GB - n * T._H2D_PER_BLOCK_GB
+                else:
+                    need += T._SWAP_TRANSIENT_GB - n * T._PER_BLOCK_GB
+            margin = T._RESERVE_GB * factor
+            total = max(0., need * factor)
+            return dict(precision=mode, swap=n, pictures=bsz, reason=why, census=params > 0,
+                        exact_targets=False, reference_only=True, fits=None,
+                        reference_reason="MiniMax H3 checkpointed still-image reference; clips, preview peaks and actual checkpointing are not resolved.",
+                        card_gb=quant.card_gb(), free_gb=min(quant.card_gb(), free*factor),
+                        total_gb=total, peak_gb=max(0., total-margin), margin_gb=margin,
+                        breakdown=[["Legacy checkpointed training budget", max(0., total-margin)], ["Safety margin", margin]])
         if quiet:
             return mode, n, why
         extra = (f" +{frozen:.2f} GB frozen LoRAs" if frozen else "") + (f" +{ema:.2f} GB EMA shadow" if ema else "")

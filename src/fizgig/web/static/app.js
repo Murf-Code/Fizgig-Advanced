@@ -2798,6 +2798,8 @@ function blockSwapMemorySummary(plan) {
   if (plan.host_fit === false) warn("Insufficient system RAM","danger");
   if (plan.gpu_storage_fit === false && !(peak !== null && free !== null)) warn("Model weights exceed free VRAM","danger");
   if (plan.eligibility_reason) warn(plan.eligibility_reason,"danger");
+  if (plan.reference_only) warn("Reference only — launch fit unverified");
+  if (plan.conditional_batch_preview) warn("Auto batch unresolved — batch-one reference");
   if (plan.conditional_preview) warn("Global replay preview only — current settings incompatible","danger");
   if (plan.optimizer_unqualified) warn("Optimizer memory model not supported for Refined INT4","danger");
   if (!plan.exact_targets) warn("Target map unverified");
@@ -3300,9 +3302,11 @@ function renderTotalVram(host, plan) {
   }
   const launchWarning = vramLaunchWarning(plan,c);
   const plannerSummary = blockSwapMemorySummary(plan);
-  notice.hidden = !(plan.conditional_preview || plan.optimizer_unqualified || plan.eligibility_reason ||
+  notice.hidden = !(plan.reference_only || plan.conditional_batch_preview || plan.conditional_preview || plan.optimizer_unqualified || plan.eligibility_reason ||
     plan.host_fit === false || plan.gpu_storage_fit === false || (plan.fits === false && !plannerSummary.warnings.length));
   notice.replaceChildren();
+  if (plan.reference_only) notice.append(el("div",{text:plan.reference_reason || "Reference estimate only; training fit is not verified."}));
+  if (plan.conditional_batch_preview) notice.append(el("div",{text:"Batch-one reference — final Auto batch resolves at Start."}));
   if (plan.conditional_preview) {
     notice.append(el("div",{text:"Preview with Global replay — current training method is incompatible."}));
     if (plan.action) notice.append(el("button",{type:"button",class:"btn btn-sm",text:plan.action.label,onclick:()=>{

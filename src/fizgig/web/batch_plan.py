@@ -64,7 +64,7 @@ def request(desc, values, *, preview=False):
     plans nothing here (both chosen by hand, a batch of 1, or a family that doesn't batch)."""
     from fizgig.families import launch
     batch = launch.batch_size(desc, values)
-    if (batch <= 1 and not preview) or not (desc.train_memory or desc.own_plan):     # no figures: no note
+    if not preview and (batch <= 1 or not (desc.train_memory or desc.own_plan)):     # no figures: no batch note
         return None
     if launch.ft_on(desc, values):        # a fine-tune plans its windows (the fine-tune card's line), not this
         return None
@@ -253,10 +253,12 @@ def preview_display(desc, req, got, *, auto_batch=False):
     card = got.get("card_gb")
     batch_unresolved = (auto_batch and desc.auto_batch(mp) > 1
                         and (card is None or card <= 0 or card >= launch.BATCH_AUTO_MIN_CARD_GB))
+    display = {**{k: v for k, v in got.items() if k not in ("target_inventory", "history_keys", "corrections")}, **mode}
     if batch_unresolved:
-        return dict(optimizer_only=True, precision=got.get("precision"), swap=got.get("swap"),
-                    optimizer_components=got.get("optimizer_components"), **mode)
-    return {**{k: v for k, v in got.items() if k not in ("target_inventory", "history_keys", "corrections")}, **mode}
+        # Keep the useful batch-one reference visible without claiming Auto is resolved.
+        display.update(conditional_batch_preview=True, fits=None, auto_no_fit=False,
+                       manual_vram_advisory=False)
+    return display
 
 
 def optimizer_preview(desc, driver, run):
@@ -302,8 +304,6 @@ def preview(desc, values, env, busy=False, files=None, margin_gb=None, cache_epo
     if busy:
         return {"unavailable": True, "busy": True,
                 "reason": "Memory estimate paused during training. It will refresh when the run ends."}, False
-    if desc.own_plan:
-        return {"unavailable": True, "reason": "This model uses its own memory planner."}, False
     from fizgig.families import launch
     if desc.key == "krea2":
         problem = launch.krea2_swap_problem(values.get("BLOCKS_SWAP"))
@@ -326,8 +326,9 @@ def preview(desc, values, env, busy=False, files=None, margin_gb=None, cache_epo
         # A base-compatibility problem must not hide the independent LoRA
         # optimizer estimate. Compute only its tensor inventory in this case.
         run = {**run, "optimizer_preview_only": True}
-    if run["network_type"] != "lora":
-        return {"unavailable": True, "reason": "This memory estimate is available for standard LoRA, not LoKR."}, False
+    if run["network_type"] != "lora" and not desc.own_plan:
+        # Shared peak tables are LoRA references, not measured LoKR peaks.
+        run = {**run, "reference_only": True}
     # A changed GPU selection or replaced model invalidates cached results.
     key = _cache_key("preview", desc, req, run, env, cache_epoch)
     if key is None:
@@ -378,6 +379,12 @@ def _preview_result(token, *, wait=False):
     if got.get("unavailable"):
         return got, False
     if not got.get("census"):
+        if isinstance(got.get("total_gb"), (int, float)) and math.isfinite(got["total_gb"]) and got["total_gb"] >= 0:
+            # The family baseline is useful even if the target inventory is unavailable.
+            # Do not assert launch fitness or present a reference as a measured total.
+            return {**preview_display(desc, req, got, auto_batch=auto_batch), "reference_only": True,
+                    "fits": None, "auto_no_fit": False, "manual_vram_advisory": False,
+                    "reference_reason": got.get("reference_reason") or "Reference memory estimate; adapter target inventory is unverified."}, False
         return {**preview_display(desc, req, got, auto_batch=False), "unavailable": True,
                 "reason": got.get("reason") or "Could not read the model's adapter target inventory."}, False
     display = preview_display(desc, req, got, auto_batch=auto_batch)
@@ -504,7 +511,25 @@ if __name__ == "__main__":        # the subprocess: [family, precision, blocks_t
                                 pictures=n)[:2])
 
     if previewing:
-        print(json.dumps(shared(int(batch)) if run and not desc.own_plan else None))
+        if run is None:
+            result = {"unavailable": True, "reason": "The model file is unavailable."}
+        elif desc.own_plan:
+            result = driver.memory_preview(precision, int(swap), megapixels=float(mp), pictures=int(batch), run=run)
+            if run.get("network_type") == "lora":
+                result.update(optimizer_preview(desc, driver, run))
+        elif not desc.train_memory:
+            result = {"unavailable": True, "reason": "No calibrated total training-memory table for this family; optimizer memory is estimated separately.",
+                      "card_gb": quant.card_gb(), "free_gb": free}
+            if run.get("network_type") == "lora":
+                result.update(optimizer_preview(desc, driver, run))
+        else:
+            result = shared(int(batch))
+            if run.get("reference_only"):
+                result.update(reference_only=True, fits=None, auto_no_fit=False, manual_vram_advisory=False,
+                              reference_reason="Reference LoRA memory only; LoKR-specific runtime and optimizer memory are not calibrated.")
+            if result.get("total_gb") is None:
+                result.update(unavailable=True, reason="No calibrated memory figure for the resolved precision and configuration.")
+        print(json.dumps(result))
         raise SystemExit
 
     if fitting:
