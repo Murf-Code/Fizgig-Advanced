@@ -875,3 +875,55 @@ def test_packed_q4_lora_with_real_global_replay_and_muon_me(reclaim, selective):
             assert all(torch.equal(opt.state[p]["momentum_buffer"],v) for p,v in before_state.items())
             assert all(torch.equal(base.weight,expected) for base,expected in packed)
 
+
+
+@pytest.mark.parametrize("batch", [1, 2, 3, 4, 6, 8])
+def test_weighted_batch_replay_matches_standard(batch):
+    import copy
+    torch.manual_seed(911)
+    dit = _tiny_dit(layers=2, patch=2)
+    control = copy.deepcopy(dit)
+    standard, replay = Krea2Driver(), Krea2Driver()
+    replay.set_options({"training_method": "global_replay"})
+    latents = torch.randn(batch, 2, 4, 4)
+    cond = {"hidden_states": torch.randn(batch, 5, 1, 16),
+            "attention_mask": torch.tensor([[True, i % 2 == 0, False, True, True]
+                                             for i in range(batch)])}
+    mask = torch.rand(batch, 1, 4, 4)
+    if batch > 1:
+        mask[0].zero_()
+    weights = torch.linspace(.2, 1.4, batch) / batch
+    if batch > 2:
+        weights[1] = 0
+    a = torch.Generator().manual_seed(789)
+    b = torch.Generator().manual_seed(789)
+    _, expected = standard.training_loss_batch(control, latents, cond, a, loss_mask=mask)
+    _, observed = replay.training_loss_batch(dit, latents, cond, b, loss_mask=mask)
+    assert torch.equal(a.get_state(), b.get_state())
+    assert expected["ts"] == observed["ts"]
+    torch.testing.assert_close(observed["per"], expected["per"].detach(), rtol=2e-3, atol=2e-3)
+    (expected["per"] * weights).sum().backward()
+    replay.backward_training_loss(coefficients=weights)
+    assert replay._pending_block_local is None
+    for actual, reference in zip(dit.parameters(), control.parameters()):
+        if reference.grad is not None:
+            torch.testing.assert_close(actual.grad, reference.grad, rtol=2e-2, atol=2e-3)
+        else:
+            assert actual.grad is None
+
+def test_batched_replay_clears_failed_readout_and_discard():
+    driver = Krea2Driver()
+    driver.set_options({"training_method": "global_replay"})
+    dit = _tiny_dit()
+    latents, cond = _replay_inputs()
+    latents = latents.repeat(2, 1, 1, 1)
+    cond = {k: v.repeat((2,) + (1,) * (v.ndim-1)) for k, v in cond.items()}
+    gen = torch.Generator().manual_seed(101)
+    driver.training_loss_batch(dit, latents, cond, gen)
+    with pytest.raises(ValueError, match="coefficients"):
+        driver.backward_training_loss(coefficients=[float("nan"), 1.])
+    assert driver._pending_block_local is None
+    driver.training_loss_batch(dit, latents, cond, gen)
+    driver.discard_training_loss()
+    assert driver._pending_block_local is None
+    assert all(p.grad is None for p in dit.parameters())
