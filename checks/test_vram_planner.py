@@ -145,10 +145,12 @@ def test_nothing_fits_never_picks_an_nf4_that_cannot_fit():
 
 
 def test_the_margin_is_a_preference_passed_to_the_trainer(tiny, tmp_path):
-    assert launch.RECLAIM_PREF_DEFAULTS["vram_margin_gb"] == "1.5"
-    assert launch.vram_margin_flags({}) == [] and launch.vram_margin_flags({"vram_margin_gb": "1.5"}) == []
+    assert launch.RECLAIM_PREF_DEFAULTS["vram_margin_gb"] == "0.3"
+    assert launch.vram_margin_flags({}) == [] and launch.vram_margin_flags({"vram_margin_gb": "0.3"}) == []
+    assert launch.vram_margin_flags({"vram_margin_gb": "1.5"}) == ["--vram_margin_gb", "1.5"]
+    assert vram_plan.margin(None) == vram_plan.margin("") == vram_plan.margin("nan") == 0.3
     assert launch.vram_margin_flags({"vram_margin_gb": "3"}) == ["--vram_margin_gb", "3"]
-    assert launch.clean_reclaim_prefs({"vram_margin_gb": ""})["vram_margin_gb"] == "1.5"
+    assert launch.clean_reclaim_prefs({"vram_margin_gb": ""})["vram_margin_gb"] == "0.3"
     assert launch.clean_reclaim_prefs({"vram_margin_gb": "0"})["vram_margin_gb"] == "0"
     for bad in ("lots", "-1", "20"):
         try:
