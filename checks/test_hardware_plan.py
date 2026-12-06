@@ -252,3 +252,32 @@ def test_auto_budget_unknown_is_not_launch_permission():
     with pytest.raises(RuntimeError,match="Auto requires"):
         enforce_launch_assessment(dict(precision="int8",total_gb=None,free_gb=10.,fits=False),
                                   require_auto_budget=True)
+
+
+@pytest.mark.parametrize("pictures", [1, 2, 3, 4, 6, 8])
+@pytest.mark.parametrize("precision", ["int8", "refined_int4"])
+def test_fixed_batch_replay_storage_and_budget(pictures, precision):
+    from fizgig.families.hardware_plan import krea2_replay_storage, krea2_estimated_candidates
+    shapes = {"attn.wq": (6144, 6144), "attn.wk": (1536, 6144),
+              "attn.wv": (1536, 6144), "attn.gate": (6144, 6144),
+              "attn.wo": (6144, 6144), "mlp.up": (16384, 6144),
+              "mlp.gate": (16384, 6144), "mlp.down": (6144, 16384)}
+    inventory = [(f"blocks.{i}.{name}", shape)
+                 for i in range(28) for name, shape in shapes.items()]
+    one = krea2_replay_storage(inventory, precision, 26, 1.)
+    many = krea2_replay_storage(inventory, precision, 26, 1., pictures)
+    assert many["host_replay_modeled_gib"] == pictures * one["host_replay_modeled_gib"]
+    assert all(many[k] == one[k] for k in one if k != "host_replay_modeled_gib")
+    def candidates(n):
+        return krea2_estimated_candidates(inventory, 24.48, 1., native_peak=lambda swap: 0.,
+             swaps=[26], refined_available=True, pictures=n, batch_extra_gib=3.2*(n-1),
+             host_available_gib=48., host_total_gib=64.)
+    a = next(c for c in candidates(1) if c.precision == precision)
+    b = next(c for c in candidates(pictures) if c.precision == precision)
+    assert b.peaks[1].gpu_gib == pytest.approx(a.peaks[1].gpu_gib + 3.2*(pictures-1))
+    assert b.peaks[1].host_gib == pytest.approx(a.peaks[1].host_gib + (pictures-1)*one["host_replay_modeled_gib"])
+    for host in (24., 48.):
+        for free in (10.8, 22., 32.):
+            budget = Budget(free, host, .75, 2.)
+            if assess(a, budget).status == "no_fit":
+                assert assess(b, budget).status == "no_fit"
