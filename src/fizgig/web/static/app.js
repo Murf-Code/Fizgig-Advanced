@@ -409,6 +409,7 @@ async function boot() {
   });
   // Checkpoint directory scans and DOM rebuilds are only needed on the visible Training view.
   setInterval(() => { if (activeTab() === "training" && !document.hidden) loadCheckpoints(); }, 15000);
+  notifyStartupVisible();
 }
 
 // fresh (you picked another model at the top): the model's first preset goes over its saved values, so no setting
@@ -22341,7 +22342,7 @@ function showAbout(a) {
 }
 
 // ---- login -------------------------------------------------------------------------------------------------
-function showLogin() { $("loginModal").classList.add("active"); $("loginPassword").focus(); }
+function showLogin() { $("loginModal").classList.add("active"); $("loginPassword").focus(); notifyStartupVisible(); }
 async function login() {
   const r = await fetch("/api/login", {method: "POST", headers: {"X-Fizgig-Token": TOKEN, "Content-Type": "application/json"},
     body: JSON.stringify({password: $("loginPassword").value, remember: $("loginRemember").checked})});
@@ -22617,6 +22618,24 @@ window.addEventListener("pywebviewready", notifyAppWindowReady);
 // The bridge can already exist before this large app script registers its
 // listener. In that case the event was missed; acknowledge it immediately.
 notifyAppWindowReady();
+
+// The optional external splash is independent of bridge-health readiness.
+// Release it once the UI (or actionable login/error) has been painted.
+let startupVisible = false, startupHandoffSent = false;
+function notifyStartupVisible() {
+  startupVisible = true;
+  const a = window.pywebview && window.pywebview.api;
+  if (!a || !a.startup_visible || startupHandoffSent) return;
+  const release = () => {
+    if (startupHandoffSent) return;
+    startupHandoffSent = true;
+    Promise.resolve(a.startup_visible()).catch(() => { startupHandoffSent = false; });
+  };
+  requestAnimationFrame(() => requestAnimationFrame(release));
+  // Occluded WebView engines can throttle animation callbacks.
+  setTimeout(release, 100);
+}
+window.addEventListener("pywebviewready", () => { if (startupVisible) notifyStartupVisible(); });
 
 // the app window and a pod must run the same build (app_window.py blocks the page when they don't). A window from
 // before that check has no build() to ask: it is older than this pod, so the page says to update this computer
@@ -23400,4 +23419,5 @@ boot().catch((e) => {             // a start that fails says so, rather than sit
     ". Reload the page; if it happens again, the console window says why.";
   const pigeon = document.querySelector("#bootCover .boot-pigeon");
   if (pigeon) pigeon.hidden = true;
+  notifyStartupVisible();
 });

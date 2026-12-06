@@ -459,6 +459,8 @@ def _start_server(port, key):
     the window's key in its environment."""
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1", FIZGIG_APP_KEY=key,
                FIZGIG_APP_PARENT=str(os.getpid()))            # the server stops if this window's process goes
+    # The desktop owns the independent splash handoff, not the HTTP child.
+    env.pop("FIZGIG_SPLASH_READY", None)
     kw = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
           if os.name == "nt" else {"start_new_session": True})
     exe = sys.executable
@@ -947,6 +949,11 @@ def main():
                     _log("[app] desktop page acknowledged the WebView2 bridge")
                 page_ready.set()
 
+            def startup_visible(self):
+                """The real UI, login or startup error can now replace the native splash."""
+                from fizgig.web.startup_ready import ready
+                ready()
+
             def home(self):
                 # after this call has returned to the page: pywebview hands the page a reply, and the page must
                 # still be there for it
@@ -1093,6 +1100,9 @@ def main():
             if os.name == "nt":
                 taskbar_identity()
             if not navigated.is_set():
+                if direct_start and not server_ready:
+                    from fizgig.web.startup_ready import ready
+                    ready()                       # reveal the startup error instead of covering it
                 return                            # local startup HTML is not a pod or the real app
             try:
                 if not zoom_keys_done[0]:
@@ -1117,6 +1127,9 @@ def main():
                             bar = (f"🖥 {name} is still open", f"Switch to {name}", f"Back to Fizgig on {name}")
                         window.evaluate_js(_bar(*bar, "to_pod", dismiss=True))
                     return
+                # Remote pages may be older and lack the startup-visible bridge.
+                from fizgig.web.startup_ready import ready
+                ready()
                 left[0] = cur.split("#")[0]
                 name = _pod_name(cur)
                 window.set_title(f"Fizgig — {name}")

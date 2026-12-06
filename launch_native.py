@@ -51,7 +51,12 @@ def prepared():
     return subprocess.call(cmd, cwd=ROOT)
 
 
-def splash(proc, ready):
+def desktop_splash_enabled(mode, no_splash, platform=None):
+    """The Windows EXE experiment is optional; browser/headless behavior stays unchanged."""
+    return (platform or os.name) == 'nt' and mode == 'desktop' and not no_splash
+
+
+def splash(proc, ready, desktop=False):
     """Best effort. The child keeps running if Tk/display is unavailable or the splash is dismissed."""
     try:
         import tkinter as tk
@@ -61,27 +66,73 @@ def splash(proc, ready):
     except Exception:
         return
     try:
+        window.withdraw()
         window.title('Starting Fizgig Advanced')
-        window.configure(bg='#0e0d11')
+        bg = '#0d0c10' if desktop else '#0e0d11'
+        window.configure(bg=bg)
         window.resizable(False, False)
-        window.geometry('430x475+%d+%d' % (max(0, (window.winfo_screenwidth()-430)//2), max(0, (window.winfo_screenheight()-475)//2)))
-        font = tkfont.Font(family='Consolas' if os.name == 'nt' else 'DejaVu Sans Mono', size=-10)
-        canvas = tk.Canvas(window, width=410, height=400, bg='#0e0d11', highlightthickness=0)
-        canvas.pack(pady=(15,0))
-        tk.Label(window, text='Starting Fizgig Advanced...', bg='#0e0d11', fg='#c7bfcf', font=('TkDefaultFont', 11)).pack(pady=8)
-        frames = data['frames']; palette = data['palette']; cw = font.measure('0'); rh = font.metrics('linespace')
-        # Fit the original character grid without changing its proportions.
-        rh = min(rh, 10); x0 = (410-cw*data['cols'])/2; y0 = (400-rh*data['rows'])/2
+        sw, sh = window.winfo_screenwidth(), window.winfo_screenheight()
+        if desktop:
+            # Match the normal application's footprint rather than opening a second
+            # small window. Keep the real WebView visible underneath for its watchdog.
+            try:
+                prefs = Path(os.environ.get('FIZGIG_USER_DATA') or ROOT / 'user_data') / 'prefs.json'
+                geom = json.loads(prefs.read_text(encoding='utf-8')).get('app_window') or {}
+                w = min(sw, max(380, int(geom.get('width') or 1440)))
+                h = min(sh, max(600, int(geom.get('height') or 920)))
+                x, y = geom.get('x'), geom.get('y')
+                x = x if isinstance(x, int) and 0 <= x < sw else max(0, (sw-w)//2)
+                y = y if isinstance(y, int) and 0 <= y < sh else max(0, (sh-h)//2)
+            except (OSError, ValueError, TypeError, AttributeError):
+                w, h = min(sw,1440), min(sh,920)
+                x, y = max(0,(sw-w)//2), max(0,(sh-h)//2)
+            window.overrideredirect(True)
+            window.attributes('-topmost', True)
+            window.bind('<Escape>', lambda _e: window.destroy())
+            window.bind('<Button-1>', lambda _e: window.destroy())
+            window.geometry('%dx%d+%d+%d' % (w,h,x,y))
+            cw = min(309, w*.8, h*.54)/51
+            rh = cw*1.5
+            canvas = tk.Canvas(window, width=w, height=h, bg=bg, highlightthickness=0)
+            canvas.pack(fill='both', expand=True)
+            x0 = (w-cw*data['cols'])/2
+            y0 = (h-rh*data['rows']-90)/2
+            font = tkfont.Font(family='Consolas', size=-max(1,round(rh)))
+            canvas.create_text(w/2, y0+rh*data['rows']+23, text='Starting Fizgig…',
+                               fill='#c7bfcf', font=('TkDefaultFont',11))
+        else:
+            window.geometry('430x475+%d+%d' % (max(0,(sw-430)//2),max(0,(sh-475)//2)))
+            font = tkfont.Font(family='Consolas' if os.name == 'nt' else 'DejaVu Sans Mono', size=-10)
+            canvas = tk.Canvas(window, width=410, height=400, bg=bg, highlightthickness=0)
+            canvas.pack(pady=(15,0))
+            tk.Label(window, text='Starting Fizgig Advanced...', bg=bg, fg='#c7bfcf', font=('TkDefaultFont',11)).pack(pady=8)
+            cw, rh = font.measure('0'), min(font.metrics('linespace'),10)
+            x0, y0 = (410-cw*data['cols'])/2, (400-rh*data['rows'])/2
+        frames, palette = data['frames'], data['palette']
         cells = [[canvas.create_text(x0+c*cw, y0+r*rh, anchor='nw', font=font, text='') for c in range(data['cols'])] for r in range(data['rows'])]
         start = time.monotonic()
+        previous = None
         def tick():
-            if ready.exists() or proc.poll() is not None or time.monotonic()-start > 150:
+            nonlocal previous
+            if ready.exists() or proc.poll() is not None or time.monotonic()-start > (60 if desktop else 150):
                 window.destroy(); return
-            frame = frames[int((time.monotonic()-start)*1000/data['duration_ms']) % len(frames)]
-            for r, row in enumerate(frame['text']):
-                for c, ch in enumerate(row):
-                    canvas.itemconfigure(cells[r][c], text=ch if ch != ' ' else '', fill=palette[frame['colors'][r][c]])
-            window.after(data['duration_ms'], tick)
+            i = int((time.monotonic()-start)*1000/data['duration_ms']) % len(frames)
+            if i != previous:
+                frame = frames[i]
+                old = frames[previous] if previous is not None else None
+                for r, row in enumerate(frame['text']):
+                    for c, ch in enumerate(row):
+                        color = frame['colors'][r][c]
+                        if old is None or ch != old['text'][r][c] or color != old['colors'][r][c]:
+                            canvas.itemconfigure(cells[r][c], text=ch if ch != ' ' else '', fill=palette[color])
+                previous = i
+            # Poll handoff independently of the animation, so the splash never
+            # holds the real app for another 250 ms frame.
+            window.after(20 if desktop else data['duration_ms'], tick)
+        # Prepare the full-size first frame before mapping the splash window.
+        if ready.exists() or proc.poll() is not None:
+            window.destroy(); return
+        window.deiconify()
         tick(); window.mainloop()
     except Exception:
         try: window.destroy()
@@ -117,15 +168,15 @@ def main():
     log = data_dir / 'native-launch.log'
     with tempfile.TemporaryDirectory(prefix='fizgig-start-') as tmp:
         ready = Path(tmp) / 'ready'
-        # Desktop draws its own splash inside the real WebView; no separate Tk window.
-        external_splash = mode == 'browser' and not args.no_splash
+        desktop_splash = desktop_splash_enabled(mode, args.no_splash)
+        external_splash = desktop_splash or (mode == 'browser' and not args.no_splash)
         if external_splash:
             env['FIZGIG_SPLASH_READY'] = str(ready)
         flags = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {'start_new_session': True}
         with log.open('ab') as output:
             proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=output, stderr=output, **flags)
         if external_splash:
-            splash(proc, ready)
+            splash(proc, ready, desktop=desktop_splash)
         if proc.poll() not in (None, 0):
             raise RuntimeError('Fizgig could not start. See '+str(log))
     return 0

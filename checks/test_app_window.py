@@ -132,3 +132,30 @@ def test_early_startup_get_post_route_barrier():
     handler.path = "/startup-pigeon.js"
     handler._get()
     assert files and files[0].endswith("startup-pigeon.js")
+
+
+def test_independent_desktop_splash_is_windows_only_and_optional():
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location(
+        "launch_native_test", Path(__file__).resolve().parents[1] / "launch_native.py")
+    launcher = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(launcher)
+    assert launcher.desktop_splash_enabled("desktop", False, "nt")
+    assert not launcher.desktop_splash_enabled("desktop", True, "nt")
+    assert not launcher.desktop_splash_enabled("desktop", False, "posix")
+    assert not launcher.desktop_splash_enabled("browser", False, "nt")
+    assert not launcher.desktop_splash_enabled("headless", False, "nt")
+
+
+def test_native_splash_ready_is_one_shot(tmp_path, monkeypatch):
+    import os
+    from fizgig.web.startup_ready import ready
+    marker = tmp_path / "ready"
+    monkeypatch.setenv("FIZGIG_SPLASH_READY", str(marker))
+    ready()
+    assert marker.is_file()
+    assert "FIZGIG_SPLASH_READY" not in os.environ
+    marker.unlink()
+    ready()
+    assert not marker.exists()
