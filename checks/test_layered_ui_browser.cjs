@@ -540,8 +540,9 @@ const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default
       const width=async n=>(await n.boundingBox()).width;
       const initial=await width(front), rearInitial=await width(rear);
       const dragBy=async dx=>{
-        const r=await grip.boundingBox(),x=r.x+r.width/2,y=r.y+100;
+        const r=await grip.boundingBox(),x=r.x+r.width/2,y=r.y+r.height/2;
         await resizePage.mouse.move(x,y);
+        assert.ok(await grip.evaluate((n,{x,y})=>document.elementFromPoint(x,y)===n,{x,y}),"Drag starts on the resize grip");
         assert.equal(await grip.evaluate(n=>getComputedStyle(n).cursor),"ew-resize");
         await resizePage.mouse.down();
         await resizePage.mouse.move(x+dx,y,{steps:6});
