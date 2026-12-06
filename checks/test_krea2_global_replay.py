@@ -1176,3 +1176,39 @@ def test_unequal_microbatch_window_uses_actual_retained_image_count():
             torch.testing.assert_close(actual.grad, reference.grad, rtol=2e-2, atol=2e-3)
         else:
             assert actual.grad is None
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA bounded block snapshot experiment")
+def test_cuda_resident_block_inputs_match_cpu_snapshot():
+    import copy
+    torch.manual_seed(518)
+    a, _ = _polora_lora_dit()
+    b = copy.deepcopy(a)
+    a.cuda()
+    b.cuda()
+    x, cond = _replay_inputs()
+    x = x.cuda()
+    drivers = [Krea2Driver(), Krea2Driver()]
+    for d in drivers:
+        d.set_options({"training_method": "global_replay"})
+        d._replay_track_residency = True
+    drivers[1]._replay_block_cap = 288 * 1024 * 1024
+    losses = []
+    for d, model in zip(drivers, (a,b)):
+        loss, _ = d.training_loss(model, x, cond, torch.Generator().manual_seed(71))
+        state = d._pending_block_local
+        assert state["final_hidden"].device.type == "cpu"
+        count = min(8, len(model.blocks)) if d is drivers[1] else 0
+        assert sum(t.device.type == "cuda" for t in state["block_inputs"]) == count
+        assert d._replay_residency["retained_count"] == count
+        d.backward_training_loss()
+        assert d._pending_block_local is None
+        if count:
+            assert all(t is None for t in state["block_inputs"][-count:])
+        losses.append(loss)
+    torch.testing.assert_close(*losses, rtol=2e-3, atol=2e-3)
+    for p,q in zip(a.parameters(),b.parameters()):
+        if p.grad is None:
+            assert q.grad is None
+        else:
+            torch.testing.assert_close(p.grad,q.grad,rtol=2e-2,atol=2e-3)

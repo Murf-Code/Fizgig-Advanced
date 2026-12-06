@@ -601,6 +601,9 @@ class Krea2Driver(FamilyDriver):
             self._replay_input_sha256 = digest_tensors([("latent", latent), ("noise", noise), ("t", t),
                 ("text", txt), ("text_mask", txtmask), ("loss_mask", mask_weight), ("prior", base)])
         block_inputs = []
+        bench_cap = getattr(self, "_replay_block_cap", 0) if device.type == "cuda" and not per and latents.shape[0] == 1 else 0
+        retained_bytes = transferred_bytes = retained_count = 0
+        track_residency = getattr(self, "_replay_track_residency", False)
         with torch.no_grad(), torch.autocast(device_type=device.type, dtype=DTYPE):
             img = dit.first(img)
             # Match _forward / SingleStreamDiT.forward exactly: Krea 2 casts t to BF16 before temb.
@@ -630,8 +633,19 @@ class Krea2Driver(FamilyDriver):
                 if dit.blocks_to_swap:
                     with measure("weight_wait_forward"):
                         dit.offloader.wait_for_block(index)
-                with measure("block_snapshot_d2h", combined.numel()*combined.element_size()):
-                    block_inputs.append(combined.detach().to("cpu").contiguous())
+                nbytes = combined.numel() * combined.element_size()
+                if (bench_cap and index >= len(dit.blocks) - 8
+                        and retained_bytes + nbytes <= bench_cap):
+                    # Independent exact BF16 storage, even if a block modifies its input.
+                    snapshot = combined.detach().clone(memory_format=torch.contiguous_format)
+                    block_inputs.append(snapshot)
+                    del snapshot
+                    retained_bytes += nbytes
+                    retained_count += 1
+                else:
+                    with measure("block_snapshot_d2h", nbytes):
+                        block_inputs.append(combined.detach().to("cpu").contiguous())
+                    transferred_bytes += nbytes
                 # Keep grad mode enabled for the block's forward so attention chooses the same kernels as the
                 # ordinary LoRA training forward. Immediately detach the output: the next block gets the exact
                 # activation but no cross-block graph is retained in VRAM.
@@ -654,6 +668,11 @@ class Krea2Driver(FamilyDriver):
                 with measure("final_snapshot_d2h", combined.numel()*combined.element_size()):
                     final_hidden = combined.detach().to("cpu").contiguous()
 
+        if track_residency:
+            self._replay_residency = dict(retained_bytes=retained_bytes, retained_count=retained_count,
+                block_d2h_bytes=transferred_bytes, block_h2d_bytes=transferred_bytes,
+                final_d2h_bytes=0 if keep_final else final_hidden.numel()*final_hidden.element_size(),
+                final_h2d_bytes=0 if keep_final else final_hidden.numel()*final_hidden.element_size())
         self._pending_block_local = {
             "dit": dit,
             "block_inputs": block_inputs,
@@ -731,8 +750,11 @@ class Krea2Driver(FamilyDriver):
                 if dit.blocks_to_swap:
                     with measure("weight_wait_backward"):
                         dit.offloader.wait_for_block(index)
-                with measure("block_reload_h2d", inputs[index].numel()*inputs[index].element_size()):
-                    x = inputs[index].to(state["device"], non_blocking=True).detach().requires_grad_(True)
+                saved_input = inputs[index]
+                resident_input = saved_input.device.type == "cuda"
+                with measure("block_reload_h2d", 0 if resident_input else saved_input.numel()*saved_input.element_size()):
+                    x = saved_input.to(state["device"], non_blocking=True).detach().requires_grad_(True)
+                del saved_input
                 # A fresh bounded cache for this block only, spanning forward and backward.
                 with scope():
                     with torch.autocast(device_type=state["device"].type, dtype=DTYPE):
@@ -741,6 +763,9 @@ class Krea2Driver(FamilyDriver):
                 grad = x.grad
                 if grad is None:
                     raise RuntimeError(f"Krea 2 block {index} did not propagate a gradient to its input.")
+                if resident_input:
+                    inputs[index] = None
+                    del x, hidden
         finally:
             self._pending_block_local = None
 

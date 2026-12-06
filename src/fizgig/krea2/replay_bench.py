@@ -68,7 +68,9 @@ def digest_tensors(items):
 
 class ReplayBench:
     """Bounded benchmark of real training updates. No profiling in speed arms."""
-    MODES = ("baseline", "keep-final", "diagnostic", "parity-baseline", "parity-keep-final")
+    MODES = ("baseline", "keep-final", "diagnostic", "parity-baseline", "parity-keep-final",
+             "keep-blocks", "parity-keep-blocks")
+    BLOCK_CAP = 288 * 1024 * 1024
 
     def __init__(self, mode, device, driver, dit, output_dir, metadata):
         if mode not in self.MODES:
@@ -87,6 +89,9 @@ class ReplayBench:
         self.metadata = dict(metadata, device=torch.cuda.get_device_name(device), torch_version=str(torch.__version__))
         self.initial = None
         self.driver._replay_keep_final = mode in ("keep-final", "parity-keep-final")
+        self.driver._replay_block_cap = self.BLOCK_CAP if mode in ("keep-blocks", "parity-keep-blocks") else 0
+        self.driver._replay_track_residency = True
+        self._parity_artifact = None
         logger.info("[replay-bench] %s warmup=%d measured=%d parity=%s",
                     mode, self.warmup, self.count, self.parity)
 
@@ -119,9 +124,8 @@ class ReplayBench:
                         item_sha256=token[-1], selective_before=token[-2], loss=float(loss.detach().cpu()),
                         metadata=self.metadata,
                         gradients=grads)
-        path = self.output_dir / ("replay-" + self.mode + ".pt")
-        torch.save(artifact, path)
-        logger.info("[replay-bench] parity artifact %s", path)
+        artifact["initial_parameters"] = {n: p.detach().cpu().clone() for n,p in self.dit.named_parameters() if p.requires_grad}
+        self._parity_artifact = artifact
 
     def finish(self, token, loss, selective_state):
         if token is None:
@@ -138,6 +142,15 @@ class ReplayBench:
                    reserved_peak_bytes=torch.cuda.max_memory_reserved(self.device),
                    boundary_min_free_bytes=min(free0, int(free1)), total_bytes=total,
                    selective=selective_state)
+        row["residency"] = dict(self.driver._replay_residency)
+        if self._parity_artifact is not None:
+            artifact = self._parity_artifact
+            artifact["updated_parameters"] = {n: p.detach().cpu().clone() for n,p in self.dit.named_parameters() if p.requires_grad}
+            artifact["residency"] = row["residency"]
+            path = self.output_dir / ("replay-" + self.mode + ".pt")
+            torch.save(artifact, path)
+            self._parity_artifact = None
+            logger.info("[replay-bench] parity artifact %s", path)
         if self.driver._replay_transfers is not None:
             row["transfers"] = self.driver._replay_transfers.report()
         self.driver._replay_transfers = None
@@ -148,6 +161,10 @@ class ReplayBench:
             warm = [r for r in self.rows if r["warm"]]
             summary = dict(mode=self.mode, n=len(warm),
                            median_seconds=statistics.median(r["seconds"] for r in warm),
+                           mean_seconds=statistics.mean(r["seconds"] for r in warm),
+                           p90_seconds=sorted(r["seconds"] for r in warm)[max(0, (9*len(warm)+9)//10-1)],
+                           max_retained_bytes=max(r["residency"]["retained_bytes"] for r in warm),
+                           min_retained_count=min(r["residency"]["retained_count"] for r in warm),
                            allocated_peak_bytes=max(r["allocated_peak_bytes"] for r in warm),
                            reserved_peak_bytes=max(r["reserved_peak_bytes"] for r in warm),
                            boundary_min_free_bytes=min(r["boundary_min_free_bytes"] for r in warm),

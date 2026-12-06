@@ -3942,11 +3942,17 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if auto_reclaim_vram:
             raise RuntimeError("Disable automatic VRAM reclaim for the matched replay experiment.")
         from fizgig.krea2.replay_bench import ReplayBench
+        from fizgig.krea2.refined_int4_archive import ARCHIVE_SHA256, ARCHIVE_PROTOCOL
         replay_bench = ReplayBench(bench_mode, torch.device(device), driver, dit, output_dir,
             dict(precision=precision, swaps=int(swapped), batch=int(bsz), accumulation=int(accum),
                  rank=int(network_dim), alpha=float(network_alpha), optimizer=str(optimizer_type),
                  optimizer_args=str(optimizer_args), seed=int(seed), selective=bool(selective_global_replay),
-                 ema=str(ema_decay), max_grad_norm=float(max_grad_norm)))
+                 ema=str(ema_decay), max_grad_norm=float(max_grad_norm),
+                 revision=os.getenv("FIZGIG_REPLAY_REVISION", "unknown"),
+                 archive_sha256=ARCHIVE_SHA256 if precision == "refined_int4" else None,
+                 archive_protocol=ARCHIVE_PROTOCOL if precision == "refined_int4" else None,
+                 offloader=type(dit.offloader).__name__, streamed_blocks=int(dit.offloader.S),
+                 ring_slots=int(dit.offloader.B)))
     if phase_steps:
         logger.info("[phase-timing] synchronized diagnostics enabled for first %d local batches; timing is intrusive", phase_steps)
 
