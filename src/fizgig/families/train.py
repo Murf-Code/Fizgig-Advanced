@@ -2480,7 +2480,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                         else ("ENABLED" if do_compile else "off"), why)
         elif why:
             logger.info("[compile] %s", why)
-    if auto_precision and not auto_joint_resolved and not do_compile:
+    if auto_precision and not auto_joint_resolved and not do_compile and not (global_replay and bsz > 1):
         alt = driver.auto_uncompiled_precision(dit_path, precision)
         if alt and alt != precision:
             logger.info(f"[precision] Auto: {desc.precision_labels.get(alt, alt)} instead of {precision} - this run "
