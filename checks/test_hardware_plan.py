@@ -28,6 +28,16 @@ def test_synthetic_hardware_matrix(vram, ram, fraction):
             assert assess(a.candidate, larger).status == "fits"
 
 
+def test_point_three_margin_accepts_tight_fit_without_waiving_host_budget():
+    from fizgig.families.vram_plan import DEFAULT_MARGIN_GB
+    assert DEFAULT_MARGIN_GB == 0.3
+    budget = Budget(10.8, 48, DEFAULT_MARGIN_GB, 2)
+    assert assess(recipe("refined_int4", 26, 10.4, 40), budget).status == "fits"
+    assert assess(recipe("refined_int4", 26, 10.6, 40), budget).status == "no_fit"
+    assert assess(recipe("refined_int4", 26, 10.4, 47), budget).status == "no_fit"
+    assert assess(recipe("refined_int4", 26, 10.4, 40), Budget(10.8, 48, 1.5, 2)).status == "no_fit"
+
+
 def test_same_gpu_different_host_memory():
     native = recipe("int8", 26, 9, 29)
     refined = recipe("refined_int4", 22, 9, 17)
