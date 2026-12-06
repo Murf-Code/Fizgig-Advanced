@@ -2433,10 +2433,15 @@ def _run_stages(stages, out_dir):
         mem = oom.Watch()                       # GPU / system-RAM messages, and the Auto plan the trainer chose
         for line in proc.stdout:
             append_log(line)
+            previous_activity = activity.current
             if activity.consume(line):
                 with _lock:
                     _run["activity"] = activity.current
                     _run["validation_active"] = "validation" in activity.stack
+                    if previous_activity == "sampling" and "sampling" not in activity.stack:
+                        p = _run.get("progress") or {}
+                        if p.get("note") == "Making previews…":
+                            _run["progress"] = {**p, "note": ""}
             _es = early_stop_note(line)
             if _es:
                 with _lock:
