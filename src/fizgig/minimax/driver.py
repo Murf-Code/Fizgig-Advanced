@@ -120,6 +120,13 @@ class MiniMaxDriver(FamilyDriver):
         """Display the same legacy still-image planner candidate; never change launch decisions."""
         return self._plan(precision, blocks_to_swap, run, megapixels, megapixels, pictures, quiet=True, preview=True)
 
+    def optimizer_target_inventory(self, path):
+        """Use the same real checkpoint targets for H3 planning and the graph."""
+        from fizgig.minimax import common as T
+        pats = [x for x in T.DEFAULT_INCLUDE_PATTERNS
+                if "token_refiner" not in x or self.options.get("train_token_refiner") == "1"]
+        return T.adapter_target_inventory(path, pats)
+
     def _plan(self, precision, blocks_to_swap, run, mp, still_mp, bsz, quiet=False, preview=False):
         """(precision, blocks_to_swap, why) for the heaviest item at mp and `bsz` pictures a step at still_mp."""
         from fizgig.minimax import common as T
@@ -138,6 +145,13 @@ class MiniMaxDriver(FamilyDriver):
                                                  training_adapter_path=run.get("training_adapter"),
                                                  context_lora_path=run.get("context_lora_path"),
                                                  ema_decay=run.get("ema_decay") or 0.0)
+        if str(run.get("network_type") or "lora").lower() == "lora":
+            shapes = [shape for _, shape in self.optimizer_target_inventory(path)]
+            # The legacy floor and frozen/EMA terms stay intact. Use the shared
+            # optimizer-specific resident and workspace estimate above that floor.
+            adapter = max(adapter, frozen + ema + T.lora_optimizer_budget_gb(
+                self.description, shapes, int(run.get("network_dim") or 16),
+                run.get("optimizer_type") or "adamw8bit", run.get("optimizer_args") or ""))
         if bsz > 1:                   # Batch size: each picture past the first's measured cost (planned on any clip too)
             from fizgig.families import quant
             more = quant.batch_extra(self.description, still_mp, bsz)
