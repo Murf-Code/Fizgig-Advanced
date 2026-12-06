@@ -495,7 +495,7 @@ class Rotator:
                             self.loc, self.src)
 
 
-def _plan(comp_gb, n_blocks, trunk, spec: FTSpec, usable, allow_stream=True, mp=None, spans=None, max_parts=0):
+def _plan(comp_gb, n_blocks, trunk, spec: FTSpec, usable, allow_stream=True, mp=None, spans=None, max_parts=0, details=None):
     allow_stream = allow_stream and spec.streams
     if spec.window_factor != 1.0:      # a family whose windows cost more than their weights (FTSpec.window_factor)
         comp_gb = {p: g * spec.window_factor for p, g in comp_gb.items()}
@@ -507,7 +507,7 @@ def _plan(comp_gb, n_blocks, trunk, spec: FTSpec, usable, allow_stream=True, mp=
              else spec.stream_base_gb + extra - (overhead - trunk * n_blocks))
     return plan_component_windows(usable, range(n_blocks), n_blocks, comp_gb, overhead_gb=overhead,
                                   trunk_gb_per_block=trunk, slots_gb=slots, allow_stream=allow_stream, spans=spans,
-                                  max_parts=max_parts)
+                                  max_parts=max_parts, details=details)
 
 
 def plan_windows(dit, spec: FTSpec, rotator: Rotator, free_gb: float, allow_stream: bool = True, mp=None,
@@ -548,7 +548,7 @@ def plan_windows(dit, spec: FTSpec, rotator: Rotator, free_gb: float, allow_stre
     return windows, stream, why, usable
 
 
-def plan_from_file(path: str, spec: FTSpec, free_gb: float, mp=None, max_parts=0):
+def plan_from_file(path: str, spec: FTSpec, free_gb: float, mp=None, max_parts=0, details=None):
     """The same plan before anything loads (the Training tab's "on this card" line): component sizes from the model
     file's header, `free_gb` read on the idle card. The trainer budgets after its model and preview VAE are in, so
     the non-block layers (kept bf16) and ~1.05 GB (VAE + runtime; measured on Krea 2 and Qwen 2.1) come off here. Returns (windows, stream, usable) or
@@ -560,7 +560,7 @@ def plan_from_file(path: str, spec: FTSpec, free_gb: float, mp=None, max_parts=0
         keys = [k for k in f.keys() if not spec.file_prefix or k.startswith(pre)]
         hdr = {_model_name(spec, next((k[len(p):] for p in pre if k.startswith(p)), k)): f.header[k] for k in keys}
     if not isinstance(spec.blocks, str):
-        return _plan_from_header_lists(hdr, spec, free_gb, mp, max_parts)
+        return _plan_from_header_lists(hdr, spec, free_gb, mp, max_parts, details=details)
     pat = re.compile(rf"^{re.escape(spec.blocks)}\.(\d+)\.(.+)$")
     blocks, comp_gb, block0_params, nonblock = set(), {p: 0.0 for p in spec.components}, 0, 0.0
     for k, info in hdr.items():
@@ -589,11 +589,13 @@ def plan_from_file(path: str, spec: FTSpec, free_gb: float, mp=None, max_parts=0
     n = len(blocks)
     trunk = float(spec.trunk_gb_per_block) if spec.trunk_gb_per_block is not None else block0_params * 0.53 / 1e9
     usable = free_gb - nonblock - 1.05 - MARGIN_GB
-    windows, stream, _why = _plan(comp_gb, n, trunk, spec, usable, mp=mp, max_parts=max_parts)
+    windows, stream, _why = _plan(comp_gb, n, trunk, spec, usable, mp=mp, max_parts=max_parts, details=details)
+    if details is not None:
+        details.update(idle_overhead_gb=nonblock + 1.05 + MARGIN_GB, window_factor=spec.window_factor, margin_gb=MARGIN_GB)
     return windows, stream, usable
 
 
-def _plan_from_header_lists(hdr, spec: FTSpec, free_gb: float, mp=None, max_parts=0):
+def _plan_from_header_lists(hdr, spec: FTSpec, free_gb: float, mp=None, max_parts=0, details=None):
     """plan_from_file for several block lists: each part sized per block of the blocks that hold it, numbered as
     one cycle (the lists end to end)."""
     import re
@@ -637,7 +639,9 @@ def _plan_from_header_lists(hdr, spec: FTSpec, free_gb: float, mp=None, max_part
     comp_gb = {p: v / len(spans[p]) for p, v in comp_gb.items()}
     trunk = float(spec.trunk_gb_per_block) if spec.trunk_gb_per_block is not None else params * 0.53 / 1e9 / n
     usable = free_gb - nonblock - 1.05 - MARGIN_GB
-    windows, stream, _why = _plan(comp_gb, n, trunk, spec, usable, mp=mp, spans=spans, max_parts=max_parts)
+    windows, stream, _why = _plan(comp_gb, n, trunk, spec, usable, mp=mp, spans=spans, max_parts=max_parts, details=details)
+    if details is not None:
+        details.update(idle_overhead_gb=nonblock + 1.05 + MARGIN_GB, window_factor=spec.window_factor, margin_gb=MARGIN_GB)
     return windows, stream, usable
 
 
