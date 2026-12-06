@@ -333,7 +333,7 @@ def test_it_stands_down_where_it_wont_help(caplog):
     with caplog.at_level(logging.INFO):
         assert T.send_only_plan(True, 24, "int8", True, 0, False, wont_help="only 3 blocks swapped") is False
     assert "Faster block swap is off for this run: only 3 blocks swapped" in caplog.text
-    assert "Even when it won't help" in caplog.text                                 # how to switch it back on
+    assert "Override automatic eligibility checks" in caplog.text                                 # how to switch it back on
 
 
 def test_falls_back_to_classic():
@@ -410,7 +410,7 @@ def test_preference_and_flag():
     assert setup_parser().parse_known_args(req + ["--no-send_only_swap"])[0].send_only_swap is False
     assert setup_parser().parse_known_args(req)[0].send_only_force is False
     assert setup_parser().parse_known_args(req + ["--send_only_force"])[0].send_only_force is True
-    assert "send_only_force" in js and "Even when it won't help" in js
+    assert "send_only_force" in js and "Override automatic eligibility checks" in js
 
 
 def test_the_parity_check_catches_a_stale_ring(monkeypatch):

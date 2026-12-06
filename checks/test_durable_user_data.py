@@ -116,3 +116,44 @@ def test_unserializable_data_does_not_rotate_or_replace(tmp_path):
     with pytest.raises(TypeError):
         ud.write_json(path, {"bad": object()})
     assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
+
+
+@pytest.mark.parametrize("old", ["1.5", 1.5, "1.50", " 1.5 "])
+def test_legacy_vram_margin_migrates_once(tmp_path, old):
+    path = tmp_path / "prefs.json"
+    original = {"vram_margin_gb": old, "sample_every": 5, "other": {"x": 1}}
+    ud.write_json(path, original)
+    migrated = ud.read_training_prefs(path)
+    assert migrated == {**original, "vram_margin_gb": "0.3", "_vram_margin_default_v2": True}
+    assert ud.read_json(path) == migrated
+    assert json.loads(Path(str(path) + ".bak").read_bytes()) == original
+    # Deliberately selecting 1.5 after the migration is respected.
+    ud.write_json(path, {**migrated, "vram_margin_gb": "1.5"})
+    assert ud.read_training_prefs(path)["vram_margin_gb"] == "1.5"
+
+
+@pytest.mark.parametrize("old", ["0", "0.5", "2", 0.75, None])
+def test_margin_migration_keeps_other_choices(tmp_path, old):
+    path = tmp_path / "prefs.json"
+    ud.write_json(path, {"vram_margin_gb": old, "x": 42})
+    assert ud.read_training_prefs(path) == {
+        "vram_margin_gb": old, "x": 42, "_vram_margin_default_v2": True}
+
+
+def test_margin_migration_marks_new_install(tmp_path):
+    path = tmp_path / "prefs.json"
+    prefs = ud.read_training_prefs(path)
+    assert prefs == {"_vram_margin_default_v2": True}
+    ud.write_json(path, {**prefs, "vram_margin_gb": "1.5"})
+    assert ud.read_training_prefs(path)["vram_margin_gb"] == "1.5"
+
+
+def test_margin_migration_write_failure_preserves_saved_settings(tmp_path, monkeypatch):
+    path = tmp_path / "prefs.json"
+    old = {"vram_margin_gb": "1.5", "other": "keep"}
+    ud.write_json(path, old)
+    def fail(*args, **kwargs):
+        raise OSError("simulated write failure")
+    monkeypatch.setattr(ud, "write_json", fail)
+    assert ud.read_training_prefs(path) == old
+    assert ud.read_json(path) == old
