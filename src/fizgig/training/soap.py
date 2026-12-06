@@ -97,8 +97,8 @@ class SOAP(optim.Optimizer):
         for group in self.param_groups:
             if any(type(group.get(k)) is not type(v) or group[k] != v for k, v in fixed.items()):
                 raise ValueError("PureSOAP does not accept per-group recipe overrides")
-            if any(p.dtype != torch.float32 or p.ndim != 2 for p in group["params"]):
-                raise ValueError("PureSOAP requires FP32 two-dimensional LoRA factors")
+            if any(p.dtype not in (torch.float32, torch.bfloat16) or p.ndim != 2 for p in group["params"]):
+                raise ValueError("PureSOAP requires FP32 or BF16 two-dimensional LoRA factors")
         self._puresoap_recipe = fixed
 
     def load_state_dict(self, state_dict):
@@ -154,7 +154,7 @@ class SOAP(optim.Optimizer):
                 def tensor_ok(t, shape):
                     return (torch.is_tensor(t) and tuple(t.shape) == tuple(shape)
                             and t.is_floating_point()
-                            and (p.dtype != torch.float32 or t.dtype == torch.float32))
+                            and (recipe is None and p.dtype != torch.float32 or t.dtype == torch.float32))
                 for field in ("exp_avg", "exp_avg_sq"):
                     if not tensor_ok(entry[field], p.shape):
                         raise ValueError("SOAP checkpoint moment shape/dtype mismatch")
@@ -173,7 +173,19 @@ class SOAP(optim.Optimizer):
                             raise ValueError("SOAP checkpoint skipped axis must be empty")
         if set(state_dict["state"]) - owners:
             raise ValueError("SOAP checkpoint unknown parameter owner")
-        return super().load_state_dict(state_dict)
+        result = super().load_state_dict(state_dict)
+        if recipe is not None:
+            for old, current in zip(saved, self.param_groups):
+                for key, p in zip(old["params"], current["params"]):
+                    entry = state_dict["state"].get(key, {})
+                    if not entry or p.dtype != torch.bfloat16:
+                        continue
+                    for field in ("exp_avg", "exp_avg_sq"):
+                        self.state[p][field] = entry[field].to(device=p.device, dtype=torch.float32, copy=True)
+                    for field in ("GG", "Q"):
+                        self.state[p][field] = [v.to(device=p.device, dtype=torch.float32, copy=True)
+                                                if torch.is_tensor(v) else [] for v in entry[field]]
+        return result
 
     def merge_dims(self, grad, max_precond_dim):
         """
@@ -221,7 +233,8 @@ class SOAP(optim.Optimizer):
             for p in group["params"]:
                 if p.grad is None:
                     continue
-                grad = p.grad
+                bf16_factor = getattr(self, "_puresoap_recipe", None) is not None and p.dtype == torch.bfloat16
+                grad = p.grad.float() if bf16_factor else p.grad
 
                 state = self.state[p]
                 
@@ -288,7 +301,8 @@ class SOAP(optim.Optimizer):
                 if group["normalize_grads"]:
                     norm_grad = norm_grad / (1e-30+torch.mean(norm_grad**2)**0.5)
                 
-                p.add_(norm_grad, alpha=-step_size)
+                target = p.float() if bf16_factor else p
+                target.add_(norm_grad, alpha=-step_size)
                 
 
                 # From AdamW code: Just adding the square of the weights to the loss function is *not*
@@ -300,7 +314,10 @@ class SOAP(optim.Optimizer):
                 # of the weights to the loss with plain (non-momentum) SGD.
                 # Add weight decay at the end (fixed version)
                 if group["weight_decay"] > 0.0:
-                    p.add_(p, alpha=(-group["lr"] * group["weight_decay"]))
+                    target.add_(target, alpha=(-group["lr"] * group["weight_decay"]))
+                if bf16_factor:
+                    p.copy_(target)
+                    del target
                     
                 # Update is done after the gradient step to avoid using current gradients in the projection.
                 self.update_preconditioner(grad, state, 

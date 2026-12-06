@@ -30,16 +30,16 @@ def validate_config(family, cfg):
             raise ValueError("invalid "+k)
 
 
-def eligible(params):
+def eligible(params, *, allow_bf16=False):
     if not params:
         return False
     device = params[0].device
     seen = set()
     for p in params:
         if (not isinstance(p, torch.nn.Parameter) or not p.is_leaf or not p.requires_grad
-                or p.dtype != torch.float32 or p.device != device or p.device.type not in ("cpu","cuda")
+                or p.dtype != params[0].dtype or p.dtype not in ((torch.float32, torch.bfloat16) if allow_bf16 else (torch.float32,)) or p.device != device or p.device.type not in ("cpu","cuda")
                 or p.ndim != 2 or not p.is_contiguous() or not p.numel() or p.grad is not None
-                or p.storage_offset() or p.untyped_storage().nbytes() != p.numel()*4):
+                or p.storage_offset() or p.untyped_storage().nbytes() != p.numel()*p.element_size()):
             return False
         ptr = p.untyped_storage().data_ptr()
         if ptr in seen:
@@ -61,8 +61,8 @@ class BoundedOptimizer(torch.optim.Optimizer):
         validate_config(family, defaults)
         super().__init__(params, defaults)
         ps = [p for g in self.param_groups for p in g["params"]]
-        if not eligible(ps):
-            raise ValueError("bounded optimizer requires distinct, contiguous FP32 matrix parameters on one device with no gradients")
+        if not eligible(ps, allow_bf16=True):
+            raise ValueError("bounded optimizer requires distinct, contiguous homogeneous FP32 or BF16 matrix parameters on one device with no gradients")
         for g in self.param_groups:
             validate_config(family,g)
         self.slabs = []
@@ -98,15 +98,15 @@ class BoundedOptimizer(torch.optim.Optimizer):
 
     @torch.no_grad()
     def _allocate(self, gi, ps, n):
-        flat = torch.empty(n,device=ps[0].device,dtype=torch.float32)
+        flat = torch.empty(n,device=ps[0].device,dtype=ps[0].dtype)
         parts,lo = [],0
         for p in ps:
             hi = lo+p.numel()
             flat[lo:hi].copy_(p.view(-1))
             parts.append((p,lo,hi))
             lo = hi
-        s1 = torch.zeros((2,n) if self.family=="ademamix" else (n,),device=flat.device,dtype=flat.dtype)
-        s2 = torch.zeros_like(flat) if self.family=="ademamix" else None
+        s1 = torch.zeros((2,n) if self.family=="ademamix" else (n,),device=flat.device,dtype=torch.float32)
+        s2 = torch.zeros_like(flat, dtype=torch.float32) if self.family=="ademamix" else None
         self.slabs.append(dict(gi=gi,p=flat,parts=parts,s1=s1,s2=s2))
 
     def _state1(self,s,p,lo,hi):
@@ -124,9 +124,9 @@ class BoundedOptimizer(torch.optim.Optimizer):
             validate_config(self.family,g)
         for s in self.slabs:
             for p,lo,hi in s["parts"]:
-                if (p.dtype!=torch.float32 or p.device!=s["p"].device or not p.is_contiguous()
+                if (p.dtype!=s["p"].dtype or p.device!=s["p"].device or not p.is_contiguous()
                         or tuple(p.shape)!=self._shapes[id(p)] or p.numel()!=hi-lo
-                        or p.data_ptr()!=s["p"].data_ptr()+lo*4):
+                        or p.data_ptr()!=s["p"].data_ptr()+lo*p.element_size()):
                     raise ValueError("parameter placement/storage changed; recreate optimizer")
                 st = self.state.get(p,{})
                 layout = self._moment_layout[id(p)]
@@ -167,10 +167,17 @@ class BoundedOptimizer(torch.optim.Optimizer):
                 s1=s["s1"][:,lo:hi] if self.family=="ademamix" else s["s1"][lo:hi]
                 packed=s1.contiguous()
                 s2=None if s["s2"] is None else s["s2"][lo:hi]
+                target = s["p"][lo:hi]
+                # Keep the existing FP32 bitsandbytes kernel contract. Only the
+                # active BF16 span gets a temporary FP32 weight copy.
+                work = target if target.dtype == torch.float32 else target.float()
                 bnb.functional.optimizer_update_32bit(
-                    self.family,grad,s["p"][lo:hi],packed,beta[0],cfg.get("eps",0.),
+                    self.family,grad,work,packed,beta[0],cfg.get("eps",0.),
                     age,cfg["lr"],state2=s2,beta2=beta[1],beta3=beta[2] if len(beta)==3 else 0.,
                     alpha=cfg.get("alpha",0.),weight_decay=cfg["weight_decay"])
+                if work is not target:
+                    target.copy_(work)
+                del work
                 if packed.data_ptr()!=s1.data_ptr():
                     s1.copy_(packed)
                 for q,_,_ in parts[k:end]:
@@ -178,19 +185,25 @@ class BoundedOptimizer(torch.optim.Optimizer):
                 k=end
         return loss
 
+    def _checkpoint_recipe(self):
+        recipe = {"version":1,"family":self.family,"budget_mib":self.budget_mib}
+        if self.slabs[0]["p"].dtype == torch.bfloat16:
+            recipe["factor_dtype"] = "bf16"
+        return recipe
+
     def state_dict(self):
         self._validate_live()
         raw=super().state_dict()
         # Detach each moment from shared slabs: portable per-factor state.
         raw["state"]={i:{k:v.detach().to(device="cpu",copy=True,memory_format=torch.contiguous_format) if torch.is_tensor(v) else v
                          for k,v in state.items()} for i,state in raw["state"].items()}
-        raw["bounded_recipe"]={"version":1,"family":self.family,"budget_mib":self.budget_mib}
+        raw["bounded_recipe"]=self._checkpoint_recipe()
         return raw
 
     @torch.no_grad()
     def load_state_dict(self, data):
         self._validate_live()
-        expected={"version":1,"family":self.family,"budget_mib":self.budget_mib}
+        expected=self._checkpoint_recipe()
         if data.get("bounded_recipe")!=expected:
             raise ValueError("incompatible bounded research checkpoint recipe")
         groups=data["param_groups"]
@@ -241,7 +254,7 @@ def make_optimizer(params, family, *, bounded=True, budget_mib=None, **kwargs):
     The trainer must still verify that the native backend supports the layout.
     """
     ps=list(params)
-    if bounded and eligible(ps):
+    if bounded and eligible(ps, allow_bf16=True):
         return BoundedOptimizer(ps,family,budget_mib=budget_mib,**kwargs)
     if family not in DEFAULTS:
         raise ValueError("unknown family")
@@ -267,8 +280,8 @@ def create_research_optimizer(name, params, lr, kwargs):
     cfg=dict(DEFAULTS[family],**kwargs,lr=lr)
     validate_config(family,cfg)
     ps=list(params)
-    if not eligible(ps):
-        raise ValueError("Adam research requires exclusive FP32 matrix parameters")
+    if not eligible(ps, allow_bf16=bounded):
+        raise ValueError("Adam research requires exclusive supported matrix parameters")
     opt=(BoundedOptimizer(ps,family,**cfg) if bounded else
          getattr(bnb.optim,"Lion" if family=="lion" else "AdEMAMix")(ps,optim_bits=32,**cfg))
     opt._adam_research_recipe={"id":name,"schema":1,"bnb":"0.50.2"}

@@ -84,3 +84,84 @@ def test_native_adamw8bit_alias_is_legacy_only(monkeypatch):
     p = torch.nn.Parameter(torch.ones(4, 4))
     create_optimizer("adamw8bit_me", [p], .00025)
     assert calls == ["AdamW8bit"]
+
+@pytest.mark.parametrize("amsgrad", [False, True])
+def test_adamw_me_bf16_fp32_state_and_resume(amsgrad):
+    torch.manual_seed(71)
+    a = [torch.nn.Parameter(torch.randn(5, 9).bfloat16()) for _ in range(3)]
+    b = [torch.nn.Parameter(p.detach().float()) for p in a]
+    opt = create_me_optimizer("adamw_me", a, .01, {"amsgrad": amsgrad})
+    ref = torch.optim.AdamW(b, lr=.01, amsgrad=amsgrad, foreach=True, fused=False)
+    for step in range(7):
+        for j, (p, q) in enumerate(zip(a, b)):
+            q.data.copy_(p)
+            p.grad = None if step == 2 and j == 0 else torch.randn_like(p)
+            q.grad = None if p.grad is None else p.grad.float()
+        opt.step()
+        ref.step()
+        for p, q in zip(a, b):
+            assert torch.equal(p, q.bfloat16())
+            for k, v in ref.state[q].items():
+                assert torch.equal(opt.state[p][k], v)
+        if step == 3:
+            c = [torch.nn.Parameter(p.detach().clone()) for p in a]
+            resumed = create_me_optimizer("adamw_me", c, .01, {"amsgrad": amsgrad})
+            stream = io.BytesIO()
+            torch.save(opt.state_dict(), stream)
+            stream.seek(0)
+            resumed.load_state_dict(torch.load(stream, weights_only=True))
+            a, opt = c, resumed
+
+
+@pytest.mark.parametrize("family", ["lion", "ademamix"])
+def test_bounded_bf16_packed_storage_and_fp32_kernel_contract(family, monkeypatch):
+    # CPU structural check only; real bitsandbytes CUDA qualification is separate.
+    import importlib.util
+    import sys
+    import types
+    from pathlib import Path
+    def fake_kernel(name, grad, param, s1, beta1, eps, age, lr, **kwargs):
+        assert grad.dtype == param.dtype == s1.dtype == torch.float32
+        assert kwargs["state2"] is None or kwargs["state2"].dtype == torch.float32
+        m = s1 if name == "lion" else s1[0]
+        m.lerp_(grad, 1-beta1)
+        if name == "ademamix":
+            s1[1].lerp_(grad, 1-kwargs["beta3"])
+            kwargs["state2"].lerp_(grad.square(), 1-kwargs["beta2"])
+        param.mul_(1-lr*kwargs["weight_decay"]).add_(m.sign(), alpha=-lr)
+    fake = types.SimpleNamespace(functional=types.SimpleNamespace(optimizer_update_32bit=fake_kernel))
+    monkeypatch.setitem(sys.modules, "bitsandbytes", fake)
+    path = Path(__file__).resolve().parents[1] / "src/fizgig/training/adam_bounded_optimizer.py"
+    spec = importlib.util.spec_from_file_location("_bounded_bf16_test", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    torch.manual_seed(17)
+    a = [torch.nn.Parameter(torch.randn(4, 7).bfloat16()) for _ in range(3)]
+    b = [torch.nn.Parameter(p.detach().float()) for p in a]
+    opt = module.BoundedOptimizer(a, family, lr=.01)
+    ref = module.BoundedOptimizer(b, family, lr=.01)
+    for step in range(6):
+        pointers = [p.data_ptr() for p in a]
+        for j, (p, q) in enumerate(zip(a, b)):
+            q.data.copy_(p)
+            p.grad = None if step == 2 and j == 1 else torch.randn_like(p)
+            q.grad = None if p.grad is None else p.grad.float()
+        opt.step()
+        ref.step()
+        assert pointers == [p.data_ptr() for p in a]
+        for p, q in zip(a, b):
+            assert torch.equal(p, q.bfloat16())
+            for k, v in ref.state[q].items():
+                if torch.is_tensor(v):
+                    assert opt.state[p][k].dtype == torch.float32
+                    assert torch.equal(opt.state[p][k], v)
+                else:
+                    assert opt.state[p][k] == v
+        if step == 3:
+            c = [torch.nn.Parameter(p.detach().clone()) for p in a]
+            resumed = module.BoundedOptimizer(c, family, lr=.01)
+            stream = io.BytesIO()
+            torch.save(opt.state_dict(), stream)
+            stream.seek(0)
+            resumed.load_state_dict(torch.load(stream, weights_only=True))
+            a, opt = c, resumed

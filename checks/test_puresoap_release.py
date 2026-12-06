@@ -345,3 +345,33 @@ def test_public_checkpoint_rejects_invalid_second_moment(bad):
     equal(before, opt.state_dict())
     opt.step()
     assert torch.isfinite(p).all()
+
+def test_puresoap_bf16_factor_fp32_covariance_and_resume():
+    import io
+    torch.manual_seed(91)
+    a = torch.nn.Parameter(torch.randn(4, 17).bfloat16())
+    b = torch.nn.Parameter(a.detach().float())
+    opt, _ = create_optimizer("puresoap", [a], .01)
+    ref, _ = create_optimizer("puresoap", [b], .01)
+    for step in range(7):
+        b.data.copy_(a)
+        a.grad = None if step == 2 else torch.randn_like(a)
+        b.grad = None if a.grad is None else a.grad.float()
+        opt.step()
+        ref.step()
+        assert torch.equal(a, b.bfloat16())
+        for k in ("exp_avg", "exp_avg_sq"):
+            assert opt.state[a][k].dtype == torch.float32
+            assert torch.equal(opt.state[a][k], ref.state[b][k])
+        for k in ("GG", "Q"):
+            for x, y in zip(opt.state[a][k], ref.state[b][k]):
+                assert x.dtype == torch.float32
+                assert torch.equal(x, y)
+        if step == 3:
+            c = torch.nn.Parameter(a.detach().clone())
+            resumed, _ = create_optimizer("puresoap", [c], .01)
+            stream = io.BytesIO()
+            torch.save(opt.state_dict(), stream)
+            stream.seek(0)
+            resumed.load_state_dict(torch.load(stream, weights_only=True))
+            a, opt = c, resumed
