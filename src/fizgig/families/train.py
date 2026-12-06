@@ -1682,7 +1682,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if resolved is None:
             raise RuntimeError(f"[resume] checkpoint integrity or required files invalid: {resume_state_dir}")
         resume_state_dir = resolved
-    from fizgig.training.optimizer_me import BOUNDED_ME
+    from fizgig.training.optimizer_me import BOUNDED_ME, can_park_optimizer_state
     bounded_me = str(optimizer_type or "").strip().lower() in BOUNDED_ME
     if bounded_me:
         # Preserve the initial Matrix scope. Slab-backed factors cannot be relocated/rebound.
@@ -3222,7 +3222,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             _all = [{k: v[None] for k, v in c.items()} for c in enc]
             slider_enc, anchor_enc = _all[:3], _all[3:]
             if base_changed:
-                if desc.preview_park_optimizer and optimizer is not None:     # room for the renders, as previews do
+                if desc.preview_park_optimizer and can_park_optimizer_state(optimizer):     # preserve packed storage
                     for st in optimizer.state.values():
                         for k, v in st.items():
                             if torch.is_tensor(v) and v.is_cuda:
@@ -3478,7 +3478,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             _train_peak[0] = max(_train_peak[0], torch.cuda.max_memory_reserved() / 1024 ** 3)
         parked = []
         try:
-            if desc.preview_park_optimizer and optimizer is not None:
+            if desc.preview_park_optimizer and can_park_optimizer_state(optimizer):
                 for st in optimizer.state.values():
                     for k, v in st.items():
                         if torch.is_tensor(v) and v.is_cuda:

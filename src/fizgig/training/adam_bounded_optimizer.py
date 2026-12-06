@@ -49,6 +49,7 @@ def eligible(params, *, allow_bf16=False):
 
 
 class BoundedOptimizer(torch.optim.Optimizer):
+    _fizgig_packed_storage = True
     def __init__(self, params, family, budget_mib=None, **kwargs):
         if family not in DEFAULTS:
             raise ValueError("unknown family")

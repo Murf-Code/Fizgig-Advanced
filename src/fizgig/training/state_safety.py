@@ -253,7 +253,7 @@ def validate_optimizer_layout(optimizer, sd):
     # Only algorithms whose named moments have parameter shape. Factored/quantized optimizers have distinct layouts.
     name = optimizer.__class__.__name__
     _validate_semantics(name, saved, sd.get("state", {}))
-    if name in ("Adam", "AdamW", "SGD", "MuonME", "BatchedMuon", "SOAP", "LoRATSD"):
+    if name in ("Adam", "AdamW", "BF16AdamWME", "SGD", "MuonME", "BatchedMuon", "SOAP", "LoRATSD"):
         for i, entry in sd.get("state", {}).items():
             for k in ("momentum_buffer", "exp_avg", "exp_avg_sq", "max_exp_avg_sq"):
                 if k in entry and (not torch.is_tensor(entry[k]) or entry[k].shape != owners[i].shape):
@@ -424,7 +424,7 @@ def _validate_semantics(name, groups, states):
         for entry in states.values():
             if isinstance(entry, dict) and "exp_avg_sq" in entry:
                 _nonnegative(entry["exp_avg_sq"], "SOAP exp_avg_sq")
-    native = name in ("Adam", "AdamW", "Adafactor", "AdamW8bit", "PagedAdamW8bit",
+    native = name in ("Adam", "AdamW", "BF16AdamWME", "Adafactor", "AdamW8bit", "PagedAdamW8bit",
                       "AdEMAMix8bit", "PagedAdEMAMix8bit", "Lion8bit")
     for group in groups:
         if not native:
@@ -456,9 +456,9 @@ def _validate_semantics(name, groups, states):
             entry = states.get(i, {})
             if not entry:
                 continue
-            if name in ("Adam", "AdamW", "Adafactor"):
+            if name in ("Adam", "AdamW", "BF16AdamWME", "Adafactor"):
                 _counter(entry.get("step"), f"{i}/step")
-            if name in ("Adam", "AdamW"):
+            if name in ("Adam", "AdamW", "BF16AdamWME"):
                 keys = {"step", "exp_avg", "exp_avg_sq"}
                 if group.get("amsgrad"):
                     keys.add("max_exp_avg_sq")

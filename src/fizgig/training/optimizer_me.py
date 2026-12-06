@@ -45,4 +45,11 @@ def create_me_optimizer(name, params, lr, kwargs):
         from fizgig.training.adam_bounded_optimizer import create_research_optimizer
         optimizer, _ = create_research_optimizer("research_" + name, ps, lr, kwargs)
     optimizer._fizgig_me_recipe = {"version": 1, "name": name, "budget_mib": RECIPES[name][1]}
+    if ps[0].dtype == torch.bfloat16:
+        optimizer._fizgig_me_recipe["factor_dtype"] = "bf16"
     return optimizer
+
+
+def can_park_optimizer_state(optimizer):
+    """Slab views must retain their identity across previews and slider rendering."""
+    return optimizer is not None and not getattr(optimizer, "_fizgig_packed_storage", False)

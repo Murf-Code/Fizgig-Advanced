@@ -165,3 +165,20 @@ def test_bounded_bf16_packed_storage_and_fp32_kernel_contract(family, monkeypatc
             stream.seek(0)
             resumed.load_state_dict(torch.load(stream, weights_only=True))
             a, opt = c, resumed
+
+def test_bf16_me_inventory_and_preview_guard():
+    from types import SimpleNamespace
+    from fizgig.training.optimizer_me import can_park_optimizer_state
+    assert not can_park_optimizer_state(None)
+    assert not can_park_optimizer_state(SimpleNamespace(_fizgig_packed_storage=True))
+    assert can_park_optimizer_state(SimpleNamespace())
+    shapes = [(128, 256), (256, 512)]
+    rank = 8
+    n = rank * sum(a+b for a,b in shapes)
+    for opt in ("muon_me", "adamw_me", "lion_me", "ademamix_me", "puresoap"):
+        fp = vram_plan.optimizer_components(SimpleNamespace(trainable_dtype="fp32"), shapes, rank, opt)
+        bf = vram_plan.optimizer_components(SimpleNamespace(trainable_dtype="bf16"), shapes, rank, opt)
+        assert bf["weights_gib"] == fp["weights_gib"]/2
+        assert bf["state_gib"] == fp["state_gib"]
+        assert fp["resident_gib"] - bf["resident_gib"] == 4*n/2**30
+        assert bf["workspace_gib"] >= fp["workspace_gib"]
