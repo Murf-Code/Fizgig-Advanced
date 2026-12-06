@@ -5,6 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="fizgig-token" content="__FIZGIG_TOKEN__">
   <title>Fizgig Advanced</title>
+  <!-- Start fetching the ASCII mascot alongside the main UI styles, not after its renderer runs. -->
+  <link rel="preload" href="/startup-pigeon.js" as="script">
+  <link rel="preload" href="/pigeon-frames.json" as="fetch" crossorigin="anonymous">
   <link rel="icon" href="/icon.png">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="apple-touch-icon" href="/icon-192.png">
