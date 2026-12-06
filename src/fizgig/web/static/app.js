@@ -9451,7 +9451,7 @@ function trainingSavedCheckpointMarker(saved, x0, x1, X, Y, VY, valVisible, bott
   const y=epochPoint ? Y(epochPoint[2]) : isVal?(valVisible?VY(saved.score):bottom):Y(saved.score);
   if(!Number.isFinite(x)||!Number.isFinite(y))return null;
   const points=Array.from({length:10},(_,i)=>{
-    const a=-Math.PI/2+i*Math.PI/5,r=i%2?2.1:4.8;
+    const a=-Math.PI/2+i*Math.PI/5,r=i%2?3.675:8.4;
     return (x+Math.cos(a)*r).toFixed(2)+","+(y+Math.sin(a)*r).toFixed(2);
   }).join(" ");
   const label="Automatic best checkpoint saved · "+(isVal?"Fixed validation loss":"Rolling training loss")+

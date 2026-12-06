@@ -442,6 +442,9 @@ const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default
   });
   const star=page.locator("#checkpointMarkerFixture .lg-best-checkpoint");
   assert.equal(await star.count(),1);
+  // The retained-checkpoint star is 75% larger in both radii, with its center unchanged.
+  const radii=await star.evaluate(n=>Array.from(n.points,p=>Math.hypot(p.x-250,p.y-91)));
+  radii.forEach((r,i)=>assert.ok(Math.abs(r-(i%2?3.675:8.4))<.02));
   const markerStyle=await star.evaluate(n=>({fill:getComputedStyle(n).fill,stroke:getComputedStyle(n).stroke,animation:getComputedStyle(n).animationName}));
   assert.deepEqual(markerStyle,{fill:"rgb(232, 232, 232)",stroke:"rgb(48, 48, 56)",animation:"none"});
   assert.ok((await star.locator("title").textContent()).includes("Step 250 · Epoch 2"));
