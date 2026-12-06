@@ -1365,9 +1365,12 @@ def test_preview_configuration_cache_and_history_keys(tmp_path):
     raw = tmp_path/"raw.safetensors"
     raw.touch()
     files = {"krea2_raw_dit":str(raw)}
-    values = {**form.DEFAULTS, "FAMILY_PRECISION":"Native INT8", "NETWORK_DIM":"32",
+    labels = {**launch.PRECISION_LABELS, **desc.precision_labels}
+    values = {**form.DEFAULTS, "FAMILY_PRECISION":labels["int8"], "NETWORK_DIM":"32",
               "NETWORK_ALPHA":"32", "DATASET_MEGAPIXELS":"1.0", "BATCH_SIZE":"1",
-              "OPTIMIZER_TYPE":"muon_me", "BLOCKS_SWAP":"Auto"}
+              "FAMILY_FT":False, "FAMILY_SLIDER":False, "FAMILY_KIND":"standard",
+              "GRADIENT_ACCUMULATION":"1", "keep_checkpointing":False, "COMPILE_BLOCKS":"auto",
+              "OPTIMIZER_TYPE":"muon_me", "OPTIMIZER_ARGS":"", "BLOCKS_SWAP":"Auto"}
     def cache(v):
         req = bp.request(desc,v,preview=True)
         run = bp.run_for(desc,v,files)
@@ -1376,8 +1379,8 @@ def test_preview_configuration_cache_and_history_keys(tmp_path):
     base = cache(values)
     for change in ({"OPTIMIZER_TYPE":"adamw"}, {"NETWORK_DIM":"64"},
                    {"OPTIMIZER_ARGS":"chunk_memory_mib=64"}, {"DATASET_MEGAPIXELS":"0.75"},
-                   {"BATCH_SIZE":"2"}, {"FAMILY_PRECISION":"Auto"},
-                   {"GRADIENT_ACCUMULATION":"4"}, {"keep_checkpointing":True}):
+                   {"BATCH_SIZE":"2"}, {"FAMILY_PRECISION":"Auto"}, {"BLOCKS_SWAP":"26"},
+                   {"GRADIENT_ACCUMULATION":"4"}, {"keep_checkpointing":True}, {"COMPILE_BLOCKS":"off"}):
         assert cache({**values,**change}) != base, change
     run = bp.run_for(desc,values,files)
     def history(r):
