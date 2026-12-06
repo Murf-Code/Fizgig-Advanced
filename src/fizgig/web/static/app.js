@@ -392,9 +392,9 @@ async function boot() {
   fileManagerLinks(pr.file_manager);
   phoneCard();
   podLocalInit();                                             // in the app window on a pod: this computer's folders
-  // Give the startup pigeon two seconds on fast launches; never add a fixed delay to a slow boot.
+  // Give the startup pigeon 1.75 seconds on fast launches; never add a fixed delay to a slow boot.
   if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
-    const remaining = 2000 - (performance.now() - (window.fizgigBootCoverShownAt ?? 0));
+    const remaining = 1750 - (performance.now() - (window.fizgigBootCoverShownAt ?? 0));
     if (remaining > 0) await new Promise(resolve => setTimeout(resolve, remaining));
   }
   $("bootCover").classList.add("done");
