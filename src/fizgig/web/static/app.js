@@ -5287,7 +5287,7 @@ function trainingStatusText(r) {
     reclaim:"Reclaiming VRAM",helper:"Waiting for / combining helper weights",
     calibration:"Calibrating text fusion","final-save":"Saving final weights",validation:"Validating"};
   if(r.activity && Object.hasOwn(activities,r.activity))
-    return ["success",activities[r.activity]+epoch+step+suffix];
+    return [["reclaim","helper"].includes(r.activity)?"warning":"success",activities[r.activity]+epoch+step+suffix];
   if(r.pause)return ["warning",(r.save_stop?"Saving restore point…":"Pausing after current epoch…")+step+suffix];
   if(r.state==="starting")return ["success","Starting…"+suffix];
   if(r.validation_active)return ["success","Validating"+epoch+step+suffix];
