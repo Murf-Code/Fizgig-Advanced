@@ -103,3 +103,10 @@ assert.ok(app.includes('svgHost._trainingEntered=true;'));
 assert.match(css,/\.fg-signal-field\[data-signal-style="digital-waterfall"\] \.fg-signal-column\s*\{[^}]*flex-direction:column-reverse/);
 assert.match(css,/\.fg-signal-field\.is-live \.fg-signal-column > span\s*\{[^}]*animation-direction:reverse/);
 assert.match(css,/\.fg-signal-column\s*\{[^}]*flex-direction:column;/);
+
+// The main waiting graph gives the mascot the full plot height and its own
+// right-hand grid cell; status stays centered in the left cell.
+assert.match(css,/\.fg-startup-combined \.fg-wait-content:has\(> \.fg-wait-pigeon\)\s*\{[^}]*inset:0;[^}]*grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
+assert.match(css,/\.fg-startup-combined \.fg-wait-pigeon\s*\{[^}]*grid-column:2;[^}]*height:100%; max-height:none/);
+assert.match(css,/\.fg-startup-combined \.fg-wait-content:has\(> \.fg-wait-pigeon\) > \.fg-wait-message\s*\{[^}]*grid-column:1;[^}]*text-align:center/);
+assert.match(css,/\.fg-pigeon-frame\s*\{[^}]*object-fit:contain/);
