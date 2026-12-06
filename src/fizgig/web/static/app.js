@@ -36,7 +36,8 @@ const el = (tag, attrs = {}, ...kids) => {
 function installFieldProximityBorders(doc) {
   const win=doc.defaultView;
   const metricSelector='#tab-training :is(.run-tile,.lg-metric)';
-  const selector='input:not([type]),input:is([type="text"],[type="number"],[type="password"],[type="search"],[type="email"],[type="url"],[type="tel"],[type="date"],[type="time"],[type="datetime-local"]),select,textarea,'+metricSelector;
+  const actionSelector='#tab-training .training-live-actions :is(#btnQueue,#btnSampleNow,#btnSaveNow,#btnReclaimNow,#btnMove)';
+  const selector='input:not([type]),input:is([type="text"],[type="number"],[type="password"],[type="search"],[type="email"],[type="url"],[type="tel"],[type="date"],[type="time"],[type="datetime-local"]),select,textarea,'+metricSelector+','+actionSelector;
   const range=60, offsets=Array.from({length:9},(_,i)=>(i-4)*15);
   const active=new Set();
   let frame=0, point=null;
