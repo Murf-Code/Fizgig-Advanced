@@ -32,7 +32,7 @@ def desktop_splash_html(error=False):
             pass
     mascot = ("" if error else
               '<div id="startupPigeon" class="boot-pigeon" aria-hidden="true">'
-              '<pre class="boot-pigeon-fallback">   __\n &lt;(o )___\n  ( ._&gt; /\n   &#96;---&#39;</pre></div>')
+              '</div>')
     message = ("Fizgig could not start. Close this window and run python fizgig.py --web to see why."
                if error else "Starting Fizgig…")
     return """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
