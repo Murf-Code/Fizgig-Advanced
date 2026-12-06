@@ -66,10 +66,11 @@ def request(desc, values, *, preview=False):
     batch = launch.batch_size(desc, values)
     if not preview and (batch <= 1 or not (desc.train_memory or desc.own_plan)):     # no figures: no batch note
         return None
-    if launch.ft_on(desc, values):        # a fine-tune plans its windows (the fine-tune card's line), not this
+    fine = launch.ft_on(desc, values)
+    if fine and not preview:             # the existing batch note is unchanged
         return None
-    precision = launch.precision_key(desc, values.get("FAMILY_PRECISION")) if len(desc.precisions) > 1 else "bf16"
-    swap = launch.swap_blocks(values.get("BLOCKS_SWAP"))
+    precision = "finetune" if fine else launch.precision_key(desc, values.get("FAMILY_PRECISION")) if len(desc.precisions) > 1 else "bf16"
+    swap = 0 if fine else launch.swap_blocks(values.get("BLOCKS_SWAP"))
     if not preview and precision != "auto" and swap >= 0:
         return None
     try:
@@ -94,6 +95,40 @@ def models(desc, lookup):
     return {k: lookup(k) or "" for k in keys}
 
 
+def video_reference(desc, values):
+    """Supported maximum-length H3 clip scenario, not a scan of decoded data.
+
+    The trainer measures cached per-item shapes later; the UI deliberately
+    uses a labeled conservative scenario before cache creation.
+    """
+    if getattr(desc, "key", "") != "minimax":
+        return None
+    from fizgig.families import launch
+    folder = values.get("image_folder") or ""
+    if not folder or "clip" not in launch.dataset_media(folder, bool(values.get("TRAIN_SUBFOLDERS"))):
+        return None
+    raw = values.get("CLIP_MEGAPIXELS") or values.get("DATASET_MEGAPIXELS") or "0.25"
+    try:
+        mp = float(str(raw).split()[0])
+        if not math.isfinite(mp) or mp <= 0:
+            raise ValueError("invalid clip area")
+    except (ValueError, IndexError, TypeError):
+        return {"invalid": True}
+    frames = int(desc.clip_spec.max_frames)
+    return dict(pixel_frames=frames, latent_frames=2+5*((frames-5)//17), spatial_mp=mp)
+
+
+def ft_run_for(desc, values, dit, margin_gb):
+    from fizgig.families import launch
+    from fizgig.web import ft_plan
+    return dict(dit_path=dit, network_type="finetune", finetune=True,
+                family_options=ft_plan._options(desc, values),
+                ft_optimizer=launch.ft_optimizer(values),
+                ft_max_parts=launch.ft_max_parts(values),
+                ft_held_grads=not bool(values.get("FAMILY_FT_FUSED", True)) or bool(launch.dop_on(desc, values)),
+                margin_gb=margin_gb, video_reference=video_reference(desc, values))
+
+
 def run_for(desc, values, files, *, margin_gb=None):
     """What an own_plan family's planner weighs (train.py's `run` for plan_run): the DiT file and the adapter's size
     settings as Start would send them; None for a family the shared figures plan, or when the DiT file isn't here."""
@@ -101,6 +136,8 @@ def run_for(desc, values, files, *, margin_gb=None):
     dit = desc.model_path("dit", (files or {}).get)
     if not dit or not os.path.isfile(dit):
         return None
+    if launch.ft_on(desc, values):
+        return ft_run_for(desc, values, dit, margin_gb)
     ema = str(values.get("FAMILY_EMA", "") or desc.ema_default).split(" ")[0] if desc.ema_default else "Off"
     try:
         ema = 0.0 if ema in ("", "Off") else 0.98 if ema.lower().startswith("short") else float(ema)
@@ -157,6 +194,7 @@ def run_for(desc, values, files, *, margin_gb=None):
             "gradient_checkpointing": True if values.get("keep_checkpointing") else "auto",
             "compile_blocks": str(values.get("COMPILE_BLOCKS") or "auto").lower() if desc.compiles else "auto",
             "preview_mp": preview_mp,
+            "video_reference": video_reference(desc, values),
             "refined_auto": refined_auto, "refined_archive": (files or {}).get("krea2_refined_int4", ""),
             "selective_global_replay": str(options.get("selective_block_check", "")).lower() in ("1", "true", "on", "yes"),
             "auto_batch": launch.batch_auto(desc, values),
@@ -291,6 +329,90 @@ def optimizer_preview(desc, driver, run):
         optimizer_args=run.get("optimizer_args", ""), exact=exact))
 
 
+def finetune_preview(desc, driver, run, mp, batch, free, card_gb):
+    """Read the same rotation formulas as the trainer, without loading weights.
+
+    All FT planner internals use decimal GB; the graph expects GiB.
+    These are reference budgets, never claims of a successful launch.
+    """
+    import dataclasses
+    from fizgig.families import ft, quant, vram_plan
+    from fizgig.training.optimizers import FT_OPTIMIZERS
+    video = run.get("video_reference")
+    if video and video.get("invalid"):
+        return {"unavailable": True, "reason": "Enter a valid clip target megapixel setting."}
+    scale = 1e9 / 2**30
+    free_decimal = free / scale
+    extra = quant.batch_extra(desc, mp, batch)
+    opt = run.get("ft_optimizer", "adafactor")
+    state_factor = FT_OPTIMIZERS.get(opt, 0.)
+    detail = {}
+    act = frag = 0.
+    if desc.key == "minimax":
+        from fizgig.minimax.common import parse_block_spec
+        from fizgig.minimax.rotation_ft import ft_clip_activation_gb, plan_h3_ft_windows
+        if video:
+            act, frag = ft_clip_activation_gb(video["latent_frames"], video["spatial_mp"])
+        block_spec = str(run.get("family_options", {}).get("ft_blocks") or "").strip()
+        subset = sorted(parse_block_spec(block_spec, desc.n_blocks)) if block_spec and block_spec.lower() != "all" else None
+        if subset == []:
+            return {"unavailable": True, "reason": "Fine-tune block selection is empty."}
+        # H3's independent backend uses its own calibrated stills budget.
+        # Do not claim that an unmeasured optimizer or held gradients fit it.
+        windows, stream, _ = plan_h3_ft_windows(
+            free_decimal - 2.6 - extra - act - frag, subset=subset,
+            n_blocks=desc.n_blocks, max_parts=run.get("ft_max_parts", 0),
+            allow_stream=os.environ.get("FIZGIG_NO_FT_STREAM") != "1", details=detail)
+        overhead, margin, window_factor = 2.6, 1.5, 1.0
+    else:
+        spec = driver.ft_spec(None)
+        if spec is None:
+            return {"unavailable": True, "reason": "No header-based rotation specification for this fine-tune."}
+        base_factor = max(spec.window_factor, 2.0) if run.get("ft_held_grads") else spec.window_factor
+        spec = dataclasses.replace(spec, window_factor=base_factor+state_factor,
+                                   streams=spec.streams and os.environ.get("FIZGIG_NO_FT_STREAM") != "1")
+        old_margin = ft.MARGIN_GB
+        ft.MARGIN_GB = vram_plan.margin(run.get("margin_gb"))
+        try:
+            plan = ft.plan_from_file(run["dit_path"], spec, free_decimal-extra,
+                                     mp=mp, max_parts=run.get("ft_max_parts", 0), details=detail)
+        finally:
+            ft.MARGIN_GB = old_margin
+        if plan is None:
+            return {"unavailable": True, "reason": "Could not match the fine-tune model header to its rotation specification."}
+        windows, stream, _ = plan
+        overhead, margin, window_factor = detail["idle_overhead_gb"], detail["margin_gb"], detail["window_factor"]
+    peak = max(0., (detail["window_peak_gb"] + overhead + extra + act - margin)*scale)
+    safety = (margin+frag)*scale
+    window = detail["window_cost_gb"] / window_factor * scale
+    reason = ("Reference budget for the selected rotation layout; actual windows, allocator peaks and previews resolve at Start."
+              if windows else "Minimum one-block reference budget; no rotation layout fits this reference on the selected card.")
+    if desc.key == "minimax":
+        reason += " H3 uses historical still-image calibration; optimizer and held-gradient costs are not independently qualified."
+    if video:
+        reason += f" Clip scenario: {video['pixel_frames']} pixel frames ({video['latent_frames']} latent) at {video['spatial_mp']:g} MP; actual cached shapes may differ."
+        if batch > 1:
+            reason += " Clip batch memory is not calibrated."
+    rows = [["Other estimated training memory", max(0., peak-window-act*scale)],
+            ["Active window BF16 weights", window]]
+    if act:
+        rows.append(["Clip activation estimate", act*scale])
+    # Guard against unusual synthetic model geometries where a partition
+    # would exceed the modeled combined peak.
+    if abs(sum(v for _,v in rows)-peak) > 1e-6:
+        rows = [["Estimated rotation peak (combined)", peak]]
+    rows.append(["Safety margin", safety])
+    return dict(finetune=True, precision="nf4", pictures=batch, reference_only=True,
+                reference_reason=reason, provisional=True, fits=None, census=True,
+                exact_targets=False, card_gb=card_gb, free_gb=free,
+                total_gb=peak+safety, peak_gb=peak, margin_gb=safety, breakdown=rows,
+                ft_window_count=len(windows or ()), ft_streamed=bool(stream),
+                ft_window_weights_gib=window, ft_optimizer=opt,
+                ft_state_gib=window*state_factor if desc.key != "minimax" and state_factor else None,
+                ft_clip_activation_gib=act*scale if video else None,
+                video_reference=video, batch_memory_calibrated=not video or batch == 1)
+
+
 def preview_plan_result(desc, driver, run, req, shared, *, free, card_gb):
     """Keep independent optimizer and total estimates available if either fails.
 
@@ -302,9 +424,23 @@ def preview_plan_result(desc, driver, run, req, shared, *, free, card_gb):
     try:
         if run is None:
             return {"unavailable": True, "reason": "The model file is unavailable."}
+        if run.get("finetune"):
+            return finetune_preview(desc, driver, run, float(mp), int(batch), free, card_gb)
         if desc.own_plan:
-            result = driver.memory_preview(precision, int(swap), megapixels=float(mp),
-                                           pictures=int(batch), run=run)
+            video = run.get("video_reference")
+            if video and video.get("invalid"):
+                result = {"unavailable": True, "reason": "Enter a valid clip target megapixel setting."}
+            elif video and desc.key == "minimax":
+                effective_mp = max(float(mp), video["latent_frames"]*video["spatial_mp"])
+                result = driver._plan(precision, int(swap), run, effective_mp, float(mp),
+                                      int(batch), quiet=True, preview=True)
+                result.update(reference_only=True, fits=None, provisional=True,
+                              video_reference=video,
+                              batch_memory_calibrated=int(batch)==1,
+                              reference_reason=f"H3 clip scenario: {video['pixel_frames']} pixel frames ({video['latent_frames']} latent) at {video['spatial_mp']:g} MP; actual cached shapes, clip previews and peak memory are unverified.")
+            else:
+                result = driver.memory_preview(precision, int(swap), megapixels=float(mp),
+                                               pictures=int(batch), run=run)
         elif not desc.train_memory:
             result = {"unavailable": True,
                       "reason": "No calibrated total training-memory table for this family; optimizer memory is estimated separately.",
@@ -366,7 +502,7 @@ def preview(desc, values, env, busy=False, files=None, margin_gb=None, cache_epo
         return {"unavailable": True, "busy": True,
                 "reason": "Memory estimate paused during training. It will refresh when the run ends."}, False
     from fizgig.families import launch
-    if desc.key == "krea2":
+    if desc.key == "krea2" and not launch.ft_on(desc, values):
         problem = launch.krea2_swap_problem(values.get("BLOCKS_SWAP"))
         if problem:
             return {"unavailable": True, "reason": problem}, False
@@ -381,13 +517,13 @@ def preview(desc, values, env, busy=False, files=None, margin_gb=None, cache_epo
                   if not dit or not os.path.isfile(dit) else
                   "Enter a valid positive network rank and adapter factor.")
         return {"unavailable": True, "reason": reason}, False
-    issue = refined_preview_issue(desc, values, req, run)
+    issue = None if run.get("finetune") else refined_preview_issue(desc, values, req, run)
     conditional = None
     if issue and not conditional:
         # A base-compatibility problem must not hide the independent LoRA
         # optimizer estimate. Compute only its tensor inventory in this case.
         run = {**run, "optimizer_preview_only": True}
-    if run["network_type"] != "lora" and not desc.own_plan:
+    if run["network_type"] != "lora" and not run.get("finetune") and not desc.own_plan:
         # Shared peak tables are LoRA references, not measured LoKR peaks.
         run = {**run, "reference_only": True}
     # A changed GPU selection or replaced model invalidates cached results.
