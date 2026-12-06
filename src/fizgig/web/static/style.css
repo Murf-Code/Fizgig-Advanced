@@ -6745,6 +6745,12 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training .training-live-actions { margin:6px 0; gap:6px; }
 #tab-training .training-monitor-grid { gap:8px; }
 #tab-training .training-monitor-grid .run-card > .card-content { padding-top:2px; }
+/* The progress-only card needs no reserved space for hidden optional run details.
+   The existing body and padding return automatically as soon as a detail is shown. */
+#tab-training .training-monitor-grid .run-card > .card-content:not(:has(> :not(:empty,[hidden],[style*="display:none"],[style*="display: none"]))) { display:none; }
+#tab-training .training-monitor-grid .run-card:not(:has(> .card-content > :not(:empty,[hidden],[style*="display:none"],[style*="display: none"]))) { padding-bottom:0; }
+#tab-training .training-monitor-grid .run-card:not(:has(> .card-content > :not(:empty,[hidden],[style*="display:none"],[style*="display: none"]))) > .training-run-heading { padding-block:7px; }
+
 #tab-training .training-loss-compact .loss-graph-svg { max-height:var(--training-main-plot-height,clamp(145px,26vh,240px)); }
 #tab-training .training-core-card .total-vram-summary { align-items:center; }
 #tab-training .training-core-card .vram-view-switch { margin:0; }

@@ -401,6 +401,48 @@ const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default
   assert.ok((await star.locator("title").textContent()).includes("Step 250 · Epoch 2"));
   await page.locator("#checkpointMarkerFixture").evaluate(n=>n.remove());
 
+
+  // The real progress card collapses only when all optional details are empty or hidden.
+  {
+    const markup=fs.readFileSync(path.join(dir,"index.html"),"utf8");
+    const start=markup.indexOf('<div class="section-card accent-card run-card">');
+    const end=markup.indexOf('<div class="training-monitor-secondary"',start);
+    assert.ok(start>=0&&end>start);
+    await page.setViewportSize({width:1400,height:800});
+    await page.evaluate(card=>{
+      const tab=document.getElementById("tab-training");
+      tab.style.width="1200px";
+      const host=document.createElement("div");
+      host.id="progressCardFixture";host.className="training-leaf";
+      host.innerHTML='<div class="training-monitor-grid">'+card+'</div>';
+      tab.append(host);
+      host.querySelector("#runName").textContent="Ferwilder_Anima_v1";
+      host.querySelector("#runCardBadge").textContent="Running";
+    },markup.slice(start,end));
+    const card=page.locator("#progressCardFixture .run-card"),body=card.locator(":scope > .card-content");
+    const compact=async()=>{
+      assert.equal(await body.isVisible(),false);
+      assert.equal(await card.evaluate(n=>getComputedStyle(n).paddingBottom),"0px");
+      assert.deepEqual(await card.locator(".training-run-heading").evaluate(n=>[getComputedStyle(n).paddingTop,getComputedStyle(n).paddingBottom]),["7px","7px"]);
+    };
+    await compact();
+    const compactHeight=(await card.boundingBox()).height;
+    await body.locator("#runWhen").evaluate(n=>n.textContent="Run note");
+    assert.ok(await body.isVisible());
+    assert.ok((await card.boundingBox()).height>compactHeight);
+    await body.locator("#runWhen").evaluate(n=>n.textContent="");
+    await compact();
+    for(const id of ["runHelper","runPodNote","runImageLoss","runTrainMaps","sliderLive","runUpNext"]){
+      const detail=body.locator("#"+id);
+      await detail.evaluate(n=>{if(!n.hasChildNodes())n.textContent="Optional detail";n.style.display="";});
+      assert.ok(await body.isVisible(),id+" must remain available");
+      assert.ok(await detail.isVisible(),id);
+      await detail.evaluate(n=>n.style.display="none");
+      await compact();
+    }
+    await page.locator("#progressCardFixture").evaluate(n=>n.remove());
+  }
+
   // Actual layered-leaf geometry and pointer interaction, independent of the trainer.
   {
     const resizePage=await browser.newPage({viewport:{width:1500,height:800},reducedMotion:"reduce"});
