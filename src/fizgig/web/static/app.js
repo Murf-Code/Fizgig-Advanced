@@ -2513,6 +2513,9 @@ function pickVesper() {
     KREA2_PER_IMAGE_LR:false, KREA2_WARMUP_LOOK:false,
     KREA2_AUTO_RECAPTION:false, VALIDATION_EARLY_STOP:false, STAGE_MP:"Off",
     GRADIENT_ACCUMULATION:"1", MAX_GRAD_NORM:"0", LR_SCHEDULER:"constant", LR_WARMUP_STEPS:"0"};
+  if (S.schema.families.some(f => f.key === S.family && f.loss_watch !== false) &&
+      ["KREA2_PER_IMAGE_LR", "KREA2_WARMUP_LOOK", "KREA2_AUTO_RECAPTION"].some(k =>
+        [true, "true", "True", "1", 1].includes(S.values[k]))) values.KREA2_LOSS_WATCH = true;
   Object.assign(S.values, values);
   syncInputs(Object.keys(values));
   refreshStateSoon(); saveStateSoon();

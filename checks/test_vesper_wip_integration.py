@@ -34,6 +34,7 @@ def test_resume_accum_is_initialized_before_real_trainer_guard():
     ({"GRADIENT_ACCUMULATION": "2"}, "Gradient accumulation"),
     ({"FAMILY_EMA": "Off"}, "EMA"),
     ({"KREA2_WARMUP_LOOK": True}, "Look warm-up"),
+    ({"KREA2_PER_IMAGE_LR": True}, "Per-image LR"),
     ({"LR_WARMUP_STEPS": "1"}, "constant LR schedule"),
 ])
 def test_launch_refuses_incompatible_vesper(tmp_path, changes, message):
@@ -165,3 +166,21 @@ def test_vesper_resume_separates_selector_from_optimizer_counter():
         vesper.continuation_counter(standard, method="global_replay", step=8, scales=[1.])
     with pytest.raises(RuntimeError, match="scales differ"):
         vesper.continuation_counter(standard, method="standard", step=8, scales=[2.])
+
+
+@pytest.mark.parametrize("family", ("krea2", "anima", "moss_image"))
+@pytest.mark.parametrize("key", ("KREA2_PER_IMAGE_LR", "KREA2_WARMUP_LOOK", "KREA2_AUTO_RECAPTION"))
+def test_vesper_disables_loss_modification_but_preserves_tracking(family, key):
+    desc = get(family)
+    v = {**form.DEFAULTS, "OPTIMIZER_TYPE": "lora_tsd", "OPTIMIZER_ARGS": vesper.COMPACT_ARGS,
+         "KREA2_LOSS_WATCH": False, "KREA2_PER_IMAGE_LR": False,
+         "KREA2_WARMUP_LOOK": False, "KREA2_AUTO_RECAPTION": False}
+    s = form.state(desc, {**v, key: True})
+    assert key in s["disabled"]
+    assert s["force"][key] is False
+    assert s["force"]["KREA2_LOSS_WATCH"] is True
+    assert "KREA2_LOSS_WATCH" not in s["disabled"] + s["hidden"]
+    s = form.state(desc, v)
+    assert not s["force"].get("KREA2_LOSS_WATCH", False)
+    s = form.state(desc, {**v, "KREA2_LOSS_WATCH": True})
+    assert s["force"].get("KREA2_LOSS_WATCH", True)

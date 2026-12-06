@@ -1663,6 +1663,15 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
             notes["OPTIMIZER_ARGS"] = str(exc) + ". " + notes["OPTIMIZER_ARGS"]
     from fizgig.training.vesper import is_candidate as _is_vesper
     if _is_vesper(opt, raw_args):
+        if desc.loss_watch:
+            # Reporting is independent of the compact optimizer recipe. Disable only
+            # the controls that alter image weights or captions, not the watch itself.
+            for key in ("KREA2_PER_IMAGE_LR", "KREA2_WARMUP_LOOK", "KREA2_AUTO_RECAPTION"):
+                disabled.add(key)
+                tips[key] = "Vesper-ME does not support this training modification. Per-image loss tracking is still available."
+                if _on(key):
+                    force[key] = False
+                    force["KREA2_LOSS_WATCH"] = True
         notes["OPTIMIZER_TYPE"] = ("Vesper-ME uses compact Round 13 on ordinary LoRA factors, with EMA 0.98. "
                                    "Supports Standard and, on Krea 2, Global/Selective Replay. Pause at an epoch boundary. "
                                    "Starting LR is not calibrated for every family.")
