@@ -2806,7 +2806,8 @@ function blockSwapMemorySummary(plan) {
   if (launchOver !== null && launchOver > 1e-8)
     warn("Launch safety budget: "+fmt(launchOver)+" GiB short"+(plan.manual_vram_advisory?" · manual launch allowed":""));
   else if (plan.fits === false && !warnings.length) warn("Launch requirements not met");
-  if (headroom !== null && headroom >= 0 && headroom < .5 && !warnings.length)
+  const launchHeadroom = Number.isFinite(plan.peak_gb) && free !== null ? free - plan.peak_gb : headroom;
+  if (launchHeadroom !== null && launchHeadroom >= 0 && launchHeadroom < .5 && !warnings.length)
     warn("Tight VRAM fit — usage may vary");
   return {rows,warnings,peak,free,budget,hostPeak,hostFree,launchOver};
 }
@@ -3137,7 +3138,9 @@ function vramSpillStatus(plan, c) {
     return {tone:"caution",text:plan?.manual_vram_advisory ?
       "Estimated to fit in VRAM · manual launch warning" :
       "Estimated to fit in VRAM · launch safety budget not met"};
-  if (c.freeHeadroom < .5)
+  const launchHeadroom = Number.isFinite(plan?.peak_gb) && Number.isFinite(plan?.free_gb)
+    ? plan.free_gb - plan.peak_gb : c.freeHeadroom;
+  if (Math.min(c.freeHeadroom, launchHeadroom) < .5)
     return {tone:"caution",text:"Tight VRAM fit · spill risk if usage increases"};
   return {tone:"good",text:"Estimated to fit in dedicated VRAM"};
 }
@@ -4137,13 +4140,13 @@ const RECLAIM_ROWS = [
 function marginRow() {
   const hint = "How much VRAM Auto (precision and Blocks Swap) leaves free beyond its estimate - which already " +
     "counts your LoRA rank, the optimizer and what past runs of the model actually used. Raise it if other apps " +
-    "share the card or a run spilled; lower it to swap fewer blocks. 1.5 GB by default.";
+    "share the card or a run spilled; lower it to swap fewer blocks. 0.3 GiB by default.";
   const input = el("input", {type: "text", class: "w-num", id: "pref_vram_margin_gb",
-    value: S.set.vram_margin_gb || "1.5", placeholder: "1.5", title: hint});
+    value: S.set.vram_margin_gb ?? "0.3", placeholder: "0.3", title: hint});
   const msg = el("div", {class: "field-hint", text: hint});
   input.addEventListener("change", () => api("/api/prefs", {changes: {vram_margin_gb: input.value.trim()}})
     .then(() => api("/api/prefs")).then((pr) => {
-      S.set = pr.settings || S.set; input.value = S.set.vram_margin_gb || "1.5"; msg.textContent = hint; })
+      S.set = pr.settings || S.set; input.value = S.set.vram_margin_gb ?? "0.3"; msg.textContent = hint; })
     .catch((e) => { msg.textContent = e.message; }));
   return el("div", {class: "pref-file"}, el("div", {class: "field-row"},
     el("span", {class: "field-label", text: "Safety margin (GB):"}), input), msg);
