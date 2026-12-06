@@ -877,11 +877,12 @@ def test_packed_q4_lora_with_real_global_replay_and_muon_me(reclaim, selective):
 
 
 
-@pytest.mark.parametrize("method", ["standard", "global_replay", "selective_global_replay_h2d"])
+@pytest.mark.parametrize("method,suspended", [("standard", False), ("global_replay", False),
+    ("selective_global_replay_h2d", False), ("selective_global_replay_h2d", True)])
 @pytest.mark.parametrize("accum,inputs", [
     (1, (2.,)), (4, (2., 6., 3., 5.)), (4, (2., 6.)), (4, (2., None, 6., None)),
 ])
-def test_batch1_partial_accumulation_real_update(method, accum, inputs):
+def test_batch1_partial_accumulation_real_update(method, suspended, accum, inputs):
     """Execute the real shared trainer update with real Standard/replay gradients.
 
     The tiny model supplies the backward paths; the extracted update closure
@@ -914,9 +915,15 @@ def test_batch1_partial_accumulation_real_update(method, accum, inputs):
     expected_params = [p for p in reference.parameters() if p.requires_grad]
     if selective:
         driver.configure_selective_global_replay(dit, net, warmup_updates=1, reactivate_every=3)
-        assert driver.selective_probe_due
-    # The first probe is normally all active. Test a missing gradient separately
-    # below, rather than fabricating a suspended block during a full probe.
+        if suspended:
+            # A non-probe update in the suspended window after the first probe.
+            driver._selective_optimizer_steps = 1
+            driver._selective_active = {0, 2}
+            driver._set_selective_active_parameters()
+            for block in (1, 3):
+                for p in reference.blocks[block].mlp.gate.parameters():
+                    p.requires_grad_(False)
+        assert driver.selective_probe_due == (not suspended)
     a, b = torch.Generator().manual_seed(93), torch.Generator().manual_seed(93)
     actual_count = sum(x is not None for x in inputs)
     for weight in inputs:
@@ -937,7 +944,7 @@ def test_batch1_partial_accumulation_real_update(method, accum, inputs):
     absent = torch.nn.Parameter(torch.ones(2))
     params.append(absent)
     before = absent.detach().clone()
-    expected = [p.grad.detach().clone() for p in expected_params]
+    expected = [None if p.grad is None else p.grad.detach().clone() for p in expected_params]
     events = []
     opt = torch.optim.SGD(params, lr=.01)
     scheduler = torch.optim.lr_scheduler.StepLR(opt, step_size=1, gamma=.9)
@@ -945,12 +952,15 @@ def test_batch1_partial_accumulation_real_update(method, accum, inputs):
         events.append("clip")
         assert ps[-1].grad is None
         for p, g in zip(ps, expected):
-            torch.testing.assert_close(p.grad, g, rtol=3e-2, atol=3e-3)
+            if g is None:
+                assert p.grad is None
+            else:
+                torch.testing.assert_close(p.grad, g, rtol=3e-2, atol=3e-3)
         return checked_clip_grad_norm(ps, max_norm, where)
     original_snapshot = driver.selective_snapshot_before_step
     def snapshot():
-        events.append("probe")
-        assert driver.selective_probe_due
+        if driver.selective_probe_due:
+            events.append("probe")
         assert params[-1].grad is None
         return original_snapshot()
     driver.selective_snapshot_before_step = snapshot
@@ -967,8 +977,10 @@ def test_batch1_partial_accumulation_real_update(method, accum, inputs):
     last_epoch = scheduler.last_epoch
     flush()
     assert remaining() == 0
-    assert events == (["clip", "probe", "step", "ema"] if selective else ["clip", "step", "ema"])
+    assert events == (["clip", "probe", "step", "ema"] if selective and not suspended else ["clip", "step", "ema"])
     assert scheduler.last_epoch == last_epoch + 1
     assert absent.grad is None and torch.equal(absent, before)
     if selective:
-        assert driver.selective_state_dict()["optimizer_steps"] == 1
+        assert driver.selective_state_dict()["optimizer_steps"] == 1 + int(suspended)
+        if suspended:
+            assert all(p.grad is None for block in (1, 3) for p in driver._selective_params_by_block[block])
