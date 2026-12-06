@@ -875,3 +875,45 @@ def test_packed_q4_lora_with_real_global_replay_and_muon_me(reclaim, selective):
             assert all(torch.equal(opt.state[p]["momentum_buffer"],v) for p,v in before_state.items())
             assert all(torch.equal(base.weight,expected) for base,expected in packed)
 
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA final-hidden lifetime experiment")
+def test_cuda_final_hidden_retention_matches_cpu_snapshot():
+    import copy
+    torch.manual_seed(517)
+    a, _ = _polora_lora_dit()
+    b = copy.deepcopy(a)
+    a.cuda()
+    b.cuda()
+    x, cond = _replay_inputs()
+    x = x.cuda()
+    drivers = [Krea2Driver(), Krea2Driver()]
+    for d in drivers:
+        d.set_options({"training_method": "global_replay"})
+        d._replay_capture_inputs = True
+    drivers[1]._replay_keep_final = True
+    losses = []
+    for d, model, device_type in zip(drivers, (a,b), ("cpu","cuda")):
+        loss, _ = d.training_loss(model, x, cond, torch.Generator().manual_seed(71))
+        assert d._pending_block_local["final_hidden"].device.type == device_type
+        assert all(t.device.type == "cpu" for t in d._pending_block_local["block_inputs"])
+        d.backward_training_loss()
+        assert d._pending_block_local is None
+        losses.append(loss)
+    assert drivers[0]._replay_input_sha256 == drivers[1]._replay_input_sha256
+    torch.testing.assert_close(*losses, rtol=2e-3, atol=2e-3)
+    for p,q in zip(a.parameters(),b.parameters()):
+        if p.grad is None:
+            assert q.grad is None
+        else:
+            torch.testing.assert_close(p.grad,q.grad,rtol=2e-2,atol=2e-3)
+
+
+def test_replay_benchmark_input_fingerprint_is_dtype_and_value_sensitive():
+    from fizgig.krea2.replay_bench import digest_tensors
+    t = torch.arange(4, dtype=torch.bfloat16)
+    a = digest_tensors([("x",t)])
+    assert a == digest_tensors([("x",t.clone())])
+    assert a != digest_tensors([("x",t.float())])
+    assert a != digest_tensors([("x",t+1)])
+    assert a != digest_tensors([("y",t)])
