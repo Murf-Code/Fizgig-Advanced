@@ -1264,3 +1264,127 @@ def test_total_preview_survives_optimizer_inventory_failure(monkeypatch):
     assert got["total_gb"] == 8. and got["fits"] is True
     assert got["optimizer_reason"] and not got.get("unavailable")
 
+def test_native_bf16_optimizer_state_and_conservative_budget():
+    from types import SimpleNamespace
+    from fizgig.families import vram_plan as vp
+    factors = [(16, 64)]
+    n = 1024
+    for opt, args, expected in (
+        ("muon", {}, 2*n),
+        ("adamw", {}, 4*n+4),
+        ("adamw", {"amsgrad": True}, 6*n+4),
+        ("prodigy", {"slice_p": 4}, 4*n+4*(n//4)),
+        ("automagic3", {"polarity_history": 8}, n+2*(16+64)+4),
+        ("automagic4", {"polarity_history": 8}, n+2*(16+64)+12),
+        ("muon_me", {}, 4*n),
+        ("adamw_me", {}, 8*n+4),
+    ):
+        assert vp._state_inventory(factors, opt, args, factor_itemsize=2) == expected, opt
+
+    # Native PyTorch AdamW actually stores BF16 moments, including AMSGrad.
+    p = torch.nn.Parameter(torch.ones(16, 64, dtype=torch.bfloat16))
+    adam = torch.optim.AdamW([p], lr=1e-3, amsgrad=True)
+    p.grad = torch.ones_like(p)
+    adam.step()
+    actual = sum(t.numel()*t.element_size() for t in adam.state[p].values() if torch.is_tensor(t))
+    assert actual == vp._state_inventory(factors, "adamw", {"amsgrad": True}, factor_itemsize=2)
+
+    fp = SimpleNamespace(trainable_dtype="fp32")
+    bf = SimpleNamespace(trainable_dtype="bf16")
+    shapes = [(1536, 6144)]*8
+    from fizgig.training.optimizers import _CATALOG
+    for opt in _CATALOG:
+        old, _ = vp.extra_gb(fp, "header", "lora", 32, opt, shapes=shapes, ema=True)
+        new, _ = vp.extra_gb(bf, "header", "lora", 32, opt, shapes=shapes, ema=True)
+        assert new >= old - 1e-12, opt
+
+
+def test_minimax_optimizer_budget_uses_header_shapes_and_preserves_legacy_floor(tmp_path):
+    from fizgig.minimax import common as mm
+    from fizgig.families.registry import get
+    from fizgig.families import vram_plan as vp
+    import json
+    import struct
+    p = tmp_path/"h3.safetensors"
+    header = {
+        "blocks.0.attn.qkv_proj.weight": {"dtype":"BF16", "shape":[1536,6144]},
+        "blocks.0.mlp.fc1.weight": {"dtype":"BF16", "shape":[16384,6144]},
+        "blocks.0.norm.weight": {"dtype":"BF16", "shape":[6144]},
+        "token_refiner.blocks.0.attn.qkv_proj.weight": {"dtype":"BF16", "shape":[1536,6144]},
+    }
+    blob = json.dumps(header).encode()
+    p.write_bytes(struct.pack("<Q",len(blob))+blob)
+    pats = [x for x in mm.DEFAULT_INCLUDE_PATTERNS if "token_refiner" not in x]
+    shapes = [shape for _, shape in mm.adapter_target_inventory(str(p), pats)]
+    assert shapes == [(1536,6144),(16384,6144)]
+    rank = 32
+    params = rank*sum(o+i for o,i in shapes)
+    assert mm.adapter_param_count(str(p), pats, network_dim=rank) == params
+    assert len(mm.adapter_target_inventory(str(p), mm.DEFAULT_INCLUDE_PATTERNS)) == 3
+    desc = get("minimax")
+    from fizgig.training.optimizers import _CATALOG
+    for opt in _CATALOG:
+        c = vp.optimizer_components(desc, shapes, rank, opt)
+        budget = mm.lora_optimizer_budget_gb(desc, shapes, rank, opt)
+        explicit = sum(c[k] for k in ("weights_gib","state_gib","workspace_gib","compile_gib"))*2**30/1e9
+        assert budget >= mm.adapter_vram_gb(params, opt)
+        assert budget >= explicit - 1e-12
+    assert mm.lora_optimizer_budget_gb(desc, shapes, rank, "soap", "max_precond_dim=8192") > mm.lora_optimizer_budget_gb(desc, shapes, rank, "soap", "max_precond_dim=64")
+
+
+def test_minimax_reference_respects_pinned_swap(monkeypatch):
+    from fizgig.minimax import common as mm
+    from fizgig.minimax.driver import MiniMaxDriver
+    from fizgig.families.registry import get
+    from fizgig.utils import device
+    from fizgig.families import quant
+    desc = get("minimax")
+    driver = SimpleNamespace(description=desc, options={},
+                             optimizer_target_inventory=lambda _: [("blocks.0.attn.qkv_proj",(1536,6144))])
+    monkeypatch.setattr(device,"plannable_free_vram",lambda: 12.)
+    monkeypatch.setattr(mm,"is_pruned_checkpoint",lambda _: True)
+    monkeypatch.setattr(mm,"int8_loadable",lambda _: True)
+    monkeypatch.setattr(mm,"adapter_param_count",lambda *args, **kwargs: 32*(1536+6144))
+    monkeypatch.setattr(quant,"card_gb",lambda: 12.)
+    def should_not_plan(*args, **kwargs):
+        raise AssertionError("pinned settings must not invoke Auto")
+    monkeypatch.setattr(mm,"plan_vram",should_not_plan)
+    run = {"dit_path":"header","network_type":"lora","network_dim":32,"optimizer_type":"muon_me"}
+    for precision in ("int8","nf4","hqq"):
+        for swap in (0,12,26):
+            result = MiniMaxDriver._plan(driver,precision,swap,run,1.,1.,1,quiet=True,preview=True)
+            assert result["precision"] == precision and result["swap"] == swap
+            assert result["reference_only"] and result["fits"] is None
+
+
+def test_preview_configuration_cache_and_history_keys(tmp_path):
+    from fizgig.families.registry import get
+    from fizgig.families import form
+    from fizgig.web import batch_plan as bp
+    desc = get("krea2")
+    raw = tmp_path/"raw.safetensors"
+    raw.touch()
+    files = {"krea2_raw_dit":str(raw)}
+    values = {**form.DEFAULTS, "FAMILY_PRECISION":"Native INT8", "NETWORK_DIM":"32",
+              "NETWORK_ALPHA":"32", "DATASET_MEGAPIXELS":"1.0", "BATCH_SIZE":"1",
+              "OPTIMIZER_TYPE":"muon_me", "BLOCKS_SWAP":"Auto"}
+    def cache(v):
+        req = bp.request(desc,v,preview=True)
+        run = bp.run_for(desc,v,files)
+        assert req and run
+        return bp._cache_key("preview",desc,req,run,{},0)
+    base = cache(values)
+    for change in ({"OPTIMIZER_TYPE":"adamw"}, {"NETWORK_DIM":"64"},
+                   {"OPTIMIZER_ARGS":"chunk_memory_mib=64"}, {"DATASET_MEGAPIXELS":"0.75"},
+                   {"BATCH_SIZE":"2"}, {"FAMILY_PRECISION":"Auto"},
+                   {"GRADIENT_ACCUMULATION":"4"}, {"keep_checkpointing":True}):
+        assert cache({**values,**change}) != base, change
+    run = bp.run_for(desc,values,files)
+    def history(r):
+        return vram_plan.recipe_key(desc.key,"int8",r,[],megapixels=1.,pictures=1)
+    default = {**run,"gradient_checkpointing":"auto","gradient_accumulation_steps":1,"compile_blocks":"auto"}
+    legacy = {k:v for k,v in default.items() if k not in ("gradient_checkpointing","gradient_accumulation_steps","compile_blocks")}
+    assert history(default) == history(legacy)
+    for change in ({"gradient_checkpointing":True},{"gradient_accumulation_steps":4},{"compile_blocks":"off"}):
+        assert history({**default,**change}) != history(default), change
+
