@@ -294,3 +294,87 @@ def test_vesper_early_stop_seals_epoch_and_continues(tiny, tmp_path, monkeypatch
     payload2 = torch.load(state2 / "vesper-wip.pt", weights_only=True, map_location="cpu")
     assert payload2["counter"] == 2 * SPE and payload2["step"] == 2 * SPE
     assert _same(original, out / "t.safetensors")
+
+
+def test_shared_round_real_cpu_helper_trainer(tiny, tmp_path, monkeypatch, caplog):
+    """Separate trainer processes exchange actual weights via the helper file protocol.
+
+    The transport is local disk, not the web Helpers network service or CUDA.
+    """
+    import shutil
+    import subprocess
+    import time
+    from pathlib import Path
+    from fizgig.training import step_log
+    T, cfg = tiny
+    one = tmp_path / "single.toml"
+    one.write_text(Path(cfg).read_text().replace("batch_size = 2", "batch_size = 1"))
+    out = tmp_path / "lead"
+    worker_dir = tmp_path / "worker-jobs"
+    worker_dir.mkdir()
+    worker_out = tmp_path / "worker-output"
+    worker_log = tmp_path / "worker.log"
+    runner = r"""
+import dataclasses, sys
+from pathlib import Path
+root, cfg, out, jobs = sys.argv[1:]
+sys.path[:0] = [str(Path(root) / "checks"), str(Path(root) / "src")]
+import torch
+from test_save_stop import TinyDriver, _CpuTorch
+from fizgig.families import registry, train as T
+registry.FAMILIES["zimage"] = dataclasses.replace(registry.FAMILIES["zimage"],
+    driver="test_save_stop:TinyDriver", batch_training=True)
+T.torch = _CpuTorch("torch")
+torch.cuda.reset_peak_memory_stats = lambda *a, **k: None
+torch.cuda.max_memory_reserved = lambda *a, **k: 0
+T.train_family("zimage", "x", cfg, out, "t", network_dim=4, network_alpha=4,
+    learning_rate=.001, lr_scheduler="constant", max_train_epochs=2,
+    seed=7, compile_blocks="off", gradient_checkpointing=True,
+    gradient_accumulation_steps=3, validation_loss=True, validation_images=2,
+    validation_every_steps=1, validation_early_stop=True, validation_patience=100,
+    share_worker=jobs)
+"""
+    monkeypatch.setattr(T, "_helper_share", lambda *a, **k: {"name": "cpu-worker", "frac": .5, "every": 2})
+    write_json = T._write_json
+    def transport(path, data):
+        write_json(path, data)
+        if Path(path).name != "job.json":
+            return
+        folder = Path(path).parent
+        start = worker_dir / "start.safetensors"
+        delta = worker_dir / "delta.safetensors"
+        shutil.copyfile(folder / "start.safetensors", start)
+        write_json(str(worker_dir / "round.job.json"), {**data, "start": str(start), "out": str(delta)})
+        # A separate Python process has its own real trainer, optimizer and RNG.
+        with worker_log.open("w") as log:
+            proc = subprocess.Popen([sys.executable, "-c", runner, ROOT, str(one), str(worker_out),
+                                     str(worker_dir)], cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+            try:
+                deadline = time.monotonic() + 90
+                done = worker_dir / "round.done.json"
+                while not done.exists() and proc.poll() is None and time.monotonic() < deadline:
+                    time.sleep(.1)
+                assert done.exists(), worker_log.read_text(errors="replace")
+                result = json.loads(done.read_text())
+                assert result["ok"] and result["steps"] == 8
+                weights = load_file(str(delta))
+                assert weights and any(torch.count_nonzero(v).item() for v in weights.values())
+                shutil.copyfile(delta, folder / "theirs.safetensors")
+                (worker_dir / "stop").touch()
+                assert proc.wait(timeout=15) == 0, worker_log.read_text(errors="replace")
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=10)
+    monkeypatch.setattr(T, "_write_json", transport)
+    caplog.set_level("INFO")
+    assert _run(T, str(one), out, max_train_epochs=2, save_every_n_epochs=2,
+                lr_scheduler="constant", gradient_checkpointing=True, gradient_accumulation_steps=3,
+                validation_loss=True, validation_images=2, validation_every_steps=1,
+                validation_early_stop=True, validation_patience=100,
+                best_checkpoint_mode="validation", best_checkpoint_cooldown=1) == "done"
+    graph = step_log.read(step_log.loss_path(str(out), "t"))
+    assert [row[0] for row in graph["val"]] == [0, 16]
+    assert "combined -" in caplog.text
+    assert list(out.glob("t-best-val-run*-step*.safetensors"))
+    assert "[validation] step" not in worker_log.read_text(errors="replace")
