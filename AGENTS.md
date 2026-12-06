@@ -68,7 +68,7 @@ All dialogs must follow the established custom Fizgig dialog design. Reference: 
 
 ## 5. Research and experimental features
 
-- Isolate experimental features in dedicated research or test branches.
+- Isolate experimental behavior with scoped changes and safe defaults; create research or test branches only when explicitly requested by the user (see section 7).
 - Keep production defaults unchanged until experiments are validated.
 - Compare optimizers using effective learning strength rather than identical numerical learning rates.
 - Use matched initialization, datasets, seeds, validation images and sample prompts.
@@ -141,9 +141,10 @@ For particularly complex research, follow an iterative cycle of implementation, 
 - Repository identity: `Murf-Code/Fizgig-Advanced`. Verify the remote repository as well as the exact branch name before acting; other projects may also have branches called WIP.
 - `fizgig-advanced` is the production/default branch.
 - `fizgig-wip` is the single canonical development and integration branch. The old `WIP` remote ref was retired on 2026-12-05 after all migration CI passed and its complete history was preserved. Do not recreate or target `WIP`. Historical WIP references denote the former name of this development line.
-- Use dedicated branches for substantial experimental changes.
+**Standing user instruction (2026-12-05):** Make requested implementation changes, bug fixes, UI work, optimizations, maintenance, audit fixes and research work directly on `fizgig-wip` by default. Do not create a new branch or pull request unless the user explicitly requests that action. Size, complexity, risk, experimental scope, CI, review, prior workflows and previous branch/PR approvals are not permission to create another branch or PR. If the user explicitly specifies an existing branch, work there; do not create another branch or PR without a separate explicit request. Preserve appropriate testing, independent review, regression safeguards and production release approval. If direct work is blocked, report the blocker rather than silently substituting a branch/PR workflow. Historical research branch assignments and PR records are evidence, not standing authorization for new branches or PRs.
+
 - Verify the repository, current branch and intended destination before editing or pushing.
-- Small, tested fixes may be committed directly to the active work branch. Substantial maintenance, integration and research changes use a dedicated branch and pull request; merge only after relevant checks pass.
+- Run appropriate checks for direct commits and report unverified results; if a PR is explicitly requested, merge only after relevant checks pass and in accordance with the user's instructions.
 - Port applicable fixes from research branches to fizgig-wip without unrelated experimental code. Do not leave a completed applicable fix stranded on a temporary branch.
 - Do not overwrite unrelated changes.
 - Check whether upstream improvements already exist locally before merging them.
@@ -171,6 +172,6 @@ For particularly complex research, follow an iterative cycle of implementation, 
 - Preserve previously validated findings and user-approved design decisions.
 - Do not reopen settled decisions without new evidence.
 - Update project documentation when significant architectural or design decisions are established.
-- Keep this document synchronized across active branches. Record changing numerical baselines, benchmark results and experiment-specific settings in research documentation rather than here.
+- Keep this document synchronized across active branches when the user authorizes work on those branches. The canonical `fizgig-wip` policy takes precedence over older copies. Record changing numerical baselines, benchmark results and experiment-specific settings in research documentation rather than here.
 
 The goal is to make Fizgig Advanced increasingly intelligent, reliable, efficient and intuitive without burdening the user with unnecessary complexity.
