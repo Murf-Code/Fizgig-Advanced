@@ -282,8 +282,8 @@ def refined_preview_issue(desc, values, req, run):
                     unavailable=True, reason="Refined INT4: " + reason,
                     archive_download_required=not available_archive(run.get("refined_archive")),
                     **({"action": action} if action else {}))
-    if batch != 1 or launch.batch_auto(desc, values):
-        return issue("requires fixed batch size 1.",
+    if launch.batch_auto(desc, values):
+        return issue("requires an explicitly selected fixed batch size.",
                      {"label":"Use batch 1", "values":{"BATCH_SIZE":"1"}})
     if not -1 <= swap <= 26:
         return issue("block swap must be Auto or 0–26.")
