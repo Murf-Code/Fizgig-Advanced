@@ -548,10 +548,29 @@ def test_shared_short_accumulation_normalizes_before_clipping():
         p = torch.nn.Parameter(torch.tensor([1.]))
         p.grad = torch.tensor([2.])
         untouched = torch.nn.Parameter(torch.tensor([1.]))
-        exec(code, dict(_batched_krea=False, slider=False, pending=pending, accum=4,
+        exec(code, dict(_batched_krea=False, _image_accum=False, slider=False, pending=pending, accum=4,
                         params=[p, untouched]))
         assert p.grad.item() == expected and untouched.grad is None
     for replay, slider in ((True,False),(False,True)):
         p.grad.fill_(2.)
-        exec(code, dict(_batched_krea=replay, slider=slider, pending=2, accum=4, params=[p]))
+        exec(code, dict(_batched_krea=replay, _image_accum=False, slider=slider, pending=2, accum=4, params=[p]))
         assert p.grad.item() == 2.
+
+
+def test_shared_variable_microbatch_retained_image_mean():
+    import ast
+    from pathlib import Path
+    import torch
+    tree = ast.parse((Path(__file__).resolve().parents[1] / "src/fizgig/families/train.py").read_text(encoding="utf-8"))
+    update = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_update")
+    normalize = next(n for n in update.body if isinstance(n, ast.If)
+                     and "_image_accum" in ast.unparse(n.test))
+    code = compile(ast.Module(body=[normalize], type_ignores=[]), "<batch normalization>", "exec")
+    p = torch.nn.Parameter(torch.tensor(1.))
+    # Two retained images in the first microbatch, one in the second.
+    # First mean gradient 3, singleton gradient 9 => (2*3+9)/3 = 5.
+    (p*3*2).backward()
+    (p*9).backward()
+    ns = dict(_batched_krea=False, _image_accum=True, _window_images=3, accum=4, params=[p])
+    exec(code, ns)
+    assert p.grad.item() == 5. and ns["_window_images"] == 0

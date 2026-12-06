@@ -1660,7 +1660,7 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
             notes["OPTIMIZER_ARGS"] = str(exc) + ". " + notes["OPTIMIZER_ARGS"]
     from fizgig.training.vesper import is_candidate as _is_vesper
     if _is_vesper(opt, raw_args):
-        notes["OPTIMIZER_TYPE"] = ("Vesper-ME uses compact Round 13 on ordinary LoRA factors, with EMA 0.98. "
+        notes["OPTIMIZER_TYPE"] = ("Vesper-ME uses compact Round 13 on ordinary LoRA factors. EMA 0.98 recommended, not required. "
                                    "Supports Standard and, on Krea 2, Global/Selective Replay. Pause at an epoch boundary. "
                                    "Starting LR is not calibrated for every family.")
         notes["ADAPTIVE_LR"] = "Vesper-ME supports epoch-level Adaptive LR; keep the original mode and loss signal on resume."

@@ -32,7 +32,7 @@ def test_resume_accum_is_initialized_before_real_trainer_guard():
     ({"LEARNING_RATE": "0"}, "Learning rate"),
     ({"LEARNING_RATE": "nan"}, "Learning rate"),
     ({"GRADIENT_ACCUMULATION": "1.5"}, "Gradient accumulation"),
-    ({"FAMILY_EMA": "Off"}, "EMA"),
+    ({"FAMILY_EMA": "1.5"}, "EMA"),
     ({"LR_WARMUP_STEPS": "1"}, "constant LR schedule"),
 ])
 def test_launch_refuses_incompatible_vesper(tmp_path, changes, message):
@@ -51,6 +51,8 @@ def test_launch_refuses_incompatible_vesper(tmp_path, changes, message):
     assert problems(values) == []
     for accum in ("2", "4"):
         assert problems({**values, "GRADIENT_ACCUMULATION": accum}) == []
+    for decay in ("Off", "0.95", "0.99"):
+        assert problems({**values, "FAMILY_EMA": decay}) == []
     assert any(message in e for e in problems({**values, **changes}))
     for lr in (".004", ".005", ".006", "0.00025"):
         assert problems({**values, "LEARNING_RATE": lr}) == []

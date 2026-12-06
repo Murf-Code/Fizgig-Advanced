@@ -972,7 +972,7 @@ def test_batch1_partial_accumulation_real_update(method, suspended, accum, input
         return original_snapshot()
     driver.selective_snapshot_before_step = snapshot
     opt.register_step_pre_hook(lambda *_: events.append("step"))
-    ns = dict(desc=SimpleNamespace(key="krea2"), bsz=1, ftr=None, slider=False, _batched_krea=False,
+    ns = dict(desc=SimpleNamespace(key="krea2"), bsz=1, ftr=None, slider=False, _batched_krea=False, _image_accum=False,
               network_type="lora", accum=accum, params=params, lr_acc=[1.] * actual_count,
               checked_clip_grad_norm=check_mean, max_grad_norm=0., global_step=actual_count,
               owns_its_rate=owns_its_rate, optimizer=opt, _polora=False, driver=driver,

@@ -383,8 +383,8 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
     if meta.get("vesper_checkpoint") or bool(meta.get("vesper_wip")) != vesper_candidate:
         raise RuntimeError("Vesper checkpoint implementation differs; use exported LoRA weights to start fresh")
     if vesper_candidate:
-        if not meta["own_state"] or meta.get("mid_epoch") or not meta.get("ema_active"):
-            raise RuntimeError("Vesper requires its own sealed epoch-boundary checkpoint with EMA")
+        if not meta["own_state"] or meta.get("mid_epoch"):
+            raise RuntimeError("Vesper requires its own sealed epoch-boundary checkpoint")
         meta["_vesper_wip"] = torch.load(os.path.join(state_dir, "vesper-wip.pt"), map_location="cpu", weights_only=True)
         if (meta["_vesper_wip"].get("version") != 1
                 or meta["_vesper_wip"].get("step") != meta.get("global_step")):
@@ -3106,6 +3106,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             vesper.require_resume_recipe(meta, order=_order_contract, rate=box_learning_rate,
                                          batch=bsz, accumulation=accum, adaptive=adaptive is not None,
                                          adaptive_on_val=adaptive_lr_on_val)
+            if bool(meta.get("ema_active")) != (ema is not None):
+                raise RuntimeError("Vesper resume requires the original EMA mode")
         if bool(meta.get("selective_compensation", False)) != selective_compensation:
             raise RuntimeError("Resume requires the same Selective LR compensation setting as the saved state.")
         if selective_compensation and (not meta.get("own_state") or meta.get("selective_global_replay") is None):
@@ -3150,6 +3152,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     _sh[meta["legacy_perm"][_i]] = _t
                 _esd["shadow"] = _sh
             require_finite_tensors(tensor_leaves(_esd), "loaded resume EMA")
+            if vesper_candidate and float(_esd.get("decay", .98)) != ema.decay:
+                raise RuntimeError("Vesper resume requires the original fixed EMA decay")
             if len(_esd["shadow"]) != len(ema.shadow) or any(a.shape != b.shape for a, b in zip(_esd["shadow"], ema.shadow)):
                 raise NumericalError("[resume] EMA shadow layout mismatch")
             ema.load_state_dict(_esd)
@@ -4030,6 +4034,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     dit.train()
     pending = 0                            # micro-batches backpropagated since the last optimizer step
     _batched_krea = desc.key == "krea2" and bsz > 1 and (global_replay or refined_base is not None)
+    # Standard batched objectives are means too. Sum retained-image contributions
+    # across variable-sized microbatches, then divide once before clipping.
+    _image_accum = (bsz > 1 and accum > 1 and not _batched_krea and not slider
+                    and not dop and not getattr(driver, "manual_loss_backward", False))
     _window_images = 0
     lr_acc = []                            # this window's per-step LR multipliers (driver.step_policy)
 
@@ -4161,9 +4169,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
 
     def _update():
         nonlocal pending, _window_images
-        if _batched_krea:
+        if _batched_krea or _image_accum:
             if _window_images <= 0:
-                raise RuntimeError("Batched Krea 2 update has no retained images")
+                raise RuntimeError("Batched update has no retained images")
             if accum > 1:
                 for p in params:
                     if p.grad is not None:
@@ -4176,7 +4184,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         # All ordinary backwards divide by accum. Correct a short window
         # before clipping or scoring, except replay's already normalized
         # retained-image sums and slider's separately managed backwards.
-        if not _batched_krea and not slider and 0 < pending < accum:
+        if not (_batched_krea or _image_accum) and not slider and 0 < pending < accum:
             scale = accum / pending
             for p in params:
                 if p.grad is not None:
@@ -5052,6 +5060,12 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                             driver.backward_training_loss(float(_fw) * _sum_scale, coefficients=_coeff)
                         else:
                             (_scaled * _sum_scale).backward()
+                        _window_images += _count
+                    elif _image_accum:
+                        _count = len(_kept) if _wb is not None else int(latents.shape[0])
+                        if _count <= 0:
+                            raise RuntimeError("Batched update has no retained images")
+                        (_scaled * _count).backward()
                         _window_images += _count
                     elif getattr(driver, "manual_loss_backward", False):
                         if _wb is not None:

@@ -79,7 +79,12 @@ def recipe_problems(*, args, selective, compensation, finetune, accumulation, ra
     except (TypeError, ValueError, OverflowError):
         valid_rate = False
     need(valid_rate, "Learning rate must be positive and finite, within Adaptive LR bounds when enabled.")
-    need(equal(ema, .98), "EMA must be 0.98.")
+    try:
+        decay = 0.0 if str(ema).strip().lower() == "off" else float(ema or 0.)
+        valid_ema = math.isfinite(decay) and 0 <= decay < 1
+    except (TypeError, ValueError, OverflowError):
+        valid_ema = False
+    need(valid_ema, "EMA must be Off or a finite fixed decay in [0, 1).")
     # Image weighting and epoch-boundary recaption use the shared trainer; they are not optimizer recipe constraints.
     need(not early_stop, "Validation early stop must be off.")
     need(not staged, "Staged training must be off.")
