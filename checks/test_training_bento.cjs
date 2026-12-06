@@ -18,7 +18,9 @@ assert.ok(css.includes("training-find-pulse 620ms ease-in-out 3"));
 assert.ok(html.includes('class="training-edge-track"'));
 for(const id of ["trainingLogDetail","trainingSummaryDetail","trainingCheckpointsDetail","trainingPreviewsDetail"])assert.ok(html.includes('id="'+id+'"'),id);
 assert.ok(html.indexOf('id="btnPause"')<html.indexOf('id="runLoss"'));
-assert.ok(app.includes("detail.append(...secondary)"));
+assert.ok(app.includes("advanced.append(...secondary)"));
+assert.ok(app.includes("detail.append(compactLaunchDetails(plan,plannerSummary))"));
+assert.ok(app.includes("detail.append(advanced);"));
 assert.ok(app.includes("c.freeHeadroom<0?node=>summary.append(node):diagnostic"));
 assert.ok(!src.includes("cloneNode"));
 console.log("Bento core mapping, original row ownership, full-height leaf target and search reveal checks passed.");
@@ -166,7 +168,7 @@ assert.ok(app.includes('type:"button",class:"training-monitor-tab",disabled:lock
 // The primary visualizer owns the full planner disclosure, not a second card.
 assert.ok(!app.includes('id:"trainingBlockMemoryEstimate"'));
 assert.ok(!css.includes('.training-block-estimate'));
-assert.ok(app.includes('detail.append(memoryPlannerDetails(plan,plannerSummary,{consolidated:true}))'));
+assert.ok(app.includes('advanced.append(memoryPlannerDetails(plan,plannerSummary,{consolidated:true}))'));
 assert.ok(app.includes('!plan.optimizer_only && !consolidated'));
 assert.ok(app.includes('S.state?.kind !== "finetune"'));
 for(const anchor of ['Launch budget (with allowances)','Launch budget breakdown','Maximum staged transfer pool','Modeled CPU replay snapshots','Insufficient system RAM'])assert.ok(app.includes(anchor));
