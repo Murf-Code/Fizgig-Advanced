@@ -205,6 +205,8 @@ def _run(key, family, req, env, run=None, preview=False):
         if preview and r.returncode:
             got = {"unavailable": True, "reason": "Memory planner exited with an error. Check the Fizgig server console for details."}
             print("[memory planner] " + (r.stderr or r.stdout or "No subprocess output")[-4000:], file=sys.stderr, flush=True)
+        elif preview and isinstance(got, dict) and r.stderr and (got.get("unavailable") or got.get("optimizer_reason")):
+            print("[memory planner] " + r.stderr[-4000:], file=sys.stderr, flush=True)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         got = {"unavailable": True, "reason": "Memory planner timed out or could not run. Check the Fizgig server console."} if preview else None
         if preview:
