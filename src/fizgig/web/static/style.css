@@ -6347,6 +6347,17 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 .vram-spill-muted { color:var(--text-secondary); }
 .total-vram-detail { font-size:11px; color:var(--text-secondary); }
 .total-vram-detail summary { cursor:pointer; }
+.total-vram-detail > summary { padding:7px 9px; border:1px solid var(--border); border-radius:6px; color:var(--text-primary); font-weight:600; }
+.total-vram-detail > summary:hover, .launch-memory-advanced > summary:hover { color:var(--text-primary); background:var(--surface-hover,transparent); }
+.launch-memory-compact { display:grid; gap:6px; padding:8px 2px; }
+.launch-memory-compact .block-memory-row { gap:12px; }
+.launch-memory-track { height:5px; border-radius:4px; overflow:hidden; background:var(--border); }
+.launch-memory-fill { height:100%; border-radius:4px; background:var(--accent); }
+.launch-memory-fill.over { background:var(--danger,#e66b73); }
+.launch-memory-policy { border-top:1px solid var(--border); margin-top:3px; }
+.launch-memory-advanced { border-top:1px solid var(--border); padding:7px 2px 0; }
+.launch-memory-advanced > summary { padding:4px 0; }
+.launch-memory-advanced > div { margin-top:5px; }
 .total-vram-detail[open] > div { margin-top:4px; }
 
 /* One compact memory panel, three selectable views. Retained nodes slide between estimates. */
@@ -7478,8 +7489,18 @@ body:has(.caption-removal-backdrop){overflow:hidden}
   #tab-training .fg-pigeon-frame:first-child { opacity:1; }
 }
 #tab-training .fg-startup-combined .fg-wait-content { width:100%; height:100%; min-height:0; }
-#tab-training .fg-startup-combined .fg-wait-pigeon { flex:0 1 auto; max-height:min(22.4vh,calc(100% - 28px)); }
+/* Full-height mascot and centered status occupy separate halves of the
+   combined graph. Leave the other graph placeholders unchanged. */
+#tab-training .fg-startup-combined .fg-wait-content:has(> .fg-wait-pigeon) {
+  position:absolute; inset:0; display:grid; grid-template-columns:repeat(2,minmax(0,1fr));
+  grid-template-rows:minmax(0,1fr); place-items:center; gap:0; padding:0; }
+#tab-training .fg-startup-combined .fg-wait-pigeon {
+  grid-column:2; grid-row:1; width:100%; height:100%; max-height:none; min-width:0;
+  display:grid; place-items:center; }
 #tab-training .fg-startup-combined .fg-wait-message { flex:none; }
+#tab-training .fg-startup-combined .fg-wait-content:has(> .fg-wait-pigeon) > .fg-wait-message {
+  grid-column:1; grid-row:1; max-width:100%; min-width:0; padding:0 8px;
+  box-sizing:border-box; overflow-wrap:anywhere; text-align:center; }
 #tab-training .fg-startup-log-link { margin-top:3px; }
 #tab-training .fg-training-placeholder + * { min-width:0; }
 #tab-training #runImageLoss > .fg-wait-plot { min-height:150px; }
@@ -7541,7 +7562,9 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training .fg-signal-field.is-live[data-signal-style="digital-waterfall"] .fg-signal-column > span {
   animation-name:fg-digital-waterfall; animation-duration:4.2s; animation-timing-function:steps(1,end);
 }
-#tab-training .fg-signal-field[data-signal-style="digital-waterfall"] .fg-signal-column { opacity:.85; }
+/* Mirror the waterfall's row positions, not the glyphs or animation clock.
+   The shared reverse playback remains intact for the other signal styles. */
+#tab-training .fg-signal-field[data-signal-style="digital-waterfall"] .fg-signal-column { flex-direction:column-reverse; opacity:.85; }
 #tab-training .fg-signal-field.is-live[data-signal-style="digital-waveform"] .fg-signal-column > span {
   animation-duration:19.33s; animation-delay:var(--wave-delay); animation-timing-function:steps(1,end);
 }

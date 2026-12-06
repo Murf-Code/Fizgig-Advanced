@@ -311,7 +311,8 @@ def replay_precision_delta(inventory, swap, megapixels, rank):
     change in resident main-block bytes relative to that anchor. Rank and
     resolution differences are bounded to the observed Phase 15 range;
     no extra savings are credited for extrapolated rank/resolution changes.
-    Phase 13 at 22 swaps observed -696 MiB reserved (different run); the
+    Phase 13 at 22 swaps observed about -743 MiB allocated (native arm
+    guard-stopped; not reserved or dedicated memory); the
     exact-byte extrapolation is approximate, not a calibrated device peak.
     """
     native = krea2_replay_storage(inventory, "int8", swap, megapixels)
@@ -344,7 +345,7 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
                                global_replay=True, optimizer_growth_gib=0.,
                                selective_host_gib=0., selective_gpu_gib=0.,
                                refined_native_peak=None, history_by_precision=None,
-                               pictures=1, batch_extra_gib=0.):
+                               calibrated_replay=False, pictures=1, batch_extra_gib=0.):
     """Provisional joint planner for ordinary replay, including higher rank/MP.
 
     The measured anchor is at 26 swaps, not a zero-swap calibration.
@@ -382,7 +383,11 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
             c = krea2_replay_storage(inventory, p, n, megapixels, pictures)
             if c is None:
                 continue
-            gpu = (REPLAY_RESERVED_ANCHOR_GIB[p] + REPLAY_DEVICE_ALLOWANCE_GIB
+            # Trial: use the measured replay anchor instead of stacking a legacy
+            # Standard/native floor and the full engineering allowance on it.
+            # Only the caller's explicitly qualified workload opts in.
+            allowance = 1.0 if calibrated_replay and global_replay and pictures == 1 else REPLAY_DEVICE_ALLOWANCE_GIB
+            gpu = (REPLAY_RESERVED_ANCHOR_GIB[p] + allowance
                    + c["gpu_main_weights_gib"] - anchor["gpu_main_weights_gib"]
                    + adjustment + resolution_growth + batch_extra_gib)
             if not global_replay:
@@ -393,7 +398,7 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
                 gpu += c["host_replay_modeled_gib"]
             legacy = (refined_native_peak(n) if p == "refined_int4" and refined_native_peak is not None
                       else native_peak(n))
-            if legacy is not None:
+            if legacy is not None and not (calibrated_replay and global_replay and pictures == 1):
                 if p == "int8" or not global_replay:
                     gpu = max(gpu, legacy)
                 else:
@@ -405,6 +410,8 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
                         gpu = max(gpu, legacy + relative)
             # Preview overhead is an estimate, not a measured packed peak.
             gpu += max(0., selective_gpu_gib) + history
+            # Keep the existing preview allowance even on CPU-decode cards:
+            # denoising and transitions still need device memory.
             preview_gpu = gpu + (1.0 + 4.*preview_growth if previews else 0.)
             host_train = (c["host_masters_gib"] + c["host_staging_max_gib"]
                           + (c["host_replay_modeled_gib"] if global_replay else 0.) + aux
@@ -454,11 +461,37 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
     return tuple(candidates)
 
 
-def choose_replay_estimate(candidates, budget, *, precision="auto", swap=-1):
-    """Keep native preference where it fits both budgets.
+def choose_replay_estimate(candidates, budget, *, precision="auto", swap=-1,
+                           pressure_trial=False):
+    """Prefer native for the requested workload, unless memory is tight.
 
-    No comparable speed model for different GPUs/swap counts. Prefer the
-    existing native base, then fewer transfers within each fitting precision.
+    The pressure policy is independent of the reduced device-allowance trial.
+    Candidates must already include the requested rank, resolution, optimizer,
+    replay and preview costs. Search all permitted native layouts before
+    selecting packed weights for additional capacity; fewer swaps alone are
+    not a reason to change precision. These pressure thresholds are policy,
+    not measured speed or spill predictions. Never credit shared GPU RAM,
+    relax either launch budget or change an explicit precision/swap.
     """
-    return choose(candidates, budget, precision=precision, swap=swap,
-                  preferred=("int8", "refined_int4"))
+    selected, results = choose(candidates, budget, precision=precision, swap=swap,
+                               preferred=("int8", "refined_int4"))
+    if (not pressure_trial or precision != "auto" or selected is None
+            or selected.candidate.precision != "int8"):
+        return selected, results
+
+    def spare(a):
+        return (budget.gpu_free_gib - budget.gpu_margin_gib - a.gpu_peak_gib,
+                budget.host_available_gib - budget.host_margin_gib - a.host_peak_gib)
+
+    gpu, host = spare(selected)
+    if gpu >= .5 and host >= 2.:
+        return selected, results
+
+    # First try to retain native precision with a healthier swap layout.
+    # A move to packed weights is useful only if it resolves the pressure.
+    healthy = [a for a in results if a.status == "fits"
+               and spare(a)[0] >= .5 and spare(a)[1] >= 2.]
+    if healthy:
+        selected = min(healthy, key=lambda a: (
+            a.candidate.precision != "int8", a.candidate.swap))
+    return selected, results

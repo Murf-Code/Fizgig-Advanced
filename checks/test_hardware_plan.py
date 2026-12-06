@@ -28,6 +28,16 @@ def test_synthetic_hardware_matrix(vram, ram, fraction):
             assert assess(a.candidate, larger).status == "fits"
 
 
+def test_point_three_margin_accepts_tight_fit_without_waiving_host_budget():
+    from fizgig.families.vram_plan import DEFAULT_MARGIN_GB
+    assert DEFAULT_MARGIN_GB == 0.3
+    budget = Budget(10.8, 48, DEFAULT_MARGIN_GB, 2)
+    assert assess(recipe("refined_int4", 26, 10.4, 40), budget).status == "fits"
+    assert assess(recipe("refined_int4", 26, 10.6, 40), budget).status == "no_fit"
+    assert assess(recipe("refined_int4", 26, 10.4, 47), budget).status == "no_fit"
+    assert assess(recipe("refined_int4", 26, 10.4, 40), Budget(10.8, 48, 1.5, 2)).status == "no_fit"
+
+
 def test_same_gpu_different_host_memory():
     native = recipe("int8", 26, 9, 29)
     refined = recipe("refined_int4", 22, 9, 17)
@@ -252,6 +262,97 @@ def test_auto_budget_unknown_is_not_launch_permission():
     with pytest.raises(RuntimeError,match="Auto requires"):
         enforce_launch_assessment(dict(precision="int8",total_gb=None,free_gb=10.,fits=False),
                                   require_auto_budget=True)
+
+
+def test_replay_pressure_trial_retains_native_when_healthy():
+    from fizgig.families.hardware_plan import choose_replay_estimate
+    budget = Budget(12., 32., .3, 2.)
+    native = recipe("int8", 22, 10., 25.)
+    packed = recipe("refined_int4", 22, 9., 20.)
+    assert choose_replay_estimate([native, packed], budget,
+                                  pressure_trial=True)[0].candidate == native
+
+
+@pytest.mark.parametrize("gpu,host", [(11.4, 25.), (10., 29.)])
+def test_replay_pressure_trial_can_choose_packed(gpu, host):
+    from fizgig.families.hardware_plan import choose_replay_estimate
+    budget = Budget(12., 32., .3, 2.)
+    native = recipe("int8", 22, gpu, host)
+    packed = recipe("refined_int4", 22, 9., 20.)
+    assert choose_replay_estimate([native, packed], budget)[0].candidate == native
+    assert choose_replay_estimate([native, packed], budget,
+                                  pressure_trial=True)[0].candidate == packed
+    assert choose_replay_estimate([native, packed], budget, precision="int8",
+                                  pressure_trial=True)[0].candidate == native
+    assert choose_replay_estimate([native, packed], budget, swap=22,
+                                  pressure_trial=True)[0].candidate == packed
+
+
+def test_replay_pressure_trial_prefers_healthy_native_and_never_waives_budget():
+    from fizgig.families.hardware_plan import choose_replay_estimate
+    budget = Budget(12., 32., .3, 2.)
+    tight = recipe("int8", 22, 11.4, 25.)
+    healthy = recipe("int8", 26, 9., 26.)
+    packed = recipe("refined_int4", 20, 9., 20.)
+    bad_host = recipe("refined_int4", 22, 9., 31.)
+    bad_gpu = recipe("refined_int4", 24, 12., 20.)
+    assert choose_replay_estimate([tight, healthy, packed], budget,
+                                  pressure_trial=True)[0].candidate == healthy
+    assert choose_replay_estimate([tight, bad_host, bad_gpu], budget,
+                                  pressure_trial=True)[0].candidate == tight
+    assert choose_replay_estimate([tight, healthy, packed], budget, swap=22,
+                                  pressure_trial=True)[0].candidate == tight
+    assert choose_replay_estimate([bad_host, bad_gpu], budget,
+                                  pressure_trial=True)[0] is None
+
+
+@pytest.mark.parametrize("rank,mp", [(64, 1024**2/1e6), (32, 1248**2/1e6),
+                                     (64, 1248**2/1e6), (128, 2.)])
+def test_capacity_policy_uses_requested_workload_without_reducing_allowances(rank, mp):
+    from fizgig.families.hardware_plan import (
+        krea2_estimated_candidates, choose_replay_estimate, REPLAY_DEVICE_ALLOWANCE_GIB,
+        REPLAY_RESERVED_ANCHOR_GIB, replay_workload_growth)
+    shapes = {"attn.wq": (6144,6144), "attn.wk": (1536,6144),
+              "attn.wv": (1536,6144), "attn.gate": (6144,6144), "attn.wo": (6144,6144),
+              "mlp.up": (16384,6144), "mlp.gate": (16384,6144), "mlp.down": (6144,16384)}
+    inventory = [(f"blocks.{i}.{name}", shape)
+                 for i in range(28) for name,shape in shapes.items()]
+    candidates = krea2_estimated_candidates(inventory, 24.48, mp, rank=rank,
+        native_peak=lambda n: None, swaps=(26,), refined_available=True,
+        host_available_gib=64., host_total_gib=64., previews=True)
+    native, packed = candidates
+    for c in candidates:
+        growth, area = replay_workload_growth(c.precision, rank, mp, 0.)
+        assert c.peaks[1].gpu_gib == pytest.approx(
+            REPLAY_RESERVED_ANCHOR_GIB[c.precision] + REPLAY_DEVICE_ALLOWANCE_GIB + growth + area)
+        assert c.peaks[2].gpu_gib == pytest.approx(c.peaks[1].gpu_gib + 1.)
+    def peak(c, key):
+        return max(getattr(p, key) for p in c.peaks)
+    gpu = max(peak(native,"gpu_gib"), peak(packed,"gpu_gib")) + 2.
+    host = max(peak(native,"host_gib"), peak(packed,"host_gib")) + 5.
+    assert choose_replay_estimate(candidates, Budget(gpu,host,.3,2.),
+                                  pressure_trial=True)[0].candidate == native
+    # Physical host savings can make the same rank/MP feasible in packed
+    # precision even when GPU peak is not lower. Do not lower the workload.
+    tight_host = peak(packed,"host_gib") + 2.
+    assert tight_host < peak(native,"host_gib") + 2.
+    chosen, assessments = choose_replay_estimate(candidates, Budget(gpu,tight_host,.3,2.),
+                                                pressure_trial=True)
+    assert chosen.candidate == packed
+    assert assessments[0].status == "no_fit"
+    assert choose_replay_estimate(candidates, Budget(gpu,tight_host,.3,2.),
+                                  precision="int8", pressure_trial=True)[0] is None
+    assert choose_replay_estimate(candidates, Budget(.1,tight_host,.3,2.),
+                                  pressure_trial=True)[0] is None
+
+
+def test_capacity_policy_does_not_trade_precision_for_fewer_swaps():
+    from fizgig.families.hardware_plan import choose_replay_estimate
+    budget = Budget(12., 48., .3, 2.)
+    native = recipe("int8", 26, 10.5, 30.)
+    packed = recipe("refined_int4", 18, 9., 20.)
+    assert choose_replay_estimate([packed, native], budget,
+                                  pressure_trial=True)[0].candidate == native
 
 
 @pytest.mark.parametrize("pictures", [1, 2, 3, 4, 6, 8])

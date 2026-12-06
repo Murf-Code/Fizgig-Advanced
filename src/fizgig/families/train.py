@@ -973,7 +973,7 @@ POLORA_FACTOR_EVERY = 25           # PoLoRA: its factor sizes go to the graph an
 SEND_ONLY_LOW_RAM_GB = 33.0   # system RAM at or under this (a "32 GB" PC reports about 31.8): too little room to spare
 SEND_ONLY_MIN_BLOCKS = 6      # fewer blocks swapped than this: little copying to save
 SEND_ONLY_MAX_MP = 1.0        # pictures bigger than this (megapixels): each step's work hides the copying anyway
-SEND_ONLY_FORCE_TIP = ("To use it anyway, tick \"Even when it won't help\" under Preferences > Training memory.")
+SEND_ONLY_FORCE_TIP = ("To use it anyway, tick \"Override automatic eligibility checks\" under Preferences > Training memory.")
 
 
 def _system_ram_gb():
@@ -1019,7 +1019,7 @@ def send_only_plan(wanted, blocks_to_swap, precision, gradient_checkpointing, gc
     if gc_off_blocks:
         logger.info(f"[block swap] send-only off: {gc_off_blocks} block(s) run un-checkpointed - classic swap")
         return False
-    if wont_help:                     # send_only_wont_help's reason (Preferences' "Even when it won't help": none)
+    if wont_help:                     # send_only_wont_help's reason (Preferences' "Override automatic eligibility checks": none)
         say(logger, f"[block swap] Faster block swap is off for this run: {wont_help}, so it won't help. "
                     f"{SEND_ONLY_FORCE_TIP}")
         return False
@@ -1641,7 +1641,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                  preview_checkpoint=None,
                  preview_checkpoint_cache="auto", preview_int8=False, family_options=None,
                  dop=False, dop_trigger=None, dop_class="", dop_weight=1.0, dop_every=1, dop_ft_samples=8,
-                 lr_boost=None, vram_margin_gb=1.5, share_worker=None, masked_training=False, mask_floor=0.1, mask_prior=0.0, face_weight=1.0, face_area="face", face_cycle="1:0", face_until="0:0",
+                 lr_boost=None, vram_margin_gb=0.3, share_worker=None, masked_training=False, mask_floor=0.1, mask_prior=0.0, face_weight=1.0, face_area="face", face_cycle="1:0", face_until="0:0",
                  caption_dropout=0.0, stage_dataset_config=None, stage_until=0.3, stage_blend=0.1,
                  batch_size_auto=False):
     from fizgig.training.best_checkpoint import MODES as BEST_MODES
@@ -2430,10 +2430,15 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                 "spillover, severe slowdown or CUDA OOM are possible.", logging.WARNING)
                 if auto_joint_resolved and not (planned.get("provisional") and planned.get("fits")):
                     raise RuntimeError("Memory preflight: resolved Auto plan cannot be confirmed on current budgets")
+            if planned.get("fits") and planned.get("peak_gb") is not None and planned.get("free_gb") is not None:
+                headroom = planned["free_gb"] - planned["peak_gb"]
+                if headroom < 0.5:
+                    say(logger, f"[vram] Tight predicted VRAM headroom: {headroom:.2f} GiB after peak allocations. "
+                                "Training is permitted by the configured margin; monitor dedicated and shared memory.", logging.WARNING)
             _vram_adapter, _vram_why = planned["extra_gb"], planned["extra_why"]
             _vram_corr = planned["corrections"]
             for line in [_vram_why] + planned["correction_notes"] + (
-                    [f"safety margin {vram_margin_gb:g} GB"] if abs(vram_margin_gb - 1.5) > 1e-9 else []):
+                    [f"safety margin {vram_margin_gb:g} GB"] if abs(vram_margin_gb - vram_plan.DEFAULT_MARGIN_GB) > 1e-9 else []):
                 if line:
                     say(logger, f"[vram] plan: {line}")
             if planned["peak_gb"] is not None and _vram_learn:
@@ -4098,6 +4103,16 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             pending = 0                    # every parameter already stepped from its own gradient hook
             lr_acc.clear()
             return
+        # Each backward was divided by the configured accumulation count.
+        # A short window needs the mean of the completed backwards instead.
+        # Keep the batch-1 LoRA correction local to Krea 2; no gradient is
+        # created for a suspended parameter and full windows are unchanged.
+        if (desc.key == "krea2" and bsz == 1 and ftr is None and not slider
+                and str(network_type).lower() == "lora" and 0 < pending < accum):
+            scale = accum / pending
+            for p in params:
+                if p.grad is not None:
+                    p.grad.mul_(scale)
         pre = checked_clip_grad_norm(params, max_grad_norm, f"step {global_step + 1}")
         if max_grad_norm:
             _later(_gn_done, gn=pre, clip=bool(adaptive is not None and adaptive.clip_signal))   # read next step
@@ -5441,7 +5456,7 @@ def setup_parser():
                    help="most parts per fine-tune window (0 = as many as fit; 1 = one part per window, most headroom)")
     p.add_argument("--ft_start_window", type=int, default=0, help="continuing: the window to start at")
     p.add_argument("--ft_epochs_done", type=int, default=0, help="continuing: epochs already trained (numbering)")
-    p.add_argument("--vram_margin_gb", type=float, default=1.5,
+    p.add_argument("--vram_margin_gb", type=float, default=0.3,
                    help="Auto plan: GB of VRAM left free beyond every estimate (Preferences > Training memory)")
     from fizgig.training.optimizers import FT_OPTIMIZERS as _FT_OPTS
     p.add_argument("--ft_optimizer", default="adafactor", choices=tuple(_FT_OPTS),

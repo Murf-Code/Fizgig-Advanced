@@ -884,6 +884,116 @@ def test_packed_q4_lora_with_real_global_replay_and_muon_me(reclaim, selective, 
 
 
 
+@pytest.mark.parametrize("method,suspended", [("standard", False), ("global_replay", False),
+    ("selective_global_replay_h2d", False), ("selective_global_replay_h2d", True)])
+@pytest.mark.parametrize("accum,inputs", [
+    (1, (2.,)), (4, (2., 6., 3., 5.)), (4, (2., 6.)), (4, (2., None, 6., None)),
+])
+def test_batch1_partial_accumulation_real_update(method, suspended, accum, inputs):
+    """Execute the real shared trainer update with real Standard/replay gradients.
+
+    The tiny model supplies the backward paths; the extracted update closure
+    exercises production ordering without a CUDA model, cache or filesystem run.
+    """
+    import ast
+    import copy
+    import logging
+    from pathlib import Path
+    from types import SimpleNamespace
+    from fizgig.training.numerical_safety import checked_clip_grad_norm
+    from fizgig.training.optimizers import owns_its_rate
+
+    trainer = Path(__file__).resolve().parents[1] / "src/fizgig/families/train.py"
+    tree = ast.parse(trainer.read_text(encoding="utf-8"))
+    fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_train_family")
+    update = next(n for n in fn.body if isinstance(n, ast.FunctionDef) and n.name == "_update")
+    factory = ast.parse("def factory(pending):\n    _window_images = 0\n    return _update, lambda: pending\n")
+    factory.body[0].body.insert(0, update)
+    ast.fix_missing_locations(factory)
+
+    torch.manual_seed(602)
+    dit, net = _polora_lora_dit()
+    reference = copy.deepcopy(dit)
+    driver, direct = Krea2Driver(), Krea2Driver()
+    if method != "standard":
+        driver.set_options({"training_method": method})
+    selective = method == "selective_global_replay_h2d"
+    params = [p for p in dit.parameters() if p.requires_grad]
+    expected_params = [p for p in reference.parameters() if p.requires_grad]
+    if selective:
+        driver.configure_selective_global_replay(dit, net, warmup_updates=1, reactivate_every=3)
+        if suspended:
+            # A non-probe update in the suspended window after the first probe.
+            driver._selective_optimizer_steps = 1
+            driver._selective_active = {0, 2}
+            driver._set_selective_active_parameters()
+            for block in (1, 3):
+                for p in reference.blocks[block].mlp.gate.parameters():
+                    p.requires_grad_(False)
+        assert driver.selective_probe_due == (not suspended)
+    a, b = torch.Generator().manual_seed(93), torch.Generator().manual_seed(93)
+    actual_count = sum(x is not None for x in inputs)
+    for weight in inputs:
+        if weight is None:
+            continue
+        latents, cond = _replay_inputs()
+        loss, _ = driver.training_loss(dit, latents, cond, a)
+        target, _ = direct.training_loss(reference, latents, cond, b)
+        if driver.global_replay:
+            driver.backward_training_loss(weight / accum)
+        else:
+            (loss * weight / accum).backward()
+        (target * weight / actual_count).backward()
+    assert torch.equal(a.get_state(), b.get_state())
+
+    # A suspended/no-gradient parameter must stay absent, not acquire a zero
+    # tensor (which would advance optimizer state or apply weight decay).
+    absent = torch.nn.Parameter(torch.ones(2))
+    params.append(absent)
+    before = absent.detach().clone()
+    expected = [None if p.grad is None else p.grad.detach().clone() for p in expected_params]
+    events = []
+    opt = torch.optim.SGD(params, lr=.01)
+    scheduler = torch.optim.lr_scheduler.StepLR(opt, step_size=1, gamma=.9)
+    def check_mean(ps, max_norm, where):
+        events.append("clip")
+        assert ps[-1].grad is None
+        for p, g in zip(ps, expected):
+            if g is None:
+                assert p.grad is None
+            else:
+                torch.testing.assert_close(p.grad, g, rtol=3e-2, atol=3e-3)
+        return checked_clip_grad_norm(ps, max_norm, where)
+    original_snapshot = driver.selective_snapshot_before_step
+    def snapshot():
+        if driver.selective_probe_due:
+            events.append("probe")
+        assert params[-1].grad is None
+        return original_snapshot()
+    driver.selective_snapshot_before_step = snapshot
+    opt.register_step_pre_hook(lambda *_: events.append("step"))
+    ns = dict(desc=SimpleNamespace(key="krea2"), bsz=1, ftr=None, slider=False, _batched_krea=False,
+              network_type="lora", accum=accum, params=params, lr_acc=[1.] * actual_count,
+              checked_clip_grad_norm=check_mean, max_grad_norm=0., global_step=actual_count,
+              owns_its_rate=owns_its_rate, optimizer=opt, _polora=False, driver=driver,
+              selective_global_replay=selective, vesper_candidate=False, selective_compensation=False,
+              logger=logging.getLogger(__name__), require_finite_tensors=lambda *a: None,
+              scheduler=scheduler, catching=[False], ema=SimpleNamespace(update=lambda: events.append("ema")))
+    exec(compile(factory, str(trainer), "exec"), ns)
+    flush, remaining = ns["factory"](actual_count)
+    last_epoch = scheduler.last_epoch
+    flush()
+    assert remaining() == 0
+    assert events == (["clip", "probe", "step", "ema"] if selective and not suspended else ["clip", "step", "ema"])
+    assert scheduler.last_epoch == last_epoch + 1
+    assert absent.grad is None and torch.equal(absent, before)
+    if selective:
+        assert driver.selective_state_dict()["optimizer_steps"] == 1 + int(suspended)
+        if suspended:
+            assert all(p.grad is None for block in (1, 3) for p in driver._selective_params_by_block[block])
+
+
+
 @pytest.mark.parametrize("batch", [1, 2, 3, 4, 6, 8])
 def test_weighted_batch_replay_matches_standard(batch):
     import copy

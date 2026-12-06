@@ -169,6 +169,36 @@ def write_json(path, data, *, indent=2, default=None):
             _atomic_bytes(path, payload)
 
 
+def read_training_prefs(path, *, default_margin="0.3"):
+    """Migrate the old materialized default once, without resetting other settings.
+
+    Old releases saved defaults along with explicit choices, so an old saved
+    1.5 cannot be distinguished from an intentional 1.5. Treat it as legacy
+    once; after migration any user-selected value (including 1.5) persists.
+    The marker and preference are committed together with the existing
+    atomic backup writer.
+    """
+    with _JSON_LOCK:
+        prefs = read_json(path, dict, {})
+        marker = "_vram_margin_default_v2"
+        if prefs.get(marker) is True:
+            return prefs
+        try:
+            legacy = float(str(prefs.get("vram_margin_gb", "")).strip()) == 1.5
+        except (TypeError, ValueError):
+            legacy = False
+        if legacy:
+            prefs["vram_margin_gb"] = str(default_margin)
+        prefs[marker] = True
+        try:
+            write_json(path, prefs)
+        except OSError:
+            _log.warning("Could not persist VRAM margin migration; using previous saved preferences",
+                         exc_info=True)
+            return read_json(path, dict, {})
+        return prefs
+
+
 def user_file(name):
     os.makedirs(USER_DATA, exist_ok=True)
     return os.path.join(USER_DATA, name)

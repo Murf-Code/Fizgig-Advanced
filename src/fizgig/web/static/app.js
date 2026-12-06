@@ -2806,7 +2806,8 @@ function blockSwapMemorySummary(plan) {
   if (launchOver !== null && launchOver > 1e-8)
     warn("Launch safety budget: "+fmt(launchOver)+" GiB short"+(plan.manual_vram_advisory?" · manual launch allowed":""));
   else if (plan.fits === false && !warnings.length) warn("Launch requirements not met");
-  if (headroom !== null && headroom >= 0 && headroom < .5 && !warnings.length)
+  const launchHeadroom = Number.isFinite(plan.peak_gb) && free !== null ? free - plan.peak_gb : headroom;
+  if (launchHeadroom !== null && launchHeadroom >= 0 && launchHeadroom < .5 && !warnings.length)
     warn("Tight VRAM fit — usage may vary");
   return {rows,warnings,peak,free,budget,hostPeak,hostFree,launchOver};
 }
@@ -2841,6 +2842,52 @@ function showVramPlan(note, plan) {
   detail.addEventListener("toggle",()=>{S._vramDetailsOpen=detail.open;});
   detail.append(el("summary",{text:"Memory details"}));
   detail.append(memoryPlannerDetails(plan,summary)); panel.append(detail); live.append(panel);
+}
+
+// Compact launch summary: keep the full source diagnostics one level deeper.
+function compactLaunchDetails(plan, info) {
+  const fmt = n => n.toFixed(2)+" GiB";
+  const known = n => Number.isFinite(n) && n >= 0;
+  const body = el("div",{class:"launch-memory-compact"});
+  const row = (label,value,tone="") => body.append(el("div",{class:"block-memory-row"},
+    el("span",{text:label}),el("b",{class:tone?"block-memory-"+tone:"",text:value})));
+  const meter = (label, used, available, fallback) => {
+    const valid = known(used) && known(available);
+    row(label, valid ? fmt(used)+" / "+fmt(available)+" available" : fallback,
+      valid && used > available ? "danger" : "");
+    if (valid && available > 0) {
+      const track = el("div",{class:"launch-memory-track","aria-hidden":"true"});
+      const fill = el("div",{class:"launch-memory-fill"+(used>available?" over":"")});
+      fill.style.width = Math.min(100,100*used/available)+"%";
+      track.append(fill); body.append(track);
+    }
+  };
+  row("Configuration",vramPlanLabel(plan));
+  meter("Training VRAM",info.peak,info.free,
+    info.rows.find(r=>r.label==="Training VRAM")?.value || "Estimate unavailable");
+  if (known(info.hostPeak) || known(info.hostFree))
+    meter("System RAM (launch budget)",info.hostPeak,info.hostFree,
+      info.rows.find(r=>r.label==="System RAM")?.value || "Estimate unavailable");
+  const policy = el("div",{class:"launch-memory-policy"});
+  body.append(policy);
+  if (known(info.budget)) row("Conservative launch budget",fmt(info.budget));
+  if (known(plan.margin_gb)) row("Safety margin",fmt(plan.margin_gb));
+  if (known(info.free) && known(info.budget)) {
+    const spare = info.free-info.budget;
+    row(spare < 0 ? "Launch budget shortfall" : "Remaining launch headroom",
+      fmt(Math.abs(spare)),spare < 0 ? "danger" : spare < .5 ? "caution" : "good");
+  }
+  for (const warning of info.warnings)
+    body.append(el("div",{class:"block-memory-warning block-memory-"+warning.tone,text:warning.text}));
+  return body;
+}
+
+function launchAdvancedDetails() {
+  const detail = el("details",{class:"launch-memory-advanced"},
+    el("summary",{text:"Advanced diagnostics"}));
+  detail.open = !!S._vramAdvancedDetailsOpen;
+  detail.addEventListener("toggle",()=>{if(detail.isConnected) S._vramAdvancedDetailsOpen=detail.open;});
+  return detail;
 }
 
 // Shared planner disclosure, with unmodified source quantities. These values
@@ -3137,7 +3184,9 @@ function vramSpillStatus(plan, c) {
     return {tone:"caution",text:plan?.manual_vram_advisory ?
       "Estimated to fit in VRAM · manual launch warning" :
       "Estimated to fit in VRAM · launch safety budget not met"};
-  if (c.freeHeadroom < .5)
+  const launchHeadroom = Number.isFinite(plan?.peak_gb) && Number.isFinite(plan?.free_gb)
+    ? plan.free_gb - plan.peak_gb : c.freeHeadroom;
+  if (Math.min(c.freeHeadroom, launchHeadroom) < .5)
     return {tone:"caution",text:"Tight VRAM fit · spill risk if usage increases"};
   return {tone:"good",text:"Estimated to fit in dedicated VRAM"};
 }
@@ -3241,8 +3290,11 @@ function renderTotalVram(host, plan) {
       const detail = el("details",{class:"total-vram-detail"},el("summary",{text:"Launch & memory details"}));
       detail.open = !!S._vramDetailsOpen;
       detail.addEventListener("toggle",()=>{S._vramDetailsOpen=detail.open;});
-      detail.append(memoryPlannerDetails(plan,info,{consolidated:true}));
-      if (plan.auto_no_fit) detail.append(el("div",{class:"optimizer-vram-sub",text:"Auto: no fitting configuration within the launch budget."}));
+      detail.append(compactLaunchDetails(plan,info));
+      const advanced = launchAdvancedDetails();
+      advanced.append(memoryPlannerDetails(plan,info,{consolidated:true}));
+      if (plan.auto_no_fit) advanced.append(el("div",{class:"optimizer-vram-sub",text:"Auto: no fitting configuration within the launch budget."}));
+      detail.append(advanced);
       lower.append(detail); lower.hidden=false;
     }
     return;
@@ -3324,17 +3376,19 @@ function renderTotalVram(host, plan) {
   const detail = el("details",{class:"total-vram-detail"},el("summary",{text:"Launch & memory details"}));
   detail.open = wasOpen;
   detail.addEventListener("toggle",()=>{S._vramDetailsOpen=detail.open;});
-  detail.append(...secondary);
-  detail.append(memoryPlannerDetails(plan,plannerSummary,{consolidated:true}));
+  detail.append(compactLaunchDetails(plan,plannerSummary));
+  const advanced = launchAdvancedDetails();
+  advanced.append(...secondary);
+  advanced.append(memoryPlannerDetails(plan,plannerSummary,{consolidated:true}));
   if (c.launchFree !== null) {
-    detail.append(el("div",{class:"optimizer-vram-sub",text:"Configured safety margin: "+fmt(plan.margin_gb || 0)+
+    advanced.append(el("div",{class:"optimizer-vram-sub",text:"Configured safety margin: "+fmt(plan.margin_gb || 0)+
       " · additional conservative difference: "+fmt(Math.max(0,c.launchRequired-c.total-(plan.margin_gb || 0)))}));
   }
   if (plan.display_calibration === "matched_replay_delta") {
-    detail.append(el("div",{class:"optimizer-vram-sub",text:"Matched replay estimate: both precisions use the native training reference; Refined INT4 adjusts for paired reserved-memory observations and resident weight bytes. Not a measured dedicated-memory peak. Training display excludes preview-only allowances."}));
-    if (plan.runtime_allowance_gib > 0) detail.append(el("div",{class:"optimizer-vram-sub",text:fmt(plan.runtime_allowance_gib)+" unmeasured device allowance retained in conservative launch model, not an additional measured allocation."}));
+    advanced.append(el("div",{class:"optimizer-vram-sub",text:"Matched replay estimate: both precisions use the native training reference; Refined INT4 adjusts for paired reserved-memory observations and resident weight bytes. Not a measured dedicated-memory peak. Training display excludes preview-only allowances."}));
+    if (plan.runtime_allowance_gib > 0) advanced.append(el("div",{class:"optimizer-vram-sub",text:fmt(plan.runtime_allowance_gib)+" unmeasured device allowance retained in conservative launch model, not an additional measured allocation."}));
   }
-  if (launchWarning) detail.append(el("div",{class:"optimizer-vram-sub",text:launchWarning}));
+  if (launchWarning) advanced.append(el("div",{class:"optimizer-vram-sub",text:launchWarning}));
   const keys = (S.fam?.form?.sections || []).flatMap(s=>s.rows || []).filter(Boolean).map(r=>r.key);
   const actions = vramReductionActions(plan,c,S.values,keys);
   if (actions.length) {
@@ -3350,24 +3404,25 @@ function renderTotalVram(host, plan) {
   }
   if (!plan.exact_targets || plan.provisional) lower.append(el("div",{class:"optimizer-vram-sub",text:
     [plan.provisional ? "Estimated, not measured" : "",!plan.exact_targets ? "Target inventory unverified" : ""].filter(Boolean).join(" · ")}));
-  detail.append(residency);
+  advanced.append(residency);
   updateVramResidency(residency,plan);
-  detail.append(el("div",{class:"optimizer-vram-sub",text:plan.display_calibration === "matched_replay_delta" ?
+  advanced.append(el("div",{class:"optimizer-vram-sub",text:plan.display_calibration === "matched_replay_delta" ?
     "Common provisional training reference plus modeled precision, rank, optimizer and EMA changes. Launch budget remains separate." : plan.provisional ?
     (Number.isFinite(plan.display_peak_gb) ? "Provisional measured reference plus modeled rank, optimizer and EMA changes. Reductions are not validated peak savings; the conservative launch budget is unchanged." :
      "Provisional combined phase estimate; component allocations are not separately calibrated.") :
     c.aggregate ? "Combined estimate; detailed allocation breakdown unavailable." :
     "Baseline includes model and reference training. Adjustments are relative, not separate absolute allocations."}));
-  if (c.adjusted) detail.append(el("div",{class:"optimizer-vram-sub",text:"Reductions are already subtracted from the baseline segment."}));
+  if (c.adjusted) advanced.append(el("div",{class:"optimizer-vram-sub",text:"Reductions are already subtracted from the baseline segment."}));
   for (const [label,value] of c.reductions) {
-    detail.append(el("div",{class:"total-vram-item total-vram-reduction"},
+    advanced.append(el("div",{class:"total-vram-item total-vram-reduction"},
       el("span",{text:"−","aria-hidden":"true"}),el("span",{text:label}),el("b",{text:"−"+fmt(-value)})));
   }
   const weights = vramWeightResidency(plan);
-  if (weights && weights.hostMasters !== null && !Number.isFinite(plan.storage_components?.host_masters_gib)) detail.append(el("div",{class:"optimizer-vram-sub",
+  if (weights && weights.hostMasters !== null && !Number.isFinite(plan.storage_components?.host_masters_gib)) advanced.append(el("div",{class:"optimizer-vram-sub",
     text:"CPU master weight copies: "+fmt(weights.hostMasters)+" (includes overlapping ring copies; not additive to GPU storage)."}));
-  detail.append(el("div",{class:"optimizer-vram-sub",text:"Block swap is already included in the training peak. Main-block GPU storage is partitioned out of the reference segment where possible; other training memory is a combined residual, not individually measured allocations. Offloaded weights are not added to the GPU total."}));
-  detail.append(el("div",{class:"optimizer-vram-sub",text:"Capacity bar includes device-wide existing VRAM use (installed minus free), not a per-app measurement. Explicit launch margin is separate. The fixed track represents installed GPU capacity; black is unused estimated capacity, and a red extension beyond its right edge indicates estimated overflow. Spill risk compares training to currently free VRAM. Other memory is a residual, not measured activation/CUDA allocations. Optimizer workspace is a transient peak shown separately in Optimizer. Actual training peaks and Windows shared-memory behavior may differ."}));
+  advanced.append(el("div",{class:"optimizer-vram-sub",text:"Block swap is already included in the training peak. Main-block GPU storage is partitioned out of the reference segment where possible; other training memory is a combined residual, not individually measured allocations. Offloaded weights are not added to the GPU total."}));
+  advanced.append(el("div",{class:"optimizer-vram-sub",text:"Capacity bar includes device-wide existing VRAM use (installed minus free), not a per-app measurement. Explicit launch margin is separate. The fixed track represents installed GPU capacity; black is unused estimated capacity, and a red extension beyond its right edge indicates estimated overflow. Spill risk compares training to currently free VRAM. Other memory is a residual, not measured activation/CUDA allocations. Optimizer workspace is a transient peak shown separately in Optimizer. Actual training peaks and Windows shared-memory behavior may differ."}));
+  detail.append(advanced);
   lower.append(detail);
 }
 
@@ -4137,13 +4192,13 @@ const RECLAIM_ROWS = [
 function marginRow() {
   const hint = "How much VRAM Auto (precision and Blocks Swap) leaves free beyond its estimate - which already " +
     "counts your LoRA rank, the optimizer and what past runs of the model actually used. Raise it if other apps " +
-    "share the card or a run spilled; lower it to swap fewer blocks. 1.5 GB by default.";
+    "share the card or a run spilled; lower it to swap fewer blocks. 0.3 GiB by default.";
   const input = el("input", {type: "text", class: "w-num", id: "pref_vram_margin_gb",
-    value: S.set.vram_margin_gb || "1.5", placeholder: "1.5", title: hint});
+    value: S.set.vram_margin_gb ?? "0.3", placeholder: "0.3", title: hint});
   const msg = el("div", {class: "field-hint", text: hint});
   input.addEventListener("change", () => api("/api/prefs", {changes: {vram_margin_gb: input.value.trim()}})
     .then(() => api("/api/prefs")).then((pr) => {
-      S.set = pr.settings || S.set; input.value = S.set.vram_margin_gb || "1.5"; msg.textContent = hint; })
+      S.set = pr.settings || S.set; input.value = S.set.vram_margin_gb ?? "0.3"; msg.textContent = hint; })
     .catch((e) => { msg.textContent = e.message; }));
   return el("div", {class: "pref-file"}, el("div", {class: "field-row"},
     el("span", {class: "field-label", text: "Safety margin (GB):"}), input), msg);
@@ -4177,6 +4232,35 @@ function vramReclaimCard() {
     .then(() => { S.set.send_only_block_swap = sendOnly.checked ? "1" : "0"; sendForce.disabled = !sendOnly.checked; }));
   sendForce.addEventListener("change", () => api("/api/prefs", {changes: {send_only_force: sendForce.checked}})
     .then(() => { S.set.send_only_force = sendForce.checked ? "1" : "0"; }));
+  // Direct pinning is a preference for Krea 2 send-only swap, not an eligibility override.
+  // Keep it configurable even when send-only is off, preserving the saved preference for future runs.
+  const pin = el("input", {type: "checkbox", id: "streamPin"});
+  const pinStatus = el("span", {class: "field-hint", id: "streamPinStatus", role: "status"});
+  pin.checked = String(S.set.pin_block_swap ?? "0") === "1";
+  pin.disabled = !!S._pinSwapSaving;
+  pin.addEventListener("change", async () => {
+    if (S._pinSwapSaving) return;
+    const previous = String(S.set.pin_block_swap ?? "0") === "1";
+    const next = pin.checked;
+    S._pinSwapSaving = true;
+    pin.disabled = true;
+    let message;
+    try {
+      const data = await api("/api/prefs", {changes: {pin_block_swap: next ? "1" : "0"}});
+      if (data.error) throw new Error(data.error);
+      S.set.pin_block_swap = next ? "1" : "0";
+      message = "Saved for the next run.";
+    } catch (e) {
+      S.set.pin_block_swap = previous ? "1" : "0";
+      message = e.message;
+    } finally {
+      S._pinSwapSaving = false;
+      const current = $("streamPin") || pin;
+      current.checked = String(S.set.pin_block_swap) === "1";
+      current.disabled = false;
+      ($("streamPinStatus") || pinStatus).textContent = message;
+    }
+  });
   // background loading (training/prefetch.py): the next batches read from the cache while the GPU trains
   const bgLoad = el("input", {type: "checkbox", id: "prefBackgroundLoading"});
   bgLoad.checked = String(S.set.background_loading ?? "1") !== "0";
@@ -4203,8 +4287,15 @@ function vramReclaimCard() {
         "fine-tunes and other models keep the classic swap. It switches itself off for a run where it won't help " +
         "(low system RAM, only a few blocks swapped, or big pictures) and says why in the log."}),
       el("label", {class: "checkbox-label", style: "margin-left: 24px",
+        title: "Keep swapped Krea 2 weights in directly pinned host RAM instead of staging buffers."},
+        pin, " Prefer direct pinned RAM (Krea 2 training)"),
+      el("div", {class: "field-hint", style: "margin-left: 24px", text: "Off by default. May help systems with abundant RAM but can slow others down. " +
+        "Free-RAM guards can still select staged transfers. Applies next run; FIZGIG_PIN_SWAP overrides this preference."}),
+      el("div", {style: "margin-left: 24px"}, pinStatus),
+      el("label", {class: "checkbox-label", style: "margin-left: 24px",
         title: "Use faster block swap on every run it can, even where Fizgig expects it not to help."},
-        sendForce, " Even when it won't help"),
+        sendForce, " Override automatic eligibility checks"),
+      el("div", {class: "field-hint", style: "margin-left: 24px", text: "Force faster block swap even when it may reduce performance."}),
       el("label", {class: "checkbox-label", title: "While the graphics card trains on one step, Fizgig reads the " +
         "next steps' cached pictures and captions from the drive, so the card doesn't sit waiting for a slow drive. " +
         "The same pictures train in the same order with the same results; it only uses a little more system RAM " +
