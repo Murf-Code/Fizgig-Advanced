@@ -136,3 +136,6 @@ Added a separate-process tiny CPU helper integration fixture using the productio
 ### Training action bar and live status — 2026-12-06
 
 Scoped delayed action-button collapse (750 ms, 250 ms width/fade/slide), theme status colors, reported epoch/step ticker, explicit validation start/end signals, short action notices, warning/error log coloring with text-node selection and copy preserved. Controls are restored automatically when available; settings controls unchanged. Reduced-motion support and JS status regressions added. CI and desktop visual verification pending.
+
+### Magnitude and live-status palette — 2026-12-06
+Magnitude is now a core learning control for PoLoRA, Polaris-ME, LoRA-TSD and Vesper-ME; existing Optimizer Args serialization and defaults preserved. Compact Vesper accepts positive finite magnitude while all other recipe parameters remain unchanged; epoch continuation persists magnitude and historical checkpoints imply 3. Training status is plain text; colors blend semantic colors with the active theme foreground, with a golden rather than orange warning and high-contrast override. Raw log text is retained. Regression coverage added; CI pending.

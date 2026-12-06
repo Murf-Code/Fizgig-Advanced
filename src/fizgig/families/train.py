@@ -3208,6 +3208,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                        if resume_mid else ""))
         if vesper_candidate:
             payload = meta["_vesper_wip"]
+            # Historical compact checkpoints used magnitude 3 exclusively.
+            # Preserve the original magnitude for exact continuation, just as with LR.
+            optimizer.magnitude_scale = vesper.resume_magnitude(payload, optimizer.magnitude_scale)
             optimizer._step_count = vesper.continuation_counter(payload, method=vesper_method,
                 step=global_step, scales=optimizer._adapter_scales)
             if selective_global_replay:
@@ -3935,7 +3938,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             from fizgig.training.vesper_checkpoint import selector_state
             vesper_payload = {"version": 1, "step": global_step, "counter": optimizer._step_count,
                               "selector": selector_state(driver) if selective_global_replay else None,
-                              "training_method": vesper_method, "scales": list(optimizer._adapter_scales)}
+                              "training_method": vesper_method, "scales": list(optimizer._adapter_scales),
+                              "magnitude_scale": optimizer.magnitude_scale}
         _live_schedule = _epoch_order.has_live_schedule(group) or _epoch_order.has_live_schedule(low_group)
         if mid is not None and (_live_schedule or (_reg_staged and not _staged_order)):
             # Do not publish a new checkpoint whose stage/pool sequence cannot be reconstructed.

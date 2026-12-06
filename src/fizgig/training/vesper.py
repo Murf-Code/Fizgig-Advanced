@@ -59,10 +59,18 @@ def recipe_problems(*, args, selective, compensation, finetune, accumulation, ra
         except (TypeError, ValueError, OverflowError):
             return False
     try:
-        canonical = parse_optimizer_args(args or "") == parse_optimizer_args(COMPACT_ARGS)
-    except ValueError:
+        selected = parse_optimizer_args(args or "")
+        expected = parse_optimizer_args(COMPACT_ARGS)
+        magnitude = selected.pop("magnitude_scale", None)
+        expected.pop("magnitude_scale")
+        canonical = selected == expected
+        valid_magnitude = (not isinstance(magnitude, bool) and math.isfinite(float(magnitude))
+                           and float(magnitude) > 0)
+    except (ValueError, TypeError, OverflowError):
         canonical = False
-    need(canonical, "use the validated compact optimizer arguments.")
+        valid_magnitude = False
+    need(canonical, "use the validated compact optimizer arguments (magnitude is adjustable).")
+    need(valid_magnitude, "Magnitude must be positive and finite.")
     need(plain_lora and not finetune, "requires ordinary LoRA down/up factor pairs (not LoKR, slider, edit or fine-tune).")
     need(not compensation, "Selective LR compensation must be off.")
     try:
@@ -98,6 +106,16 @@ def recipe_problems(*, args, selective, compensation, finetune, accumulation, ra
 
 def training_method(*, global_replay, selective):
     return "selective_global_replay" if selective else "global_replay" if global_replay else "standard"
+
+
+def resume_magnitude(payload, current):
+    """Older compact checkpoints had a fixed magnitude of three."""
+    saved = float(payload.get("magnitude_scale", 3.0))
+    if not math.isfinite(saved) or saved <= 0:
+        raise RuntimeError("Invalid saved Vesper magnitude")
+    if saved != float(current):
+        raise RuntimeError("Vesper continuation requires the original magnitude")
+    return saved
 
 
 def continuation_counter(payload, *, method, step, scales):

@@ -1383,7 +1383,7 @@ function trainingMoreCardVisible(card) {
 }
 const TRAINING_CORE_CARDS = [
   {id:"parameters",title:"Training parameters",keys:["FAMILY_KIND","NETWORK_DIM","NETWORK_ALPHA","LOKR_FACTOR","DATASET_MEGAPIXELS","MAX_TRAIN_EPOCHS","BATCH_SIZE","NETWORK_TYPE"]},
-  {id:"learning",title:"Optimizer & learning rate",keys:["OPTIMIZER_TYPE","LEARNING_RATE","ADAPTIVE_LR","FAMILY_EMA","KREA2_TRAINING_METHOD","KREA2_SELECTIVE_BLOCK_CHECK","KREA2_DIRECTION_EDIT","KREA2_DIRECTION_TARGET_TAGS"]},
+  {id:"learning",title:"Optimizer & learning rate",keys:["OPTIMIZER_TYPE","LEARNING_RATE","POLORA_MAGNITUDE","ADAPTIVE_LR","FAMILY_EMA","KREA2_TRAINING_METHOD","KREA2_SELECTIVE_BLOCK_CHECK","KREA2_DIRECTION_EDIT","KREA2_DIRECTION_TARGET_TAGS"]},
   {id:"distribution",title:"Training Step Distribution",keys:["TIMESTEP_SPREAD"]},
   {id:"memory",title:"Memory & precision",keys:["FAMILY_PRECISION","BLOCKS_SWAP"]}
 ];
@@ -2710,7 +2710,8 @@ function onValue(r, val) {
   S.values[r.key] = val;
   if (r.key === "FAMILY_PREVIEW_SMALL") S.values._chosen_FAMILY_PREVIEW_SMALL = true;   // the person's own choice: kept
   if (r.key in POLORA_BOXES) {           // a PoLoRA box: its word in Optimizer Args (an empty box: PoLoRA's default)
-    const v = r.key === "POLORA_COMPILE" ? (val ? "True" : "False") : String(val ?? "").trim();   // compile is on by default
+    let v = r.key === "POLORA_COMPILE" ? (val ? "True" : "False") : String(val ?? "").trim();   // compile is on by default
+    if (r.key === "POLORA_MAGNITUDE" && !v && isVesper(S.values)) v = "3";
     S.values.OPTIMIZER_ARGS = setOptArg(S.values.OPTIMIZER_ARGS, POLORA_BOXES[r.key], v);
     syncInputs(["OPTIMIZER_ARGS"]);
   }

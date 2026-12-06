@@ -7645,10 +7645,24 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training .fg-training-action-slot[data-open=true][data-settled=true] { overflow:visible; }
 #tab-training .fg-training-action-slot > button { flex:0 0 auto; width:max-content; max-width:none; }
 #tab-training #runStatus, #tab-training #runNowSay { font-variant-numeric:tabular-nums; }
-#tab-training [data-tone=success] { color:var(--success); }
-#tab-training [data-tone=warning] { color:var(--warning); }
-#tab-training [data-tone=error], #console .fg-log-error { color:var(--danger); }
-#console .fg-log-warning { color:var(--warning); }
+#tab-training {
+  --training-status-green:color-mix(in srgb,var(--success) 78%,var(--text-primary));
+  --training-status-gold:color-mix(in srgb,#d9bc62 78%,var(--text-primary));
+  --training-status-red:color-mix(in srgb,var(--danger) 78%,var(--text-primary));
+}
+#tab-training [data-tone=success] { color:var(--training-status-green); }
+#tab-training [data-tone=warning] { color:var(--training-status-gold); }
+#tab-training [data-tone=error] { color:var(--training-status-red); }
+#console .fg-log-error { color:var(--training-status-red,var(--danger)); }
+#console .fg-log-warning { color:var(--training-status-gold,var(--warning)); }
+:root[data-theme=high-contrast] #tab-training {
+  --training-status-green:var(--success);
+  --training-status-gold:var(--warning);
+  --training-status-red:var(--danger);
+}
+:root[data-theme=light-orange] #tab-training {
+  --training-status-gold:color-mix(in srgb,#8b6a13 82%,var(--text-primary));
+}
 #tab-training #runNowSay:not(:empty) { animation:fg-action-note-in 200ms ease both; }
 @keyframes fg-action-note-in { from {opacity:0;transform:translateY(-3px);} to {opacity:1;transform:none;} }
 @media(prefers-reduced-motion:reduce) {

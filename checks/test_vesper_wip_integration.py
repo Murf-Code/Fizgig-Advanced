@@ -197,3 +197,29 @@ def test_vesper_preserves_image_weighting_and_recaption(family, tmp_path):
     cmd = launch.train_command(desc, inp, launch.LaunchPlan())
     assert {"--log_per_image_loss", "--per_image_lr", "--warmup_look_outliers", "--auto_recaption"} <= set(cmd)
 
+
+
+@pytest.mark.parametrize("value", ["0.5", "1", "2.5", "3", "4", "6"])
+def test_vesper_accepts_adjustable_magnitude(value):
+    recipe = dict(args=vesper.COMPACT_ARGS.replace("magnitude_scale=3", "magnitude_scale="+value),
+                  compensation=False, finetune=False, accumulation=1, rate=.005, ema=.98,
+                  adaptive=False, per_image=False, recaption=False, early_stop=False, staged=False)
+    assert not vesper.recipe_problems(selective=False, **recipe)
+    assert not vesper.recipe_problems(selective=True, **recipe)
+    assert vesper.resume_magnitude({"magnitude_scale": float(value)}, float(value)) == float(value)
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "nan", "inf", "True"])
+def test_vesper_invalid_magnitude(value):
+    recipe = dict(args=vesper.COMPACT_ARGS.replace("magnitude_scale=3", "magnitude_scale="+value),
+                  compensation=False, finetune=False, accumulation=1, rate=.005, ema=.98,
+                  adaptive=False, per_image=False, recaption=False, early_stop=False, staged=False)
+    assert any("Magnitude" in s for s in vesper.recipe_problems(selective=False, **recipe))
+
+
+def test_vesper_magnitude_continuation_preserves_legacy_default():
+    assert vesper.resume_magnitude({}, 3) == 3
+    with pytest.raises(RuntimeError, match="original magnitude"):
+        vesper.resume_magnitude({}, 2)
+    with pytest.raises(RuntimeError, match="original magnitude"):
+        vesper.resume_magnitude({"magnitude_scale": 2.5}, 3)

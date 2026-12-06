@@ -109,10 +109,10 @@ OPTIMIZER_TYPE_TIPS = {
 }
 OPTIMIZER_ARGS_TIP = ("Extra settings as key=value words, passed to the optimizer. Leave blank unless you know what "
                       "to set; some optimizers fill their own defaults here.")
-POLORA_MAGNITUDE_HINT = "How big each PoLoRA update is, on top of the learning rate. Empty: 1.0."
-POLORA_MAGNITUDE_TIP = ("PoLoRA's magnitude_scale: how big each update is, on top of the learning rate. Higher learns "
-                        "faster but can overcook; 2.5-3 works well at LR 2e-2. Empty uses 1.0. Adaptive LR and "
-                        "per-image LR scale this, rather than replacing it.")
+POLORA_MAGNITUDE_HINT = "Scales the optimizer update size."
+POLORA_MAGNITUDE_TIP = ("Magnitude scales update strength in addition to the learning rate. For LoRA-TSD and "
+                        "Vesper-ME it also scales the update cap. Higher values can overcook training. "
+                        "The optimizer's real default is shown when no explicit argument is set.")
 POLORA_CURL_HINT = "How slowly PoLoRA updates its sense of the loss's curve. Empty: 0.99."
 POLORA_CURL_TIP = ("PoLoRA's curvature_beta: how slowly it updates its sense of the loss's curve, between 0 and 1. "
                    "Higher (0.99) is smoother and steadier; lower reacts faster but is noisier. Empty uses 0.99.")
@@ -1183,16 +1183,24 @@ def _compile_on(word):
 
 
 def _polora_boxes(values, hidden, force):
-    """PoLoRA's Magnitude / Curl / Compile boxes: hidden unless PoLoRA is the optimizer, and drawn from Optimizer
-    Args (forced where they differ, so a typed arg, a preset or Last Train shows in them)."""
-    if str(values.get("OPTIMIZER_TYPE", "")).strip().lower() not in ("polora", "polaris_me"):
+    """Magnitude is shared by pair optimizers; Curl and Compile are PoLoRA-only.
+    Optimizer Args remains the sole serialized source of truth."""
+    opt = str(values.get("OPTIMIZER_TYPE", "")).strip().lower()
+    if opt not in ("polora", "polaris_me", "lora_tsd"):
         hidden.update(POLORA_BOXES)
         return
     words = _arg_words(values.get("OPTIMIZER_ARGS"))
+    if opt == "lora_tsd":
+        hidden.update(("POLORA_CURVATURE", "POLORA_COMPILE"))
     for key, arg in POLORA_BOXES.items():
-        is_me = str(values.get("OPTIMIZER_TYPE", "")).strip().lower() == "polaris_me"
-        want = (_compile_on(words.get(arg, "False" if is_me else None)) if key == "POLORA_COMPILE"
-                else words.get(arg, "3" if is_me and arg == "magnitude_scale" else ""))
+        if opt == "lora_tsd" and key != "POLORA_MAGNITUDE":
+            continue
+        if key == "POLORA_MAGNITUDE":
+            want = words.get(arg, "3" if opt == "polaris_me" else "1.0")
+        elif key == "POLORA_COMPILE":
+            want = _compile_on(words.get(arg, "False" if opt == "polaris_me" else None))
+        else:
+            want = words.get(arg, "")
         have = values.get(key, DEFAULTS[key])
         if (bool(have) if key == "POLORA_COMPILE" else str(have or "")) != want:
             force[key] = want
