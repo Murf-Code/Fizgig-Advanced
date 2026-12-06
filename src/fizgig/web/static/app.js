@@ -1026,9 +1026,29 @@ function trainingSignalField(live=false,variant="signal-field") {
 // Render the original coloured ASCII frames, not a raster GIF. Render once
 // per mount; CSS switches frames without a polling timer or a background loop.
 let trainingPigeonFrames;
+// Keep the mug in its own ASCII columns, on the pigeon's foot row.
+// The two steam wisps rise and fade over the existing eight-frame clock.
+const PIGEON_COFFEE_COLS=16;
+function trainingCoffeeGlyphs(frame,rows) {
+  const cup=[" .-------."," |~~~~~~~|_"," |       | )"," |  #1   | )"," |       |_)"," '-------'"];
+  const rim=rows-cup.length, glyphs=[];
+  for(let y=0;y<cup.length;y++)for(let x=0;x<cup[y].length;x++){
+    let ch=cup[y][x];
+    if(ch===" ")continue;
+    if(ch==="~" && (x+frame)%4===0)ch="-";
+    glyphs.push({x:x+1,y:rim+y,ch,color:ch==="#"||ch==="1"?"#e8e8e8":y===1&&"~-".includes(ch)?"#eaa258":"#b78491"});
+  }
+  const steamColors=["#b78491","#a478a2","#8a68ab","#7358b6","#604b9c","#5040a6","#4e3fa9","#392a29"];
+  for(let w=0;w<2;w++){
+    const age=(frame+w*4)%8;
+    const x=4+w*4+Math.round(Math.sin(age*Math.PI/3));
+    glyphs.push({x,y:rim-1-age,ch:["(","s",")","~","(",")",".","."][age],color:steamColors[age]});
+  }
+  return glyphs;
+}
 function trainingAsciiPigeon() {
   const node=el("div",{class:"fg-wait-pigeon","aria-hidden":"true"});
-  const fallback=el("pre",{class:"fg-pigeon-fallback",text:"   __\n <(o )___\n  ( ._> /\n   `---'"});
+  const fallback=el("pre",{class:"fg-pigeon-fallback",text:"     (       \n      )         __\n .-------.   <(o )___\n |  #1   |_)  ( ._> /\n '-------'     `---'"});
   node.append(fallback);
   if(!trainingPigeonFrames)trainingPigeonFrames=fetch("/pigeon-frames.json")
     .then(r=>{if(!r.ok)throw Error("ASCII frames unavailable");return r.json();})
@@ -1038,7 +1058,7 @@ function trainingAsciiPigeon() {
     const {cols,rows,palette,frames,duration_ms}=data;
     if(!Array.isArray(frames)||frames.length!==8||cols!==51||rows!==39)return;
     const canvases=frames.map((frame,i)=>{
-      const canvas=el("canvas",{class:"fg-pigeon-frame",width:cols*12,height:rows*18});
+      const canvas=el("canvas",{class:"fg-pigeon-frame",width:(cols+PIGEON_COFFEE_COLS)*12,height:rows*18});
       const ctx=canvas.getContext("2d");
       if(!ctx)throw Error("Canvas unavailable");
       ctx.font="18px monospace";ctx.textBaseline="middle";ctx.textAlign="center";
@@ -1046,7 +1066,11 @@ function trainingAsciiPigeon() {
         const ch=frame.text[y][x];
         if(!ch||ch===" ")continue;
         ctx.fillStyle=palette[frame.colors[y][x]];
-        ctx.fillText(ch,x*12+6,y*18+9);
+        ctx.fillText(ch,(x+PIGEON_COFFEE_COLS)*12+6,y*18+9);
+      }
+      for(const glyph of trainingCoffeeGlyphs(i,rows)){
+        ctx.fillStyle=glyph.color;
+        ctx.fillText(glyph.ch,glyph.x*12+6,glyph.y*18+9);
       }
       canvas.style.setProperty("--pigeon-period",frames.length*duration_ms+"ms");
       canvas.style.setProperty("--pigeon-delay",-((frames.length-i)%frames.length)*duration_ms+"ms");
