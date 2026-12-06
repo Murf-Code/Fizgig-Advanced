@@ -5281,7 +5281,7 @@ function trainingStatusText(r) {
   const step=Number.isFinite(p.step)&&p.total_steps>0?" · Step "+p.step.toLocaleString()+" / "+p.total_steps.toLocaleString():"";
   const epoch=p.epoch!=null&&p.total_epochs?" · Epoch "+p.epoch+" / "+p.total_epochs:"";
   if(r.state==="failed")return ["error","Failed · Check log"+suffix];
-  if(r.state==="paused")return ["warning",(r.resume?"Paused · Restore point saved":"Paused")+suffix];
+  if(r.state==="paused")return [r.resume?"success":"warning",(r.resume?"Paused · Restore point saved":"Paused")+suffix];
   if(r.state==="completed")return ["success","Training complete"+suffix];
   if(r.state==="stopped")return ["neutral","Stopped"+suffix];
   if(!live)return ["neutral",(RUN_LABELS[r.state]||r.state)+suffix];
@@ -5552,14 +5552,17 @@ async function pollRun(signal) {
   // alone: that flag also remains true while the checkpoint is being written.
   pb.textContent = savedPause ? "Saved" :
     !pausing ? "Pause" : r.save_stop ? "Saving…" : epochPauseOnly ? "Pausing…" : "Save & stop";
-  pb.dataset.keepVisible = String(pausing || savedPause);
+  pb.dataset.keepVisible = String(pausing && !r.save_stop && !epochPauseOnly);
   pb.disabled = savedPause || !r.running || (pausing && (!!r.save_stop || !!epochPauseOnly));
   pb.classList.toggle("is-saved", savedPause);
   pb.title = savedPause ? "Restore point saved. Use Continue to resume training." :
     !pausing ? "Stop cleanly at the end of this epoch, with a saved state that Resume carries on from"
     : epochPauseOnly ? "Waiting for the epoch or rotation boundary." : "Don't wait for the epoch's end: save a restore point after the current step, then stop. Resume carries on " +
       "from it, mid-epoch";
-  if (pausing && r.save_stop && !r.activity) $("runStatus").textContent = "Saving restore point, then stopping…";
+  if (pausing && r.save_stop && !r.activity) {
+    $("runStatus").dataset.tone = "success";
+    $("runStatus").textContent = "Saving restore point, then stopping…";
+  }
   else if (pausing && r.save_stop_note) {
     $("runStatus").textContent = `Save & stop: no restore point (${r.save_stop_note}). Pausing at the epoch's end.`;
   }
