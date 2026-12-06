@@ -39,7 +39,7 @@ def _structural_state(path, *, own_only=False):
 
 _MANIFEST = "state_integrity.json"
 _REQUIRED = {"training_state.json", "lora.safetensors", "optimizer.pt", "rng.pt"}
-_OPTIONAL = {"ema.pt", "calibration.safetensors", "vesper-wip.pt"}
+_OPTIONAL = {"ema.pt", "calibration.safetensors", "vesper-wip.pt", "early-best.safetensors"}
 _hash_cache = {}
 
 
@@ -72,6 +72,8 @@ def _manifest_names(meta):
         names.add("calibration.safetensors")
     if meta.get("vesper_wip") is True:
         names.add("vesper-wip.pt")
+    if meta.get("early_stop_embedded") is True:
+        names.add("early-best.safetensors")
     return names
 
 

@@ -184,3 +184,41 @@ def test_owned_best_outputs_stay_grouped():
                  "t-best-val-run" + "a"*16 + "-step0000105",
                  "t-best-train-step0000105", "t-best", "t-000001"):
         assert _CKPT.match(stem).group(1) == "t"
+
+
+def test_best_retention_prunes_only_new_superseded_versions(tmp_path):
+    from pathlib import Path
+    from fizgig.training.early_stop import BestRetention, keep_best
+    write = lambda p: Path(p).write_bytes(b"model")
+    legacy_token, legacy = keep_best(tmp_path, "t", "r", write)
+    other_token, other = keep_best(tmp_path, "t", "other", write)
+    retention = BestRetention(tmp_path, "t", "r")
+    first, old = retention.keep(write)
+    second, active = retention.keep(write)
+    retention.prune(second)
+    assert not Path(old).exists()
+    assert Path(active).exists() and Path(legacy).exists() and Path(other).exists()
+
+
+def test_vesper_stop_waits_for_epoch_boundary():
+    from fizgig.training.early_stop import stop_at_boundary
+    assert not stop_at_boundary(epoch_only=True, epoch_finished=False)
+    assert stop_at_boundary(epoch_only=True, epoch_finished=True)
+    assert stop_at_boundary(epoch_only=False, epoch_finished=False)
+
+
+def test_embedded_best_recovers_after_external_copy_removed(tiny, tmp_path):
+    T, cfg = tiny
+    out = tmp_path / "embedded"
+    args = {**PLATEAU, "save_state_on_train_end": True}
+    assert _run(T, cfg, out, **args) == "done"
+    state = out / "t-000003-state"
+    from fizgig.training.state_safety import verified_state
+    assert verified_state(state, fresh=True)
+    assert _same(state / "early-best.safetensors", out / "t.safetensors")
+    original = out / "original.safetensors"
+    original.write_bytes((out / "t.safetensors").read_bytes())
+    for p in out.glob("t-best-early-*-run*.safetensors"):
+        p.unlink()
+    assert _run(T, cfg, out, resume=str(state), **args) == "done"
+    assert _same(original, out / "t.safetensors")

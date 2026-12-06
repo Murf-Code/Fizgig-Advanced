@@ -237,7 +237,7 @@ def _batch_key(batch, i):
 
 
 def _save_state(output_dir, output_name, net, optimizer, *, epoch, global_step, arch_id, extra=None, ema=None,
-                folder_epoch=None, calibration_path=None, training_generator=None, vesper_payload=None):
+                folder_epoch=None, calibration_path=None, training_generator=None, vesper_payload=None, early_best_path=None):
     """folder_epoch: the number in the folder's name when it isn't `epoch` - a Save & stop restore point mid-epoch is
     named after the epoch in progress (so it is the newest), while its training_state.json says the epochs done."""
     state_dir = os.path.join(output_dir, f"{output_name}-{epoch if folder_epoch is None else folder_epoch:06d}-state")
@@ -266,6 +266,10 @@ def _save_state(output_dir, output_name, net, optimizer, *, epoch, global_step, 
             if not os.path.isfile(calibration_path):
                 raise RuntimeError(f"[calibration] accepted calibration missing at state save: {calibration_path}")
             shutil.copyfile(calibration_path, os.path.join(stage, "calibration.safetensors"))
+        if early_best_path is not None:
+            from fizgig.training.early_stop import EMBEDDED_BEST
+            shutil.copyfile(early_best_path, os.path.join(stage, EMBEDDED_BEST))
+            extra["early_stop_embedded"] = True
         torch.save(opt_state, os.path.join(stage, "optimizer.pt"))
         if ema is not None:
             torch.save(ema_state, os.path.join(stage, "ema.pt"))
@@ -3106,6 +3110,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     start_epoch = global_step = 0
     resume_mid = None                # a Save & stop restore point: where inside its epoch the run stopped
     resume_es = None                 # the early stop's count, from the resumed state
+    resume_es_embedded = False
     resume_validation_snapshot = None
     validation_snapshot_token = None
     validation_snapshot_segment = None
@@ -3160,6 +3165,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if not os.environ.get("FIZGIG_RUN_ID") and meta.get("best_run_id"):
             best_run_id = str(meta["best_run_id"])
         if meta.get("best_run_id") == best_run_id:
+            resume_es_embedded = meta.get("early_stop_embedded") is True
             resume_validation_snapshot = meta.get("validation_snapshot")
             resume_validation_best = meta.get("validation_best")
             if type(saved_best_clock) is int and saved_best_clock >= 0:
@@ -3943,6 +3949,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 _save_state(output_dir, output_name, net, optimizer, epoch=epoch, global_step=global_step,
                             arch_id=state_arch, ema=ema, folder_epoch=None if mid is None else epoch + 1,
                             calibration_path=calibration_file, training_generator=gen, vesper_payload=vesper_payload,
+                            early_best_path=best_path if es is not None and es.best_saved else None,
                             extra={"learning_rate": box_learning_rate,
                                    "best_run_id": best_run_id,
                                    "best_checkpoint_clock": global_step + step_off + best_clock_offset,
@@ -4300,7 +4307,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         else:
             save_lora(final, epoch + 1)
             logger.warning("[early stop] the best LoRA wasn't kept, so the final LoRA is the last weights")
-        if save_state_on_train_end:
+        if save_state_on_train_end or (vesper_candidate and save_state):
             state(epoch + 1) if whole else state(epoch, mid=_mid_point(epoch))
         logger.info(f"Training complete -> {final}")
         return final
@@ -4550,6 +4557,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     if calibration_info and calibration_info.get("_temporary_dir"):
         shutil.rmtree(calibration_info["_temporary_dir"], ignore_errors=True)
     best_path = None
+    from fizgig.training.early_stop import BestRetention
+    best_retention = BestRetention(output_dir, output_name, best_run_id)
     best_tracker = None
     best_auto_path = best_auto_meta = ""
     best_auto_previous = None
@@ -4583,11 +4592,13 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     if validation_early_stop and validator is None:
         logger.info("[early stop] off: it needs Image Validation, which this run doesn't have")
     elif validation_early_stop:
-        from fizgig.training.early_stop import EarlyStop, owned_best_path
+        from fizgig.training.early_stop import EarlyStop
         es = EarlyStop(validation_patience, validation_min_delta)
         if isinstance(resume_es, dict) and _vs == "kept":
             continuing = not es.load_state_dict(resume_es)
-            best_path = owned_best_path(output_dir, output_name, best_run_id, es.best_token)
+            if es.best_saved and es.seg == validator.seg:
+                es.best_token, best_path = best_retention.restore(resume_state_dir, es.best_token,
+                                                                 embedded=resume_es_embedded)
             if not es.best_saved or es.seg != validator.seg or not best_path or not os.path.isfile(best_path):
                 es = EarlyStop(validation_patience, validation_min_delta)
                 best_path = None
@@ -4598,6 +4609,21 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     "The best check's LoRA is kept in a run-owned checkpoint.")
     stop_now = [False]                # early stop: validation stopped improving, the run finishes
     stop_mid = [False]                # ... inside an epoch (a check every N steps): that epoch isn't whole
+
+    def _publish_stop(epoch_no, *, epoch_finished=False):
+        from fizgig.training.early_stop import stop_at_boundary
+        if es is None or not es.stopped or stop_now[0]:
+            return
+        if not stop_at_boundary(epoch_only=vesper_candidate, epoch_finished=epoch_finished):
+            logger.info("[early stop] patience reached; completing the epoch for Vesper continuation")
+            return
+        stop_now[0] = True
+        steplog.add_stop(step_off + global_step, epoch_no, es.best_step, es.best_epoch, es.best)
+        logger.info(f"[early stop] no better for {es.patience} checks: stopping at step {step_off + global_step}. "
+                    f"Best was step {es.best_step} (epoch {es.best_epoch}), {es.best:.5f}")
+
+    def _share_unsettled():
+        return share_worker is not None or (share_now[0] is not None and not share_now[0].get("settled"))
 
     last_val = [None]                 # the latest validation loss, not yet seen by adaptive LR
     from fizgig.training import slow_step as _slow_step
@@ -4615,7 +4641,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     def _save_best_auto(score, epoch_no, *, seg=None):
         """Save at *current* optimizer weights, never an earlier step reconstructed later."""
         nonlocal best_auto_previous
-        if best_tracker is None or score is None or share_now[0] is not None:
+        if best_tracker is None or score is None or _share_unsettled():
             return False
         from fizgig.training.best_checkpoint import publish
         saved_step = step_off + global_step
@@ -4645,7 +4671,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
 
     def _validate(epoch_no):
         nonlocal validator, best_path, _meta_best_seg
-        if validator is None or not validator.batches:
+        if validator is None or not validator.batches or _share_unsettled():
             return
         _tv = time.time()
         from fizgig.training.val_loss import run_or_skip
@@ -4680,17 +4706,16 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             score = best_tracker.validation(v, step_off + global_step, seg=validator.seg)
             if score is not None:
                 _save_best_auto(score, epoch_no, seg=validator.seg)
-        if es is None:
+        if es is None or es.stopped:
             return
         prior_es = es.state_dict()
         verdict = es.observe(v, step_off + global_step, epoch_no, seg=validator.seg)
         if verdict == "best":
-            from fizgig.training.early_stop import keep_best
             _tb = time.time()
             try:
-                es.best_token, best_path = keep_best(output_dir, output_name, best_run_id,
-                                                    lambda tmp: save_lora(tmp, epoch_no))
+                es.best_token, best_path = best_retention.keep(lambda tmp: save_lora(tmp, epoch_no))
                 es.best_saved = True
+                best_retention.prune(es.best_token)
             except NumericalError:
                 raise
             except (OSError, RuntimeError) as e:
@@ -4704,14 +4729,13 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             logger.info(f"[early stop] no better for {es.bad}/{es.patience} checks (best {es.best:.5f} at step "
                         f"{es.best_step})")
         else:
-            stop_now[0] = True
-            steplog.add_stop(step_off + global_step, epoch_no, es.best_step, es.best_epoch, es.best)
-            logger.info(f"[early stop] no better for {es.patience} checks: stopping at step {step_off + global_step}. "
-                        f"Best was step {es.best_step} (epoch {es.best_epoch}), {es.best:.5f}")
+            _publish_stop(epoch_no)
 
-    def _completed_update(epoch_no):
-        """Observe only settled optimizer weights, including short final windows."""
-        if (best_tracker is not None and best_checkpoint_mode == "train"
+    def _completed_update(epoch_no, *, combined=False):
+        """Observe settled weights; helper-local and recovery updates defer observation."""
+        if _share_unsettled():
+            return
+        if (not combined and best_tracker is not None and best_checkpoint_mode == "train"
                 and len(best_tracker.values) >= best_tracker.window - 1
                 and best_tracker.cooldown_elapsed(step_off + global_step)):
             _flush()
@@ -4943,6 +4967,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     "epoch": epoch + 1, "epochs": list(range(epoch + 1, _last + 1)), "frac": float(_hs["frac"]),
                     "seed": seed, "lrs": [g["lr"] for g in optimizer.param_groups],
                     "sched": scheduler.last_epoch if scheduler is not None else None, "launch": _launch})
+                if best_tracker is not None and best_checkpoint_mode == "train":
+                    # Helper-local loss windows are not comparable to full-dataset weights.
+                    best_tracker.clear_training_window()
                 share_now[0] = {"epoch": epoch + 1, "last": _last, "frac": float(_hs["frac"]), "dir": _sd,
                                 "steps": 0, "t0": time.time(), "name": _hs.get("name") or "the helper"}
                 logger.info(f"[share] epoch{'s' if _last > epoch + 1 else ''} {epoch + 1}"
@@ -5218,7 +5245,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                      _t=_info.get("t", 0.5), _c=_cur, _kept=(_kept if not slider and _many and _wb is not None else None),
                      _rate=_step_rate()):
                 recorder.add(epoch=_e, step=_i, loss=lv)
-                if best_tracker is not None and best_checkpoint_mode == "train":
+                if best_tracker is not None and best_checkpoint_mode == "train" and not _share_unsettled():
                     best_tracker.training(lv, step_off + _g, ready=False)
                 if _c is not None:             # this epoch's restore-point record (Save & stop)
                     _c[1] = round(float(lv), 6)
@@ -5292,6 +5319,12 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if pending:                        # a partial group: settle the optimizer before the epoch-end work
             _update()
             _completed_update(epoch + 1)
+        if share_worker is None and share_now[0] is not None and epoch + 1 == share_now[0]["last"]:
+            # _epoch_batches has combined the returned delta or finished all missed work.
+            # Flush local records before making the combined weights observable.
+            _flush()
+            share_now[0]["settled"] = True
+            _completed_update(epoch + 1, combined=True)
         if resume_left and epoch == start_epoch:
             _miss = sum(len(v) for v in resume_left.values())
             if _strict_prefix and _miss:
@@ -5316,10 +5349,12 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         # Research-proven settled epoch-boundary clear; never discard an accumulation window.
         if desc.key == "krea2" and optimizer is not None and ftr is None and not share_worker and not pending:
             optimizer.zero_grad(set_to_none=True)
-        if validator is not None and not share_worker and not validation_every_steps:
+        if validator is not None and not _share_unsettled() and not validation_every_steps:
             _validate(epoch + 1)
             if _memory_cal_run is not None:
                 _vram_record()
+        if vesper_candidate:
+            _publish_stop(epoch + 1, epoch_finished=True)
         if share_worker and epoch + 1 < int((share_now[0].get("epochs") or [share_now[0]["epoch"]])[-1]):
             continue                         # a round of several epochs: the LoRA goes back after its last
         if share_now[0] is not None and share_worker:

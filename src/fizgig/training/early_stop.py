@@ -8,7 +8,12 @@ changed what validation checks (a new section of the validation line) starts a n
 """
 
 import os
+import shutil
 import uuid
+import logging
+
+logger = logging.getLogger(__name__)
+EMBEDDED_BEST = "early-best.safetensors"
 
 from fizgig.training.best_checkpoint import run_metadata_path, install_checkpoint
 
@@ -25,6 +30,57 @@ def keep_best(folder, name, run_id, write):
     path = owned_best_path(folder, name, run_id, token)
     install_checkpoint(path, write)
     return token, path
+
+
+class BestRetention:
+    """Delete only superseded versions created by this invocation.
+
+    New sealed states embed independent best weights. Older externally referenced
+    files are deliberately never adopted into the deletion set.
+    """
+    def __init__(self, folder, name, run_id):
+        self.folder, self.name, self.run_id = folder, name, run_id
+        self.created = {}
+
+    def keep(self, write):
+        token, path = keep_best(self.folder, self.name, self.run_id, write)
+        self.created[token] = path
+        return token, path
+
+    def prune(self, active_token):
+        for token, path in list(self.created.items()):
+            if token == active_token:
+                continue
+            if path != owned_best_path(self.folder, self.name, self.run_id, token):
+                continue
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                logger.warning("[early stop] could not prune superseded best: %s", exc)
+                continue
+            self.created.pop(token, None)
+
+    def restore(self, state_dir, token, *, embedded=False):
+        path = owned_best_path(self.folder, self.name, self.run_id, token)
+        if embedded:
+            # The sealed continuation owns an independent exact copy. Do not
+            # trust a same-named external file in preference to that payload.
+            from fizgig.training.state_safety import verified_state
+            import filecmp
+            source = os.path.join(state_dir, EMBEDDED_BEST)
+            if not verified_state(state_dir, fresh=True) or not os.path.isfile(source):
+                return None, None
+            if path and os.path.isfile(path) and filecmp.cmp(source, path, shallow=False):
+                return token, path
+            return self.keep(lambda tmp: shutil.copyfile(source, tmp))
+        return (token, path) if path and os.path.isfile(path) else (None, None)
+
+
+def stop_at_boundary(*, epoch_only, epoch_finished):
+    """Vesper seals full epochs; ordinary training can stop at any settled update."""
+    return not epoch_only or epoch_finished
 
 
 PATIENCE = 3              # checks without a better validation loss before the run stops

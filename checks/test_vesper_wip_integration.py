@@ -49,6 +49,7 @@ def test_launch_refuses_incompatible_vesper(tmp_path, changes, message):
                              image_folder=str(tmp_path), cache_root=str(tmp_path), samples_dir=str(tmp_path))
         return [e for e in launch.start_problems(desc, inputs) if e.startswith("Vesper-ME:")]
     assert problems(values) == []
+    assert problems({**values, "VALIDATION_LOSS": True, "VALIDATION_EARLY_STOP": True}) == []
     for accum in ("2", "4"):
         assert problems({**values, "GRADIENT_ACCUMULATION": accum}) == []
     for decay in ("Off", "0.95", "0.99", form.EMA_SHORT):

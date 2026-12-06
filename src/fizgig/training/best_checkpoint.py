@@ -38,6 +38,11 @@ class RollingBest:
         self.clock_offset = 0
         self.cooldown_step = None
 
+    def clear_training_window(self):
+        self.values.clear()
+        self.total = 0.0
+        self.last_training_step = None
+
     def clock(self, step):
         return int(step) + self.clock_offset
 

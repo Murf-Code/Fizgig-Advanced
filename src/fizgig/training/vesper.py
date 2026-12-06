@@ -89,7 +89,7 @@ def recipe_problems(*, args, selective, compensation, finetune, accumulation, ra
         valid_ema = False
     need(valid_ema, "EMA must be Off, Short run, or a finite decay in [0, 1).")
     # Image weighting and epoch-boundary recaption use the shared trainer; they are not optimizer recipe constraints.
-    need(not early_stop, "Validation early stop must be off.")
+    # Validation early stop uses the shared trainer, with epoch-boundary continuation.
     need(not staged, "Staged training must be off.")
     need(adaptive or (str(scheduler or "constant").lower() == "constant" and equal(warmup_steps or 0, 0)),
          "Use a constant LR schedule with zero warm-up steps.")
