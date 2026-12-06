@@ -7682,9 +7682,10 @@ body:has(.caption-removal-backdrop){overflow:hidden}
   border-color:color-mix(in srgb,var(--special-soft) 48%,var(--border));
   color:color-mix(in srgb,var(--special-soft) 65%,var(--text-primary));
 }
-#tab-training .training-live-actions #btnImageLoss:hover:not(.is-off) {
+#tab-training .training-live-actions #btnImageLoss:is(:hover,:focus-visible):not(.is-off) {
   background:color-mix(in srgb,var(--special-soft) 23%,var(--bg-inset));
   border-color:var(--special-soft);
+  color:var(--text-primary)!important;
 }
 #tab-training .training-control-heading { min-height:24px; }
 #tab-training .training-control-heading #runStatus {
