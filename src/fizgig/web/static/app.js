@@ -3701,8 +3701,21 @@ function renderSystemRam(host, plan) {
 // Keep the last completed estimate across form rebuilds, but never reuse it
 // for a different configuration. This is display state, not a launch budget.
 function memoryEstimateIdentity(kind) {
+  // Keep unknown/new settings conservative. Only exclude fields known not to
+  // contribute to batch_plan.request/run_for or its model/GPU dependencies.
+  const unrelated = new Set(["__preset","SAMPLE_SEED","SAMPLE_STEPS","SAMPLE_CFG_SCALE",
+    "SAMPLE_EVERY_N_EPOCHS","SAMPLE_LATER","SAMPLE_UNTIL_EPOCH","SAMPLE_EVERY_AFTER"]);
+  const values = Object.fromEntries(Object.entries(S.values || {}).filter(([key])=>!unrelated.has(key)));
+  // The planner uses prompt presence, not its text. Resolution and enabled
+  // state remain dependencies, as do all unfamiliar family-specific options.
+  values.SAMPLE_PROMPT = !!String(values.SAMPLE_PROMPT || "").trim();
+  const prefs = S.fam?.model_files ? Object.fromEntries(
+    S.fam.model_files.map(m=>[m.pref_key,S.prefs?.[m.pref_key] || ""])) : (S.prefs || {});
   const ordered = obj => Object.fromEntries(Object.entries(obj || {}).sort(([a],[b])=>a.localeCompare(b)));
-  return JSON.stringify([S.family,kind,S.imageFolder,ordered(S.values),ordered(S.prefs)]);
+  const settings = S.set || {};
+  return JSON.stringify([S.family,kind,S.imageFolder,ordered(values),ordered(prefs),
+    settings.cuda_device,settings.helper_local_gpu,settings.vram_margin_gb,settings.cache_dir,
+    Object.entries(settings).filter(([key])=>key.startsWith("reclaim_")).sort(([a],[b])=>a.localeCompare(b))]);
 }
 function renderOptimizerVram(plan, kind) {
   const identity = memoryEstimateIdentity(kind);

@@ -103,16 +103,19 @@ def video_folders(desc, values):
     return launch.form_dataset_folders(desc, values)
 
 
-def _video_files(folders):
+def _video_files(folders, *, with_errors=False):
     from fizgig.families.clips import is_video
-    paths = set()
+    paths, errors = set(), set()
     for folder in folders:
         try:
             with os.scandir(folder) as entries:
-                paths.update(e.path for e in entries if is_video(e.name) and e.is_file())
+                for e in entries:
+                    if is_video(e.name) and e.is_file():
+                        paths.add(e.path)
         except OSError:
-            continue
-    return sorted(paths)
+            errors.add(folder)
+    result = sorted(paths)
+    return (result, sorted(errors)) if with_errors else result
 
 
 def video_reference(desc, values):
@@ -120,8 +123,8 @@ def video_reference(desc, values):
     if getattr(desc, "key", "") not in ("minimax", "vimoo"):
         return None
     folders = video_folders(desc, values)
-    files = _video_files(folders)
-    if not files:
+    files, errors = _video_files(folders, with_errors=True)
+    if not files and not errors:
         return None
     raw = values.get("CLIP_MEGAPIXELS") or values.get("DATASET_MEGAPIXELS") or "0.25"
     try:
@@ -132,9 +135,12 @@ def video_reference(desc, values):
         return {"invalid": True}
     frames = int(desc.clip_spec.max_frames)
     latent = 2+5*((frames-5)//17) if desc.key == "minimax" else 1+(frames-1)//4
-    revision = hashlib.sha256(repr([(p, _file_revision(p)) for p in files]).encode()).hexdigest()
+    revisions = [(p, _file_revision(p)) for p in files]
+    complete = not errors and all(rev is not None for _, rev in revisions)
+    revision = hashlib.sha256(repr((revisions, errors)).encode()).hexdigest()
     return dict(pixel_frames=frames, latent_frames=latent, spatial_mp=mp, folders=folders,
-                clip_count=len(files), dataset_revision=revision, duration_source="maximum fallback")
+                clip_count=len(files), dataset_revision=revision, inventory_complete=complete,
+                duration_source="maximum fallback" if complete else "maximum fallback (incomplete inventory)")
 
 
 def resolve_video_reference(desc, video):
@@ -143,11 +149,14 @@ def resolve_video_reference(desc, video):
     if not video or video.get("invalid") or not video.get("folders"):
         return video
     from fizgig.families import clips
-    files = _video_files(video["folders"])
-    grid = clips.grid_frames(desc.clip_spec)
-    if not files:
+    if video.get("inventory_complete") is False:
         return video
-    revision = hashlib.sha256(repr([(p, _file_revision(p)) for p in files]).encode()).hexdigest()
+    files, errors = _video_files(video["folders"], with_errors=True)
+    grid = clips.grid_frames(desc.clip_spec)
+    revisions = [(p, _file_revision(p)) for p in files]
+    if errors or not files or any(rev is None for _, rev in revisions):
+        return {**video, "duration_source": "maximum fallback (incomplete inventory)"}
+    revision = hashlib.sha256(repr((revisions, errors)).encode()).hexdigest()
     if revision != video.get("dataset_revision"):
         return video
     from fizgig.families.clip_metadata import read_many

@@ -1584,3 +1584,46 @@ def test_local_memory_calibration_malformed_fields_preserve_valid_records(tmp_pa
     info = result["local_calibration"]
     assert info["runs"] == 2
     assert info["variants"][0]["phase_peaks_gib"] == {"training": 8.0}
+
+
+def test_large_active_clip_metadata_converges_without_eviction(monkeypatch, tmp_path):
+    import sqlite3
+    from fizgig.families import clip_metadata as cm
+    monkeypatch.setattr(cm, "MAX_ROWS", 50)
+    paths = [str(tmp_path / f"{i}.mp4") for i in range(83)]
+    calls = []
+    def probe(path, **kw):
+        calls.append(path)
+        return {"duration": 1., "fps": 24.}
+    kw = dict(cache_path=str(tmp_path/"large.sqlite"), max_new=32)
+    revision = lambda p: (p, 1)
+    assert len(cm.read_many(paths, revision, probe, **kw)) == 32
+    assert len(cm.read_many(paths, revision, probe, **kw)) == 64
+    assert len(cm.read_many(paths, revision, probe, **kw)) == 83
+    assert len(cm.read_many(paths, revision, probe, **kw)) == 83
+    assert len(calls) == 83
+    with sqlite3.connect(kw["cache_path"]) as db:
+        assert db.execute("SELECT COUNT(*) FROM metadata").fetchone()[0] == 83
+    small = paths[:20]
+    assert len(cm.read_many(small, revision, probe, **kw)) == 20
+    with sqlite3.connect(kw["cache_path"]) as db:
+        assert db.execute("SELECT COUNT(*) FROM metadata").fetchone()[0] == 50
+
+
+def test_incomplete_video_inventory_never_shortens_estimate(monkeypatch, tmp_path):
+    from fizgig.web import batch_plan as bp
+    from fizgig.families import clips
+    from fizgig.families.registry import get
+    desc = get("minimax")
+    good = tmp_path/"good"
+    good.mkdir()
+    (good/"clip.mp4").write_bytes(b"clip")
+    missing = tmp_path/"unavailable"
+    monkeypatch.setattr(bp,"video_folders",lambda *a: [str(good),str(missing)])
+    ref = bp.video_reference(desc,{"CLIP_MEGAPIXELS":"0.25"})
+    assert ref["inventory_complete"] is False
+    assert ref["clip_count"] == 1
+    def unexpected(*args,**kwargs):
+        raise AssertionError("Incomplete inventory must not probe a shorter estimate")
+    monkeypatch.setattr(clips,"probe",unexpected)
+    assert bp.resolve_video_reference(desc,ref)["pixel_frames"] == desc.clip_spec.max_frames

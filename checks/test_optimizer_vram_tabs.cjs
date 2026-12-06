@@ -78,6 +78,17 @@ optButton.onclick();panel=buildVramVisualizer();assert.equal(panel.children[2].h
   assert.equal(panel.children[1].lastPlan,estimate);
   assert.equal(panel.children[2]._view.rows.hidden,false);
   assert.equal(panel._retainedMemoryNote.hidden,false);
+  // Unrelated preview timing and prompt text do not invalidate a valid plan.
+  S.values.SAMPLE_SEED=42;
+  S.values.SAMPLE_EVERY_N_EPOCHS=3;
+  renderOptimizerVram(busy,"standard");
+  assert.equal(panel.children[1].lastPlan,estimate);
+  S.values.SAMPLE_PROMPT="first prompt";
+  const withPreview={optimizer_components:components,over:true};
+  renderOptimizerVram(withPreview,"standard");
+  S.values.SAMPLE_PROMPT="different prompt";
+  renderOptimizerVram(busy,"standard");
+  assert.equal(panel.children[1].lastPlan,withPreview);
   // A changed batch size must never present the old graph as current.
   S.values.BATCH_SIZE=8;
   renderOptimizerVram(busy,"standard");

@@ -14,6 +14,7 @@ def read_many(paths, revision, probe, *, cache_path=None, max_new=32, seconds=12
     if cache_path is None:
         from fizgig.user_data import USER_DATA
         cache_path = os.path.join(USER_DATA, "clip_metadata.sqlite3")
+    paths = tuple(dict.fromkeys(paths))
     db = None
     try:
         os.makedirs(os.path.dirname(os.path.abspath(cache_path)), exist_ok=True)
@@ -59,12 +60,28 @@ def read_many(paths, revision, probe, *, cache_path=None, max_new=32, seconds=12
             if db is not None:
                 try:
                     db.execute("INSERT OR REPLACE INTO metadata VALUES (?,?,?,?)", (path,key,json.dumps(facts),time.time()))
-                    db.commit()
+                    # Keep transactions short without a durable commit per clip.
+                    if count % 16 == 0:
+                        db.commit()
                 except (ValueError, sqlite3.Error):
                     pass
         if db is not None:
             try:
-                db.execute("DELETE FROM metadata WHERE path IN (SELECT path FROM metadata ORDER BY saved DESC LIMIT -1 OFFSET ?)", (MAX_ROWS,))
+                db.commit()
+                total = db.execute("SELECT COUNT(*) FROM metadata").fetchone()[0]
+                if total > MAX_ROWS:
+                    # Never evict the dataset currently being resolved. A dataset
+                    # larger than the normal cache limit needs room for its own
+                    # records; inactive records still share the normal bound.
+                    db.execute("CREATE TEMP TABLE active_paths (path TEXT PRIMARY KEY)")
+                    db.executemany("INSERT OR IGNORE INTO active_paths VALUES (?)",
+                                   ((os.fspath(path),) for path in paths))
+                    active = db.execute("SELECT COUNT(*) FROM metadata JOIN active_paths USING(path)").fetchone()[0]
+                    excess = total - max(MAX_ROWS, active)
+                    if excess > 0:
+                        db.execute("""DELETE FROM metadata WHERE path IN (
+                            SELECT m.path FROM metadata m LEFT JOIN active_paths a ON m.path=a.path
+                            WHERE a.path IS NULL ORDER BY m.saved ASC LIMIT ?)""", (excess,))
                 db.commit()
             except sqlite3.Error:
                 pass
