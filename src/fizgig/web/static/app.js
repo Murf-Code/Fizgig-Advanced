@@ -1957,11 +1957,11 @@ function renderRow(r, compactSection = false) {
       const val = same || cv;
       if (same && same !== v) S.values[r.key] = same;
       const opts = r.choices.includes(String(val)) || !val ? [...r.choices] : [String(val), ...r.choices];
-      if (r.key === "OPTIMIZER_TYPE" && S.family === "krea2" && opts.includes("lora_tsd"))
+      if (r.key === "OPTIMIZER_TYPE" && opts.includes("lora_tsd") && !opts.includes("vesper_me"))
         opts.splice(opts.indexOf("lora_tsd")+1, 0, "vesper_me");
       for (const c of opts) {
         const o = el("option", {value: c, text: c === "vesper_me" ? "Vesper-ME" : choiceText(r, c)});
-        const tip = c === "vesper_me" ? "Compact Round 13 + Selective Global Replay. Suggested editable starting LR .005, EMA .98; optional epoch-level Adaptive LR. Choose before resuming." : choiceTip(r, c);
+        const tip = c === "vesper_me" ? "Compact Round 13, ordinary LoRA. Independent of training method; Krea 2 supports optional Selective. Suggested editable LR .005 (not calibrated on all families), EMA .98. Choose before resuming." : choiceTip(r, c);
         if (tip) o.title = tip;
         input.append(o);
       }
@@ -2509,8 +2509,7 @@ function pickVesper() {
     syncInputs(["OPTIMIZER_TYPE"]); return;
   }
   const values = {OPTIMIZER_TYPE:"lora_tsd", OPTIMIZER_ARGS:VESPER_ARGS, LEARNING_RATE:"0.005",
-    FAMILY_EMA:"0.98 (recommended)", KREA2_TRAINING_METHOD:"Global replay",
-    KREA2_SELECTIVE_BLOCK_CHECK:true, KREA2_SELECTIVE_COMPENSATION:false,
+    FAMILY_EMA:"0.98 (recommended)", KREA2_SELECTIVE_COMPENSATION:false,
     KREA2_PER_IMAGE_LR:false, KREA2_WARMUP_LOOK:false,
     KREA2_AUTO_RECAPTION:false, VALIDATION_EARLY_STOP:false, STAGE_MP:"Off",
     GRADIENT_ACCUMULATION:"1", MAX_GRAD_NORM:"0", LR_SCHEDULER:"constant", LR_WARMUP_STEPS:"0"};

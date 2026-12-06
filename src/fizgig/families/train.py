@@ -1765,12 +1765,15 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             finetune=finetune, accumulation=gradient_accumulation_steps, rate=learning_rate,
             ema=ema_decay, adaptive=adaptive_lr, per_image=per_image_lr, recaption=auto_recaption,
             early_stop=validation_early_stop, staged=stage_dataset_config,
-            warmup=warmup_look_outliers, scheduler=lr_scheduler, warmup_steps=lr_warmup_steps)
+            warmup=warmup_look_outliers, scheduler=lr_scheduler, warmup_steps=lr_warmup_steps,
+            plain_lora=str(network_type or "lora").lower() == "lora" and not (slider_pairs or slider_prompts or dop or share_worker is not None))
         if issues:
             raise RuntimeError("; ".join(issues))
         vesper.verify_sources()
         max_grad_norm = 0.0  # Round 13 performs gauge-invariant tangent clipping internally.
-        logger.info("[vesper] WIP candidate: compact Round 13, guarded same-state accelerated selector")
+        vesper_method = vesper.training_method(global_replay=global_replay, selective=selective_global_replay)
+        logger.info("[vesper] Compact Round 13, %s%s", vesper_method,
+                    " with guarded same-state accelerated selector" if selective_global_replay else "")
     if selective_compensation and (not selective_global_replay or str(optimizer_type).strip().lower() != "muon"):
         raise RuntimeError("Selective LR compensation requires Krea 2 Global replay, "
                            "Selective block check and the built-in Muon optimizer.")
@@ -3128,21 +3131,23 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         logger.info(f"[resume] from {resume_state_dir}: continuing at epoch {start_epoch + 1}/{max_train_epochs}"
                     + (f", after the {len(resume_mid.get('batches') or [])} of its steps trained before Save & stop"
                        if resume_mid else ""))
-        if selective_global_replay and meta.get("selective_global_replay") is None:
+        if vesper_candidate:
+            payload = meta["_vesper_wip"]
+            optimizer._step_count = vesper.continuation_counter(payload, method=vesper_method,
+                step=global_step, scales=optimizer._adapter_scales)
+            if selective_global_replay:
+                from fizgig.training.vesper_checkpoint import restore_selector
+                restore_selector(driver, payload["selector"])
+                if driver._selective_optimizer_steps != global_step:
+                    raise RuntimeError("Vesper checkpoint selector step counters disagree")
+        elif selective_global_replay and meta.get("selective_global_replay") is None:
             logger.info("[selective-replay] the resume state has no block-check scores (the check was off): "
                         "starting the checks fresh.")
         elif selective_global_replay:
-            if vesper_candidate:
-                from fizgig.training.vesper_checkpoint import restore_selector
-                payload = meta["_vesper_wip"]
-                restore_selector(driver, payload["selector"])
-                if payload.get("counter") != global_step or driver._selective_optimizer_steps != global_step:
-                    raise RuntimeError("Vesper checkpoint step counters disagree")
-                optimizer._step_count = payload["counter"]
-            else:
-                driver.load_selective_state_dict(meta.get("selective_global_replay"))
-                from fizgig.krea2.refined_int4_archive import release_restored_anchors
-                release_restored_anchors(meta)
+            driver.load_selective_state_dict(meta.get("selective_global_replay"))
+            from fizgig.krea2.refined_int4_archive import release_restored_anchors
+            release_restored_anchors(meta)
+        if selective_global_replay and meta.get("selective_global_replay") is not None:
             logger.info("[selective-replay] restored block activity and descent scores from the resume state: "
                         f"{len(driver.selective_active_blocks())}/{len(dit.blocks)} blocks active.")
     from fizgig.families.loss_watch import Watch
@@ -3821,7 +3826,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 raise RuntimeError("Vesper WIP supports epoch-boundary restore points only")
             from fizgig.training.vesper_checkpoint import selector_state
             vesper_payload = {"version": 1, "step": global_step, "counter": optimizer._step_count,
-                              "selector": selector_state(driver)}
+                              "selector": selector_state(driver) if selective_global_replay else None,
+                              "training_method": vesper_method, "scales": list(optimizer._adapter_scales)}
         _live_schedule = _epoch_order.has_live_schedule(group) or _epoch_order.has_live_schedule(low_group)
         if mid is not None and (_live_schedule or (_reg_staged and not _staged_order)):
             # Do not publish a new checkpoint whose stage/pool sequence cannot be reconstructed.
@@ -4125,7 +4131,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             for g in optimizer.param_groups:
                 g["lr"] = g["lr"] * m
         selective_snapshot = driver.selective_snapshot_before_step() if selective_global_replay else None
-        if vesper_candidate and driver.selective_probe_due:
+        if vesper_candidate and selective_global_replay and driver.selective_probe_due:
             vesper.validate_fast_probe(selective_snapshot, driver._selective_optimizer_steps + 1,
                                        prior=driver._selective_scores, allow_unscored=True)
         if selective_compensation:

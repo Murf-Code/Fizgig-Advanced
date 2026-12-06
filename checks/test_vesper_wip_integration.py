@@ -28,7 +28,7 @@ def test_resume_accum_is_initialized_before_real_trainer_guard():
 
 
 @pytest.mark.parametrize("changes, message", [
-    ({"KREA2_SELECTIVE_BLOCK_CHECK": False}, "Selective Global Replay"),
+    ({"NETWORK_TYPE": "LoKR"}, "ordinary LoRA"),
     ({"LEARNING_RATE": "0"}, "Learning rate"),
     ({"LEARNING_RATE": "nan"}, "Learning rate"),
     ({"GRADIENT_ACCUMULATION": "2"}, "Gradient accumulation"),
@@ -140,3 +140,28 @@ def test_vesper_form_preserves_start_rate_and_adaptive_choice():
     assert "ADAPTIVE_LR" not in state["force"]
     assert "ADAPTIVE_LR" not in state["disabled"]
     assert "suggested" in state["notes"]["LEARNING_RATE"]
+
+
+def test_vesper_independent_of_training_method():
+    from fizgig.families.registry import training_families
+    recipe = dict(args=vesper.COMPACT_ARGS, compensation=False, finetune=False,
+                  accumulation=1, rate=.005, ema=.98, adaptive=False, per_image=False,
+                  recaption=False, early_stop=False, staged=False)
+    for desc in training_families():
+        assert "lora" in desc.network_types
+        assert not vesper.recipe_problems(selective=False, **recipe), desc.key
+    assert not vesper.recipe_problems(selective=True, **recipe)
+    assert vesper.recipe_problems(selective=False, plain_lora=False, **recipe)
+
+
+def test_vesper_resume_separates_selector_from_optimizer_counter():
+    old = {"version":1,"step":8,"counter":8,"selector":{}}
+    assert vesper.continuation_counter(old, method="selective_global_replay", step=8, scales=[1.]) == 8
+    with pytest.raises(RuntimeError, match="method differs"):
+        vesper.continuation_counter(old, method="standard", step=8, scales=[1.])
+    standard = {"version":1,"step":8,"counter":7,"selector":None,"training_method":"standard","scales":[1.]}
+    assert vesper.continuation_counter(standard, method="standard", step=8, scales=[1.]) == 7
+    with pytest.raises(RuntimeError, match="method differs"):
+        vesper.continuation_counter(standard, method="global_replay", step=8, scales=[1.])
+    with pytest.raises(RuntimeError, match="scales differ"):
+        vesper.continuation_counter(standard, method="standard", step=8, scales=[2.])

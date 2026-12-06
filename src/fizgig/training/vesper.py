@@ -47,7 +47,7 @@ def is_candidate(optimizer, args):
 
 def recipe_problems(*, args, selective, compensation, finetune, accumulation, rate, ema,
                     adaptive, per_image, recaption, early_stop, staged, warmup=False,
-                    scheduler="constant", warmup_steps=0):
+                    scheduler="constant", warmup_steps=0, plain_lora=True):
     from fizgig.training.optimizers import parse_optimizer_args
     errors = []
     def need(condition, message):
@@ -63,7 +63,7 @@ def recipe_problems(*, args, selective, compensation, finetune, accumulation, ra
     except ValueError:
         canonical = False
     need(canonical, "use the validated compact optimizer arguments.")
-    need(selective and not finetune, "requires Krea 2 Selective Global Replay.")
+    need(plain_lora and not finetune, "requires ordinary LoRA down/up factor pairs (not LoKR, slider, edit or fine-tune).")
     need(not compensation, "Selective LR compensation must be off.")
     need(equal(accumulation, 1), "Gradient accumulation must be 1.")
     try:
@@ -83,6 +83,24 @@ def recipe_problems(*, args, selective, compensation, finetune, accumulation, ra
     need(adaptive or (str(scheduler or "constant").lower() == "constant" and equal(warmup_steps or 0, 0)),
          "Use a constant LR schedule with zero warm-up steps.")
     return errors
+
+
+def training_method(*, global_replay, selective):
+    return "selective_global_replay" if selective else "global_replay" if global_replay else "standard"
+
+
+def continuation_counter(payload, *, method, step, scales):
+    """Existing version-1 Selective sidecars remain readable. No cross-method resume."""
+    saved_method = payload.get("training_method", "selective_global_replay" if payload.get("selector") is not None else "standard")
+    if saved_method != method or (payload.get("selector") is not None) != (method == "selective_global_replay"):
+        raise RuntimeError("Vesper checkpoint training method differs; start from exported LoRA weights instead")
+    counter = payload.get("counter")
+    if (type(counter) is not int or not 0 <= counter <= step or
+            (method == "selective_global_replay" and counter != step)):
+        raise RuntimeError("Vesper checkpoint step counters disagree")
+    if "scales" in payload and list(scales) != payload["scales"]:
+        raise RuntimeError("Vesper checkpoint adapter scales differ")
+    return counter
 
 
 def require_resume_recipe(meta, *, order, rate, batch, accumulation, adaptive=False, adaptive_on_val=True):

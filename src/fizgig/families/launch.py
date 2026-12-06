@@ -2471,7 +2471,9 @@ def start_problems(desc, inputs):
             adaptive=bool(v.get("ADAPTIVE_LR")), per_image=bool(lw.get("per_image_lr")),
             recaption=bool(lw.get("recaption")), early_stop=str(v.get("VALIDATION_EARLY_STOP") or "").lower() in ("1", "true", "on", "yes"),
             staged=stage_mp(desc, v), warmup=bool(lw.get("warmup")),
-            scheduler=v.get("LR_SCHEDULER") or "constant", warmup_steps=v.get("LR_WARMUP_STEPS") or 0)
+            scheduler=v.get("LR_SCHEDULER") or "constant", warmup_steps=v.get("LR_WARMUP_STEPS") or 0,
+            plain_lora=not (str(v.get("NETWORK_TYPE") or "").lower().startswith("lokr") or slider_on(desc, v)
+                           or edit_on(desc, v) or dop_on(desc, v) or multi_person_on(desc, v)))
     from fizgig.training.optimizer_me import BOUNDED_ME
     if _s(v.get("OPTIMIZER_TYPE")).lower() in BOUNDED_ME:
         if (desc.key != "krea2" or ft_on(desc, v) or slider_on(desc, v) or edit_on(desc, v)
