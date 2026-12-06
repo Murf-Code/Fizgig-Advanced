@@ -3594,7 +3594,7 @@ function renderOptimizerVram(plan, kind) {
   if (!c || !["weights_gib","gradients_gib","state_gib","workspace_gib","resident_gib"].every(k => Number.isFinite(c[k]) && c[k] >= 0)) {
     const pending = !!(plan && plan.pending), previous = pending && view.valid;
     view.notice.textContent = pending ? (previous ? "Updating estimate…" : "Estimating memory…") :
-      (plan?.reason || "Estimate unavailable for the current model, network or GPU state.");
+      (plan?.optimizer_reason || plan?.reason || "Estimate unavailable for the current model, network or GPU state.");
     view.notice.hidden = false;
     view.subtitle.hidden = view.rows.hidden = view.footer.hidden = !previous;
     host.classList.toggle("vram-updating",previous);
