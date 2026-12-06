@@ -31,7 +31,7 @@ import time
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MARGIN_GB = 1.5
+DEFAULT_MARGIN_GB = 0.3
 TRAIN_MEMORY_RECIPE = (16, "adamw8bit")      # (rank, optimizer) the train_memory figures were measured with
 CORRECTION_DOWN_GB = 6.0                     # a learned correction lowers the figures by at most this
 LEARN_HEADROOM_GB = 0.3                      # a lowering stops this far above the highest measured peak
@@ -1217,7 +1217,7 @@ def margin(value) -> float:
         v = float(str(value).strip())
     except (TypeError, ValueError):
         return DEFAULT_MARGIN_GB
-    return min(8.0, max(0.0, v))
+    return min(8.0, max(0.0, v)) if math.isfinite(v) else DEFAULT_MARGIN_GB
 
 
 __all__ = ["DEFAULT_MARGIN_GB", "STATE_BYTES", "file_weights_gb", "frozen_file_term", "inspect_frozen_lora", "learned", "optimizer_compiles", "same_card", "reserve_gb", "step_gb", "TRAIN_MEMORY_RECIPE", "adapter_gb", "correction", "extra_gb", "key",
