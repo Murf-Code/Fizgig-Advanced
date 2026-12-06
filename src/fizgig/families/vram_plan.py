@@ -1093,14 +1093,17 @@ def optimizer_components(desc, shapes, rank, optimizer, *, optimizer_args="", ex
     args = optimizer_args or ""
     if opt in ("automagic3", "automagic4") and getattr(desc, "automagic_sign_window", None) and "polarity_history" not in args:
         args = f"{args} polarity_history={desc.automagic_sign_window}".strip()
-    # Only qualified arithmetic layouts are modeled here; preserve the existing
-    # estimate for native optimizers pending a separate state-dtype audit.
+    # The family determines factor storage. Optimizer-specific state precision
+    # is modeled separately; unqualified state and backend workspace stay conservative.
     factor_itemsize = factor_storage_bytes(desc, opt)
     weights = factor_itemsize * sum(a*b for a,b in _factor_shapes(shapes, rank)) / 2**30
     resident = adapter_gb(shapes, rank, opt, optimizer_args=args, factor_itemsize=factor_itemsize)
     workspace = step_gb(shapes, rank, opt, optimizer_args=args, factor_itemsize=factor_itemsize)
     compile_gb = (_peak_weights(shapes, rank, "group") * COMPILE_BYTES[opt] / 2**30 + COMPILE_FIXED_GB
                   if optimizer_compiles(opt, args) else 0.0)
+    reference = optimizer_workspace_reference(opt, rank, _args(args))
+    if factor_itemsize == 2 and reference:
+        reference = "Historical FP32 reference (not a BF16 measurement): " + reference
     return dict(optimizer=opt, rank=rank, exact_targets=bool(exact),
                 factor_storage_bytes=factor_itemsize, ema_shadow_gib=ema_shadow_gb(shapes, rank),
                 weights_gib=weights, gradients_gib=weights,
@@ -1108,7 +1111,7 @@ def optimizer_components(desc, shapes, rank, optimizer, *, optimizer_args="", ex
                 compile_gib=compile_gb, resident_gib=resident,
                 optimizer_variant=("Vesper-ME" if opt == "lora_tsd" and
                     _args(args).get("research_r13") == "compact" else None),
-                workspace_reference=optimizer_workspace_reference(opt, rank, _args(args)),
+                workspace_reference=reference,
                 generic_optimizer=opt not in STATE_BYTES)
 
 def reserve_gb(desc, card_gb) -> float:
