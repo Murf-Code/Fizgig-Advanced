@@ -6,6 +6,9 @@ import json
 import os
 import sys
 
+import pytest
+import torch
+
 from safetensors import safe_open
 from safetensors.torch import load_file
 
@@ -221,4 +224,73 @@ def test_embedded_best_recovers_after_external_copy_removed(tiny, tmp_path):
     for p in out.glob("t-best-early-*-run*.safetensors"):
         p.unlink()
     assert _run(T, cfg, out, resume=str(state), **args) == "done"
+    assert _same(original, out / "t.safetensors")
+
+
+@pytest.mark.parametrize("helper_returns", [True, False])
+def test_shared_round_checks_only_settled_weights(tiny, tmp_path, monkeypatch, caplog, helper_returns):
+    """Exercise the actual lead trainer's combine/recovery path through a file-protocol fixture."""
+    from pathlib import Path
+    from safetensors.torch import save_file
+    from fizgig.training import step_log
+    T, cfg = tiny
+    # A single picture per batch makes the helper's image split exact.
+    one = tmp_path / "single.toml"
+    one.write_text(Path(cfg).read_text().replace("batch_size = 2", "batch_size = 1"))
+    out = tmp_path / "shared"
+    monkeypatch.setattr(T, "_helper_share", lambda *a, **k: {"name": "fixture", "frac": .5, "every": 2})
+    write_json = T._write_json
+    def transport(path, data):
+        write_json(path, data)
+        if Path(path).name != "job.json":
+            return
+        folder = Path(path).parent
+        assert data["epochs"] == [1, 2]
+        if helper_returns:
+            initial = load_file(str(folder / "start.safetensors"))
+            save_file({k: torch.full_like(v, .001) for k, v in initial.items()},
+                      str(folder / "theirs.safetensors"))
+        else:
+            write_json(str(folder / "failed.json"), {"reason": "fixture"})
+    monkeypatch.setattr(T, "_write_json", transport)
+    caplog.set_level("INFO")
+    assert _run(T, str(one), out, max_train_epochs=2, save_every_n_epochs=2,
+                gradient_checkpointing=True, gradient_accumulation_steps=3,
+                validation_loss=True, validation_images=2, validation_every_steps=1,
+                validation_early_stop=True, validation_patience=100,
+                best_checkpoint_mode="validation", best_checkpoint_cooldown=1) == "done"
+    graph = step_log.read(step_log.loss_path(str(out), "t"))
+    assert [row[0] for row in graph["val"]] == [0, 16]
+    assert ("combined -" if helper_returns else "share didn't come back") in caplog.text
+    assert list(out.glob("t-best-val-run*-step*.safetensors"))
+    assert graph.get("stop") is None
+
+
+def test_vesper_early_stop_seals_epoch_and_continues(tiny, tmp_path, monkeypatch):
+    """Use the actual compact optimizer, with a deterministic plateau signal."""
+    from fizgig.training import vesper, step_log
+    from fizgig.training.val_loss import FixedValidation
+    from fizgig.training.state_safety import verified_state
+    T, cfg = tiny
+    monkeypatch.setattr(FixedValidation, "run", lambda *a, **k: (1.0, [1.0] * 4, 0.0))
+    out = tmp_path / "vesper"
+    args = {**PLATEAU, "optimizer_type": "lora_tsd", "optimizer_args": vesper.COMPACT_ARGS,
+            "learning_rate": .005, "ema_decay": .98, "validation_every_steps": 1,
+            "validation_patience": 1, "max_train_epochs": 4, "save_state_on_train_end": True}
+    assert _run(T, cfg, out, **args) == "done"
+    state = out / "t-000001-state"
+    assert verified_state(state, fresh=True)
+    meta = json.loads((state / "training_state.json").read_text())
+    assert meta["epoch"] == 1 and meta["global_step"] == SPE and "mid_epoch" not in meta
+    payload = torch.load(state / "vesper-wip.pt", weights_only=True, map_location="cpu")
+    assert payload["counter"] == SPE and payload["step"] == SPE
+    graph = step_log.read(step_log.loss_path(str(out), "t"))
+    assert graph["stop"]["step"] == SPE and graph["stop"]["best_step"] == 1
+    original = out / "original.safetensors"
+    original.write_bytes((out / "t.safetensors").read_bytes())
+    assert _run(T, cfg, out, resume=str(state), **args) == "done"
+    state2 = out / "t-000002-state"
+    assert verified_state(state2, fresh=True)
+    payload2 = torch.load(state2 / "vesper-wip.pt", weights_only=True, map_location="cpu")
+    assert payload2["counter"] == 2 * SPE and payload2["step"] == 2 * SPE
     assert _same(original, out / "t.safetensors")
