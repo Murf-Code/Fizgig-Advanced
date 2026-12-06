@@ -70,7 +70,7 @@ class ReplayBench:
     """Bounded benchmark of real training updates. No profiling in speed arms."""
     MODES = ("baseline", "keep-final", "diagnostic", "parity-baseline", "parity-keep-final")
 
-    def __init__(self, mode, device, driver, dit, output_dir):
+    def __init__(self, mode, device, driver, dit, output_dir, metadata):
         if mode not in self.MODES:
             raise ValueError("Unknown FIZGIG_REPLAY_BENCH mode: " + mode)
         if not torch.cuda.is_available() or torch.device(device).type != "cuda":
@@ -84,6 +84,8 @@ class ReplayBench:
         self.rows = []
         self.index = 0
         self.output_dir = Path(output_dir)
+        self.metadata = dict(metadata, device=torch.cuda.get_device_name(device), torch_version=str(torch.__version__))
+        self.initial = None
         self.driver._replay_keep_final = mode in ("keep-final", "parity-keep-final")
         logger.info("[replay-bench] %s warmup=%d measured=%d parity=%s",
                     mode, self.warmup, self.count, self.parity)
@@ -96,7 +98,7 @@ class ReplayBench:
             return None
         self.driver._replay_capture_inputs = self.parity
         self.driver._replay_transfers = ReplayTransfers(self.device) if self.mode == "diagnostic" else None
-        if self.parity:
+        if self.parity or self.initial is None:
             self.initial = digest_tensors((n,p) for n,p in self.dit.named_parameters() if p.requires_grad)
         torch.cuda.synchronize(self.device)
         torch.cuda.reset_peak_memory_stats(self.device)
@@ -115,6 +117,7 @@ class ReplayBench:
         artifact = dict(initial_sha256=self.initial,
                         input_sha256=self.driver._replay_input_sha256,
                         item_sha256=token[-1], selective_before=token[-2], loss=float(loss.detach().cpu()),
+                        metadata=self.metadata,
                         gradients=grads)
         path = self.output_dir / ("replay-" + self.mode + ".pt")
         torch.save(artifact, path)
@@ -151,4 +154,5 @@ class ReplayBench:
                            wall_begin=warm[0]["wall_begin"], wall_end=warm[-1]["wall_end"])
             logger.info("[replay-bench-summary] %s", json.dumps(summary))
             path = self.output_dir / ("replay-" + self.mode + ".json")
-            path.write_text(json.dumps(dict(summary=summary, rows=self.rows), indent=2), encoding="utf-8")
+            path.write_text(json.dumps(dict(summary=summary, metadata=self.metadata,
+                initial_sha256=self.initial, rows=self.rows), indent=2), encoding="utf-8")
