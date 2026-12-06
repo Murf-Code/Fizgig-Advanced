@@ -163,7 +163,7 @@ def _state_inventory(factors, opt, args):
     return total
 
 
-def adapter_gb(shapes, rank, optimizer, *, optimizer_args="") -> float:
+def adapter_gb(shapes, rank, optimizer, *, optimizer_args="", factor_itemsize=4) -> float:
     """GB a rank-`rank` LoRA on every Linear of `shapes` holds with `optimizer`: weights, gradients, its state."""
     rank = max(1, int(rank))
     shapes = list(shapes)
@@ -172,7 +172,9 @@ def adapter_gb(shapes, rank, optimizer, *, optimizer_args="") -> float:
     args = _args(optimizer_args)
     cap = _soap_cap(opt, optimizer_args) if soap else 0
     factors = _factor_shapes(shapes, rank)
-    total = 8*sum(a*b for a,b in factors) + _state_inventory(factors, opt, args)
+    if factor_itemsize not in (2, 4):
+        raise ValueError("unsupported factor storage size")
+    total = 2*factor_itemsize*sum(a*b for a,b in factors) + _state_inventory(factors, opt, args)
     if opt in ("lion_me", "ademamix_me"):
         from fizgig.training.optimizer_me import RECIPES, bounded_payload
         total += bounded_payload((a*b for a,b in factors), RECIPES[opt][1])
@@ -236,7 +238,7 @@ def _chunk_count(count, cost, budget):
     return count if budget == 0 else min(count, max(1, int(budget * 2**20 // cost)))
 
 
-def step_gb(shapes, rank, optimizer, *, optimizer_args="") -> float:
+def step_gb(shapes, rank, optimizer, *, optimizer_args="", factor_itemsize=4) -> float:
     """Explicit tensor workspace estimate, not a bound on CUDA allocator/backend peaks."""
     shapes = list(shapes)
     if not shapes:
@@ -251,7 +253,7 @@ def step_gb(shapes, rank, optimizer, *, optimizer_args="") -> float:
         groups = Counter(factors)
         if opt == "muon_me":
             budget = args.get("chunk_memory_mib", 128)
-            peak = max((cost := scratch_per_matrix(shape, 4, nesterov)) *
+            peak = max((cost := scratch_per_matrix(shape, factor_itemsize, nesterov)) *
                        _chunk_count(n, cost, budget) for shape, n in groups.items())
         else:
             lookahead = 4 * sum(a*b for a,b in factors) if nesterov else 0
@@ -272,7 +274,7 @@ def step_gb(shapes, rank, optimizer, *, optimizer_args="") -> float:
         # Eigh initialization may retry in FP64. Count input, eye/add and output/cast
         # conservatively as 32 bytes per enabled axis element; backend workspace remains unknown.
         soap_args = args if opt == "soap" else {}
-        peak = max(16*a*b + 32*sum(d*d for d in _soap_axes(a,b,cap,soap_args)
+        peak = max((16 + (8 if opt == "puresoap" and factor_itemsize == 2 else 0))*a*b + 32*sum(d*d for d in _soap_axes(a,b,cap,soap_args)
                                   if d <= cap) for a,b in factors)
         return peak / 1024**3
     if opt == "lora_tsd" and args.get("research_r13") == "compact":
@@ -294,7 +296,10 @@ def step_gb(shapes, rank, optimizer, *, optimizer_args="") -> float:
         scratch = bounded_payload((a*b for a,b in factors), RECIPES[opt][1])
         # AdamW foreach: conservative two weight-sized temporaries per group.
         # Lion scratch is persistent; AdEMAMix packs up to two moment planes.
-        return (2*scratch if opt in ("adamw_me", "ademamix_me") else 0) / 2**30
+        copies = 2 if opt in ("adamw_me", "ademamix_me") else 0
+        if factor_itemsize == 2:
+            copies += 2 if opt == "adamw_me" else 1
+        return copies*scratch / 2**30
     if opt == "adamw8bit_me":
         opt = "adamw8bit"
     if opt == "adamw" and args.get("fused") is False and args.get("foreach") is not False:
@@ -1047,9 +1052,13 @@ def optimizer_components(desc, shapes, rank, optimizer, *, optimizer_args="", ex
     args = optimizer_args or ""
     if opt in ("automagic3", "automagic4") and getattr(desc, "automagic_sign_window", None) and "polarity_history" not in args:
         args = f"{args} polarity_history={desc.automagic_sign_window}".strip()
-    weights = 4 * sum(a*b for a,b in _factor_shapes(shapes, rank)) / 2**30
-    resident = adapter_gb(shapes, rank, opt, optimizer_args=args)
-    workspace = step_gb(shapes, rank, opt, optimizer_args=args)
+    # Only qualified arithmetic layouts are modeled here; preserve the existing
+    # estimate for native optimizers pending a separate state-dtype audit.
+    factor_itemsize = 2 if (getattr(desc, "trainable_dtype", "fp32") == "bf16"
+                            and opt in ("muon_me", "adamw_me", "lion_me", "ademamix_me", "puresoap")) else 4
+    weights = factor_itemsize * sum(a*b for a,b in _factor_shapes(shapes, rank)) / 2**30
+    resident = adapter_gb(shapes, rank, opt, optimizer_args=args, factor_itemsize=factor_itemsize)
+    workspace = step_gb(shapes, rank, opt, optimizer_args=args, factor_itemsize=factor_itemsize)
     compile_gb = (_peak_weights(shapes, rank, "group") * COMPILE_BYTES[opt] / 2**30 + COMPILE_FIXED_GB
                   if optimizer_compiles(opt, args) else 0.0)
     return dict(optimizer=opt, rank=rank, exact_targets=bool(exact),

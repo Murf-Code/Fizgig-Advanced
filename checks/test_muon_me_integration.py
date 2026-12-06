@@ -38,3 +38,34 @@ def test_state_resume():
     resumed.state[q]["momentum_buffer"]=resumed.state[q]["momentum_buffer"].clone()
     opt.step(); resumed.step()
     assert torch.equal(p,q)
+
+@pytest.mark.parametrize("nesterov", [False, True])
+def test_bf16_factor_fp32_momentum_and_roundtrip(nesterov):
+    import io
+    torch.manual_seed(93)
+    a = [torch.nn.Parameter(torch.randn(4, 9).bfloat16()) for _ in range(3)]
+    b = [torch.nn.Parameter(p.detach().float()) for p in a]
+    args = f"nesterov={nesterov} weight_decay=0.01 chunk_memory_mib=0.001"
+    opt, _ = create_optimizer("muon_me", a, .01, args)
+    ref, _ = create_optimizer("muon_me", b, .01, args)
+    for step in range(6):
+        for j, (p, q) in enumerate(zip(a, b)):
+            q.data.copy_(p)
+            p.grad = None if step == 2 and j == 1 else torch.randn_like(p)
+            q.grad = None if p.grad is None else p.grad.float()
+        opt.step()
+        ref.step()
+        for p, q in zip(a, b):
+            assert torch.equal(p, q.bfloat16())
+            assert opt.state[p]["momentum_buffer"].dtype == torch.float32
+            assert torch.equal(opt.state[p]["momentum_buffer"], ref.state[q]["momentum_buffer"])
+        if step == 3:
+            c = [torch.nn.Parameter(p.detach().clone()) for p in a]
+            resumed, _ = create_optimizer("muon_me", c, .01, args)
+            stream = io.BytesIO()
+            torch.save(opt.state_dict(), stream)
+            stream.seek(0)
+            resumed.load_state_dict(torch.load(stream, weights_only=True))
+            for p, q in zip(a, c):
+                assert torch.equal(opt.state[p]["momentum_buffer"], resumed.state[q]["momentum_buffer"])
+            a, opt = c, resumed
