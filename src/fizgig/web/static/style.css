@@ -6517,7 +6517,7 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training .training-leaf .vram-residency-gpu, #tab-training .training-leaf .optimizer-vram-fill { transition:width 420ms cubic-bezier(.22,.75,.22,1); }
 #tab-training .training-monitor-leaf .run-bar > span { transition:width 480ms cubic-bezier(.22,.75,.22,1); }
 #tab-training .training-monitor-leaf .run-tile b { display:block; font-variant-numeric:tabular-nums; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-#tab-training .training-monitor-leaf .run-tile { background:linear-gradient(145deg,color-mix(in srgb,var(--bg-inset) 85%,var(--bg-raised)),var(--bg-inset)); }
+#tab-training .training-monitor-leaf .run-tile { background-image:linear-gradient(145deg,color-mix(in srgb,var(--bg-inset) 85%,var(--bg-raised)),var(--bg-inset)); }
 #tab-training .training-monitor-leaf .loss-graph-plot { overflow:hidden; }
 @media(prefers-reduced-motion:reduce) {
   #tab-training :is(.tm-bar,.total-vram-segment,.total-vram-overflow,.vram-residency-gpu,.optimizer-vram-fill,.run-bar > span) { transition:none!important; }

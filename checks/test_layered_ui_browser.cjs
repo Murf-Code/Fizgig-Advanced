@@ -495,6 +495,12 @@ const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default
     const hoverPage=await browser.newPage({viewport:{width:1000,height:600},reducedMotion:"no-preference"});
     try{
       await hoverPage.setContent('<style>'+css+'</style><style>body{display:block!important;padding:20px;overflow:auto!important;height:auto!important} #tab-training{display:block;width:800px} .hover-fixture{display:flex;gap:20px;margin:20px} .hover-fixture>*{width:180px;height:60px;box-sizing:border-box}</style><section id="tab-training" class="active"><div class="training-monitor-leaf"><div class="hover-fixture"><div class="run-tile"><span>Epoch</span><b>3 / 30</b></div><div class="lg-metric"><span>Loss</span><b>0.1</b></div><input type="text" value="Field"></div></div></section>');
+      // The gradient must retain the opaque fill required by the proximity painter.
+      const tileStyle=await hoverPage.locator(".run-tile").evaluate(n=>{
+        const s=getComputedStyle(n);return [s.backgroundColor,s.backgroundImage];
+      });
+      assert.notEqual(tileStyle[0],"rgba(0, 0, 0, 0)");
+      assert.match(tileStyle[1],/linear-gradient/);
       await hoverPage.addScriptTag({content:slice("function installFieldProximityBorders(","// Shared choice picker.")});
       for(const [selector,expected] of [[".run-tile","50%"],[".lg-metric","50%"],["input","100%"]]){
         const node=hoverPage.locator(selector);
