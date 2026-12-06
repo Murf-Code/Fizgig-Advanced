@@ -102,6 +102,41 @@ const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default
     const original=window.fetch;
     window.fetch=(url,...args)=>url==="/pigeon-frames.json"?Promise.resolve({ok:true,json:async()=>data}):original(url,...args);
   },JSON.parse(fs.readFileSync(path.join(dir,"pigeon-frames.json"),"utf8")));
+  // Exercise the shared startup renderer with network and embedded inputs,
+  // reduced motion and corrupt data. The desktop path must never fetch.
+  {
+    const renderer=fs.readFileSync(path.join(dir,"startup-pigeon.js"),"utf8");
+    await page.addStyleTag({content:fs.readFileSync(path.join(dir,"startup-pigeon.css"),"utf8")});
+    const addHost=()=>{const host=document.createElement("div");host.id="startupPigeon";host.className="boot-pigeon";
+      host.innerHTML='<pre class="boot-pigeon-fallback">ASCII fallback</pre>';document.body.append(host);};
+    await page.evaluate(addHost);
+    await page.addScriptTag({content:renderer});
+    await page.waitForFunction(()=>document.querySelectorAll("#startupPigeon canvas").length===8);
+    const frames=page.locator("#startupPigeon canvas");
+    assert.equal(await frames.first().evaluate(n=>getComputedStyle(n).animationName),"none");
+    assert.equal(await frames.first().evaluate(n=>getComputedStyle(n).opacity),"1");
+    assert.equal(await frames.nth(1).evaluate(n=>getComputedStyle(n).opacity),"0");
+    await page.emulateMedia({reducedMotion:"no-preference"});
+    assert.equal(await frames.first().evaluate(n=>getComputedStyle(n).animationDuration),"2s");
+    await page.emulateMedia({reducedMotion:"reduce"});
+    await page.locator("#startupPigeon").evaluate(n=>n.remove());
+    await page.evaluate(addHost);
+    await page.evaluate(data=>{
+      const embedded=document.createElement("script");embedded.type="application/json";embedded.id="startupPigeonData";
+      embedded.textContent=JSON.stringify(data);document.body.append(embedded);
+      window.savedPigeonFetch=window.fetch;window.fetch=()=>{throw Error("desktop must not fetch");};
+    },JSON.parse(fs.readFileSync(path.join(dir,"pigeon-frames.json"),"utf8")));
+    await page.addScriptTag({content:renderer});
+    await page.waitForFunction(()=>document.querySelectorAll("#startupPigeon canvas").length===8);
+    await page.locator("#startupPigeon").evaluate(n=>n.remove());
+    await page.evaluate(addHost);
+    await page.evaluate(()=>{document.getElementById("startupPigeonData").textContent="malformed";});
+    await page.addScriptTag({content:renderer});
+    await page.evaluate(()=>Promise.resolve());
+    assert.equal(await page.locator("#startupPigeon .boot-pigeon-fallback").count(),1);
+    await page.evaluate(()=>{document.getElementById("startupPigeonData").remove();document.getElementById("startupPigeon").remove();
+      window.fetch=window.savedPigeonFetch;delete window.savedPigeonFetch;});
+  }
   // Exercise the actual empty-chart renderer for idle, first cache stage and run failure.
   await page.addScriptTag({content:"(()=>{"+slice("/* TRAINING_STARTUP_BEGIN */","/* TRAINING_STARTUP_END */")+slice("function drawTrainingLoss(","async function runLossTick(")+"\nconst S={run:{state:'idle'}};const $=id=>document.getElementById(id);const activeTab=()=> 'training';const closeTrainingGraph=()=>{};window.testStartup=(run)=>{S.run=run;drawTrainingLoss(null);};})();"});
   await page.evaluate(()=>{
