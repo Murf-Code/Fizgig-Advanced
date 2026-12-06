@@ -3104,6 +3104,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     start_epoch = global_step = 0
     resume_mid = None                # a Save & stop restore point: where inside its epoch the run stopped
     resume_es = None                 # the early stop's count, from the resumed state
+    best_run_id = os.environ.get("FIZGIG_RUN_ID") or uuid.uuid4().hex
+    resume_validation_cadence = None
     es = None                        # early stopping on the validation loss (training/early_stop.py)
     if resume_state_dir:
         _fresh_lrs = [g["lr"] for g in optimizer.param_groups] if optimizer is not None else []
@@ -3145,6 +3147,11 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             logger.warning("[resume] batch size changed: retraining the in-progress epoch, not exact continuation")
             resume_mid = None
         resume_es = meta.get("early_stop")
+        # Web Continue keeps its history identity. CLI continuation can recover
+        # its saved identity; an explicitly different web run remains isolated.
+        if not os.environ.get("FIZGIG_RUN_ID") and meta.get("best_run_id"):
+            best_run_id = str(meta["best_run_id"])
+        resume_validation_cadence = meta.get("validation_cadence")
         if adaptive:
             adaptive.load_state_dict(meta.get("adaptive_lr_state"))
         if _polora:                      # an older state's magnitude factors: the rate carries Adaptive LR now
@@ -3918,6 +3925,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                             arch_id=state_arch, ema=ema, folder_epoch=None if mid is None else epoch + 1,
                             calibration_path=calibration_file, training_generator=gen, vesper_payload=vesper_payload,
                             extra={"learning_rate": box_learning_rate,
+                                   "best_run_id": best_run_id,
+                                   "validation_cadence": validation_cadence.snapshot(),
                                    **({"refined_int4_base": refined_base} if refined_base is not None else {}),
                                    **({"resolved_krea2_base": resolved_krea2_base} if resolved_krea2_base is not None else {}),
                                    "gradient_accumulation_steps": accum,
@@ -3983,7 +3992,6 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     # resume from the restore point trains only the rest of the epoch. The epoch's batches are the same on a resume
     # (buckets shuffle by seed + epoch). Versioned ordinary runs also reproduce sampler order.
     epoch_done = []
-    best_train_candidate = [None]  # score from _flush; only saved at an optimizer boundary
     resume_left = {}                 # the restore point's batches still to pass over: key -> [losses]
     _strict_prefix = bool(resume_mid and _ordered and _saved_order and _saved_order == _order_contract)
     _prefix = (resume_mid.get("batches") or []) if _strict_prefix else []
@@ -4489,20 +4497,27 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     best_tracker = None
     best_auto_path = best_auto_meta = ""
     best_auto_previous = None
-    best_run_id = os.environ.get("FIZGIG_RUN_ID") or uuid.uuid4().hex
+    from fizgig.training.update_cadence import ValidationCadence
+    validation_cadence = ValidationCadence(validation_every_steps, global_step, resume_validation_cadence)
     if best_checkpoint_mode != "off":
         if ftr is not None or slider or share_worker or (best_checkpoint_mode == "validation" and validator is None):
             logger.warning("[best checkpoint] unavailable for this run (fine-tune, slider, share worker "
                            "or fixed validation not ready); ordinary checkpoints are unchanged")
         else:
-            from fizgig.training.best_checkpoint import RollingBest, previous_checkpoint
+            from fizgig.training.best_checkpoint import (
+                RollingBest, previous_checkpoint, existing_run_metadata, run_metadata_path,
+            )
             best_tracker = RollingBest(best_checkpoint_mode, window=best_checkpoint_window,
                                        cooldown=best_checkpoint_cooldown, min_delta=best_checkpoint_min_delta)
             suffix = "train" if best_checkpoint_mode == "train" else "val"
             best_auto_path = os.path.join(output_dir, f"{output_name}-best-{suffix}.safetensors")
-            best_auto_meta = os.path.join(output_dir, f".{output_name}-best-{suffix}.json")
-            best_auto_previous = previous_checkpoint(best_auto_path, best_auto_meta, best_checkpoint_mode)
-            if resume_state_dir and best_tracker.restore(best_auto_meta,
+            shared_meta = os.path.join(output_dir, f".{output_name}-best-{suffix}.json")
+            best_auto_meta = run_metadata_path(shared_meta, best_run_id)
+            restore_meta = existing_run_metadata(shared_meta, best_run_id)
+            if resume_state_dir:
+                best_auto_previous = previous_checkpoint(best_auto_path, restore_meta, best_checkpoint_mode,
+                                                         run_id=best_run_id)
+            if resume_state_dir and best_tracker.restore(restore_meta, run_id=best_run_id,
                                                           checkpoint_exists=best_auto_previous is not None):
                 logger.info(f"[best checkpoint] resumed best {best_tracker.best:.5f} at step {best_tracker.step}")
             logger.info(f"[best checkpoint] on: {best_checkpoint_mode}, min improvement "
@@ -4621,6 +4636,21 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             steplog.add_stop(step_off + global_step, epoch_no, es.best_step, es.best_epoch, es.best)
             logger.info(f"[early stop] no better for {es.patience} checks: stopping at step {step_off + global_step}. "
                         f"Best was step {es.best_step} (epoch {es.best_epoch}), {es.best:.5f}")
+
+    def _completed_update(epoch_no):
+        """Observe only settled optimizer weights, including short final windows."""
+        if (best_tracker is not None and best_checkpoint_mode == "train"
+                and len(best_tracker.values) >= best_tracker.window - 1
+                and (best_tracker.step is None or
+                     step_off + global_step - best_tracker.step >= best_tracker.cooldown)):
+            _flush()
+            score = best_tracker.training_candidate(step_off + global_step)
+            if score is not None:
+                _save_best_auto(score, epoch_no)
+        if validator is not None and validation_cadence.due(global_step, validator.ready):
+            validation_cadence.served(global_step)
+            _validate(epoch_no)
+            step_clock["dirty"] = True
 
     share_skip = [0]
     share_off_said = [False]
@@ -5115,12 +5145,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
 
             def _rec(lv, per=None, _e=epoch, _i=i, _g=global_step, _keys=batch.get("item_keys"), _ts=_info.get("ts"),
                      _t=_info.get("t", 0.5), _c=_cur, _kept=(_kept if not slider and _many and _wb is not None else None),
-                     _rate=_step_rate(), _ready=(pending == 0)):
+                     _rate=_step_rate()):
                 recorder.add(epoch=_e, step=_i, loss=lv)
                 if best_tracker is not None and best_checkpoint_mode == "train":
-                    candidate = best_tracker.training(lv, step_off + _g, ready=_ready)
-                    if candidate is not None:
-                        best_train_candidate[0] = candidate
+                    best_tracker.training(lv, step_off + _g, ready=False)
                 if _c is not None:             # this epoch's restore-point record (Save & stop)
                     _c[1] = round(float(lv), 6)
                 steplog.add(step_off + _g, _e + 1 + (ftr.epochs_done if ftr is not None else 0), lv, _rate)
@@ -5131,25 +5159,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             _per = (_info.get("per_raw") or _info["per"].detach().float()) \
                 if not slider and _many and _wb is not None else None
             _later(_rec, lv=loss.detach().float(), per=_per)
-            # In the ordinary fast loop the deferred loss callback is flushed on
-            # the *next* step. At an eligible best-save boundary synchronize the
-            # current loss instead: a checkpoint must contain this exact step's
-            # post-update weights, not the following optimizer step's parameters.
-            # The cooldown and warm-up skip synchronization when no save is possible.
-            if (best_tracker is not None and best_checkpoint_mode == "train"
-                    and pending == 0 and
-                    len(best_tracker.values) >= best_tracker.window - 1 and
-                    (best_tracker.step is None or
-                     step_off + global_step - best_tracker.step >= best_tracker.cooldown)):
-                _flush()
-                if best_train_candidate[0] is not None:
-                    _save_best_auto(best_train_candidate[0], epoch + 1)
-                    best_train_candidate[0] = None
             if validator is not None:
                 validator.offer(batch)
-                if pending == 0 and validator.due(global_step):
-                    _validate(epoch + 1)
-                    step_clock["dirty"] = True
+            if pending == 0:
+                _completed_update(epoch + 1)
             if pending == 0 and ftr is None:   # the web UI's Sample now / Save now / Reclaim VRAM, between steps
                 if not step_clock["dirty"]:
                     _slow_msg = slow_watch.observe(step_clock["t"])
@@ -5207,6 +5220,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             break
         if pending:                        # a partial group: settle the optimizer before the epoch-end work
             _update()
+            _completed_update(epoch + 1)
         if resume_left and epoch == start_epoch:
             _miss = sum(len(v) for v in resume_left.values())
             if _strict_prefix and _miss:

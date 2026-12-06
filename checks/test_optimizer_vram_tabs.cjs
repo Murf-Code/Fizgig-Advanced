@@ -33,7 +33,7 @@ const context={el,S,document:{querySelector:()=>panel},
   },
   renderSystemRam(host,plan){host.lastPlan=plan;}};
 const code=extract("function segmentedMoveGlow(","// VRAM_SLIDE_MATH_BEGIN")+
-  extract("function renderOptimizerVram(","async function refreshState()")+
+  extract("function memoryEstimateIdentity(","async function refreshState()")+
   "\n({buildVramVisualizer,renderOptimizerVram})";
 const {buildVramVisualizer,renderOptimizerVram}=vm.runInNewContext(code,context);
 panel=buildVramVisualizer();

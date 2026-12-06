@@ -279,3 +279,40 @@ def test_best_publication_failure_preserves_committed_state(tmp_path, monkeypatc
                         run_id="second", write=writer)
     assert first != second and tracker.best == 1.
     assert bc.retained_checkpoint(str(tmp_path), "a", "train", run_id="first") is None
+
+
+def test_run_owned_sidecars_restore_and_isolate(tmp_path):
+    from fizgig.training import best_checkpoint as bc
+    from pathlib import Path
+    legacy = str(tmp_path / "a-best-train.safetensors")
+    shared = str(tmp_path / ".a-best-train.json")
+    def writer(path):
+        Path(path).write_bytes(b"model")
+    a, b = bc.RollingBest("train"), bc.RollingBest("train")
+    ma, mb = bc.run_metadata_path(shared, "a"), bc.run_metadata_path(shared, "b")
+    pa = bc.publish(a, legacy, ma, score=.2, step=10, epoch=1, seg=None, run_id="a", write=writer)
+    pb = bc.publish(b, legacy, mb, score=.1, step=10, epoch=1, seg=None, run_id="b", write=writer)
+    assert ma != mb and pa != pb
+    assert bc.previous_checkpoint(legacy, mb, "train", run_id="a") is None
+    resumed = bc.RollingBest("train")
+    assert not resumed.restore(mb, checkpoint_exists=True, run_id="a")
+    assert resumed.restore(ma, checkpoint_exists=True, run_id="a")
+    assert resumed.best == .2
+    assert bc.retained_checkpoint(tmp_path, "a", "train", run_id="a")["score"] == .2
+    assert bc.retained_checkpoint(tmp_path, "a", "train", run_id="b")["score"] == .1
+    newer = bc.publish(resumed, legacy, ma, score=.15, step=20, epoch=2, seg=None, run_id="a", write=writer)
+    Path(pa).unlink()
+    assert Path(pb).exists() and Path(newer).exists()
+
+
+def test_partial_window_can_publish_at_update_without_double_recording():
+    t = RollingBest("train", window=2, cooldown=1)
+    assert t.training(.4, 1, ready=False) is None
+    assert t.training(.2, 2, ready=False) is None
+    assert math.isclose(t.training_candidate(2), .3)
+    t.saved(t.training_candidate(2), 2, 1)
+    assert t.training(.1, 3, ready=False) is None
+    assert math.isclose(t.training_candidate(3), .15)
+    assert list(t.values) == [.2, .1]
+    assert t.training(float("nan"), 4, ready=False) is None
+    assert t.training_candidate(4) is None

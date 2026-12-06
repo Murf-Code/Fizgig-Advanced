@@ -34,6 +34,7 @@ class RollingBest:
         self.step = None
         self.epoch = None
         self.seg = None
+        self.last_training_step = None
 
     def _candidate(self, score, step, seg=None):
         score, step = float(score), int(step)
@@ -63,7 +64,13 @@ class RollingBest:
             self.total -= self.values[0]
         self.values.append(loss)
         self.total += loss
-        if not ready or len(self.values) != self.window:
+        self.last_training_step = int(step)
+        return self.training_candidate(step) if ready else None
+
+    def training_candidate(self, step):
+        """Evaluate the recorded window at an actual completed optimizer update."""
+        if (self.mode != "train" or len(self.values) != self.window
+                or self.last_training_step != int(step)):
             return None
         return self._candidate(self.total / len(self.values), step)
 
@@ -84,7 +91,7 @@ class RollingBest:
                 "epoch": self.epoch, "seg": self.seg, "window": self.window,
                 "cooldown": self.cooldown, "min_delta": self.min_delta}
 
-    def restore(self, path, *, checkpoint_exists):
+    def restore(self, path, *, checkpoint_exists, run_id=None):
         """A resume can pick up its previous best without discarding the already saved LoRA."""
         if not checkpoint_exists:
             return False
@@ -92,6 +99,8 @@ class RollingBest:
             with open(path, encoding="utf-8") as f:
                 d = json.load(f)
             if not isinstance(d, dict) or d.get("version") != 1 or d.get("mode") != self.mode:
+                return False
+            if run_id is not None and d.get("run_id") != run_id:
                 return False
             if (self.mode == "train" and
                     (int(d.get("window")) != self.window or int(d.get("cooldown")) != self.cooldown)):
@@ -129,7 +138,22 @@ def checkpoint_path(legacy_path, step, run_id=None):
     return f"{stem}-step{step:07d}{ext}"
 
 
-def previous_checkpoint(legacy_path, meta_path, mode):
+def run_metadata_path(meta_path, run_id):
+    """A run owns its own sidecar, even when output name and directory match."""
+    if run_id is None:
+        return os.fspath(meta_path)
+    import hashlib
+    stem, ext = os.path.splitext(os.fspath(meta_path))
+    return stem + "-run" + hashlib.sha256(str(run_id).encode()).hexdigest()[:16] + ext
+
+
+def existing_run_metadata(meta_path, run_id):
+    """Read the new sidecar first; old shared metadata requires an owner match."""
+    owned = run_metadata_path(meta_path, run_id)
+    return owned if os.path.exists(owned) else os.fspath(meta_path)
+
+
+def previous_checkpoint(legacy_path, meta_path, mode, *, run_id=None):
     """Resolve only the file identified by this mode's metadata, never glob-delete.
 
     Older sidecars had no filename and used the fixed legacy name. New sidecars
@@ -139,6 +163,8 @@ def previous_checkpoint(legacy_path, meta_path, mode):
         with open(meta_path, encoding="utf-8") as f:
             data = json.load(f)
         if not isinstance(data, dict) or data.get("version") != 1 or data.get("mode") != mode:
+            return None
+        if run_id is not None and data.get("run_id") != run_id:
             return None
         named = checkpoint_path(legacy_path, data["step"], data.get("run_id"))
         if "checkpoint_filename" in data:
@@ -164,7 +190,7 @@ def retained_checkpoint(folder, name, mode, *, run_id=None):
         return None
     suffix = "train" if mode == "train" else "val"
     legacy = os.path.join(folder, f"{name}-best-{suffix}.safetensors")
-    meta = os.path.join(folder, f".{name}-best-{suffix}.json")
+    meta = existing_run_metadata(os.path.join(folder, f".{name}-best-{suffix}.json"), run_id)
     try:
         with open(meta, encoding="utf-8") as f:
             data = json.load(f)
@@ -209,7 +235,7 @@ def publish(tracker, legacy_path, meta_path, *, score, step, epoch, seg, run_id,
     A failed metadata write leaves both the prior file and tracker intact.
     """
     path = checkpoint_path(legacy_path, step, run_id)
-    previous = previous_checkpoint(legacy_path, meta_path, tracker.mode)
+    previous = previous_checkpoint(legacy_path, meta_path, tracker.mode, run_id=run_id)
     if previous == path:
         raise RuntimeError("Best checkpoint already committed at this run/step")
     install_checkpoint(path, write)
