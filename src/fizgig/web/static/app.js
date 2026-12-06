@@ -5300,7 +5300,16 @@ function trainingStatusDraw(r) {
   const node=$("runStatus");
   const [tone,message]=trainingStatusText(r);
   node.dataset.tone=tone;
-  if(node.textContent!==message)node.textContent=message;
+  if(node.textContent!==message || !node.querySelector(".training-status-phase")){
+    const suffix=r.lora?" · "+r.lora:"";
+    const hasName=!!suffix&&message.endsWith(suffix);
+    const body=hasName?message.slice(0,-suffix.length):message;
+    const parts=body.split(/( · Epoch \d+ \/ \d+| · Step [\d.,\s]+ \/ [\d.,\s]+)/);
+    node.replaceChildren(...parts.filter(Boolean).map((part,i)=>el("span",{
+      class:i===0?"training-status-phase":part.startsWith(" · Epoch")?"training-status-epoch":part.startsWith(" · Step")?"training-status-step":"training-status-phase",
+      text:part})));
+    if(hasName)node.append(el("span",{class:"training-status-name",text:suffix,title:r.lora}));
+  }
 }
 function trainingActionNotice(message,tone="success") {
   const node=$("runNowSay");
@@ -6323,7 +6332,9 @@ function runPerf(perf, live) {
   const cache = box._perfChips || (box._perfChips = new Map());
   if (!v || !Object.keys(v).length) {box.replaceChildren();cache.clear();return;}
   const wanted = new Set();
-  let index=0;
+  const groups=["activity","memory"].map(kind=>box.querySelector(`:scope > [data-perf-group="${kind}"]`)||el("div",{class:"perf-group","data-perf-group":kind}));
+  for(const group of groups)if(!group.parentNode)box.append(group);
+  const indices=[0,0];
   const chip = (label,value,level,title) => {
     if(value == null) return;
     wanted.add(label);
@@ -6335,8 +6346,9 @@ function runPerf(perf, live) {
     node.className="perf-chip"+(level?" "+level:"");
     node.title=title||"";
     trainingValue(node.lastElementChild,value);
-    if(box.children[index]!==node)box.insertBefore(node,box.children[index]||null);
-    index++;
+    const groupIndex=/^(Data wait|GPU|CPU|Disk)/.test(label)?0:1;
+    const group=groups[groupIndex], index=indices[groupIndex]++;
+    if(group.children[index]!==node)group.insertBefore(node,group.children[index]||null);
   };
   const pct = (x) => x == null ? null : `${Math.round(x)}%`;
   const wait = sm ? v.wait_share : (v.wait_share != null ? v.wait_share : v.wait_share_run);
@@ -6359,6 +6371,7 @@ function runPerf(perf, live) {
     "How fast the drives were read (all programs)");
   const held = perfLevel(sm && sm.wait_share) === "ok" && sm.gpu_util != null && sm.gpu_util < PERF_GPU_LOW;
   for(const [label,node] of cache)if(!wanted.has(label)){node.remove();cache.delete(label);}
+  for(const group of groups)group.hidden=!group.children.length;
   let hint=box.querySelector(":scope > .perf-hint");
   if(sm && sm.hint){
     if(!hint){hint=el("div",{class:"perf-hint"});box.append(hint);}
