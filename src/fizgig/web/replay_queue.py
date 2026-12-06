@@ -25,7 +25,9 @@ IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 def dataset_problem(folder):
     if not folder or not Path(folder).is_dir():
         return "Choose a captioned Krea 2 dataset."
-    images = [p for p in Path(folder).iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXTS]
+    from fizgig.dataset.masks import is_mask_file
+    images = [p for p in Path(folder).iterdir()
+              if p.is_file() and p.suffix.lower() in IMAGE_EXTS and not is_mask_file(p)]
     if len(images) < 25:
         return "Use at least 25 pictures in the dataset root for 5 warmup and 20 measured updates."
     missing = [p.name for p in images if not p.with_suffix(".txt").is_file()]

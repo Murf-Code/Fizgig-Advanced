@@ -29,3 +29,16 @@ def test_dataset_gate(tmp_path):
         (tmp_path / f"{i}.png").touch()
         (tmp_path / f"{i}.txt").touch()
     assert not replay_queue.dataset_problem(str(tmp_path))
+
+
+def test_dataset_gate_excludes_mask_sidecars(tmp_path):
+    for i in range(24):
+        (tmp_path / f"{i}.png").touch()
+        (tmp_path / f"{i}.txt").touch()
+        (tmp_path / f"{i}-masklabel.png").touch()
+    assert "at least 25" in replay_queue.dataset_problem(str(tmp_path))
+    (tmp_path / "24.jpg").touch()
+    (tmp_path / "24-MASKLABEL.PNG").touch()
+    assert "24.jpg" in replay_queue.dataset_problem(str(tmp_path))
+    (tmp_path / "24.txt").touch()
+    assert not replay_queue.dataset_problem(str(tmp_path))
