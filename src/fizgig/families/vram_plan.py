@@ -120,8 +120,8 @@ def _int_arg(args, key, default, minimum=1):
     return value if type(value) is int and value >= minimum else default
 
 
-def _state_inventory(factors, opt, args):
-    """Bytes of explicit persistent optimizer tensors for FP32 LoRA factors.
+def _state_inventory(factors, opt, args, *, factor_itemsize=4):
+    """Bytes of modeled persistent optimizer tensors (conservative where unqualified).
     bnb 0.50.2 uses blocksize 256, per-factor threshold and shared codebooks.
     Paged state is charged as resident. Python metadata/allocator overhead excluded.
     """
@@ -151,7 +151,9 @@ def _state_inventory(factors, opt, args):
             total += (8 if first else 4)*n + 8*sliced
         elif opt in ("automagic3", "automagic4"):
             window = min(64, max(2, _int_arg(args, "polarity_history", 8, 0)))
-            total += window*((n+7)//8) + 4*(a+b+1)
+            # Automagic's packed history is uint8, row/column moments use
+            # p.dtype and the per-parameter LR mirror is FP32.
+            total += window*((n+7)//8) + factor_itemsize*(a+b) + 4
             if opt == "automagic4":
                 total += 8  # one per-parameter sensitivity scalar plus conservative group share
         else:
@@ -164,10 +166,12 @@ def _state_inventory(factors, opt, args):
 
 
 def factor_storage_bytes(desc, optimizer):
-    """Qualified native factor storage; unverified optimizer layouts stay conservative."""
-    opt = str(optimizer or "").strip().lower()
-    return 2 if (getattr(desc, "trainable_dtype", "fp32") == "bf16"
-                 and opt in ("muon_me", "adamw_me", "lion_me", "ademamix_me", "puresoap")) else 4
+    """The family owns parameter/gradient dtype, independently of optimizer state.
+
+    FamilyLoRA.add_trainable uses desc.trainable_dtype for all LoRA factors.
+    State and scratch estimates remain conservative where not qualified.
+    """
+    return 2 if getattr(desc, "trainable_dtype", "fp32") == "bf16" else 4
 
 
 def ema_shadow_gb(shapes, rank):
@@ -186,7 +190,7 @@ def adapter_gb(shapes, rank, optimizer, *, optimizer_args="", factor_itemsize=4)
     factors = _factor_shapes(shapes, rank)
     if factor_itemsize not in (2, 4):
         raise ValueError("unsupported factor storage size")
-    total = 2*factor_itemsize*sum(a*b for a,b in factors) + _state_inventory(factors, opt, args)
+    total = 2*factor_itemsize*sum(a*b for a,b in factors) + _state_inventory(factors, opt, args, factor_itemsize=factor_itemsize)
     if opt in ("lion_me", "ademamix_me"):
         from fizgig.training.optimizer_me import RECIPES, bounded_payload
         total += bounded_payload((a*b for a,b in factors), RECIPES[opt][1])
