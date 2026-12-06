@@ -2077,8 +2077,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             for i, c in enumerate(conds):
                 shapes.setdefault(tuple((k, tuple(v.shape)) for k, v in c.items() if torch.is_tensor(v)), []).append(i)
             groups = [(ix, driver.stack_conds([conds[i] for i in ix])) for ix in shapes.values()]
-        if global_replay and len(groups) != 1:
-            raise RuntimeError("Batched Krea 2 replay requires compatible cached conditioning shapes; recache captions.")
+        if (global_replay or refined_base is not None) and len(groups) != 1:
+            raise RuntimeError("Batched Krea 2 replay/Refined INT4 requires compatible cached conditioning shapes; recache captions.")
         lm = _loss_mask(batch)
         total, ts = 0.0, []
         per, raw, tpic = [None] * n, [None] * n, [None] * n      # each picture's own, in the batch's order
@@ -4089,9 +4089,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if _batched_krea:
             if _window_images <= 0:
                 raise RuntimeError("Batched Krea 2 update has no retained images")
-            for p in params:
-                if p.grad is not None:
-                    p.grad.div_(_window_images)
+            if accum > 1:
+                for p in params:
+                    if p.grad is not None:
+                        p.grad.div_(_window_images)
             _window_images = 0
         if ftr is not None and ftr.fused is not None:
             pending = 0                    # every parameter already stepped from its own gradient hook
@@ -4958,10 +4959,13 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                         phase.mark("forward_prepare")
                     if _batched_krea:
                         _count = len(_kept)
+                        # Accumulation 1 already has the final denominator. Avoid
+                        # multiplying and dividing around BF16 backward in that case.
+                        _sum_scale = _count if accum > 1 else 1
                         if global_replay:
-                            driver.backward_training_loss(float(_fw) * _count, coefficients=_coeff)
+                            driver.backward_training_loss(float(_fw) * _sum_scale, coefficients=_coeff)
                         else:
-                            (_scaled * _count).backward()
+                            (_scaled * _sum_scale).backward()
                         _window_images += _count
                     elif getattr(driver, "manual_loss_backward", False):
                         if _wb is not None:
