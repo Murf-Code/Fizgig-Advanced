@@ -4473,7 +4473,6 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     best_tracker = None
     best_auto_path = best_auto_meta = ""
     best_auto_previous = None
-    import uuid
     best_run_id = os.environ.get("FIZGIG_RUN_ID") or uuid.uuid4().hex
     if best_checkpoint_mode != "off":
         if ftr is not None or slider or share_worker or (best_checkpoint_mode == "validation" and validator is None):

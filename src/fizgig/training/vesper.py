@@ -65,7 +65,12 @@ def recipe_problems(*, args, selective, compensation, finetune, accumulation, ra
     need(canonical, "use the validated compact optimizer arguments.")
     need(plain_lora and not finetune, "requires ordinary LoRA down/up factor pairs (not LoKR, slider, edit or fine-tune).")
     need(not compensation, "Selective LR compensation must be off.")
-    need(equal(accumulation, 1), "Gradient accumulation must be 1.")
+    try:
+        count = float(accumulation)
+        valid_accum = math.isfinite(count) and count >= 1 and count.is_integer()
+    except (TypeError, ValueError, OverflowError):
+        valid_accum = False
+    need(valid_accum, "Gradient accumulation must be a positive whole number.")
     try:
         starting_rate = float(rate)
         valid_rate = math.isfinite(starting_rate) and starting_rate > 0

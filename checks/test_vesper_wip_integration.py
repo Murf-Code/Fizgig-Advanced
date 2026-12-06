@@ -31,7 +31,7 @@ def test_resume_accum_is_initialized_before_real_trainer_guard():
     ({"NETWORK_TYPE": "LoKR"}, "ordinary LoRA"),
     ({"LEARNING_RATE": "0"}, "Learning rate"),
     ({"LEARNING_RATE": "nan"}, "Learning rate"),
-    ({"GRADIENT_ACCUMULATION": "2"}, "Gradient accumulation"),
+    ({"GRADIENT_ACCUMULATION": "1.5"}, "Gradient accumulation"),
     ({"FAMILY_EMA": "Off"}, "EMA"),
     ({"LR_WARMUP_STEPS": "1"}, "constant LR schedule"),
 ])
@@ -49,6 +49,8 @@ def test_launch_refuses_incompatible_vesper(tmp_path, changes, message):
                              image_folder=str(tmp_path), cache_root=str(tmp_path), samples_dir=str(tmp_path))
         return [e for e in launch.start_problems(desc, inputs) if e.startswith("Vesper-ME:")]
     assert problems(values) == []
+    for accum in ("2", "4"):
+        assert problems({**values, "GRADIENT_ACCUMULATION": accum}) == []
     assert any(message in e for e in problems({**values, **changes}))
     for lr in (".004", ".005", ".006", "0.00025"):
         assert problems({**values, "LEARNING_RATE": lr}) == []
