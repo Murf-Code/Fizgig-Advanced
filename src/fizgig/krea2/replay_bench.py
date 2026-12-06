@@ -79,6 +79,8 @@ class ReplayBench:
         self.warmup = max(1, int(os.getenv("FIZGIG_REPLAY_WARMUP", "5")))
         self.count = max(1, int(os.getenv("FIZGIG_REPLAY_STEPS", "20")))
         self.parity = mode.startswith("parity-")
+        self.parity_at = max(1, int(os.getenv("FIZGIG_REPLAY_PARITY_AT", "1")))
+        self.local_steps = 0
         self.rows = []
         self.index = 0
         self.output_dir = Path(output_dir)
@@ -87,7 +89,10 @@ class ReplayBench:
                     mode, self.warmup, self.count, self.parity)
 
     def begin(self, step, keys):
-        if self.index >= self.warmup + self.count or (self.parity and self.index):
+        self.local_steps += 1
+        if self.parity and self.local_steps != self.parity_at:
+            return None
+        if not self.parity and self.index >= self.warmup + self.count:
             return None
         self.driver._replay_capture_inputs = self.parity
         self.driver._replay_transfers = ReplayTransfers(self.device) if self.mode == "diagnostic" else None
@@ -97,7 +102,8 @@ class ReplayBench:
         torch.cuda.reset_peak_memory_stats(self.device)
         free, total = torch.cuda.mem_get_info(self.device)
         self.index += 1
-        return (time.perf_counter(), step, self.index, int(free), int(total),
+        return (time.perf_counter(), step, self.index, int(free), int(total), time.time(),
+                self.driver.selective_state_dict() if self.driver.selective_global_replay else None,
                 hashlib.sha256(repr(keys).encode()).hexdigest())
 
     def capture(self, token, loss):
@@ -108,7 +114,7 @@ class ReplayBench:
                  for n,p in self.dit.named_parameters() if p.requires_grad}
         artifact = dict(initial_sha256=self.initial,
                         input_sha256=self.driver._replay_input_sha256,
-                        item_sha256=token[-1], loss=float(loss.detach().cpu()),
+                        item_sha256=token[-1], selective_before=token[-2], loss=float(loss.detach().cpu()),
                         gradients=grads)
         path = self.output_dir / ("replay-" + self.mode + ".pt")
         torch.save(artifact, path)
@@ -117,11 +123,12 @@ class ReplayBench:
     def finish(self, token, loss, selective_state):
         if token is None:
             return
-        start, step, index, free0, total, item = token
+        start, step, index, free0, total, wall_begin, selective_before, item = token
         torch.cuda.synchronize(self.device)
         seconds = time.perf_counter() - start
         free1, _ = torch.cuda.mem_get_info(self.device)
         row = dict(mode=self.mode, step=step, index=index, warm=index>self.warmup,
+                   wall_begin=wall_begin, wall_end=time.time(), selective_before=selective_before,
                    seconds=seconds, item_sha256=item,
                    loss=float(loss.detach().cpu()),
                    allocated_peak_bytes=torch.cuda.max_memory_allocated(self.device),
@@ -140,7 +147,8 @@ class ReplayBench:
                            median_seconds=statistics.median(r["seconds"] for r in warm),
                            allocated_peak_bytes=max(r["allocated_peak_bytes"] for r in warm),
                            reserved_peak_bytes=max(r["reserved_peak_bytes"] for r in warm),
-                           boundary_min_free_bytes=min(r["boundary_min_free_bytes"] for r in warm))
+                           boundary_min_free_bytes=min(r["boundary_min_free_bytes"] for r in warm),
+                           wall_begin=warm[0]["wall_begin"], wall_end=warm[-1]["wall_end"])
             logger.info("[replay-bench-summary] %s", json.dumps(summary))
             path = self.output_dir / ("replay-" + self.mode + ".json")
             path.write_text(json.dumps(dict(summary=summary, rows=self.rows), indent=2), encoding="utf-8")
