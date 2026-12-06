@@ -497,7 +497,8 @@ SETTING_PREFS = ("lora_output_dir", "profiles_dir", "cache_dir", "input_lora_dir
 
 
 def load_prefs() -> dict:
-    p = {**PREF_DEFAULTS, **_read_json(PREFS_FILE)}
+    p = {**PREF_DEFAULTS, **user_data.read_training_prefs(
+        PREFS_FILE, default_margin=launch.RECLAIM_PREF_DEFAULTS["vram_margin_gb"])}
     # Normalize legacy bool strings so Preferences reflects the trainer's state (upstream f246dbe80).
     for key in ("send_only_block_swap", "pin_block_swap", "blur_nsfw_samples"):
         p[key] = "0" if str(p.get(key, "0")).strip().lower() in ("false", "0", "off", "no", "") else "1"

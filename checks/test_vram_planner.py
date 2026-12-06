@@ -145,10 +145,12 @@ def test_nothing_fits_never_picks_an_nf4_that_cannot_fit():
 
 
 def test_the_margin_is_a_preference_passed_to_the_trainer(tiny, tmp_path):
-    assert launch.RECLAIM_PREF_DEFAULTS["vram_margin_gb"] == "1.5"
-    assert launch.vram_margin_flags({}) == [] and launch.vram_margin_flags({"vram_margin_gb": "1.5"}) == []
+    assert launch.RECLAIM_PREF_DEFAULTS["vram_margin_gb"] == "0.3"
+    assert launch.vram_margin_flags({}) == [] and launch.vram_margin_flags({"vram_margin_gb": "0.3"}) == []
+    assert launch.vram_margin_flags({"vram_margin_gb": "1.5"}) == ["--vram_margin_gb", "1.5"]
+    assert vram_plan.margin(None) == vram_plan.margin("") == vram_plan.margin("nan") == 0.3
     assert launch.vram_margin_flags({"vram_margin_gb": "3"}) == ["--vram_margin_gb", "3"]
-    assert launch.clean_reclaim_prefs({"vram_margin_gb": ""})["vram_margin_gb"] == "1.5"
+    assert launch.clean_reclaim_prefs({"vram_margin_gb": ""})["vram_margin_gb"] == "0.3"
     assert launch.clean_reclaim_prefs({"vram_margin_gb": "0"})["vram_margin_gb"] == "0"
     for bad in ("lots", "-1", "20"):
         try:
@@ -529,12 +531,26 @@ def test_shared_auto_joint_budget_prefers_packed_only_when_native_cannot_fit(tmp
     run = dict(dit_path=str(raw), network_type="lora", network_dim=32,
                optimizer_type="muon_me", ema_decay=.98, global_replay=True,
                refined_auto=True, refined_archive=str(packed))
-    def plan(host, gpu=24., swap=-1, rank=32, mp=1., precision="auto"):
+    def plan(host, gpu=24., swap=-1, rank=32, mp=1., precision="auto", pictures=1):
         monkeypatch.setattr(hardware_plan, "host_memory_snapshot",
             lambda: {"host_available_gib": host, "host_total_gib": 32. if host <= 32 else 64.})
         return vram_plan.shared_plan(desc, object(), precision, swap, run={**run, "network_dim": rank},
-            megapixels=mp, free_gb=gpu, card_gb=32., margin_gb=1.5,
+            megapixels=mp, pictures=pictures, free_gb=gpu, card_gb=32., margin_gb=1.5,
             use_history=False, include_adapter=False)
+    for precision in ("int8", "refined_int4"):
+        # Native fixed batch 1 historically uses the legacy planner, so compare
+        # only joint multi-image plans here; neither may hide the host costs.
+        two = plan(48., gpu=40., swap=26, precision=precision, pictures=2)
+        four = plan(48., gpu=40., swap=26, precision=precision, pictures=4)
+        assert two["provisional"] and four["provisional"]
+        assert two["total_gb"] < four["total_gb"]
+        # Full RAW load can dominate the whole-run host peak. Train phase
+        # must grow, while the maximum over phases must not decrease.
+        assert two["host_peak_gib"] <= four["host_peak_gib"]
+        assert two["phase_peaks"]["train"]["host_gib"] < four["phase_peaks"]["train"]["host_gib"]
+        assert not two["manual_vram_advisory"]
+        assert two["storage_components"]["host_replay_modeled_gib"] * 2 == four["storage_components"]["host_replay_modeled_gib"]
+        assert not plan(4., gpu=40., precision=precision, pictures=2)["fits"]
     tight = plan(19.)
     assert tight["provisional"] and tight["fits"] and tight["host_fit"]
     assert tight["precision"] == "refined_int4" and tight["swap"] == 0
@@ -548,6 +564,20 @@ def test_shared_auto_joint_budget_prefers_packed_only_when_native_cannot_fit(tmp
         hardware_plan.enforce_launch_assessment(impossible)
 
 
+    # The selection policy covers higher workloads even though the 1 GiB
+    # compact Vesper trial does not. Inspect the actual shared planner call.
+    original_choose = hardware_plan.choose_replay_estimate
+    policy_calls = []
+    def capture_policy(candidates, budget, **kwargs):
+        policy_calls.append(kwargs)
+        return original_choose(candidates, budget, **kwargs)
+    monkeypatch.setattr(hardware_plan, "choose_replay_estimate", capture_policy)
+    for rank, mp in ((64, 1.), (32, 1.5), (64, 1.5)):
+        requested = plan(48., gpu=24., rank=rank, mp=mp)
+        assert policy_calls[-1]["pressure_trial"] is True
+        assert requested["runtime_allowance_gib"] == hardware_plan.REPLAY_DEVICE_ALLOWANCE_GIB
+        assert requested["fits"]
+        assert requested["precision"] == "int8"
     # Compare a fixed packed layout so that a different swap decision
     # cannot hide workload growth. Larger cards may select larger ranks.
     baseline = plan(48., gpu=24., swap=26, precision="refined_int4")
@@ -668,6 +698,37 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
         return vram_plan.shared_plan(desc,driver,"refined_int4",n,run=run,megapixels=1.,
                                      free_gb=10.8,card_gb=12.,margin_gb=1.0,use_history=False)
     results = [estimate(n) for n in range(27)]
+    # Cold-start trial: actual compact Vesper recipe, no history.
+    # Verify the exact same phase budget is used for a manual candidate
+    # and Auto, and that no candidate can bypass either memory constraint.
+    trial = {**run, "optimizer_type":"lora_tsd",
+             "optimizer_args":"research_r13=compact budget=snr_inv",
+             "ema_decay":.98, "selective_global_replay":True}
+    for host_total, host_free in ((32.,25.), (64.,42.)):
+        monkeypatch.setattr(hardware_plan,"host_memory_snapshot",
+            lambda: {"host_available_gib":host_free,"host_total_gib":host_total})
+        for gpu_free in (7.,10.8,15.,22.):
+            for precision in ("refined_int4", "int8"):
+                recipe = {**trial,"refined_auto_resolved":precision=="int8"}
+                def cold(n):
+                    return vram_plan.shared_plan(desc,driver,precision,n,run=recipe,
+                        megapixels=1.,free_gb=gpu_free,card_gb=gpu_free+1.,
+                        margin_gb=.75,use_history=False,previews=True)
+                auto = cold(-1)
+                manual = [cold(n) for n in range(27)]
+                fitting = [p for p in manual if p["fits"]]
+                assert auto["runtime_allowance_gib"] == 1.
+                assert not any(auto["corrections"].values())
+                if fitting:
+                    assert auto["fits"] and auto["swap"] == min(p["swap"] for p in fitting)
+                    assert auto["total_gb"] <= gpu_free
+                    assert auto["host_peak_gib"] <= host_free
+                    assert auto["total_gb"] == manual[auto["swap"]]["total_gb"]
+                else:
+                    assert not auto["fits"]
+    monkeypatch.setattr(hardware_plan,"host_memory_snapshot",
+        lambda: {"host_available_gib":42.83,"host_total_gib":63.90})
+
     for n, result in enumerate(results):
         assert result["swap"]==n and result["provisional"] and result["total_gb"]>0
         storage = result["display_storage_components"]

@@ -153,9 +153,28 @@ const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default
     }
   }
   await page.locator("#tab-training").evaluate(n=>n.style.width="800px");
-  const pigeon=await page.locator("#runLoss .fg-wait-pigeon").evaluate(n=>({width:n.getBoundingClientRect().width,height:n.getBoundingClientRect().height,plotHeight:n.closest(".fg-wait-plot").getBoundingClientRect().height}));
-  assert.ok(Math.abs(pigeon.width-166.4)<1,JSON.stringify(pigeon));
-  assert.ok(pigeon.height>0&&pigeon.height<pigeon.plotHeight,JSON.stringify(pigeon));
+  // The combined graph now gives the mascot the whole right half, with the
+  // waiting message centered independently in the left half.
+  for (const width of [800,420]) {
+    await page.locator("#tab-training").evaluate((n,w)=>n.style.width=w+"px",width);
+    const pigeon=await page.locator("#runLoss .fg-wait-pigeon").evaluate(n=>{
+      const r=n.getBoundingClientRect(),p=n.closest(".fg-wait-plot").getBoundingClientRect();
+      const c=n.parentElement.getBoundingClientRect(),l=n.parentElement.querySelector(".fg-wait-message").getBoundingClientRect();
+      const frames=[...n.querySelectorAll(".fg-pigeon-frame")].map(f=>{
+        const b=f.getBoundingClientRect();
+        return Math.abs(b.x-r.x)<1&&Math.abs(b.y-r.y)<1&&Math.abs(b.width-r.width)<1&&Math.abs(b.height-r.height)<1&&getComputedStyle(f).objectFit==="contain";
+      });
+      return {width:r.width,height:r.height,plotWidth:p.width,plotHeight:p.height,contentWidth:c.width,contentHeight:c.height,
+        right:Math.abs(r.x-(c.x+c.width/2))<1,top:Math.abs(r.y-c.y)<1,
+        labelCentered:Math.abs(l.x+l.width/2-(c.x+c.width/4))<2&&Math.abs(l.y+l.height/2-(c.y+c.height/2))<2,
+        frames:frames.length===8&&frames.every(Boolean)};
+    });
+    assert.ok(pigeon.width>0&&pigeon.height>0,JSON.stringify(pigeon));
+    assert.ok(Math.abs(pigeon.contentWidth-pigeon.plotWidth)<3&&Math.abs(pigeon.contentHeight-pigeon.plotHeight)<3,JSON.stringify(pigeon));
+    assert.ok(Math.abs(pigeon.width-pigeon.contentWidth/2)<1&&Math.abs(pigeon.height-pigeon.contentHeight)<1,JSON.stringify(pigeon));
+    assert.ok(pigeon.right&&pigeon.top&&pigeon.labelCentered&&pigeon.frames,JSON.stringify(pigeon));
+  }
+  await page.locator("#tab-training").evaluate(n=>n.style.width="800px");
   await page.emulateMedia({reducedMotion:"reduce"});
   assert.equal(await page.locator("#runLoss .lg-metric").count(),5);
   assert.deepEqual(await page.locator("#runLoss .lg-metric b").allTextContents(),["","","","",""]);

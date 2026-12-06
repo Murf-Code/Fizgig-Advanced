@@ -6347,6 +6347,17 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 .vram-spill-muted { color:var(--text-secondary); }
 .total-vram-detail { font-size:11px; color:var(--text-secondary); }
 .total-vram-detail summary { cursor:pointer; }
+.total-vram-detail > summary { padding:7px 9px; border:1px solid var(--border); border-radius:6px; color:var(--text-primary); font-weight:600; }
+.total-vram-detail > summary:hover, .launch-memory-advanced > summary:hover { color:var(--text-primary); background:var(--surface-hover,transparent); }
+.launch-memory-compact { display:grid; gap:6px; padding:8px 2px; }
+.launch-memory-compact .block-memory-row { gap:12px; }
+.launch-memory-track { height:5px; border-radius:4px; overflow:hidden; background:var(--border); }
+.launch-memory-fill { height:100%; border-radius:4px; background:var(--accent); }
+.launch-memory-fill.over { background:var(--danger,#e66b73); }
+.launch-memory-policy { border-top:1px solid var(--border); margin-top:3px; }
+.launch-memory-advanced { border-top:1px solid var(--border); padding:7px 2px 0; }
+.launch-memory-advanced > summary { padding:4px 0; }
+.launch-memory-advanced > div { margin-top:5px; }
 .total-vram-detail[open] > div { margin-top:4px; }
 
 /* One compact memory panel, three selectable views. Retained nodes slide between estimates. */
@@ -7258,8 +7269,59 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training .training-mode-page:has(input:checked) .training-mode-face { opacity:1; transform:none; transition-delay:95ms; }
 @media(prefers-reduced-motion:reduce) { #tab-training :is(.training-mode-page,.training-mode-edge,.training-mode-face) { transition:none!important; } }
 
-/* Compact data settings popup, sharing the model dialog design. */
-#tab-training .training-data-dialog { width:min(620px,calc(100vw - 24px),max(65vw,420px)); max-height:min(850px,calc(100dvh - 24px),max(65dvh,360px)); }
+/* Data & captions uses the same sizing, surfaces and theme as Training &
+   model. Its own content width determines the columns, not the obscured
+   training page behind the top-layer dialog. */
+#tab-training .training-data-dialog .training-model-dialog-body {
+  container:training-data / inline-size;
+}
+#tab-training .training-data-dialog .training-more-folder > .section-card {
+  grid-column:1/-1; border-left:1px solid var(--border); min-width:0;
+}
+#tab-training #trainingForm .training-data-dialog :is(#sec-masks,#sec-captions,#sec-subjects) > .card-content:not(.collapsed) {
+  grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px 16px;
+  padding:14px 16px 16px; align-items:start;
+}
+#tab-training .training-data-dialog :is(#sec-masks,#sec-captions,#sec-subjects) .form-row {
+  min-width:0;
+}
+#tab-training .training-data-dialog :is(#sec-masks,#sec-captions,#sec-subjects) .form-row.kind-check {
+  align-self:start; padding:10px 12px; border:1px solid var(--border);
+  border-radius:var(--radius-sm); background:var(--bg-raised);
+}
+#tab-training .training-data-dialog :is(#sec-masks,#sec-captions,#sec-subjects) .form-row.kind-check:has(input:checked) {
+  border-color:var(--accent-border);
+}
+#tab-training .training-data-dialog :is(#sec-masks,#sec-captions,#sec-subjects) .form-row.kind-check .checkbox-label {
+  font-weight:600; line-height:1.35;
+}
+#tab-training .training-data-dialog :is(#sec-masks,#sec-captions,#sec-subjects) .form-row .field-row > :is(input,select,textarea) {
+  min-width:0; max-width:100%; box-sizing:border-box;
+}
+#tab-training .training-data-dialog #sec-subjects .radio-row label {
+  white-space:normal; overflow-wrap:anywhere; max-width:100%; box-sizing:border-box;
+}
+#tab-training .training-data-dialog #sec-subjects > .card-content > :is(.sec-video-compact,.form-row[data-key="_subjects_intro"],.form-row[data-key="FAMILY_SUBJECTS"],.form-row[data-key="_subject1_folder"]) {
+  grid-column:auto; min-width:0;
+}
+/* The per-subject caption examples are informational, rather than an
+   amber warning. Actual validation and compatibility notes keep their
+   existing styling; no note text or settings are removed. */
+#tab-training .training-data-dialog #sec-subjects .form-row:is([data-key="_subject1_as"],[data-key="_subject2_as"],[data-key="_subject3_as"],[data-key="_subject4_as"]) {
+  grid-column:1/-1;
+}
+#tab-training .training-data-dialog #sec-subjects .form-row:is([data-key="_subject1_as"],[data-key="_subject2_as"],[data-key="_subject3_as"],[data-key="_subject4_as"]) .row-note.note-lines:not(:empty) {
+  background:var(--bg-inset); border-color:var(--border); color:var(--text-secondary);
+  overflow-wrap:anywhere; padding:10px 12px;
+}
+@container training-data (max-width:540px) {
+  #tab-training #trainingForm .training-data-dialog :is(#sec-masks,#sec-captions,#sec-subjects) > .card-content:not(.collapsed) {
+    grid-template-columns:minmax(0,1fr); gap:8px; padding:10px 12px 12px;
+  }
+  #tab-training .training-data-dialog #sec-subjects > .card-content > :is(.sec-video-compact,.form-row[data-key="_subjects_intro"],.form-row[data-key="FAMILY_SUBJECTS"],.form-row[data-key="_subject1_folder"]) {
+    grid-column:1/-1;
+  }
+}
 
 /* Interpolate the full-border overlay independently of the live pointer glow. */
 @property --fg-near-hover {
@@ -7427,8 +7489,18 @@ body:has(.caption-removal-backdrop){overflow:hidden}
   #tab-training .fg-pigeon-frame:first-child { opacity:1; }
 }
 #tab-training .fg-startup-combined .fg-wait-content { width:100%; height:100%; min-height:0; }
-#tab-training .fg-startup-combined .fg-wait-pigeon { flex:0 1 auto; max-height:min(22.4vh,calc(100% - 28px)); }
+/* Full-height mascot and centered status occupy separate halves of the
+   combined graph. Leave the other graph placeholders unchanged. */
+#tab-training .fg-startup-combined .fg-wait-content:has(> .fg-wait-pigeon) {
+  position:absolute; inset:0; display:grid; grid-template-columns:repeat(2,minmax(0,1fr));
+  grid-template-rows:minmax(0,1fr); place-items:center; gap:0; padding:0; }
+#tab-training .fg-startup-combined .fg-wait-pigeon {
+  grid-column:2; grid-row:1; width:100%; height:100%; max-height:none; min-width:0;
+  display:grid; place-items:center; }
 #tab-training .fg-startup-combined .fg-wait-message { flex:none; }
+#tab-training .fg-startup-combined .fg-wait-content:has(> .fg-wait-pigeon) > .fg-wait-message {
+  grid-column:1; grid-row:1; max-width:100%; min-width:0; padding:0 8px;
+  box-sizing:border-box; overflow-wrap:anywhere; text-align:center; }
 #tab-training .fg-startup-log-link { margin-top:3px; }
 #tab-training .fg-training-placeholder + * { min-width:0; }
 #tab-training #runImageLoss > .fg-wait-plot { min-height:150px; }
@@ -7490,7 +7562,9 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training .fg-signal-field.is-live[data-signal-style="digital-waterfall"] .fg-signal-column > span {
   animation-name:fg-digital-waterfall; animation-duration:4.2s; animation-timing-function:steps(1,end);
 }
-#tab-training .fg-signal-field[data-signal-style="digital-waterfall"] .fg-signal-column { opacity:.85; }
+/* Mirror the waterfall's row positions, not the glyphs or animation clock.
+   The shared reverse playback remains intact for the other signal styles. */
+#tab-training .fg-signal-field[data-signal-style="digital-waterfall"] .fg-signal-column { flex-direction:column-reverse; opacity:.85; }
 #tab-training .fg-signal-field.is-live[data-signal-style="digital-waveform"] .fg-signal-column > span {
   animation-duration:19.33s; animation-delay:var(--wave-delay); animation-timing-function:steps(1,end);
 }

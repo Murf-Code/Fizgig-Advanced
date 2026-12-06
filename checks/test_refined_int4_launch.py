@@ -66,7 +66,6 @@ def test_refined_manual_form_command_and_native_auto(setup):
 @pytest.mark.parametrize("changes", [
     {"BLOCKS_SWAP": "27"},
     {"OPTIMIZER_TYPE": "unknown.CustomOptimizer"},
-    {"BATCH_SIZE": "2"},
     {"NETWORK_DIM": "0", "NETWORK_ALPHA": "32"},
     {"DATASET_MEGAPIXELS": "0"},
 ])
@@ -347,3 +346,17 @@ def test_history_form_drops_pin_without_mutating_saved_run(tmp_path):
     assert result["values"] == {k: v for k, v in saved.items() if k != archive.PIN_KEY}
     assert archive.pinned_models("krea2", saved) == models
     assert archive.PIN_KEY not in server._draft_values(saved)
+
+
+@pytest.mark.parametrize("batch", [2, 3, 4, 6, 8])
+@pytest.mark.parametrize("method", ["Standard", "Global replay"])
+def test_refined_fixed_batch_launch(setup, batch, method):
+    from fizgig.web.batch_plan import run_for, refined_preview_issue
+    desc, packed, inputs = setup
+    st = inputs(BATCH_SIZE=str(batch), KREA2_TRAINING_METHOD=method)
+    assert launch.batch_size(desc, st) == batch
+    assert not launch.precision_problems(desc, st)
+    run = run_for(desc, st, st["models"])
+    assert refined_preview_issue(desc, st, ("refined_int4", 26, 1., batch), run) is None
+    cmd = launch.train_command(desc, st, launch.LaunchPlan())
+    assert cmd[cmd.index("--precision")+1] == "refined_int4"

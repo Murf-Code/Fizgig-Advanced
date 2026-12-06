@@ -443,10 +443,25 @@ def test_a_single_item_step_in_a_batched_run_trains_alone():
     """Batch size above 1 batches a step only when that step holds more than one item: an H3 clip or voice (always
     a bucket of one) or a bucket's last picture takes the one-item path, not _batch_loss (H3's refuses a clip or a
     voice, ending the run - reported by @mabseyuk)."""
-    import re
+    import ast
     from pathlib import Path
+    from types import SimpleNamespace
     src = (Path(__file__).resolve().parents[1] / "src" / "fizgig" / "families" / "train.py").read_text(encoding="utf-8")
-    assert re.search(r"_many = bsz > 1 and len\(batch\.get\(\"item_keys\"\)", src)
-    assert "if _many:\n                    _frozen_now = _step_freeze(driver.step_frozen_blocks(batch))\n" \
-           "                    loss, _info = _batch_loss(batch, latents)" in src
+    tree = ast.parse(src)
+    assignment = next(n for n in ast.walk(tree) if isinstance(n, ast.Assign)
+                      and any(isinstance(t, ast.Name) and t.id == "_many" for t in n.targets))
+    expr = compile(ast.Expression(assignment.value), "<batch dispatch>", "eval")
+    for special in (False, True):
+        for bsz, count in ((1, 1), (4, 1), (4, 2)):
+            # Only the new Krea2 packed/replay path deliberately uses the
+            # per-image batch objective for singleton tails.
+            batched_krea = special and bsz > 1
+            got = eval(expr, {}, dict(_batched_krea=batched_krea, bsz=bsz,
+                                      batch={"item_keys": list(range(count))},
+                                      latents=SimpleNamespace(shape=(count,))))
+            assert got == (batched_krea or (bsz > 1 and count > 1))
+    dispatch = next(n for n in ast.walk(tree) if isinstance(n, ast.If)
+                    and isinstance(n.test, ast.Name) and n.test.id == "_many")
+    assert any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+               and n.func.id == "_batch_loss" for n in ast.walk(dispatch))
     assert "if bsz > 1 else None" not in src and "and bsz > 1 and _wb" not in src

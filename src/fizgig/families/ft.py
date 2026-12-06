@@ -90,7 +90,7 @@ class FTSpec:
 
 _PREFIX = "diffusion_model."
 # GB the window planner leaves free (Preferences > Training memory's safety margin; the trainer sets it per run)
-MARGIN_GB = 1.5
+MARGIN_GB = 0.3
 
 
 def _lists(spec: FTSpec) -> tuple:

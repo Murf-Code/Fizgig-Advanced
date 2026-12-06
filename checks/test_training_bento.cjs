@@ -18,7 +18,9 @@ assert.ok(css.includes("training-find-pulse 620ms ease-in-out 3"));
 assert.ok(html.includes('class="training-edge-track"'));
 for(const id of ["trainingLogDetail","trainingSummaryDetail","trainingCheckpointsDetail","trainingPreviewsDetail"])assert.ok(html.includes('id="'+id+'"'),id);
 assert.ok(html.indexOf('id="btnPause"')<html.indexOf('id="runLoss"'));
-assert.ok(app.includes("detail.append(...secondary)"));
+assert.ok(app.includes("advanced.append(...secondary)"));
+assert.ok(app.includes("detail.append(compactLaunchDetails(plan,plannerSummary))"));
+assert.ok(app.includes("detail.append(advanced);"));
 assert.ok(app.includes("c.freeHeadroom<0?node=>summary.append(node):diagnostic"));
 assert.ok(!src.includes("cloneNode"));
 console.log("Bento core mapping, original row ownership, full-height leaf target and search reveal checks passed.");
@@ -166,7 +168,7 @@ assert.ok(app.includes('type:"button",class:"training-monitor-tab",disabled:lock
 // The primary visualizer owns the full planner disclosure, not a second card.
 assert.ok(!app.includes('id:"trainingBlockMemoryEstimate"'));
 assert.ok(!css.includes('.training-block-estimate'));
-assert.ok(app.includes('detail.append(memoryPlannerDetails(plan,plannerSummary,{consolidated:true}))'));
+assert.ok(app.includes('advanced.append(memoryPlannerDetails(plan,plannerSummary,{consolidated:true}))'));
 assert.ok(app.includes('!plan.optimizer_only && !consolidated'));
 assert.ok(app.includes('S.state?.kind !== "finetune"'));
 for(const anchor of ['Launch budget (with allowances)','Launch budget breakdown','Maximum staged transfer pool','Modeled CPU replay snapshots','Insufficient system RAM'])assert.ok(app.includes(anchor));
@@ -184,7 +186,10 @@ assert.ok(css.includes('.training-mode-page:has(input:disabled)'));
 assert.ok(css.includes(':is(.training-mode-page,.training-mode-edge,.training-mode-face) { transition:none!important; }'));
 
 // Data and captions use the existing modal idiom, with a mask-only label when appropriate.
-assert.ok(src.includes('id:"trainingDataOpen"'));
+assert.ok(src.includes('body.append(el("button",{type:"button",id:"trainingDataOpen"'));
+assert.ok(!src.includes('body.prepend(el("button",{type:"button",id:"trainingDataOpen"'));
+assert.ok(src.indexOf('for(const key of def.keys)trainingCoreSlot(host,key,body);') <
+          src.indexOf('body.append(el("button",{type:"button",id:"trainingDataOpen"'));
 assert.ok(src.includes('id:"trainingDataDialog"'));
 assert.ok(app.includes('if(!openTrainingDataDialog())return;'));
 assert.ok(app.includes('if(on)$("trainingDataDialog")?.close()'));
@@ -201,3 +206,14 @@ assert.ok(app.includes('dataFolder.querySelectorAll(".section-card[data-section]
  nodes.trainingForm.inert=false;button.hidden=true;assert.equal(open(),false);
  button.hidden=false;nodes.trainingSettingsLeaf.inert=true;assert.equal(open(),false);
 }
+
+
+// Data & captions shares the model dialog's responsive dimensions and uses
+// only local presentation rules; all three original schema cards remain.
+assert.ok(!/\.training-data-dialog\s*\{[^}]*\b(?:width|max-height):/.test(css));
+assert.match(css,/\.training-data-dialog \.training-model-dialog-body\s*\{\s*container:training-data \/ inline-size/);
+assert.match(css,/\.training-data-dialog \.training-more-folder > \.section-card\s*\{[^}]*border-left:1px solid var\(--border\)/);
+assert.match(css,/@container training-data \(max-width:540px\)\s*\{[\s\S]*?grid-template-columns:minmax\(0,1fr\)/);
+assert.match(css,/\.training-data-dialog[^\n]*\.form-row\.kind-check:has\(input:checked\)\s*\{[^}]*border-color:var\(--accent-border\)/);
+assert.ok(src.includes('sections:["subjects","masks","captions"]'));
+assert.ok(src.includes('class:"training-model-dialog training-data-dialog"'));

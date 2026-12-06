@@ -1317,7 +1317,7 @@ def _state_flags(st):
 RECLAIM_PREF_DEFAULTS = {"auto_reclaim_vram": "1", "reclaim_slowdown": "1.5", "reclaim_slow_steps": "20",
                          "reclaim_warmup_steps": "50", "reclaim_min_free_gb": "0.1", "reclaim_cooldown": "200",
                          "reclaim_max_tries": "3", "send_only_block_swap": "1", "send_only_force": "0", "pin_block_swap": "0",
-                         "vram_margin_gb": "1.5", "background_loading": "1"}
+                         "vram_margin_gb": "0.3", "background_loading": "1"}
 RECLAIM_SETTINGS = (
     ("reclaim_slowdown", "--reclaim_slowdown", 1.5, float),
     ("reclaim_slow_steps", "--reclaim_slow_steps", 20, int),
@@ -1339,10 +1339,10 @@ def clean_reclaim_prefs(changes):
     for tick in ("auto_reclaim_vram", "send_only_block_swap", "send_only_force", "background_loading", "pin_block_swap"):
         if tick in ch:
             ch[tick] = "1" if ch[tick] in (True, "1", 1, "true", "True") else "0"
-    if "vram_margin_gb" in ch:                 # the Auto plan's safety margin: 0 to 8 GB, blank = 1.5
+    if "vram_margin_gb" in ch:                 # the Auto plan's safety margin: 0 to 8 GiB, blank = default
         raw = str(ch["vram_margin_gb"] if ch["vram_margin_gb"] is not None else "").strip()
         if not raw:
-            ch["vram_margin_gb"] = "1.5"
+            ch["vram_margin_gb"] = RECLAIM_PREF_DEFAULTS["vram_margin_gb"]
         else:
             try:
                 n = float(raw)
@@ -1394,7 +1394,7 @@ def background_loading_flags(prefs):
 
 
 def vram_margin_flags(prefs):
-    """Preferences > Training memory > "Safety margin": the GB the Auto plan leaves free (the trainer's default 1.5
+    """Preferences > Training memory > "Safety margin": the GiB the Auto plan leaves free (the trainer's default
     is not passed)."""
     from fizgig.families.vram_plan import DEFAULT_MARGIN_GB, margin
     m = margin((prefs or {}).get("vram_margin_gb", DEFAULT_MARGIN_GB))
@@ -2590,6 +2590,10 @@ def precision_problems(desc, inputs):
         problem = krea2_swap_problem(inputs.get("blocks_swap", inputs.get("BLOCKS_SWAP")))
         if problem:
             return [problem]
+    if (getattr(desc, "key", "") == "krea2" and batch_size(desc, inputs) > 1
+            and prec not in ("auto", "int8", "refined_int4")
+            and "training_method=global_replay" in option_tokens(desc, inputs)[0]):
+        return ["Batched Krea 2 replay requires Native INT8 or Refined INT4."]
     if len(desc.precisions) < 2 or not desc.driver:
         return []
     if prec == "refined_int4":
@@ -2612,9 +2616,8 @@ def precision_problems(desc, inputs):
         if archive and (not os.path.isfile(archive) or os.path.getsize(archive) != ARCHIVE_BYTES):
             errors.append("Refined INT4 archive is missing or has the wrong size. Set the locked local file in Preferences.")
         if (ft_on(desc, inputs) or slider_on(desc, inputs) or edit_on(desc, inputs)
-                or batch_size(desc, inputs) != 1
                 or str(inputs.get("NETWORK_TYPE") or "").startswith("LoKR")):
-            errors.append("Refined INT4 qualification needs ordinary batch-1 LoRA training.")
+            errors.append("Refined INT4 qualification needs ordinary fixed-batch LoRA training.")
         return errors
     if ft_on(desc, inputs) or prec == "auto":
         return []

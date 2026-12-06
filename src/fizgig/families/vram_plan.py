@@ -16,7 +16,7 @@ cautious one), plus LEARN_HEADROOM_GB when it lowers the plan. Runs of the same 
 optimizer count first, then the same model and precision, then the same model at another precision (half of a
 lowering only). A run that renders previews only lowers its plan from runs whose previews were measured (the
 figures are the preview's peak on most families). The small card's reserve and the safety margin (Preferences >
-Training memory, default 1.5 GB) stay on top of all of it. Kept in user_data/vram_history.json.
+Training memory, default 0.3 GiB) stay on top of all of it. Kept in user_data/vram_history.json.
 """
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ import time
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MARGIN_GB = 1.5
+DEFAULT_MARGIN_GB = 0.3
 TRAIN_MEMORY_RECIPE = (16, "adamw8bit")      # (rank, optimizer) the train_memory figures were measured with
 CORRECTION_DOWN_GB = 6.0                     # a learned correction lowers the figures by at most this
 LEARN_HEADROOM_GB = 0.3                      # a lowering stops this far above the highest measured peak
@@ -623,6 +623,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     raw_gib = 0.
     delta = 0.
     optimizer_growth = 0.
+    calibrated_replay = False
     selective = bool(run.get("selective_global_replay", getattr(driver, "selective_global_replay", False)))
     from fizgig.krea2.refined_int4_archive import packed_optimizer_supported
     selector_anchor = selector_block = 0.
@@ -641,8 +642,8 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 archive_path=run.get("refined_archive"), global_replay=bool(run.get("global_replay")),
                 selective=selective, optimizer=str(opt), swap=swap, allow_auto_swap=True,
                 auto_batch=bool(run.get("auto_batch")), auto_reclaim=bool(run.get("auto_reclaim")))
-            if pictures != 1 or str(network).lower() != "lora":
-                raise ValueError("Refined INT4 requires ordinary fixed batch-1 LoRA")
+            if type(pictures) is not int or pictures < 1 or str(network).lower() != "lora":
+                raise ValueError("Refined INT4 requires ordinary fixed-batch LoRA")
             if not available_archive(run.get("refined_archive")):
                 raise ValueError("Refined INT4 archive is missing or has the wrong size")
         except ValueError as exc:
@@ -651,10 +652,11 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                     (precision == "refined_int4" or run.get("refined_auto") or run.get("refined_auto_resolved")))
     full_joint_inventory = (target_inventory(driver, dit, global_replay=True)
                             if packed_joint and not run.get("global_replay") else inventory)
-    if (desc.key == "krea2" and full_joint_inventory is not None and inventory is not None and pictures == 1
+    batched_native = desc.key == "krea2" and pictures > 1 and bool(run.get("global_replay")) and precision in ("auto", "int8")
+    if (desc.key == "krea2" and full_joint_inventory is not None and inventory is not None and pictures >= 1
             and math.isfinite(megapixels) and megapixels > 0
             and (precision == "refined_int4" or (precision == "auto" and run.get("refined_auto"))
-                 or (precision == "int8" and run.get("refined_auto_resolved")))):
+                 or (precision == "int8" and run.get("refined_auto_resolved")) or batched_native)):
         from fizgig.krea2.refined_int4_archive import available_archive, auto_device_supported
         try:
             raw_gib = os.path.getsize(dit)/2**30
@@ -662,7 +664,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
             raw_gib = 0.
         refined_ok = (precision in ("int8", "refined_int4") or
                       (not packed_problem and available_archive(run.get("refined_archive")) and auto_device_supported()))
-        if refined_ok and raw_gib > 0:
+        if (refined_ok or batched_native) and raw_gib > 0:
             # The empirical anchor already includes rank32 Muon-ME and EMA.
             # Only charge additional workspace/residency above that recipe.
             anchor_extra, _ = extra_gb(desc, dit, "lora", 32, "muon_me", ema=True,
@@ -686,9 +688,20 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 # requested optimizer cannot lower the conservative native floor.
                 floor = max(extra, anchor_extra, ref_extra if include_adapter else 0.)
                 return None if native is None else native + max(0., floor)
+            # Trial only within the measured replay workload envelope. Do not
+            # relax Standard, unfamiliar optimizers, frozen adapters or compile.
+            calibrated_replay = bool(pictures == 1 and include_adapter and run.get("global_replay")
+                and int(rank) == 32 and 0.95 <= megapixels <= 1.05
+                and ema and not run.get("context_lora_path") and not run.get("training_adapter")
+                and str(opt).lower() == "lora_tsd"
+                and _args(args).get("research_r13") == "compact"
+                and _args(args).get("budget") == "snr_inv"
+                and current["compile_gib"] == 0.)
             candidates = krea2_estimated_candidates(full_joint_inventory, raw_gib, megapixels,
                 native_peak=native_peak, global_replay=bool(run.get("global_replay")),
-                refined_available=True, adjustment_gib=delta, rank=int(rank),
+                refined_available=refined_ok and (precision == "refined_int4" or bool(run.get("refined_auto")) or bool(run.get("refined_auto_resolved"))),
+                adjustment_gib=delta, rank=int(rank), pictures=pictures,
+                batch_extra_gib=quant.batch_extra(desc, megapixels, pictures),
                 optimizer_growth_gib=optimizer_growth,
                 selective_host_gib=selector_anchor+3*selector_block,
                 selective_gpu_gib=2*selector_block,
@@ -696,10 +709,14 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 history_by_precision={p: c for p, (c, _) in corr.items()},
                 previews=previews, host_available_gib=host["host_available_gib"],
                 host_total_gib=host["host_total_gib"], direct_pin=quant.pin_swap_requested(),
-                preview_mp=run.get("preview_mp", 1.))
+                preview_mp=run.get("preview_mp", 1.), calibrated_replay=calibrated_replay)
             estimated, assessed = choose_replay_estimate(candidates,
                 Budget(free_gb, host["host_available_gib"], safety, REPLAY_HOST_MARGIN_GIB),
-                precision=precision, swap=swap)
+                # Capacity policy applies to all eligible replay workloads,
+                # including higher ranks/MP. The reduced device allowance and
+                # legacy-floor exception remain restricted to calibrated_replay.
+                precision=precision, swap=swap,
+                pressure_trial=bool(run.get("global_replay")))
     # If all comparable candidates have known shortfalls, report the least
     # over-budget candidate as no-fit. Do not silently select it.
     if estimated is None and assessed and all(a.status == "no_fit" for a in assessed):
@@ -716,9 +733,11 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
             estimated = candidate
     if estimated is not None:
         p, n = estimated.candidate.precision, estimated.candidate.swap
-        reason = ("Provisional joint RAM/VRAM estimate from Phase 13–16 and exact block storage"
+        reason = ("Trial measured-anchor replay estimate with 1 GiB device allowance" if calibrated_replay else "Provisional joint RAM/VRAM estimate from Phase 13–16 and exact block storage"
                   if run.get("global_replay") else
                   "Provisional Standard estimate: full checkpoint boundaries, replay anchor and native training floor; not a measured Standard peak")
+        if pictures > 1:
+            reason += "; fixed batch activation cost is provisional, not CUDA-qualified"
         if estimated.status != "fits":
             reason += "; " + estimated.reason
     elif precision == "refined_int4":
@@ -727,8 +746,8 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         if desc.key != "krea2":
             raise ValueError("Refined INT4 is only a Krea 2 precision")
         p, n = precision, swap
-        if pictures != 1:
-            why_unknown = "requires batch size 1"
+        if pictures < 1:
+            why_unknown = "requires a positive fixed batch size"
         elif inventory is None:
             why_unknown = "could not match the RAW model's LoRA target inventory"
         elif not math.isfinite(megapixels) or megapixels <= 0:
@@ -740,6 +759,9 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         else:
             why_unknown = "could not resolve both GPU and host memory budgets"
         reason = "Refined INT4: " + why_unknown
+    elif batched_native:
+        p, n, reason = "int8", swap, "Batched replay: joint memory estimate unavailable"
+        packed_problem = reason
     else:
         p, n, reason = quant.plan(desc, driver, precision, swap, free_gb=free_gb,
                                   margin_gb=safety, megapixels=megapixels, pictures=pictures,
@@ -877,7 +899,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
             if math.isfinite(visual_peak) and reference >= 0 and visual_peak >= 0:
                 display_peak, display_breakdown = visual_peak, visual
                 display_calibration = "matched_replay_delta"
-    eligibility_reason = packed_problem if p == "refined_int4" else ""
+    eligibility_reason = packed_problem if p == "refined_int4" or (batched_native and estimated is None) else ""
     if eligibility_reason:
         reason += "; " + eligibility_reason
     phase_peaks = None
@@ -918,6 +940,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     # Preserve Auto (including previously resolved Auto) and batch policies.
     manual_storage = storage_shortfalls(display_storage, free_gb, host["host_available_gib"])
     manual_vram_advisory = bool(desc.key == "krea2" and p in ("int8", "refined_int4")
+        and not (pictures > 1 and (p == "refined_int4" or batched_native))
         and not auto_requested and not run.get("refined_auto_resolved") and not run.get("auto_batch")
         and exact and display_storage and not manual_storage
         and not eligibility_reason and host_fit is not False
@@ -948,9 +971,10 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     ema_storage = (optimizer_inventory["weights_gib"] if ema else 0.) if optimizer_inventory and exact else None
     from fizgig.families.hardware_plan import REPLAY_DEVICE_ALLOWANCE_GIB, REPLAY_HOST_ALLOWANCE_GIB
     return dict(ema_storage_gib=ema_storage, manual_vram_advisory=manual_vram_advisory,
-                runtime_allowance_gib=REPLAY_DEVICE_ALLOWANCE_GIB if estimated is not None else None,
+                runtime_allowance_gib=(1.0 if calibrated_replay else REPLAY_DEVICE_ALLOWANCE_GIB) if estimated is not None else None,
                 display_runtime_allowance_gib=(0. if display_calibration else
-                    REPLAY_DEVICE_ALLOWANCE_GIB if estimated is not None else None),
+                    (1.0 if calibrated_replay else REPLAY_DEVICE_ALLOWANCE_GIB)
+                    if estimated is not None else None),
                 display_calibration=display_calibration,
                 auto_no_fit=bool(auto_requested and over_budget), **host, host_peak_gib=(estimated.host_peak_gib + REPLAY_HOST_MARGIN_GIB
                 if estimated is not None else None), host_fit=host_fit, gpu_storage_fit=gpu_storage_fit,
@@ -1207,7 +1231,7 @@ def margin(value) -> float:
         v = float(str(value).strip())
     except (TypeError, ValueError):
         return DEFAULT_MARGIN_GB
-    return min(8.0, max(0.0, v))
+    return min(8.0, max(0.0, v)) if math.isfinite(v) else DEFAULT_MARGIN_GB
 
 
 __all__ = ["DEFAULT_MARGIN_GB", "STATE_BYTES", "file_weights_gb", "frozen_file_term", "inspect_frozen_lora", "learned", "optimizer_compiles", "same_card", "reserve_gb", "step_gb", "TRAIN_MEMORY_RECIPE", "adapter_gb", "correction", "extra_gb", "key",
