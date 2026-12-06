@@ -148,7 +148,14 @@ def run_for(desc, values, files, *, margin_gb=None):
         preview_mp = float(values.get("SAMPLE_WIDTH") or desc.preview_width) * float(values.get("SAMPLE_HEIGHT") or desc.preview_height) / 1e6
     except (TypeError, ValueError):
         preview_mp = 1.
+    try:
+        accumulation = max(1, int(float(values.get("GRADIENT_ACCUMULATION") or 1)))
+    except (ValueError, TypeError, OverflowError):
+        accumulation = 1
     return {"dit_path": dit, "network_type": "lokr" if lokr else "lora",
+            "gradient_accumulation_steps": accumulation,
+            "gradient_checkpointing": True if values.get("keep_checkpointing") else "auto",
+            "compile_blocks": str(values.get("COMPILE_BLOCKS") or "auto").lower() if desc.compiles else "auto",
             "preview_mp": preview_mp,
             "refined_auto": refined_auto, "refined_archive": (files or {}).get("krea2_refined_int4", ""),
             "selective_global_replay": str(options.get("selective_block_check", "")).lower() in ("1", "true", "on", "yes"),
@@ -266,8 +273,12 @@ def preview_display(desc, req, got, *, auto_batch=False):
 def optimizer_preview(desc, driver, run):
     """Header-only tensor estimates independent of GPU budget or archive availability."""
     from fizgig.families import vram_plan
-    inventory = vram_plan.target_inventory(driver, run.get("dit_path"),
-        blocks=run.get("train_blocks"), global_replay=run.get("global_replay"))
+    own_inventory = getattr(driver, "optimizer_target_inventory", None)
+    if callable(own_inventory):
+        inventory = own_inventory(run.get("dit_path")) or None
+    else:
+        inventory = vram_plan.target_inventory(driver, run.get("dit_path"),
+            blocks=run.get("train_blocks"), global_replay=run.get("global_replay"))
     shapes = [shape for _, shape in inventory] if inventory is not None else vram_plan.linear_shapes(run.get("dit_path"))
     return dict(optimizer_components=vram_plan.optimizer_components(
         desc, shapes, run.get("network_dim", 16), run.get("optimizer_type"),
