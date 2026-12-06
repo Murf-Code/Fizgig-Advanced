@@ -35,7 +35,8 @@ const el = (tag, attrs = {}, ...kids) => {
 // rather than ::after (which is not reliable on replaced form controls).
 function installFieldProximityBorders(doc) {
   const win=doc.defaultView;
-  const selector='input:not([type]),input:is([type="text"],[type="number"],[type="password"],[type="search"],[type="email"],[type="url"],[type="tel"],[type="date"],[type="time"],[type="datetime-local"]),select,textarea';
+  const metricSelector='#tab-training :is(.run-tile,.lg-metric)';
+  const selector='input:not([type]),input:is([type="text"],[type="number"],[type="password"],[type="search"],[type="email"],[type="url"],[type="tel"],[type="date"],[type="time"],[type="datetime-local"]),select,textarea,'+metricSelector;
   const range=60, offsets=Array.from({length:9},(_,i)=>(i-4)*15);
   const active=new Set();
   let frame=0, point=null;
@@ -80,7 +81,8 @@ function installFieldProximityBorders(doc) {
       }
       field.style.setProperty(props[0],(x-r.left)+"px");
       field.style.setProperty(props[1],(y-r.top)+"px");
-      field.style.setProperty(props[2],(100*Math.max(0,1-d/range))+"%");
+      // Read-only training metrics use the same pointer-local effect at half strength.
+      field.style.setProperty(props[2],((field.matches(metricSelector)?50:100)*Math.max(0,1-d/range))+"%");
       active.add(field);
     }
   }

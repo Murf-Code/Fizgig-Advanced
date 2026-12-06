@@ -7346,6 +7346,11 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 .fg-field-proximity:hover:not(:focus):not(:disabled):not([readonly]):not([aria-disabled=true]) {
   --fg-near-hover:100%;
 }
+/* Read-only metrics get the same theme-aware border, without the intensity
+   or interaction affordance of a form control. */
+#tab-training :is(.run-tile,.lg-metric).fg-field-proximity:hover {
+  --fg-near-hover:50%;
+}
 @media (hover:none),(prefers-reduced-motion:reduce) {
   .fg-field-proximity { --fg-near-alpha:0%!important; --fg-near-hover:0%!important; transition:none!important; }
 }

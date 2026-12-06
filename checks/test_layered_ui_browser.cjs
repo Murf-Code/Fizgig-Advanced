@@ -443,6 +443,33 @@ const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default
     await page.locator("#progressCardFixture").evaluate(n=>n.remove());
   }
 
+
+  // Training metrics reuse the real proximity effect at half the field intensity.
+  {
+    const hoverPage=await browser.newPage({viewport:{width:1000,height:600},reducedMotion:"no-preference"});
+    try{
+      await hoverPage.setContent('<style>'+css+'</style><style>body{display:block!important;padding:20px;overflow:auto!important;height:auto!important} #tab-training{display:block;width:800px} .hover-fixture{display:flex;gap:20px;margin:20px} .hover-fixture>*{width:180px;height:60px;box-sizing:border-box}</style><section id="tab-training" class="active"><div class="training-monitor-leaf"><div class="hover-fixture"><div class="run-tile"><span>Epoch</span><b>3 / 30</b></div><div class="lg-metric"><span>Loss</span><b>0.1</b></div><input type="text" value="Field"></div></div></section>');
+      await hoverPage.addScriptTag({content:slice("function installFieldProximityBorders(","// Shared choice picker.")});
+      for(const [selector,expected] of [[".run-tile","50%"],[".lg-metric","50%"],["input","100%"]]){
+        const node=hoverPage.locator(selector);
+        await node.hover();
+        await hoverPage.waitForFunction(({selector,expected})=>{
+          const n=document.querySelector(selector);
+          return n.classList.contains("fg-field-proximity")&&n.style.getPropertyValue("--fg-near-alpha")===expected&&getComputedStyle(n).getPropertyValue("--fg-near-hover").trim()===expected;
+        },{selector,expected});
+        if(selector!=="input"){
+          assert.equal(await node.evaluate(n=>getComputedStyle(n).cursor),"auto");
+          assert.equal(await node.getAttribute("tabindex"),null);
+        }
+      }
+      await hoverPage.mouse.move(950,550);
+      await hoverPage.waitForFunction(()=>!document.querySelector(".fg-field-proximity"));
+      await hoverPage.emulateMedia({reducedMotion:"reduce"});
+      await hoverPage.locator(".run-tile").hover();
+      assert.equal(await hoverPage.locator(".fg-field-proximity").count(),0);
+    }finally{await hoverPage.close();}
+  }
+
   // Actual layered-leaf geometry and pointer interaction, independent of the trainer.
   {
     const resizePage=await browser.newPage({viewport:{width:1500,height:800},reducedMotion:"reduce"});
