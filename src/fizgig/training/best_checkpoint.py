@@ -118,11 +118,14 @@ def save_snapshot(path, data):
             os.remove(tmp)
 
 
-def checkpoint_path(legacy_path, step):
+def checkpoint_path(legacy_path, step, run_id=None):
     """Use the same seven-digit step convention as Save Now."""
     stem, ext = os.path.splitext(os.fspath(legacy_path))
     if ext != ".safetensors" or type(step) is not int or step < 0:
         raise ValueError("Invalid best checkpoint path or step")
+    if run_id is not None:
+        import hashlib
+        stem += "-run" + hashlib.sha256(str(run_id).encode()).hexdigest()[:16]
     return f"{stem}-step{step:07d}{ext}"
 
 
@@ -137,7 +140,7 @@ def previous_checkpoint(legacy_path, meta_path, mode):
             data = json.load(f)
         if not isinstance(data, dict) or data.get("version") != 1 or data.get("mode") != mode:
             return None
-        named = checkpoint_path(legacy_path, data["step"])
+        named = checkpoint_path(legacy_path, data["step"], data.get("run_id"))
         if "checkpoint_filename" in data:
             if data["checkpoint_filename"] != os.path.basename(named):
                 return None
@@ -149,7 +152,7 @@ def previous_checkpoint(legacy_path, meta_path, mode):
         return None
 
 
-def retained_checkpoint(folder, name, mode):
+def retained_checkpoint(folder, name, mode, *, run_id=None):
     """Read a single committed sidecar and verify its exact retained file.
 
     Read-only UI metadata; never select a candidate by loss or scan the directory.
@@ -167,11 +170,13 @@ def retained_checkpoint(folder, name, mode):
             data = json.load(f)
         if not isinstance(data, dict) or data.get("version") != 1 or data.get("mode") != mode:
             return None
+        if run_id is not None and data.get("run_id") != run_id:
+            return None
         step, epoch, score = data["step"], data["epoch"], data["score"]
         if (type(step) is not int or step < 0 or type(epoch) is not int or epoch < 0
                 or type(score) not in (int, float) or not math.isfinite(score) or score < 0):
             return None
-        named = checkpoint_path(legacy, step)
+        named = checkpoint_path(legacy, step, data.get("run_id"))
         if "checkpoint_filename" in data:
             if data["checkpoint_filename"] != os.path.basename(named):
                 return None
@@ -197,3 +202,27 @@ def install_checkpoint(path, write):
             os.remove(tmp)
         except OSError:
             pass
+
+
+def publish(tracker, legacy_path, meta_path, *, score, step, epoch, seg, run_id, write):
+    """Publish a new, independently named checkpoint, then commit its score.
+    A failed metadata write leaves both the prior file and tracker intact.
+    """
+    path = checkpoint_path(legacy_path, step, run_id)
+    previous = previous_checkpoint(legacy_path, meta_path, tracker.mode)
+    if previous == path:
+        raise RuntimeError("Best checkpoint already committed at this run/step")
+    install_checkpoint(path, write)
+    snapshot = {**tracker.snapshot(), "score": float(score), "step": int(step),
+                "epoch": int(epoch), "seg": seg, "run_id": run_id,
+                "checkpoint_filename": os.path.basename(path)}
+    try:
+        save_snapshot(meta_path, snapshot)
+    except OSError:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        raise
+    tracker.saved(score, step, epoch, seg=seg)
+    return path

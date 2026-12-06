@@ -249,3 +249,33 @@ def test_retained_checkpoint_marker_validation_and_legacy_metadata(tmp_path):
         assert retained_checkpoint(tmp_path, "run", "validation") is None
     meta.write_text("{", encoding="utf-8")
     assert retained_checkpoint(tmp_path, "run", "validation") is None
+
+
+def test_best_publication_failure_preserves_committed_state(tmp_path, monkeypatch):
+    from fizgig.training import best_checkpoint as bc
+    legacy = str(tmp_path / "a-best-train.safetensors")
+    meta = str(tmp_path / ".a-best-train.json")
+    tracker = bc.RollingBest("train")
+    def writer(path):
+        from pathlib import Path
+        Path(path).write_bytes(b"model")
+    first = bc.publish(tracker, legacy, meta, score=2., step=10, epoch=1, seg=None,
+                       run_id="first", write=writer)
+    assert bc.retained_checkpoint(str(tmp_path), "a", "train", run_id="first")["step"] == 10
+    assert bc.retained_checkpoint(str(tmp_path), "a", "train", run_id="second") is None
+    def fail(*a, **kw):
+        raise OSError("disk full")
+    with monkeypatch.context() as m:
+        m.setattr(bc, "save_snapshot", fail)
+        import pytest
+        with pytest.raises(OSError):
+            bc.publish(tracker, legacy, meta, score=1., step=10, epoch=1, seg=None,
+                       run_id="second", write=writer)
+    from pathlib import Path
+    assert Path(first).read_bytes() == b"model"
+    assert tracker.best == 2.
+    assert not Path(bc.checkpoint_path(legacy,10,"second")).exists()
+    second = bc.publish(tracker, legacy, meta, score=1., step=10, epoch=1, seg=None,
+                        run_id="second", write=writer)
+    assert first != second and tracker.best == 1.
+    assert bc.retained_checkpoint(str(tmp_path), "a", "train", run_id="first") is None

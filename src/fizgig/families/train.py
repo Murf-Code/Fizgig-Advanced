@@ -4156,12 +4156,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             pending = 0                    # every parameter already stepped from its own gradient hook
             lr_acc.clear()
             return
-        # Each backward was divided by the configured accumulation count.
-        # A short window needs the mean of the completed backwards instead.
-        # Keep the batch-1 LoRA correction local to Krea 2; no gradient is
-        # created for a suspended parameter and full windows are unchanged.
-        if (desc.key == "krea2" and bsz == 1 and ftr is None and not slider
-                and str(network_type).lower() == "lora" and 0 < pending < accum):
+        # All ordinary backwards divide by accum. Correct a short window
+        # before clipping or scoring, except replay's already normalized
+        # retained-image sums and slider's separately managed backwards.
+        if not _batched_krea and not slider and 0 < pending < accum:
             scale = accum / pending
             for p in params:
                 if p.grad is not None:
@@ -4458,6 +4456,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     best_tracker = None
     best_auto_path = best_auto_meta = ""
     best_auto_previous = None
+    import uuid
+    best_run_id = os.environ.get("FIZGIG_RUN_ID") or uuid.uuid4().hex
     if best_checkpoint_mode != "off":
         if ftr is not None or slider or share_worker or (best_checkpoint_mode == "validation" and validator is None):
             logger.warning("[best checkpoint] unavailable for this run (fine-tune, slider, share worker "
@@ -4506,35 +4506,28 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         nonlocal best_auto_previous
         if best_tracker is None or score is None or share_now[0] is not None:
             return False
-        from fizgig.training.best_checkpoint import checkpoint_path, install_checkpoint, save_snapshot
+        from fizgig.training.best_checkpoint import publish
         saved_step = step_off + global_step
-        path = checkpoint_path(best_auto_path, saved_step)
         t0_best = time.time()
         try:
-            install_checkpoint(path, lambda tmp: save_lora(tmp, epoch_no))
+            path = publish(best_tracker, best_auto_path, best_auto_meta, score=score,
+                           step=saved_step, epoch=epoch_no, seg=seg, run_id=best_run_id,
+                           write=lambda tmp: save_lora(tmp, epoch_no))
         except NumericalError:
             raise
         except (OSError, RuntimeError) as exc:
-            logger.warning(f"[best checkpoint] couldn't save best LoRA ({exc}); keeping the previous one")
+            logger.warning(f"[best checkpoint] publication failed ({exc}); keeping the previous best")
             return False
         finally:
             progress.start_t += time.time() - t0_best
-        best_tracker.saved(score, saved_step, epoch_no, seg=seg)
-        try:
-            save_snapshot(best_auto_meta, {**best_tracker.snapshot(), "checkpoint_filename": os.path.basename(path)})
-        except OSError as exc:
-            logger.warning(f"[best checkpoint] checkpoint saved, but score metadata failed ({exc}); keeping prior file")
-        else:
-            # The new file AND its resume metadata must exist before retiring
-            # the previous one. Never remove regular epoch saves or other modes.
-            if best_auto_previous and best_auto_previous != path:
-                try:
-                    os.remove(best_auto_previous)
-                except FileNotFoundError:
-                    pass
-                except OSError as exc:
-                    logger.warning(f"[best checkpoint] couldn't remove prior best ({exc})")
-            best_auto_previous = path
+        if best_auto_previous and best_auto_previous != path:
+            try:
+                os.remove(best_auto_previous)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                logger.warning(f"[best checkpoint] couldn't remove prior best ({exc})")
+        best_auto_previous = path
         logger.info(f"[best checkpoint] new {best_checkpoint_mode} best {score:.6f} at step "
                     f"{saved_step} (epoch {epoch_no}): {os.path.basename(path)}")
         return True

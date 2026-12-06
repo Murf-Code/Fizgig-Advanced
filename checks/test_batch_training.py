@@ -533,3 +533,25 @@ def test_image_loss_tracking_is_independent_of_optimizer(tmp_path, family, batch
         assert not p.problems, (opt, p.problems)
         cmd = next(s.cmd for s in p.stages if "train.py" in " ".join(s.cmd))
         assert "--log_per_image_loss" not in cmd, opt
+
+
+def test_shared_short_accumulation_normalizes_before_clipping():
+    import ast
+    from pathlib import Path
+    import torch
+    tree = ast.parse((Path(__file__).resolve().parents[1] / "src/fizgig/families/train.py").read_text(encoding="utf-8"))
+    update = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_update")
+    correction = next(n for n in update.body if isinstance(n, ast.If)
+                      and "pending < accum" in ast.unparse(n.test))
+    code = compile(ast.Module(body=[correction], type_ignores=[]), "<accumulation>", "exec")
+    for pending, expected in ((2,4.), (4,2.)):
+        p = torch.nn.Parameter(torch.tensor([1.]))
+        p.grad = torch.tensor([2.])
+        untouched = torch.nn.Parameter(torch.tensor([1.]))
+        exec(code, dict(_batched_krea=False, slider=False, pending=pending, accum=4,
+                        params=[p, untouched]))
+        assert p.grad.item() == expected and untouched.grad is None
+    for replay, slider in ((True,False),(False,True)):
+        p.grad.fill_(2.)
+        exec(code, dict(_batched_krea=replay, slider=slider, pending=2, accum=4, params=[p]))
+        assert p.grad.item() == 2.

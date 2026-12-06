@@ -2315,10 +2315,12 @@ def _queue_starter(item):
     return False, r.get("error") or "; ".join(r.get("problems") or ["it couldn't start"])
 
 
-def _popen(cmd):
+def _popen(cmd, *, run_id=None):
     """As the desktop's run_subprocess: UTF-8, unbuffered, the chosen GPU, its own process group (and below-normal
     priority on Windows, so the desktop stays smooth)."""
     env = gpu_env(dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1"))
+    if run_id is not None:
+        env["FIZGIG_RUN_ID"] = str(run_id)
     kw = {}
     if os.name == "nt":
         kw["creationflags"] = (subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
@@ -2405,7 +2407,7 @@ def _run_stages(stages, out_dir):
                 # not land between the old exited Popen and the next launch.
                 skipped = _run["state"] == "stopped"
                 if not skipped:
-                    proc = _popen(stage.cmd)
+                    proc = _popen(stage.cmd, run_id=_run.get("history_id"))
                     _run["proc"] = proc
         except OSError as e:
             append_log(f"✖ {stage.name} could not start: {e}\n" + _log_where())
@@ -4278,13 +4280,14 @@ class Handler(BaseHTTPRequestHandler):
                 with _lock:
                     folder, name = _run["output_dir"], _run["lora"]
                     best_mode = (_run.get("values") or {}).get("BEST_CHECKPOINT_MODE")
+                    best_run_id = _run.get("history_id")
             else:
                 rec = history.get((qs.get("id") or [""])[0]) or {}
                 folder, name = rec.get("output_dir") or "", rec.get("lora") or ""
             data = step_log.read(step_log.loss_path(folder, name)) if folder and name else None
             if live and data:
                 from fizgig.training.best_checkpoint import retained_checkpoint
-                data["best_checkpoint"] = retained_checkpoint(folder, name, best_mode)
+                data["best_checkpoint"] = retained_checkpoint(folder, name, best_mode, run_id=best_run_id) if best_run_id else None
             return self.json(data or {"points": [], "epochs": [], "steps": 0})
         if path == "/api/runs/image_loss":           # one run's per-image residuals by epoch (the loss watch's)
             from fizgig.web import image_loss
