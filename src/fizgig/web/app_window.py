@@ -1010,8 +1010,23 @@ def main():
         first = url
         navigated = threading.Event()
         from fizgig.web.startup_ready import desktop_splash_html
+        # Windows WebView2 can briefly expose the blank surface when replacing
+        # the embedded splash document with the real app. Start the server in
+        # parallel with native setup above, then open the actual page directly.
+        # Keep the old immediate splash on other desktop engines.
+        direct_start = os.name == "nt"
+        server_ready = wait_server(startup_cancel) if direct_start else False
+        if direct_start and server_ready:
+            first = _last_pod(port) or url
+            navigated.set()
+            initial_page = {"url": first}
+        elif direct_start:
+            _log("[app] local server did not start; see the console with python fizgig.py --web")
+            initial_page = {"html": desktop_splash_html(error=True)}
+        else:
+            initial_page = {"html": desktop_splash_html()}
         window = webview.create_window(
-            "Fizgig", html=desktop_splash_html(), background_color="#0d0c10",
+            "Fizgig", **initial_page, background_color="#0d0c10",
             width=int(geom.get("width") or 1440), height=int(geom.get("height") or 920),
             x=geom.get("x"), y=geom.get("y"), min_size=(380, 600), text_select=True, confirm_close=False,
             js_api=Api())
@@ -1206,40 +1221,45 @@ def main():
             else:
                 _stop(own)
                 os._exit(1)
-            # Let the real window paint its embedded splash before navigating.
-            for _ in range(120):
+            nonlocal first, home
+            if direct_start:
+                if not server_ready:
+                    return  # the error document is already the initial page
+            else:
+                # Let the real window paint its embedded splash before navigating.
+                for _ in range(120):
+                    if started.is_set():
+                        return
+                    if failed():
+                        return give_way(engine_why())
+                    if window.events.loaded.wait(0.25):
+                        break
+                else:
+                    return give_way("the startup screen did not load")
+                if not wait_server(startup_cancel):
+                    if startup_cancel.is_set():
+                        return
+                    _log("[app] local server did not start; see the console with python fizgig.py --web")
+                    try:
+                        window.load_html(desktop_splash_html(error=True))
+                    except Exception:
+                        pass
+                    return
                 if started.is_set():
                     return
-                if failed():
-                    return give_way(engine_why())
-                if window.events.loaded.wait(0.25):
-                    break
-            else:
-                return give_way("the startup screen did not load")
-            if not wait_server(startup_cancel):
+
+                first = _last_pod(port) or url
+                if first != url:
+                    home = url
                 if startup_cancel.is_set():
                     return
-                _log("[app] local server did not start; see the console with python fizgig.py --web")
+                navigated.set()
                 try:
-                    window.load_html(desktop_splash_html(error=True))
-                except Exception:
-                    pass
-                return
-            if started.is_set():
-                return
-            nonlocal first, home
-            first = _last_pod(port) or url
-            if first != url:
-                home = url
-            if startup_cancel.is_set():
-                return
-            navigated.set()
-            try:
-                window.load_url(first)
-            except Exception as exc:
-                if not startup_cancel.is_set():
-                    give_way(f"the app page could not open: {exc}")
-                return
+                    window.load_url(first)
+                except Exception as exc:
+                    if not startup_cancel.is_set():
+                        give_way(f"the app page could not open: {exc}")
+                    return
             # a window that appears but never runs the page (a white window: a broken WebView2, its sandbox on a
             # junctioned profile folder, a blocked GPU process) gives way to the browser rather than staying white.
             # WebView2 failing to start gives way at once, for any page; the 30 s wait only for this computer's own
