@@ -3688,14 +3688,37 @@ function renderSystemRam(host, plan) {
   v.detail.hidden=!values.length;
 }
 
+// Keep the last completed estimate across form rebuilds, but never reuse it
+// for a different configuration. This is display state, not a launch budget.
+function memoryEstimateIdentity(kind) {
+  const ordered = obj => Object.fromEntries(Object.entries(obj || {}).sort(([a],[b])=>a.localeCompare(b)));
+  return JSON.stringify([S.family,kind,S.imageFolder,ordered(S.values),ordered(S.prefs)]);
+}
 function renderOptimizerVram(plan, kind) {
+  const identity = memoryEstimateIdentity(kind);
+  if (S._lastMemoryEstimate?.identity !== identity) S._lastMemoryEstimate = null;
+  if (plan && !plan.pending && !plan.busy &&
+      (!plan.unavailable || plan.optimizer_components || (plan.finetune && Number.isFinite(plan.ft_window_weights_gib)))) {
+    S._lastMemoryEstimate = {identity,plan};
+  } else if (plan && !plan.pending && !plan.busy) {
+    S._lastMemoryEstimate = null;
+  }
+  const retained = !!(plan?.busy && S._lastMemoryEstimate);
+  if (retained) plan = S._lastMemoryEstimate.plan;
   const panel = document.querySelector("#trainingMemoryVisualizer");
   if (!panel) return;
   panel.hidden = false;
   const views = panel._memoryViews;
   if (!views) return;
+  if (retained && panel._displayedMemoryPlan === plan) {
+    // The last complete graph is already mounted: no redraw or animation reset.
+    markRetainedMemoryEstimate(panel, views, true);
+    return;
+  }
+  panel._displayedMemoryPlan = plan;
   renderTotalVram(views.total, plan);
   renderSystemRam(views.ram, plan);
+  markRetainedMemoryEstimate(panel, views, retained);
   const host = views.optimizer;
   if (!host._view) {
     const notice = el("div",{class:"vram-refresh-note",role:"status"});
@@ -3785,6 +3808,18 @@ function renderOptimizerVram(plan, kind) {
   host.title = "Workspace is a conservative temporary allocation estimate, not measured use; these values are already accounted for in the shared memory planner. Excludes model, activations, EMA and allocator overhead. Paged state is charged as resident.";
 }
 
+function markRetainedMemoryEstimate(panel, views, retained) {
+  if (retained && !panel._retainedMemoryNote) {
+    panel._retainedMemoryNote = el("div",{class:"vram-refresh-note",role:"status",
+      text:"Last pre-training estimate · refreshes after training"});
+    panel.append(panel._retainedMemoryNote);
+  }
+  if (panel._retainedMemoryNote) panel._retainedMemoryNote.hidden = !retained;
+  // Pre-training recommendations must never act on live settings.
+  if (retained) for (const view of Object.values(views))
+    for (const button of view.querySelectorAll("button")) button.disabled = true;
+}
+
 // The form response validates/normalizes settings. After that, poll only
 // the opaque memory job. A changed form or newer request invalidates it.
 async function pollMemoryEstimate(token, requestId, snapshot) {
@@ -3839,7 +3874,9 @@ function scheduleFormRefresh(requestId, delay) {
 // during the input debounce. Repeated edits reuse the pending display.
 function markVramPending() {
   if (!S.state?.vram_plan || S.state.vram_plan.pending) return;
-  const pending = {pending:true};
+  // A busy planner remains paused until the server reports otherwise.
+  // An edit immediately invalidates the retained configuration in the renderer.
+  const pending = S.state.vram_plan.busy ? S.state.vram_plan : {pending:true};
   S.state.vram_plan = pending;
   const note = $("note_BLOCKS_SWAP");
   if (note) showVramPlan(note,pending);

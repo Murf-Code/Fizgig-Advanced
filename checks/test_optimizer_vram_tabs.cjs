@@ -11,6 +11,9 @@ class Node {
   }
   append(...children){this.children.push(...children);}
   setAttribute(k,v){this.attrs[k]=v;}
+  querySelectorAll(selector) {
+    return this.children.flatMap(n=>[...(selector==="button"&&n.tag==="button"?[n]:[]),...(n.querySelectorAll?.(selector)||[])]);
+  }
   querySelector(selector) {
     for (const n of this.children) {
       if (n.props?.class?.split(" ").includes(selector.slice(1))) return n;
@@ -23,11 +26,12 @@ const el = (tag,props,...children)=>new Node(tag,props,children);
 const S={}; let panel;
 const context={el,S,document:{querySelector:()=>panel},
   renderTotalVram(host,plan){
+    host.lastPlan=plan;
     // Simulate the real over-budget recommendations appearing first in the DOM.
     host.children=[];
     if(plan?.over) host.append(el("div",{class:"optimizer-vram-content"}));
   },
-  renderSystemRam(){}};
+  renderSystemRam(host,plan){host.lastPlan=plan;}};
 const code=extract("function segmentedMoveGlow(","// VRAM_SLIDE_MATH_BEGIN")+
   extract("function renderOptimizerVram(","async function refreshState()")+
   "\n({buildVramVisualizer,renderOptimizerVram})";
@@ -55,7 +59,42 @@ assert.equal(view.rows.hidden,false);assert.match(view.footer.textContent,/estim
 ramButton.onclick();assert.equal(ram.hidden,false);assert.equal(optimizer.hidden,true);
 totalButton.onclick();assert.equal(total.hidden,false);
 optButton.onclick();panel=buildVramVisualizer();assert.equal(panel.children[2].hidden,false);
-console.log("Optimizer tab ownership, over-budget rendering, refresh, unavailable base, and switching passed.");
+// Starting training freezes a matching estimate, not an empty panel.
+{
+  S.family="anima";S.values={OPTIMIZER_TYPE:"vesper_me",BATCH_SIZE:4};S.imageFolder="dataset";
+  const estimate={optimizer_components:components,over:true};
+  const busy={busy:true,unavailable:true,reason:"Memory estimate paused during training"};
+  renderOptimizerVram(estimate,"standard");
+  const view=panel.children[2]._view;
+  renderOptimizerVram({pending:true},"standard");
+  renderOptimizerVram(busy,"standard");
+  assert.equal(panel.children[1].lastPlan,estimate);
+  assert.equal(panel.children[3].lastPlan,estimate);
+  assert.equal(view.rows.hidden,false);
+  assert.equal(panel._retainedMemoryNote.hidden,false);
+  // Form reconstruction must retain the same plan and selected tab.
+  panel=buildVramVisualizer();
+  renderOptimizerVram(busy,"standard");
+  assert.equal(panel.children[1].lastPlan,estimate);
+  assert.equal(panel.children[2]._view.rows.hidden,false);
+  assert.equal(panel._retainedMemoryNote.hidden,false);
+  // A changed batch size must never present the old graph as current.
+  S.values.BATCH_SIZE=8;
+  renderOptimizerVram(busy,"standard");
+  assert.equal(panel.children[1].lastPlan,busy);
+  assert.equal(panel.children[2]._view.rows.hidden,true);
+  assert.equal(panel._retainedMemoryNote.hidden,true);
+  const fresh={optimizer_components:{...components,rank:64}};
+  renderOptimizerVram(fresh,"standard");
+  assert.equal(panel.children[1].lastPlan,fresh);
+  assert.equal(panel.children[2]._view.rows.hidden,false);
+  assert.equal(panel._retainedMemoryNote.hidden,true);
+  S.values.OPTIMIZER_TYPE="adamw";
+  renderOptimizerVram(busy,"standard");
+  assert.equal(panel.children[1].lastPlan,busy);
+  assert.equal(panel.children[2]._view.rows.hidden,true);
+}
+console.log("Optimizer tab ownership, over-budget rendering, refresh, unavailable base, switching and retained training estimates passed.");
 
 // The physical track must not shrink when a job exceeds dedicated VRAM.
 const stackCode=extract("// VRAM_SLIDE_MATH_BEGIN","// VRAM_SWAP_MATH_BEGIN")+"\nupdateVramStack";
