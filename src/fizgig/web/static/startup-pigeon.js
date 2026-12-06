@@ -6,11 +6,11 @@
     const {cols,rows,palette,frames,duration_ms}=data;
     if(cols!==51||rows!==39||duration_ms!==250||!Array.isArray(frames)||frames.length!==8||!Array.isArray(palette))
       throw Error("Invalid ASCII frames");
-    const canvases=frames.map((frame,i)=>{
+    const canvases=frames.map(frame=>{
       if(!Array.isArray(frame.text)||frame.text.length!==rows||!Array.isArray(frame.colors)||frame.colors.length!==rows)
         throw Error("Invalid ASCII rows");
       const canvas=document.createElement("canvas");
-      canvas.className="boot-pigeon-frame"; canvas.width=cols*12; canvas.height=rows*18;
+      canvas.width=cols*12; canvas.height=rows*18;
       const ctx=canvas.getContext("2d");
       if(!ctx)throw Error("Canvas unavailable");
       ctx.font="18px monospace"; ctx.textBaseline="middle"; ctx.textAlign="center";
@@ -26,17 +26,39 @@
           ctx.fillStyle=color; ctx.fillText(ch,x*12+6,y*18+9);
         }
       }
-      canvas.style.setProperty("--pigeon-period",frames.length*duration_ms+"ms");
-      canvas.style.setProperty("--pigeon-delay",-((frames.length-i)%frames.length)*duration_ms+"ms");
       return canvas;
     });
-    // All frames must be ready before replacing the static text fallback.
-    if(host.isConnected&&!host.hidden&&!host.closest(".done"))host.replaceChildren(...canvases);
+    // Only one visible canvas: no opacity-layer swaps or intermediate fallback paint.
+    const visible=()=>host.isConnected&&!host.hidden&&!host.closest(".done");
+    if(!visible())return;
+    const canvas=document.createElement("canvas");
+    canvas.className="boot-pigeon-frame";
+    canvas.width=cols*12; canvas.height=rows*18;
+    canvas.style.opacity="1"; canvas.style.animation="none";
+    const ctx=canvas.getContext("2d",{alpha:false});
+    if(!ctx)throw Error("Canvas unavailable");
+    const paint=i=>{
+      ctx.fillStyle="#0d0c10";
+      ctx.fillRect(0,0,canvas.width,canvas.height);
+      ctx.drawImage(canvases[i],0,0);
+    };
+    paint(0);
+    host.replaceChildren(canvas);
+    const reduced=matchMedia("(prefers-reduced-motion: reduce)");
+    const start=performance.now();
+    let previous=0;
+    const tick=()=>{
+      if(!visible())return;
+      const i=reduced.matches?0:Math.floor((performance.now()-start)/duration_ms)%frames.length;
+      if(i!==previous){paint(i);previous=i;}
+      setTimeout(tick,duration_ms);
+    };
+    setTimeout(tick,duration_ms);
   };
   const embedded=document.getElementById("startupPigeonData");
   Promise.resolve().then(()=>embedded?JSON.parse(embedded.textContent):
     fetch("/pigeon-frames.json").then(r=>{
       if(!r.ok)throw Error("ASCII frames unavailable");
       return r.json();
-    })).then(mount).catch(()=>{}); // leave static ASCII on failure
+    })).then(mount).catch(()=>{}); // keep the startup status visible on failure
 })();
