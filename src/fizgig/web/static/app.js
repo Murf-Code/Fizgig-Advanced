@@ -5282,11 +5282,17 @@ function trainingStatusText(r) {
   if(r.state==="completed")return ["success","Training complete"+suffix];
   if(r.state==="stopped")return ["neutral","Stopped"+suffix];
   if(!live)return ["neutral",(RUN_LABELS[r.state]||r.state)+suffix];
+  const activities={sampling:"Sampling previews",checkpoint:"Saving checkpoint",
+    "restore-save":"Saving restore point","restore-load":"Restoring training state",
+    reclaim:"Reclaiming VRAM",helper:"Waiting for / combining helper weights",
+    calibration:"Calibrating text fusion","final-save":"Saving final weights",validation:"Validating"};
+  if(r.activity && Object.hasOwn(activities,r.activity))
+    return ["success",activities[r.activity]+epoch+step+suffix];
   if(r.pause)return ["warning",(r.save_stop?"Saving restore point…":"Pausing after current epoch…")+step+suffix];
   if(r.state==="starting")return ["success","Starting…"+suffix];
   if(r.validation_active)return ["success","Validating"+epoch+step+suffix];
   if(p.note && /^(Caching|Making previews)/i.test(p.note))return ["success",p.note+suffix];
-  if(r.stage==="Training")return ["success","Training"+epoch+step+suffix];
+  if(r.stage==="Training")return ["success",(p.total_steps>0?"Training":"Preparing training")+epoch+step+suffix];
   return ["success",(r.stage||"Starting…")+suffix];
 }
 function trainingStatusDraw(r) {
@@ -5540,7 +5546,7 @@ async function pollRun(signal) {
     !pausing ? "Stop cleanly at the end of this epoch, with a saved state that Resume carries on from"
     : epochPauseOnly ? "Waiting for the epoch or rotation boundary." : "Don't wait for the epoch's end: save a restore point after the current step, then stop. Resume carries on " +
       "from it, mid-epoch";
-  if (pausing && r.save_stop) $("runStatus").textContent = "Saving restore point, then stopping…";
+  if (pausing && r.save_stop && !r.activity) $("runStatus").textContent = "Saving restore point, then stopping…";
   else if (pausing && r.save_stop_note) {
     $("runStatus").textContent = `Save & stop: no restore point (${r.save_stop_note}). Pausing at the epoch's end.`;
   }

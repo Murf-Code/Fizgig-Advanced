@@ -2377,7 +2377,8 @@ def _progress_dict(upd):
 
 
 def _run_stages(stages, out_dir):
-    from fizgig.training.progress import TrainingProgressTracker
+    from fizgig.training.progress import TrainingProgressTracker, TrainingActivity
+    activity = TrainingActivity()
     append_log(f"\n=== Fizgig run, {datetime.datetime.now():%Y-%m-%d %H:%M:%S} ===\n")
     with _lock:
         _run["state"] = "running"
@@ -2395,7 +2396,9 @@ def _run_stages(stages, out_dir):
                 webqueue.on_run_ended("stopped", _run.get("lora"), _queue_starter)
                 return
             _run["stage"] = stage.name
+            activity.reset()
             _run["validation_active"] = False
+            _run["activity"] = ""
             if stage.name == "Training" and not _run.get("training_at"):
                 _run["training_at"] = time.time()
                 if _run.get("recaching"):
@@ -2430,9 +2433,10 @@ def _run_stages(stages, out_dir):
         mem = oom.Watch()                       # GPU / system-RAM messages, and the Auto plan the trainer chose
         for line in proc.stdout:
             append_log(line)
-            if "[validation] check started" in line or "[validation] check finished" in line:
+            if activity.consume(line):
                 with _lock:
-                    _run["validation_active"] = "[validation] check started" in line
+                    _run["activity"] = activity.current
+                    _run["validation_active"] = "validation" in activity.stack
             _es = early_stop_note(line)
             if _es:
                 with _lock:
@@ -2471,6 +2475,9 @@ def _run_stages(stages, out_dir):
                             history.feed_loss(_run.get("history_id"), upd.get("epoch"), upd.get("average_loss_text"))
         ret = proc.wait()
         with _lock:
+            activity.reset()
+            _run["activity"] = ""
+            _run["validation_active"] = False
             stopped = _run["state"] == "stopped"
         if stopped:
             with _lock:

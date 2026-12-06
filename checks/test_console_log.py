@@ -25,6 +25,7 @@ def _source(name):
 
 HARNESS = r"""
 class Text { constructor(v) { this.nodeType = 3; this.nodeValue = v; this.parent = null; }
+  get textContent() { return this.nodeValue; } set textContent(v) { this.nodeValue = v; }
   remove() { const k = this.parent.kids; k.splice(k.indexOf(this), 1); this.parent = null; } }
 class Pre { constructor() { this.kids = []; this.scrollTop = 0; this.clientHeight = 100; this.scrollHeight = 100; }
   get firstChild() { return this.kids[0] || null; } get lastChild() { return this.kids[this.kids.length - 1] || null; }
@@ -32,9 +33,9 @@ class Pre { constructor() { this.kids = []; this.scrollTop = 0; this.clientHeigh
   set textContent(v) { this.kids.forEach((n) => { n.parent = null; }); this.kids = v ? [this.adopt(new Text(v))] : []; }
   adopt(n) { n.parent = this; return n; }
   append(n) { this.kids.push(this.adopt(n)); }
-  insertBefore(n, ref) { this.kids.splice(this.kids.indexOf(ref), 0, this.adopt(n)); } }
+  insertBefore(n, ref) { if(n.nodeType===11) { for(const child of n.kids) this.insertBefore(child,ref); return; } this.kids.splice(this.kids.indexOf(ref), 0, this.adopt(n)); } }
 const out = new Pre(); let picked = null; const listeners = {};
-const document = { createTextNode: (v) => new Text(v), addEventListener: (t, f) => { listeners[t] = f; } };
+const document = { createTextNode: (v) => new Text(v), createElement: () => { const n=new Text("");n.nodeType=1;return n; }, createDocumentFragment: () => ({nodeType:11,kids:[],append(n){this.kids.push(n);}}), addEventListener: (t, f) => { listeners[t] = f; } };
 const window = { getSelection: () => picked && { isCollapsed: false, rangeCount: 1,
   containsNode: (n) => n === out ? picked.parent === out : n === picked } };
 const $ = () => out; const S = { logSince: 0 }; const TOKEN = ""; const polFactorHidden = () => false;
@@ -42,6 +43,7 @@ const trainingLogVisible = () => true; const trainingLogStatus = () => {};
 let src; class EventSource { constructor() { src = this; } close() {} }
 const send = (l) => src.onmessage({ data: JSON.stringify(l), lastEventId: "" });
 let timers = []; const setTimeout = (f) => { timers.push(f); }; const tick = () => { while (timers.length) timers.shift()(); };
+%s
 %s
 %s
 followLog();
@@ -74,7 +76,7 @@ console.log(JSON.stringify(r));
 
 @pytest.mark.skipif(not shutil.which("node"), reason="node is not installed")
 def test_console_keeps_selection():
-    js = HARNESS % (_source("selTouches"), _source("followLog"))
+    js = HARNESS % (_source("selTouches"), _source("trainingLogTone"), _source("followLog"))
     r = json.loads(subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout)
     assert r["basic"] == "a\nb\nsteps 2"
     assert r["oldSel"] == ["a\nb\nsteps 3c\n", True]

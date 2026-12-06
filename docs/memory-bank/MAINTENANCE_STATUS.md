@@ -139,3 +139,6 @@ Scoped delayed action-button collapse (750 ms, 250 ms width/fade/slide), theme s
 
 ### Magnitude and live-status palette — 2026-12-06
 Magnitude is now a core learning control for PoLoRA, Polaris-ME, LoRA-TSD and Vesper-ME; existing Optimizer Args serialization and defaults preserved. Compact Vesper accepts positive finite magnitude while all other recipe parameters remain unchanged; epoch continuation persists magnitude and historical checkpoints imply 3. Training status is plain text; colors blend semantic colors with the active theme foreground, with a golden rather than orange warning and high-contrast override. Raw log text is retained. Regression coverage added; CI pending.
+
+### Additional training operation status — 2026-12-06
+Explicit nested operation markers for actual sampling, checkpoint and restore-state writes, restore reads, VRAM reclaim, helper combination and final save. Scope cleanup in finally; server clears on process exit and stage transitions. Validation remains supported; live phase does not overwrite progress counters. Added parser/status regressions and repaired outdated log DOM fixture and enlarged marker geometry expectation. CI pending.

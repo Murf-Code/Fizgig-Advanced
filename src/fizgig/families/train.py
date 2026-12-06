@@ -52,6 +52,7 @@ from fizgig.training.train_utils import LossRecorder, prune_state_dirs, validate
 from fizgig.training.step_log import StepLog, take_request  # noqa: E402
 from fizgig.training import vram_reclaim  # noqa: E402
 from fizgig.training.console_notes import say  # noqa: E402
+from fizgig.training.progress import training_activity  # noqa: E402
 from fizgig.utils.image import flatten
 from fizgig.utils.upright import open_upright
 
@@ -236,6 +237,7 @@ def _batch_key(batch, i):
     return ("#low-resolution", *key) if isinstance(batch, dict) and batch.get("_fizgig_resume_stage") == "low" else key
 
 
+@training_activity(logger, "restore-save")
 def _save_state(output_dir, output_name, net, optimizer, *, epoch, global_step, arch_id, extra=None, ema=None,
                 folder_epoch=None, calibration_path=None, training_generator=None, vesper_payload=None, early_best_path=None):
     """folder_epoch: the number in the folder's name when it isn't `epoch` - a Save & stop restore point mid-epoch is
@@ -337,6 +339,7 @@ def _legacy_perm(driver, net):
     return {k: here[key] for k, key in enumerate(old)}
 
 
+@training_activity(logger, "restore-load")
 def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, driver=None, *, already_resolved=False):
     """(epoch, global step, training_state.json) of a saved state, its LoRA weights and RNG restored. The optimizer
     (and, by the caller, the EMA) is restored only from a state this family wrote: another trainer's (the original
@@ -3496,6 +3499,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             logger.debug("[save] training facts left out of the metadata", exc_info=True)
         return md
 
+    @training_activity(logger, "checkpoint")
     def save_lora(path, epoch):
         if ftr is not None:
             ftr.save(path, epoch)
@@ -3578,6 +3582,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         run and training carries on, as the original Krea 2 trainer did: a picture is never worth the run."""
         if encoded is None or previews_off[0]:
             return
+        return _active_previews(epoch)
+
+    @training_activity(logger, "sampling")
+    def _active_previews(epoch):
         if torch.cuda.is_available():         # preserve training peak before the preview resets the counter
             if ftr is None:
                 _train_peak[0] = max(_train_peak[0], torch.cuda.max_memory_reserved() / 1024 ** 3)
@@ -4056,6 +4064,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     if phase_steps:
         logger.info("[phase-timing] synchronized diagnostics enabled for first %d local batches; timing is intrusive", phase_steps)
 
+    @training_activity(logger, "reclaim")
     def _reclaim_vram(why, manual=False):
         _tr = time.time()
         try:
@@ -4115,6 +4124,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             p.requires_grad_(False)
         return out
 
+    @training_activity(logger, "helper")
     def _share_combine(sn):
         """The helper's share back: start + this GPU's change + the helper's (what one GPU would have moved over the
         whole epoch, give or take both halves starting from the same point). If it doesn't come back in time, the
@@ -4295,6 +4305,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             ema.update()                   # after the clipped step, so the average tracks what was applied
         pending = 0
 
+    @training_activity(logger, "final-save")
     def _early_final(final, epoch):
         """Early stop: the best check's LoRA becomes the final one (name.safetensors). The normal saves stay; the
         stop's own epoch is left unnumbered when it stopped inside it (every-N-steps checks)."""

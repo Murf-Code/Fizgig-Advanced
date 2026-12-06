@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 import re
+from functools import wraps
 
 
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -145,6 +146,52 @@ def parse_preview_phase(line: str):
             ("sampling with" in lower or re.search(r"epoch\s+\d+:\s+prompt", lower))):
         return "start", epoch
     return None
+
+
+_ACTIVITY_RE = re.compile(r"\[training-activity\] (start|end) (sampling|checkpoint|restore-save|restore-load|reclaim|helper|calibration|final-save)\s*$")
+
+
+def training_activity(logger, phase):
+    """Report real operation boundaries, including exceptions, without changing training."""
+    def decorate(fn):
+        @wraps(fn)
+        def wrapped(*args, **kwargs):
+            logger.info("[training-activity] start %s", phase)
+            try:
+                return fn(*args, **kwargs)
+            finally:
+                logger.info("[training-activity] end %s", phase)
+        return wrapped
+    return decorate
+
+
+class TrainingActivity:
+    """Nested operation scopes; unrelated progress output cannot clear a scope."""
+    def __init__(self):
+        self.stack = []
+
+    def reset(self):
+        self.stack.clear()
+
+    def consume(self, line):
+        match = _ACTIVITY_RE.search(line.rstrip())
+        if match:
+            event, phase = match.groups()
+        elif "[validation] check started" in line:
+            event, phase = "start", "validation"
+        elif "[validation] check finished" in line:
+            event, phase = "end", "validation"
+        else:
+            return False
+        if event == "start":
+            self.stack.append(phase)
+        elif self.stack and self.stack[-1] == phase:
+            self.stack.pop()
+        return True
+
+    @property
+    def current(self):
+        return self.stack[-1] if self.stack else ""
 
 
 class TrainingProgressTracker:

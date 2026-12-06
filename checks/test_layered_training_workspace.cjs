@@ -345,3 +345,7 @@ assert.equal(ux.trainingLogTone("INFO:__main__:previous errors: 0"),"");
 assert.equal(ux.trainingActionUnavailable({disabled:false,getAttribute:()=> "true"}),true);
 assert.equal(ux.trainingActionUnavailable({disabled:false,getAttribute:()=> "false"}),false);
 assert.ok(css.includes(".fg-training-action-slot[data-open=true]"));
+
+for(const [activity,label] of [["sampling","Sampling previews"],["checkpoint","Saving checkpoint"],["restore-save","Saving restore point"],["restore-load","Restoring training state"],["reclaim","Reclaiming VRAM"],["helper","Waiting for / combining helper weights"],["final-save","Saving final weights"]]){
+  assert.deepEqual(ux.trainingStatusText({state:"running",running:true,stage:"Training",activity,progress:{step:12,total_steps:100}}),["success",label+" · Step 12 / 100"]);
+}

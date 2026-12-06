@@ -232,7 +232,7 @@ assert.ok(!css.includes(".fg-wait-content::after"));
   assert.equal(star.tag,"polygon");
   assert.equal(star.attrs.class,"lg-best-checkpoint");
   assert.equal(star.attrs.points.split(" ").length,10);
-  assert.equal(star.attrs.points.split(" ")[0],"251.10,85.99");
+  assert.equal(star.attrs.points.split(" ")[0],"251.10,82.39");
   assert.ok(star.children[0].textContent.includes("0.092134 · Step 2511 · Epoch 9"));
   assert.ok(star.children[0].textContent.includes(saved.filename));
   assert.notEqual(marker({...saved,step:2600}).attrs.points,star.attrs.points);
