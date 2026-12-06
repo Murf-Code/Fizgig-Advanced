@@ -1174,3 +1174,56 @@ def test_all_registered_families_can_request_memory_preview():
                   "FAMILY_KIND":"standard", "DATASET_MEGAPIXELS":"1.0",
                   "NETWORK_TYPE":"LoRA (standard)", "BATCH_SIZE":"1"}
         assert batch_plan.request(desc, values, preview=True) is not None, desc.key
+
+def test_all_registered_families_optimizer_inventory_and_bf16_ema():
+    """Cross product of registered models and optimizer recipes; arithmetic, not CUDA qualification."""
+    import math
+    from fizgig.families.registry import training_families
+    from fizgig.training.optimizers import _CATALOG
+    from fizgig.families import vram_plan as vp
+
+    shapes = [(128, 256), (256, 512), (1536, 6144)]
+    for desc in training_families():
+        for opt in _CATALOG:
+            for rank in (4, 16, 32, 64, 128):
+                n = rank * sum(o + i for o, i in shapes)
+                c = vp.optimizer_components(desc, shapes, rank, opt, exact=True)
+                dtype = vp.factor_storage_bytes(desc, opt)
+                assert c["factor_storage_bytes"] == dtype
+                assert c["weights_gib"] == c["gradients_gib"] == dtype * n / 2**30
+                assert c["ema_shadow_gib"] == 4 * n / 2**30
+                assert not c["generic_optimizer"]
+                assert all(math.isfinite(c[k]) and c[k] >= 0 for k in
+                           ("weights_gib", "gradients_gib", "state_gib", "workspace_gib",
+                            "compile_gib", "resident_gib", "ema_shadow_gib"))
+                assert math.isclose(c["resident_gib"],
+                                    c["weights_gib"] + c["gradients_gib"] + c["state_gib"])
+
+
+def test_qualified_bf16_shared_adjustments_preserve_legacy_budget_and_fp32_ema():
+    import math
+    from types import SimpleNamespace
+    from fizgig.families import vram_plan as vp
+
+    shapes = [(1536, 6144), (6144, 1536)] * 28
+    rank = 64
+    fp = SimpleNamespace(trainable_dtype="fp32")
+    bf = SimpleNamespace(trainable_dtype="bf16")
+    for opt in ("muon_me", "adamw_me", "lion_me", "ademamix_me", "puresoap"):
+        legacy, _, _ = vp.extra_gb(fp, "header", "lora", rank, opt,
+                                   shapes=shapes, ema=True, details=True)
+        current, _, terms = vp.extra_gb(bf, "header", "lora", rank, opt,
+                                        shapes=shapes, ema=True, details=True)
+        compact = dict(terms)
+        c = vp.optimizer_components(bf, shapes, rank, opt, exact=True)
+        ref_rank, ref_opt = vp.TRAIN_MEMORY_RECIPE
+        assert math.isclose(compact["LoRA, gradients and optimizer state adjustment"],
+                            c["resident_gib"] - vp.adapter_gb(shapes, ref_rank, ref_opt))
+        assert math.isclose(compact["Optimizer workspace adjustment"],
+                            c["workspace_gib"] - vp.step_gb(shapes, ref_rank, ref_opt))
+        assert compact["EMA"] == c["ema_shadow_gib"] == 2 * c["weights_gib"]
+        assert current >= legacy - 1e-12
+        assert math.isclose(current, sum(compact.values()))
+        coarse, _ = vp.extra_gb(bf, "header", "lora", rank, opt, shapes=shapes, ema=True)
+        assert math.isclose(current, coarse)
+
