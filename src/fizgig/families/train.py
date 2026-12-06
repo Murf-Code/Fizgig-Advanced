@@ -3913,6 +3913,22 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     from fizgig.training import phase_timing
     phase_steps = phase_timing.requested_steps() if desc.key == "krea2" and not finetune and not slider else 0
     phase_seen = 0
+    replay_bench = None
+    bench_mode = os.getenv("FIZGIG_REPLAY_BENCH", "").strip()
+    if bench_mode:
+        if (desc.key != "krea2" or not global_replay or bsz != 1 or accum != 1
+                or str(network_type).lower() != "lora" or ftr is not None or slider
+                or int(network_dim) != 32 or float(network_alpha) != 32
+                or str(optimizer_type).lower() != "muon_me"
+                or precision not in ("int8", "refined_int4") or swapped != 26
+                or not hasattr(getattr(dit, "offloader", None), "copier")
+                or not _cuda or phase_steps):
+            raise RuntimeError("Replay experiment requires Krea2 batch1 accumulation1 rank/alpha32 "
+                               "Muon-ME INT8/Refined INT4 26 H2D swaps; disable general phase timer.")
+        if auto_reclaim_vram:
+            raise RuntimeError("Disable automatic VRAM reclaim for the matched replay experiment.")
+        from fizgig.krea2.replay_bench import ReplayBench
+        replay_bench = ReplayBench(bench_mode, torch.device(device), driver, dit, output_dir)
     if phase_steps:
         logger.info("[phase-timing] synchronized diagnostics enabled for first %d local batches; timing is intrusive", phase_steps)
 
@@ -4812,6 +4828,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 _lrm *= next((m for pat, m in lr_boost if pat in _ik), 1.0)
             lr_acc.append(_lrm)
             _t_step = time.time()
+            replay_token = replay_bench.begin(global_step + 1, batch.get("item_keys")) if replay_bench else None
             phase = phase_timing.begin(device, phase_seen < phase_steps) if phase_steps else None
             if phase is not None:
                 phase_seen += 1
@@ -4932,12 +4949,17 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             if phase is not None:
                 phase.mark("backward_replay")
             pending += 1
+            if replay_bench:
+                replay_bench.capture(replay_token, loss)
             if pending >= accum:
                 _update()
                 if phase is not None:
                     phase.mark("update")
             if phase is not None:
                 phase_timing.finish(phase, global_step + 1)
+            if replay_bench:
+                replay_bench.finish(replay_token, loss,
+                    driver.selective_state_dict() if selective_global_replay else None)
             step_clock["t"] += time.time() - _t_step
             global_step += 1
             if test_cap and global_step >= test_cap[1]:
