@@ -243,3 +243,25 @@ assert.ok(source.includes("Could not refresh training settings:"),"Expose form r
   console.log("Immediate VRAM estimate invalidation and repeated-edit coalescing passed.");
 }
 
+// Fine-tune and LoRA reuse the same graph without leaking ranks or unknown bars.
+{
+  renderOptimizerVram({finetune:true,ft_window_count:3,ft_optimizer:"adamw",
+    ft_window_weights_gib:4,ft_state_gib:8},"finetune");
+  assert.equal(panel.hidden,false);
+  assert.equal(view.items.weights.name.textContent,"Active window weights");
+  assert.equal(view.items.weights.value.textContent,"4.00 GiB");
+  assert.equal(view.items.state.value.textContent,"8.00 GiB");
+  assert.equal(view.items.gradients.line.hidden,true);
+  assert.equal(view.items.workspace.line.hidden,true);
+  renderOptimizerVram({finetune:true,ft_window_count:0,ft_optimizer:"adafactor",
+    ft_window_weights_gib:1,ft_state_gib:null},"finetune");
+  assert.equal(view.items.weights.name.textContent,"Minimum window reference");
+  assert.equal(view.items.state.line.hidden,true);
+  renderOptimizerVram({optimizer_components:components},"standard");
+  assert.equal(view.items.weights.name.textContent,"LoRA weights");
+  assert.equal(view.items.gradients.line.hidden,false);
+  assert.equal(view.items.workspace.line.hidden,false);
+  assert.equal(view.items.state.line.hidden,false);
+  console.log("Fine-tune window graph and LoRA transition passed.");
+}
+
