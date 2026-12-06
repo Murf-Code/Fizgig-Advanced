@@ -41,9 +41,10 @@
     const ctx=canvas.getContext("2d",{alpha:false});
     if(!ctx)throw Error("Canvas unavailable");
     const paint=i=>{
+      const frame=renderFrame(i); // finish the next frame before touching the visible surface
       ctx.fillStyle="#0d0c10";
       ctx.fillRect(0,0,canvas.width,canvas.height);
-      ctx.drawImage(renderFrame(i),0,0);
+      ctx.drawImage(frame,0,0);
     };
     // Paint the full-size first frame immediately; later frames are cached on demand.
     paint(0);
