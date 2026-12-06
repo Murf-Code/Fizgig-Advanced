@@ -346,9 +346,15 @@ async function boot() {
   try { S.schema = await api("/api/schema"); } catch (e) { if (e.message === "login") return; throw e; }
   // Fizgig was updated while this web UI kept running the old server: some new parts won't work until it restarts
   $("outdatedBanner").style.display = S.schema.outdated ? "" : "none";
-  const st = await api("/api/state");
-  S.uploadRoot = await api("/api/upload/root").catch(() => null);   // before the forms: where Choose… starts
-  const pr = await api("/api/prefs");
+  // Schema is the authentication gate. Once it succeeds, these independent reads
+  // can overlap (prefs can include hardware discovery). Keep all required data
+  // available before rendering any controls.
+  const [st, uploadRoot, pr] = await Promise.all([
+    api("/api/state"),
+    api("/api/upload/root").catch(() => null),
+    api("/api/prefs"),
+  ]);
+  S.uploadRoot = uploadRoot;   // before the forms: where Choose… starts
   S.prefs = pr.models || {};
   S.captioner = pr.captioner;              // the secondary captioning model's row
   S.captioning = pr.captioning;            // the Captioning models card: the main model, the other captioners
@@ -377,7 +383,7 @@ async function boot() {
     sel.innerHTML = "";
     for (const f of S.schema.families) sel.append(el("option", {value: f.key, text: f.gui_label || f.display_name}));
   }
-  await chooseFamily(st.family && S.schema.order.includes(st.family) ? st.family : S.schema.order[0]);
+  await chooseFamily(st.family && S.schema.order.includes(st.family) ? st.family : S.schema.order[0], false, st);
   showTab("start");                // Fizgig always opens on Start (its News card), never the last tab used
   window.name = "fizgig-window";
   newsCard();
@@ -415,9 +421,9 @@ async function boot() {
 // fresh (you picked another model at the top): the model's first preset goes over its saved values, so no setting
 // from earlier (an optimizer this model doesn't offer, say) carries over; paths and prompts the preset doesn't set stay.
 // Back on the model a run is training or paused on: that run's own settings instead
-async function chooseFamily(key, fresh = false) {
-  try {                                     // the latest saved, in case another open page changed it
-    const st = await api("/api/state");
+async function chooseFamily(key, fresh = false, startupState = null) {
+  try {                                     // boot already has this snapshot; later switches still read the latest saved state
+    const st = startupState || await api("/api/state");
     if (st && st.values && st.values[key]) S.all[key] = st.values[key];
   } catch (e) { /* keep what this page has */ }
   S.family = key;
