@@ -7501,7 +7501,9 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training .fg-signal-field.is-live[data-signal-style="digital-waterfall"] .fg-signal-column > span {
   animation-name:fg-digital-waterfall; animation-duration:4.2s; animation-timing-function:steps(1,end);
 }
-#tab-training .fg-signal-field[data-signal-style="digital-waterfall"] .fg-signal-column { opacity:.85; }
+/* Mirror the waterfall's row positions, not the glyphs or animation clock.
+   The shared reverse playback remains intact for the other signal styles. */
+#tab-training .fg-signal-field[data-signal-style="digital-waterfall"] .fg-signal-column { flex-direction:column-reverse; opacity:.85; }
 #tab-training .fg-signal-field.is-live[data-signal-style="digital-waveform"] .fg-signal-column > span {
   animation-duration:19.33s; animation-delay:var(--wave-delay); animation-timing-function:steps(1,end);
 }
