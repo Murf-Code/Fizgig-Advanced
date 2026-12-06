@@ -6,7 +6,10 @@
     const {cols,rows,palette,frames,duration_ms}=data;
     if(cols!==51||rows!==39||duration_ms!==250||!Array.isArray(frames)||frames.length!==8||!Array.isArray(palette))
       throw Error("Invalid ASCII frames");
-    const canvases=frames.map(frame=>{
+    const canvases=new Array(frames.length);
+    const renderFrame=i=>{
+      if(canvases[i])return canvases[i];
+      const frame=frames[i];
       if(!Array.isArray(frame.text)||frame.text.length!==rows||!Array.isArray(frame.colors)||frame.colors.length!==rows)
         throw Error("Invalid ASCII rows");
       const canvas=document.createElement("canvas");
@@ -26,8 +29,8 @@
           ctx.fillStyle=color; ctx.fillText(ch,x*12+6,y*18+9);
         }
       }
-      return canvas;
-    });
+      return canvases[i]=canvas;
+    };
     // Only one visible canvas: no opacity-layer swaps or intermediate fallback paint.
     const visible=()=>host.isConnected&&!host.hidden&&!host.closest(".done");
     if(!visible())return;
@@ -40,8 +43,9 @@
     const paint=i=>{
       ctx.fillStyle="#0d0c10";
       ctx.fillRect(0,0,canvas.width,canvas.height);
-      ctx.drawImage(canvases[i],0,0);
+      ctx.drawImage(renderFrame(i),0,0);
     };
+    // Paint the full-size first frame immediately; later frames are cached on demand.
     paint(0);
     host.replaceChildren(canvas);
     const reduced=matchMedia("(prefers-reduced-motion: reduce)");
