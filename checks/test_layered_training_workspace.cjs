@@ -130,6 +130,21 @@ assert.ok(app.includes('text: name || label, title: name || label'));
   assert.equal(reference("OPTIMIZER_TYPE","Optimizer incompatible with selected training method"),false);
   assert.equal(reference("OPTIMIZER_TYPE","prodigy estimates its own learning rate"),false);
   assert.equal(reference("LEARNING_RATE","Invalid learning rate"),false);
+  const informational=[
+    ["OPTIMIZER_TYPE","Vesper-ME uses compact Round 13 on ordinary LoRA factors. EMA 0.98 recommended, not required. Supports Standard and, on Krea 2, Global/Selective Replay. Pause at an epoch boundary. Starting LR is not calibrated for every family."],
+    ["OPTIMIZER_TYPE","Vesper-ME uses compact Round 13 on ordinary LoRA factors, with EMA 0.98. Supports Standard and, on Krea 2, Global/Selective Replay. Pause at an epoch boundary. Starting LR is not calibrated for every family."],
+    ["ADAPTIVE_LR","Vesper-ME supports epoch-level Adaptive LR; keep the original mode and loss signal on resume."],
+    ["ADAPTIVE_LR","PoLoRA / Polaris-ME adapts its real learning rate from the starting rate; magnitude_scale stays as set."],
+    ["ADAPTIVE_LR","LoRA-TSD adapts its real learning rate; magnitude_scale stays as set, and each step's change stays capped by max_delta_norm times magnitude_scale."],
+    ["LEARNING_RATE","Vesper-ME: 0.005 suggested, editable before Start; unchanged on resume."]
+  ];
+  for(const [key,note] of informational){
+    assert.equal(reference(key,note),true,key+" guidance belongs in help");
+    assert.ok(help({key,label:key},null,note).includes(note));
+    assert.equal(reference(key,note+" Caution: incompatible configuration."),false);
+  }
+  assert.equal(reference("ADAPTIVE_LR","Adaptive LR is unavailable for this configuration."),false);
+  assert.equal(reference("LEARNING_RATE","Vesper-ME: 0.005 suggested, editable before Start; unchanged on resume. Caution: unusually high starting LR for this optimizer. Check before training; your value is unchanged."),false);
   assert.equal(reference("FAMILY_KIND","Normal LoRA"),true);
   assert.equal(reference("TIMESTEP_SPREAD","Model default"),true);
   assert.ok(help({key:"OPTIMIZER_TYPE",label:"Optimizer",tip:"Optimizer details"},"puresoap",pure).includes(pure));

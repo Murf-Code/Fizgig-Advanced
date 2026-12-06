@@ -1935,9 +1935,19 @@ function compactSettingReferenceNote(key, note) {
   // Only known informational notes move into help; unknown optimizer messages stay visible.
   if (key === "FAMILY_KIND" || key === "TIMESTEP_SPREAD") return true;
   if (key === "FAMILY_PEOPLE_MODE") return note === "Fizgig LoRA Isolation is greyed out because it needs two or more subjects. Pick 2 subjects above to use it.";
+  if (key === "ADAPTIVE_LR") return [
+    "Vesper-ME supports epoch-level Adaptive LR; keep the original mode and loss signal on resume.",
+    "PoLoRA / Polaris-ME adapts its real learning rate from the starting rate; magnitude_scale stays as set.",
+    "LoRA-TSD adapts its real learning rate; magnitude_scale stays as set, and each step's change stays capped by max_delta_norm times magnitude_scale."
+  ].includes(note);
+  if (key === "LEARNING_RATE") return note === "Vesper-ME: 0.005 suggested, editable before Start; unchanged on resume.";
   if (key !== "OPTIMIZER_TYPE") return false;
-  return note === "PureSOAP: tested LR 0.00025, EMA 0.98. FP32 matrix factors; no full-model fine-tuning." ||
-    note === "muon orthogonalizes 2D LoRA updates via Newton-Schulz; adjust_lr_fn=match_rms_adamw matches AdamW step sizes so standard learning rates (1e-4 to 2e-4) and schedulers apply.";
+  return [
+    "PureSOAP: tested LR 0.00025, EMA 0.98. FP32 matrix factors; no full-model fine-tuning.",
+    "muon orthogonalizes 2D LoRA updates via Newton-Schulz; adjust_lr_fn=match_rms_adamw matches AdamW step sizes so standard learning rates (1e-4 to 2e-4) and schedulers apply.",
+    "Vesper-ME uses compact Round 13 on ordinary LoRA factors. EMA 0.98 recommended, not required. Supports Standard and, on Krea 2, Global/Selective Replay. Pause at an epoch boundary. Starting LR is not calibrated for every family.",
+    "Vesper-ME uses compact Round 13 on ordinary LoRA factors, with EMA 0.98. Supports Standard and, on Krea 2, Global/Selective Replay. Pause at an epoch boundary. Starting LR is not calibrated for every family."
+  ].includes(note);
 }
 function compactLearningHelpText(r, value, reference = "") {
   const choice = r.choice_notes?.[String(value ?? r.default)] || r.hint || "";
