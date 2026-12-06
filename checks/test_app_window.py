@@ -57,7 +57,7 @@ def test_downloads_open_in_the_folder_the_last_one_went_to(tmp_path, monkeypatch
     assert aw.download_start_dir(str(dl)) == str(dl)                 # that folder gone: Downloads again
 
 
-def test_desktop_splash_embeds_ascii_before_server_and_keeps_text_fallback(tmp_path, monkeypatch):
+def test_desktop_splash_embeds_ascii_before_server_without_miniature_fallback(tmp_path, monkeypatch):
     import json
     import re
     from fizgig.web import startup_ready as sr
@@ -67,12 +67,13 @@ def test_desktop_splash_embeds_ascii_before_server_and_keeps_text_fallback(tmp_p
     data = json.loads(embedded.group(1))
     assert (data["cols"], data["rows"], data["duration_ms"], len(data["frames"])) == (51, 39, 250, 8)
     assert 'ctx.fillText(ch,x*12+6,y*18+9)' in html
-    assert 'boot-pigeon-fallback' in html
+    assert 'boot-pigeon-fallback' not in html
     assert 'data:image/gif' not in html and '<img' not in html
     assert 'Starting Fizgig' in html
     failure = sr.desktop_splash_html(error=True)
     assert 'Fizgig could not start' in failure and 'id="startupPigeon"' not in failure
     monkeypatch.setattr(sr, "__file__", str(tmp_path / "startup_ready.py"))
     fallback = sr.desktop_splash_html()
-    assert 'id="startupPigeon"' in fallback and 'boot-pigeon-fallback' in fallback
+    assert 'id="startupPigeon"' in fallback and 'boot-pigeon-fallback' not in fallback
+    assert 'Starting Fizgig' in fallback
     assert 'startupPigeonData' not in fallback
