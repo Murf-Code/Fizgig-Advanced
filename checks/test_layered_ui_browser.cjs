@@ -234,7 +234,7 @@ const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default
   assert.equal(await page.locator("#runLoss").evaluate(n=>getComputedStyle(n).marginTop),"0px");
   // Actual category renderer: only plotted groups have colored legend values;
   // the step total is attached to the right-hand epoch legend, not above it.
-  await page.addScriptTag({content:"(()=>{"+slice("const LG_KEY =","// PoLoRA's factor size lines")+slice("/* TRAINING_LOSS_UX_BEGIN */","/* TRAINING_LOSS_UX_END */")+slice("const TRAIN_VALIDATION_MODE =","// Category charts are supplementary")+"\nlet lgClipN=0;const S={run:{}};const trainingMotionObserver=null;const trainingLossRevealStop=()=>{};const trainingAnimate=()=>{};const trainingMotionWatch=()=>{};const fgExpandButton=()=>document.createElement('button');window.testHoverFields=trainingHoverFields;window.testCheckpointMarker=trainingSavedCheckpointMarker;window.mountCategories=data=>{try{localStorage.removeItem(TRAIN_VALIDATION_MODE);}catch(_){};document.querySelector('#runLoss').append(splitTrainingGraphs(data,{seen:new Set(['Validation loss','Epoch & running averages','Training loss','Learning rate'])}));};})();"});
+  await page.addScriptTag({content:"(()=>{"+slice("const LG_KEY =","// PoLoRA's factor size lines")+slice("/* TRAINING_LOSS_UX_BEGIN */","/* TRAINING_LOSS_UX_END */")+slice("/* TRAINING_STARTUP_BEGIN */","/* TRAINING_STARTUP_END */")+slice("// One top-layer dialog, independent","// Category charts are supplementary")+"\nlet lgClipN=0;const S={run:{}};const trainingMotionObserver=null;const trainingLossRevealStop=()=>{};const trainingAnimate=()=>{};const trainingMotionWatch=()=>{};let categoryState;window.testHoverFields=trainingHoverFields;window.testCheckpointMarker=trainingSavedCheckpointMarker;window.mountCategories=(data,signalStyles,live=false)=>{try{localStorage.removeItem(TRAIN_VALIDATION_MODE);}catch(_){};S.run.running=live;categoryState={seen:new Set(['Validation loss','Epoch & running averages','Training loss','Learning rate']),signalStyles};document.querySelector('#runLoss').append(splitTrainingGraphs(data,categoryState));};window.refreshExpanded=data=>updateTrainingGraph(categoryState,data);})();"});
   await page.locator("#tab-training").evaluate(n=>n.style.width="1000px");
   await page.evaluate(()=>window.mountCategories({steps:3030,stride:2,points:[[1,1,.1,.001],[3030,2,.09,.001]],epochs:[[1,1],[2,1515]],epoch_mean:[[1514,1,.1],[3030,2,.09]],running_avg:[[1,.1],[3030,.09]],val:[[1514,1,.125],[3030,2,.1236]],val_groups:[[1514,1,[.127,.12,.128]],[3030,2,[.126,.1171,.1276]]]}));
   const categories=page.locator("#runLoss > .fg-category-grid");
@@ -254,6 +254,79 @@ const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default
   assert.equal(await stepDetail.count(),1);
   assert.equal(await stepDetail.textContent(),"3030 steps · every 2th step drawn");
   assert.ok(await stepDetail.evaluate(n=>Math.abs(n.getBoundingClientRect().right-n.parentElement.getBoundingClientRect().right)<1));
+  await categories.evaluate(n=>{n._disposeExpanded();n.remove();});
+  // Exercise the real top-layer dialog, not a clone inside #tab-training.
+  // Each ASCII variant must retain its plot insets, glyph grid, overlay and
+  // motion policy when expanded. Real data must replace the placeholder.
+  const dialog=page.locator(".fg-graph-dialog");
+  const titles=["Validation loss","Epoch & running averages","Training loss","Learning rate"];
+  const variants=["matrix-breathing","signal-field","digital-waterfall","digital-waveform"];
+  const sparse={points:[[1,1,.1,null],[2,1,.09,null]],epochs:[[1,1]],val:[]};
+  const complete={...sparse,points:[[1,1,.1,.001],[2,1,.09,.001]],epoch_mean:[[2,1,.095]],running_avg:[[1,.1],[2,.095]],val:[[2,1,.12]]};
+  const measureField=locator=>locator.evaluate(field=>{
+    const f=field.getBoundingClientRect(),p=field.closest(".fg-wait-plot").getBoundingClientRect();
+    const label=field.parentElement.querySelector(".fg-wait-message"),l=label.getBoundingClientRect();
+    const col=field.firstElementChild,glyph=col.firstElementChild,s=getComputedStyle(glyph),fs=getComputedStyle(field),cs=getComputedStyle(col);
+    return {w:f.width,h:f.height,pw:p.width,ph:p.height,dx:f.x-p.x,dy:f.y-p.y,
+      centered:Math.abs(l.x+l.width/2-f.x-f.width/2)<2&&Math.abs(l.y+l.height/2-f.y-f.height/2)<2,
+      overlay:getComputedStyle(label).zIndex==="1",grid:getComputedStyle(field.closest(".fg-wait-plot"),"::before").content!=="none",
+      layout:fs.display==="flex"&&cs.display==="flex"&&s.display==="grid",
+      columns:field.children.length,rows:col.children.length,rowDirection:cs.flexDirection,
+      animation:s.animationName,duration:s.animationDuration,direction:s.animationDirection};
+  });
+  function assertField(g,variant,live){
+    assert.ok(g.w>0&&g.h>0&&Math.abs(g.w-(g.pw-78))<3&&Math.abs(g.h-(g.ph-41))<3,JSON.stringify(g));
+    assert.ok(Math.abs(g.dx-63)<2&&Math.abs(g.dy-13)<2&&g.centered&&g.overlay&&g.grid&&g.layout,JSON.stringify(g));
+    assert.equal(g.columns,29);assert.equal(g.rows,9);
+    assert.equal(g.rowDirection,variant==="digital-waterfall"?"column-reverse":"column");
+    if(live){
+      assert.notEqual(g.animation,"none");
+      assert.equal(g.duration,{"matrix-breathing":"24.43s","signal-field":"24.43s","digital-waterfall":"4.2s","digital-waveform":"19.33s"}[variant]);
+      assert.equal(g.direction,"reverse");
+    }else assert.equal(g.animation,"none");
+  }
+  for(const variant of variants){
+    await page.evaluate(({data,variant})=>window.mountCategories(data,{"Validation loss":variant},true),{data:sparse,variant});
+    const mini=categories.locator(".fg-validation-card .fg-signal-field");
+    assertField(await measureField(mini),variant,false);
+    const trigger=categories.getByRole("button",{name:"Expand Validation loss",exact:true});
+    await trigger.evaluate(n=>n.click());await dialog.waitFor();
+    assert.equal(await dialog.locator(".fg-signal-field").getAttribute("data-signal-style"),variant);
+    assert.equal(await dialog.locator(".fg-wait-message").textContent(),"No validation checks recorded yet.");
+    for(const width of [1200,520]){
+      await page.setViewportSize({width,height:800});
+      assertField(await measureField(dialog.locator(".fg-signal-field")),variant,false);
+      await page.emulateMedia({reducedMotion:"no-preference"});
+      assertField(await measureField(dialog.locator(".fg-signal-field")),variant,true);
+      await page.emulateMedia({reducedMotion:"reduce"});
+    }
+    await dialog.getByRole("button",{name:"Avg. validation"}).click();
+    assertField(await measureField(dialog.locator(".fg-signal-field")),variant,false);
+    await page.evaluate(data=>window.refreshExpanded(data),complete);
+    await dialog.locator(".loss-graph-svg").waitFor();
+    assert.equal(await dialog.locator(".fg-signal-field").count(),0);
+    await page.keyboard.press("Escape");await dialog.waitFor({state:"detached"});
+    assert.equal(await trigger.evaluate(n=>n===document.activeElement),true);
+    await categories.evaluate(n=>{n._disposeExpanded();n.remove();});
+  }
+  await page.setViewportSize({width:1200,height:800});
+  await page.evaluate(({data,titles,variants})=>window.mountCategories(data,Object.fromEntries(titles.map((t,i)=>[t,variants[i]])),true),{data:sparse,titles,variants});
+  // With training points present the training-loss chart is necessarily live.
+  // Epoch averages and LR can still be empty; verify those paths as well.
+  for(const [title,variant] of [[titles[1],variants[1]],[titles[3],variants[3]]]){
+    await categories.getByRole("button",{name:"Expand "+title,exact:true}).evaluate(n=>n.click());
+    await dialog.waitFor();
+    assertField(await measureField(dialog.locator(".fg-signal-field")),variant,false);
+    await page.evaluate(data=>window.refreshExpanded(data),complete);
+    await dialog.locator(".loss-graph-svg").waitFor();
+    assert.equal(await dialog.locator(".fg-signal-field").count(),0);
+    await dialog.getByRole("button",{name:"Restore graph",exact:true}).click();
+    await dialog.waitFor({state:"detached"});
+  }
+  await categories.getByRole("button",{name:"Expand Training loss",exact:true}).evaluate(n=>n.click());
+  await dialog.locator(".loss-graph-svg").waitFor();
+  assert.equal(await dialog.locator(".fg-signal-field").count(),0);
+  await page.keyboard.press("Escape");await dialog.waitFor({state:"detached"});
   await categories.evaluate(n=>{n._disposeExpanded();n.remove();});
   // The real placeholder uses the same compact toolbar as the live graph.
   // Populate its reserved hover slot with the actual main-graph field helper.
