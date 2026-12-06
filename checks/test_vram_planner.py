@@ -550,6 +550,20 @@ def test_shared_auto_joint_budget_prefers_packed_only_when_native_cannot_fit(tmp
         hardware_plan.enforce_launch_assessment(impossible)
 
 
+    # The selection policy covers higher workloads even though the 1 GiB
+    # compact Vesper trial does not. Inspect the actual shared planner call.
+    original_choose = hardware_plan.choose_replay_estimate
+    policy_calls = []
+    def capture_policy(candidates, budget, **kwargs):
+        policy_calls.append(kwargs)
+        return original_choose(candidates, budget, **kwargs)
+    monkeypatch.setattr(hardware_plan, "choose_replay_estimate", capture_policy)
+    for rank, mp in ((64, 1.), (32, 1.5), (64, 1.5)):
+        requested = plan(48., gpu=24., rank=rank, mp=mp)
+        assert policy_calls[-1]["pressure_trial"] is True
+        assert requested["runtime_allowance_gib"] == hardware_plan.REPLAY_DEVICE_ALLOWANCE_GIB
+        assert requested["fits"]
+        assert requested["precision"] == "int8"
     # Compare a fixed packed layout so that a different swap decision
     # cannot hide workload growth. Larger cards may select larger ranks.
     baseline = plan(48., gpu=24., swap=26, precision="refined_int4")

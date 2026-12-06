@@ -269,7 +269,38 @@
       "preview_and_host_allowances": "Unchanged.",
       "pressure_policy": "Auto precision only: retain native if at least 0.5 GiB GPU and 2 GiB host remain beyond configured margins. If not, prefer a fitting native layout meeting both additional headroom thresholds, otherwise fitting Refined INT4 meeting both; retain original fitting choice if no healthier layout exists. Explicit precision and swap constraints remain honored. Policy thresholds are not measured spill thresholds.",
       "downward_learning": "Disabled: existing training history is torch allocator-reserved, not incremental dedicated GPU peak. Require matching dedicated-memory phase measurements (load, train, probes, validation, preview) before relaxing this rule.",
-      "phase13_interpretation": "At 22 swaps, allocated difference is about 743 MiB, not reserved. Native stopped at the guard. 26-to-22 refined median step was 8.07 to 8.18 seconds; fewer swaps are not proven faster."
+      "phase13_interpretation": "At 22 swaps, allocated difference is about 743 MiB, not reserved. Native stopped at the guard. 26-to-22 refined median step was 8.07 to 8.18 seconds; fewer swaps are not proven faster.",
+      "completed_runs": {
+        "native": {
+          "precision": "int8",
+          "swap": 26,
+          "reported_device_peak_gib": 10.5,
+          "epoch_reserved_peak_gib": 7.6,
+          "preview_reserved_peak_gib": 6.72,
+          "mean_training_seconds": 9.838,
+          "pinned_transfer_bytes": 868220928,
+          "validation_baseline": 0.12895,
+          "validation_final": 0.12552
+        },
+        "refined": {
+          "precision": "refined_int4",
+          "swap": 25,
+          "reported_device_peak_gib": 11.2,
+          "epoch_reserved_peak_gib": 7.7,
+          "preview_reserved_peak_gib": 6.48,
+          "mean_training_seconds": 10.335,
+          "pinned_transfer_bytes": 461242368,
+          "validation_baseline": 0.12899,
+          "validation_final": 0.12551
+        },
+        "limitations": "Reported overall peak source not printed in log; not a baseline-subtracted phase-specific dedicated-memory qualification. Peak host RAM/shared GPU RAM absent. Different swap counts and Selective masks, not a same-layout precision-only benchmark."
+      }
+    },
+    "capacity_selection": {
+      "scope": "All eligible joint Global Replay Auto precision candidates, including larger rank and MP. Standard keeps the previous selection policy.",
+      "policy": "Fit the requested workload unchanged. Prefer a native candidate with at least 0.5 GiB GPU and 2 GiB host headroom beyond configured margins, including by increasing swaps; select Refined INT4 if it alone meets those thresholds or alone fits. If neither meets the extra thresholds but a native candidate fits, keep it. Never select Refined INT4 solely for fewer swaps. Explicit precision and swap constraints remain fixed.",
+      "safety": "No changed peak formulas or allowances. Reduced 1 GiB device allowance and removal of legacy floor remain restricted to the rank32 near-1MP compact Vesper trial. Higher workloads retain 2 GiB and legacy floor. No shared-memory credit or downward learning.",
+      "gpu_evidence": "2026-12-05 user logs, RTX 4070 Ti, compact Vesper Selective Global Replay, rank32, actual max bucket 992x992, 26 train images, 6 holdout, 3 epochs, 78 updates. Native Auto chose INT8/26 swaps; manual Refined INT4 + Auto swaps chose 25. Both completed with validation and previews. Higher rank/MP combined Selective Vesper workloads remain unqualified."
     }
   }
 }

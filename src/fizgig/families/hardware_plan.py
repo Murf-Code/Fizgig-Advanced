@@ -460,12 +460,15 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
 
 def choose_replay_estimate(candidates, budget, *, precision="auto", swap=-1,
                            pressure_trial=False):
-    """Prefer native unless the narrow calibration trial has a tight fit.
+    """Prefer native for the requested workload, unless memory is tight.
 
-    These pressure thresholds are engineering policy, not measured speed or
-    spill predictions. Only choose an alternative that fits both physical
-    budgets and leaves extra headroom on both. Never credit shared GPU RAM
-    or change an explicitly requested precision/swap.
+    The pressure policy is independent of the reduced device-allowance trial.
+    Candidates must already include the requested rank, resolution, optimizer,
+    replay and preview costs. Search all permitted native layouts before
+    selecting packed weights for additional capacity; fewer swaps alone are
+    not a reason to change precision. These pressure thresholds are policy,
+    not measured speed or spill predictions. Never credit shared GPU RAM,
+    relax either launch budget or change an explicit precision/swap.
     """
     selected, results = choose(candidates, budget, precision=precision, swap=swap,
                                preferred=("int8", "refined_int4"))

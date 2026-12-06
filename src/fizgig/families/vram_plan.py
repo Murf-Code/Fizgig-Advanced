@@ -709,7 +709,11 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 preview_mp=run.get("preview_mp", 1.), calibrated_replay=calibrated_replay)
             estimated, assessed = choose_replay_estimate(candidates,
                 Budget(free_gb, host["host_available_gib"], safety, REPLAY_HOST_MARGIN_GIB),
-                precision=precision, swap=swap, pressure_trial=calibrated_replay)
+                # Capacity policy applies to all eligible replay workloads,
+                # including higher ranks/MP. The reduced device allowance and
+                # legacy-floor exception remain restricted to calibrated_replay.
+                precision=precision, swap=swap,
+                pressure_trial=bool(run.get("global_replay")))
     # If all comparable candidates have known shortfalls, report the least
     # over-budget candidate as no-fit. Do not silently select it.
     if estimated is None and assessed and all(a.status == "no_fit" for a in assessed):
