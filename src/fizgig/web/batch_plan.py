@@ -37,12 +37,15 @@ def _file_revision(path):
 
 def _cache_key(prefix, desc, req, run, env, cache_epoch):
     gpu = tuple((k, env.get(k, "")) for k in (
-        "CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "FIZGIG_SIM_VRAM_GB"))
+        "CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "FIZGIG_SIM_VRAM_GB",
+        "FIZGIG_NO_FT_STREAM", "FIZGIG_NO_NF4_H2D", "FIZGIG_PIN_SWAP"))
     revisions = tuple(_file_revision(run.get(k)) for k in (
         "dit_path", "refined_archive", "training_adapter", "context_lora_path"))
     if revisions[0] is None:  # the required DiT vanished after run_for
         return None
-    return (prefix, desc.key, *req, json.dumps(run, sort_keys=True), revisions, gpu, cache_epoch)
+    from fizgig.families import memory_calibration
+    calibration = _file_revision(memory_calibration.directory()) if run.get("finetune") or run.get("video_reference") else None
+    return (prefix, desc.key, *req, json.dumps(run, sort_keys=True), revisions, gpu, cache_epoch, calibration)
 
 
 def _prune_cache():
@@ -186,6 +189,9 @@ def ft_run_for(desc, values, dit, margin_gb):
                 ft_max_parts=launch.ft_max_parts(values),
                 ft_held_grads=not bool(values.get("FAMILY_FT_FUSED", True)) or bool(launch.dop_on(desc, values)),
                 ft_fused=bool(values.get("FAMILY_FT_FUSED", True)),
+                gradient_checkpointing=True if values.get("keep_checkpointing") else "auto",
+                gradient_accumulation_steps=1 if values.get("FAMILY_FT_FUSED", True) else max(1, int(str(values.get("GRADIENT_ACCUMULATION") or 1))) if str(values.get("GRADIENT_ACCUMULATION") or 1).isdigit() else 1,
+                compile_blocks="off",
                 margin_gb=margin_gb, video_reference=video_reference(desc, values))
 
 
@@ -510,7 +516,7 @@ def preview_plan_result(desc, driver, run, req, shared, *, free, card_gb):
                 result.update(reference_only=True, fits=None, provisional=True,
                               video_reference=video,
                               batch_memory_calibrated=int(batch)==1,
-                              reference_reason=f"H3 clip {video.get('duration_source', 'scenario')}: {video['pixel_frames']} pixel frames ({video['latent_frames']} latent) at {video['spatial_mp']:g} MP; actual cached shapes, clip previews and peak memory are unverified.")
+                              reference_reason=(result.get("reference_reason") or "") + f" H3 clip {video.get('duration_source', 'scenario')}: {video['pixel_frames']} pixel frames ({video['latent_frames']} latent) at {video['spatial_mp']:g} MP; actual cached shapes, clip previews and peak memory are unverified.")
             else:
                 result = driver.memory_preview(precision, int(swap), megapixels=float(mp),
                                                pictures=int(batch), run=run)
@@ -714,10 +720,10 @@ def _ft_fit(desc, values, env, files):
         mp = float(str(values.get("DATASET_MEGAPIXELS") or "").split()[0])
     except (ValueError, IndexError):
         mp = 0.25
-    cap = launch.ft_max_parts({"FAMILY_FT_MAX_PARTS": values.get("FAMILY_FT_MAX_PARTS", "")})
+    run = ft_run_for(desc, values, dit, values.get("margin_gb"))
     try:
-        r = subprocess.run([sys.executable, "-m", "fizgig.web.batch_plan", "ftfit", desc.key, dit, str(mp),
-                            json.dumps(ft_plan._options(desc, values)), str(cap)], capture_output=True, text=True,
+        r = subprocess.run([sys.executable, "-m", "fizgig.web.batch_plan", "ftfit", desc.key, str(mp),
+                            json.dumps(run)], capture_output=True, text=True,
                            timeout=180, cwd=BASE_DIR, env=env,
                            **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}))
         return max(1, int(json.loads((r.stdout.strip().splitlines() or ["1"])[-1]) or 1))
@@ -725,18 +731,19 @@ def _ft_fit(desc, values, env, files):
         return 1
 
 
-if __name__ == "__main__" and sys.argv[1] == "ftfit":      # [ftfit, family, model path, megapixels, options, cap]
+if __name__ == "__main__" and sys.argv[1] == "ftfit":
     from fizgig.families import launch, quant
     from fizgig.families.registry import get
-    from fizgig.utils.device import plannable_free_vram
-    fam, path, mp, opts, cap = sys.argv[2:7]
+    fam, mp, raw = sys.argv[2:5]
+    run = json.loads(raw)
     desc = get(fam)
-    driver, free = desc.load_driver(), plannable_free_vram()
+    driver, free = desc.load_driver(), quant.free_vram_gb()
+    driver.set_options(run.get("family_options") or {})
+    run["video_reference"] = resolve_video_reference(desc, run.get("video_reference"))
 
     def ft_plan_at(n):
-        p = driver.ft_card_plan(path, free - quant.batch_extra(desc, float(mp), n), mp=float(mp),
-                                options=json.loads(opts), max_parts=int(cap or 0))
-        return json.dumps([[list(w) if isinstance(w, tuple) else w for w in p[0]], bool(p[1])]) if p and p[0] else None
+        result = finetune_preview(desc, driver, run, float(mp), n, free, quant.card_gb())
+        return (result.get("ft_windows"), result.get("ft_streamed")) if result.get("ft_window_count") else None
     one, best = ft_plan_at(1), 1
     for n in (int(b) for b in launch.BATCH_SIZES[1:]):
         if one is not None and ft_plan_at(n) == one:
@@ -798,6 +805,12 @@ if __name__ == "__main__":        # the subprocess: [family, precision, blocks_t
     if previewing:
         result = preview_plan_result(desc, driver, run, (precision, swap, mp, batch),
                                      shared, free=free, card_gb=quant.card_gb())
+        if run and (run.get("finetune") or run.get("video_reference")) and not result.get("unavailable"):
+            try:
+                from fizgig.families import memory_calibration as mc
+                mc.annotate(result, mc.profile(desc.key, run, result, float(mp), int(batch), mc.hardware()))
+            except Exception:
+                pass  # local observations never block the planner
         print(json.dumps(result))
         raise SystemExit
 

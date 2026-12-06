@@ -1474,3 +1474,26 @@ def test_rotation_note_uses_graph_result(tmp_path):
     note, pending = ft_plan.line(get("anima"),values,str(tmp_path/"model"),
                                  result={"ft_window_count":4,"ft_streamed":True,"free_gb":12.})
     assert not pending and "4 window(s)" in note and "24 epochs" in note and "8, 16, 24" in note
+
+
+def test_local_memory_calibration_keeps_partial_and_other_recipes_separate(tmp_path):
+    from fizgig.families import memory_calibration as mc
+    model = tmp_path/"model.safetensors"
+    model.write_bytes(b"header")
+    root = tmp_path/"observations"
+    run = {"dit_path":str(model), "finetune":True,"ft_fused":True}
+    result = {"ft_windows":[["attn"],["mlp"]],"ft_optimizer":"adafactor","peak_gb":9.}
+    hw = {"gpu":"synthetic","bytes":16*2**30,"torch":"test"}
+    recipe = mc.profile("anima",run,result,.25,1,hw)
+    mc.record(recipe,"a",predicted=9.,measured=10.,complete=False,path=root)
+    assert not mc.matching(recipe,path=root)
+    mc.record(recipe,"a",predicted=9.,measured=11.,preview=12.,complete=True,path=root)
+    assert len(mc.matching(recipe,path=root)) == 1
+    mc.annotate(result,recipe,path=root)
+    assert result["local_calibration"]["training_reserved_gib"] == 11.
+    assert result["local_calibration"]["reference_delta_gib"] == 2.
+    assert result["peak_gb"] == 9.  # advice only, no invented fit or layout change
+    assert not mc.matching(mc.profile("anima",run,result,.25,2,hw),path=root)
+    assert not mc.matching(mc.profile("anima",run,result,.25,1,{**hw,"gpu":"other"}),path=root)
+    model.write_bytes(b"changed")
+    assert not mc.matching(mc.profile("anima",run,result,.25,1,hw),path=root)

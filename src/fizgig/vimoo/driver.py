@@ -521,7 +521,7 @@ class VimooDriver(FamilyDriver):
         return {"latent": x.float()}
 
     # ---- memory plan: a clip counts as its token load ---------------------------------------------------------
-    def _heaviest_item(self, group):
+    def _heaviest_item(self, group, *, clips_only=False):
         """(effective MP, latent frames) of the dataset's heaviest cached item: a still's area, a clip's area x its
         latent frames (one sequence of tokens either way). Header-only: the cache keys carry the shapes."""
         from safetensors import safe_open
@@ -531,8 +531,12 @@ class VimooDriver(FamilyDriver):
             d = getattr(ds, "cache_directory", None)
             if not d or not os.path.isdir(d):
                 continue
+            source = getattr(ds, "image_directory", None)
+            stems = {os.path.splitext(f)[0] for f in os.listdir(source)} if source and os.path.isdir(source) else None
             for name in os.listdir(d):
                 if not name.endswith(suffix):
+                    continue
+                if stems is not None and "_".join(name.split("_")[:-2]) not in stems:
                     continue
                 try:
                     with safe_open(os.path.join(d, name), framework="pt") as f:
@@ -540,6 +544,8 @@ class VimooDriver(FamilyDriver):
                             if k.startswith("latent_") and not k.startswith("latent_control_"):
                                 dims = [int(x) for x in k[len("latent_"):].split("x")]
                                 t = dims[0] if len(dims) == 3 else 1
+                                if clips_only and t <= 1:
+                                    continue
                                 mp = t * dims[-2] * 16 * dims[-1] * 16 / 1e6
                                 if mp > best:
                                     best, best_t = mp, t

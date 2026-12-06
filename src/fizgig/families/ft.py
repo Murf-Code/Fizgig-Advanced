@@ -511,7 +511,7 @@ def _plan(comp_gb, n_blocks, trunk, spec: FTSpec, usable, allow_stream=True, mp=
 
 
 def plan_windows(dit, spec: FTSpec, rotator: Rotator, free_gb: float, allow_stream: bool = True, mp=None,
-                 max_parts=0):
+                 max_parts=0, details=None):
     """(windows, stream, reasons, usable GB) for this card, with the model loaded: component sizes measured from it,
     `free_gb` read after the NF4 trunk landed (so the trunk is added back into the budget)."""
     comp_gb = {p: 0.0 for p in spec.components}
@@ -544,7 +544,9 @@ def plan_windows(dit, spec: FTSpec, rotator: Rotator, free_gb: float, allow_stre
                      if getattr(lin, "_nf4_packed", None) is not None)
         trunk = packed / 1e9 / max(1, n)
     usable = free_gb + trunk * n - MARGIN_GB
-    windows, stream, why = _plan(comp_gb, n, trunk, spec, usable, allow_stream, mp, spans=spans, max_parts=max_parts)
+    windows, stream, why = _plan(comp_gb, n, trunk, spec, usable, allow_stream, mp, spans=spans, max_parts=max_parts, details=details)
+    if details is not None:
+        details["loaded_trunk_gb"] = trunk*n
     return windows, stream, why, usable
 
 
@@ -803,8 +805,14 @@ class SharedBackend:
         factor = state_factor or opt_state
         if factor:
             spec = dataclasses.replace(spec, window_factor=spec.window_factor + float(factor))
+        details = {}
         windows, stream, why, usable = plan_windows(self.dit, spec, self.rot, free_gb, allow_stream, mp,
-                                                    max_parts)
+                                                    max_parts, details=details)
+        self.memory_reference_gib = None
+        if windows and torch.cuda.is_available():
+            allocated = torch.cuda.memory_allocated() / 1e9
+            self.memory_reference_gib = (max(0., allocated-details["loaded_trunk_gb"])
+                                         + details["window_peak_gb"])*1e9/2**30
         if windows is not None and stream and any(isinstance(w, tuple) for w in windows):
             from fizgig.krea2.rotation import RotationOffloader
             n = len(self.rot.blocks)

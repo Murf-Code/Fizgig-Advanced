@@ -1400,6 +1400,9 @@ class _FineTune:
         if windows is None:
             raise RuntimeError(f"[finetune] ~{usable:.1f} GB of usable VRAM is below what the fine-tune needs even "
                                f"with depth-split windows and streamed blocks. Close other GPU apps, or train a LoRA.")
+        self.memory_reference_gib = getattr(self.be, "memory_reference_gib", None)
+        if self.memory_reference_gib is not None:
+            self.memory_reference_gib += batch_gb*1e9/2**30
         self.sched = ft.schedule(windows, n_blocks, rotate_every=max(1, int(rotate_every)),
                                  start_window=int(start_window))
         self.cycle = self.sched.cycle_epochs
@@ -2556,6 +2559,38 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         do_compile = False
         logger.info("[refined-int4] Standard training: full gradient checkpointing, compile off; H2D-only swap.")
 
+    # Local evidence uses actual cache geometry, not the UI container-duration estimate.
+    _memory_cal_run = None
+    _memory_cal_reference = None
+    _memory_cal_windows = set()
+    if not share_worker and torch.cuda.is_available() and (finetune or desc.key in ("minimax", "vimoo")):
+        try:
+            clip = None
+            if desc.key == "minimax":
+                from fizgig.minimax.common import _max_clip_act_item
+                t, spatial = _max_clip_act_item(group)
+                if t > 1:
+                    clip = {"latent_frames": t, "spatial_mp": spatial}
+            elif desc.key == "vimoo":
+                effective, t = driver._heaviest_item(group, clips_only=True)
+                if t > 1:
+                    clip = {"latent_frames": t, "spatial_mp": effective/t}
+            if finetune or clip:
+                _memory_cal_run = {**run_plan, "finetune": bool(finetune), "video_reference": clip,
+                    "ft_fused": bool(ft_fused_backward), "ft_held_grads": not ft_fused_backward or bool(dop),
+                    "margin_gb": vram_margin_gb}
+                if not finetune:
+                    effective = max(_vram_mp, clip["latent_frames"]*clip["spatial_mp"])
+                    if desc.key == "minimax":
+                        _memory_cal_reference = driver._plan(precision, blocks_to_swap, run_plan, effective,
+                                                            _vram_mp, bsz, quiet=True, preview=True).get("peak_gb")
+                    else:
+                        _memory_cal_reference = vram_plan.shared_plan(desc, driver, precision, blocks_to_swap,
+                            run=run_plan, megapixels=effective, pictures=bsz, margin_gb=vram_margin_gb,
+                            gpu=_vram_gpu, use_history=False).get("peak_gb")
+        except Exception:
+            logger.debug("[memory calibration] reference unavailable", exc_info=True)
+
     # ---- optional Krea 2 calibration: before the full DiT/VAE occupy VRAM -----------------------------
     calibration_info = _prepare_krea2_direction_edit(
         desc, family_options, network_type, slider, finetune, share_worker, group, val_held,
@@ -2846,7 +2881,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                         save_every_rotations=ft_save_every_rotations, rotate_every=ft_rotate_every,
                         start_window=ft_start_window, epochs_done=ft_epochs_done, fused=ft_fused_backward,
                         lr=learning_rate, master_dir=output_dir, mp=driver.ft_load_mp(group), group=group,
-                        max_parts=ft_max_parts, held_grads=bool(dop_cond), optimizer_type=ft_optimizer_type,
+                        max_parts=ft_max_parts, held_grads=(not ft_fused_backward or bool(dop_cond)), optimizer_type=ft_optimizer_type,
                         batch_gb=quant.batch_extra(desc, _largest_bucket_mp(group) or 0.25, bsz))
         max_train_epochs, save_every_n_epochs = ftr.epochs, ftr.save_every
         if ftr.streamer is not None:
@@ -3441,6 +3476,25 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
 
     def _vram_record():
         """What the plan said against what this run held - training's peak and its previews' (vram_plan.record)."""
+        if _memory_cal_run is not None and _train_peak[0] > 0:
+            try:
+                from fizgig.families import memory_calibration as mc
+                actual = {"precision": precision, "swap": max(0, blocks_to_swap)}
+                reference = _memory_cal_reference
+                complete = True
+                if ftr is not None:
+                    _memory_cal_windows.add(ftr.sched.window_at(epoch))
+                    actual.update(ft_windows=ftr.sched.components, ft_streamed=ftr.streamer is not None,
+                                  ft_optimizer=ftr.opt_kind)
+                    reference = ftr.memory_reference_gib
+                    complete = len(_memory_cal_windows) == ftr.sched.n_windows
+                recipe = mc.profile(desc.key, _memory_cal_run, actual, _vram_mp, bsz, mc.hardware())
+                mc.record(recipe, f"{output_name}:{_meta_t0}", predicted=reference, measured=_train_peak[0],
+                          preview=PREVIEW_PEAK_GB[0] or None, complete=complete,
+                          runtime={"checkpointing": gradient_checkpointing, "partial_checkpoint_blocks": gc_off_blocks,
+                                   "compile": do_compile, "epoch": epoch+1, "windows_seen": len(_memory_cal_windows)})
+            except Exception:
+                logger.debug("[memory calibration] could not save local observation", exc_info=True)
         if not (_vram_learn and not share_worker and torch.cuda.is_available() and _train_peak[0] > 0):
             return
         try:

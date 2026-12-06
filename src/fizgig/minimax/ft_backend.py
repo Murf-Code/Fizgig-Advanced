@@ -207,8 +207,14 @@ class H3FTBackend:
                 logger.info("[h3-ft] clip activations ~%.1f GB + %.1f GB fragmentation margin (%d-latent-frame clips "
                             "at %.2f MP) reserved before window sizing", act, margin, lt, smp)
         usable = free_gb + 0.21 * self.n_blocks - 1.5 - act - margin
+        details = {}
         windows, stream, why = plan_h3_ft_windows(usable, subset=self.subset, n_blocks=self.n_blocks,
-                                                  allow_stream=allow_stream, max_parts=max_parts)
+                                                  allow_stream=allow_stream, max_parts=max_parts, details=details)
+        self.memory_reference_gib = None
+        if windows and torch.cuda.is_available():
+            allocated = torch.cuda.memory_allocated() / 1e9
+            self.memory_reference_gib = (max(0., allocated-0.21*self.n_blocks)
+                                         + details["window_peak_gb"] + act)*1e9/2**30
         self.stream = bool(stream)
         return windows, stream, why, usable
 

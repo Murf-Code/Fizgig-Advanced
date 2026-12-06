@@ -173,7 +173,9 @@ def test_vesper_resume_separates_selector_from_optimizer_counter():
 @pytest.mark.parametrize("family", ("krea2", "anima", "moss_image"))
 def test_vesper_preserves_image_weighting_and_recaption(family, tmp_path):
     desc = get(family)
-    v = {**form.DEFAULTS, "OPTIMIZER_TYPE": "lora_tsd", "OPTIMIZER_ARGS": vesper.COMPACT_ARGS,
+    v = {**form.DEFAULTS, "LORA_NAME": "test", "LORA_OUTPUT_DIR": str(tmp_path / "out"),
+         "DATASET_CONFIG": str(tmp_path / "dataset.toml"),
+         "OPTIMIZER_TYPE": "lora_tsd", "OPTIMIZER_ARGS": vesper.COMPACT_ARGS,
          "LEARNING_RATE": ".005", "FAMILY_EMA": "0.98 (recommended)",
          "GRADIENT_ACCUMULATION": "1", "STAGE_MP": "Off", "LR_SCHEDULER": "constant",
          "LR_WARMUP_STEPS": "0", "VALIDATION_EARLY_STOP": False, "KREA2_SELECTIVE_COMPENSATION": False,
