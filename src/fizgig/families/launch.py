@@ -2135,7 +2135,7 @@ def dataset_toml(desc, inputs, cache_suffix=""):
     # the clips counted wherever the dataset trains on them: a folder whose clips sit only in a sub-folder (the
     # TRAIN_SUBFOLDERS tick) still gets its clip size - without it the sub-folder inherits the pictures' resolution
     subs = run_subfolders(desc, inputs)
-    if cmp_ > 0 and "clip" in desc.media and any("clip" in dataset_media(f) for f in [folder] + extra + [f for _r, f in subs]):
+    if cmp_ > 0 and "clip" in desc.media and any("clip" in dataset_media(f) for f in active_dataset_folders(desc, inputs, subs=subs)):
         lines.append(f"clip_megapixels = {cmp_:g}")      # clips cache and train at their own size
     tags = _tag_lines(desc, inputs)
     lines += tags
@@ -2903,3 +2903,28 @@ def plan(desc, inputs):
                   "--stage_blend", f"{STAGE_BLEND:g}"]
     p.stages.append(Stage("Training", train))
     return p
+
+
+def active_dataset_folders(desc, st, *, subs=None):
+    """The same source directories emitted as dataset blocks (excluding generated composites)."""
+    subs = run_subfolders(desc, st) if subs is None else subs
+    extra = st.get("extra_folders") or [] if desc.multi_concept else []
+    return sorted({os.path.abspath(f) for f in
+                   [_s(st.get("image_folder")), *extra, reg_folder(desc, st),
+                    *(p for _, p in subs)] if f})
+
+
+def form_dataset_folders(desc, values):
+    """Mirror the active dataset blocks, including subjects and regularisation."""
+    from fizgig.families import form
+    v = {**form.DEFAULTS, **values}
+    kind = form._kind(desc, v)
+    multi = bool(v.get("FAMILY_MULTICONCEPT")) and desc.multi_concept and kind not in ("edit", "slider")
+    st = {**v, "subfolders": bool(v.get("TRAIN_SUBFOLDERS")), "multiconcept": multi,
+          "extra_folders": [v.get(d) for d, _, _ in form.CONCEPT_ROWS[:form.concept_count(v)-1]] if multi else []}
+    if lora_reg_on(desc, st):
+        st.update(multiconcept=False, extra_folders=[], FAMILY_DOP=False, FAMILY_MULTI_PERSON=False)
+    st.update(FAMILY_FT=kind == "finetune", FAMILY_EDIT=kind == "edit", FAMILY_SLIDER=kind == "slider")
+    return active_dataset_folders(desc, st)
+
+

@@ -1497,3 +1497,21 @@ def test_local_memory_calibration_keeps_partial_and_other_recipes_separate(tmp_p
     assert not mc.matching(mc.profile("anima",run,result,.25,1,{**hw,"gpu":"other"}),path=root)
     model.write_bytes(b"changed")
     assert not mc.matching(mc.profile("anima",run,result,.25,1,hw),path=root)
+
+
+def test_h3_rotation_accounts_for_held_gradients_and_state():
+    from fizgig.minimax.rotation_ft import plan_h3_ft_windows
+    base, extra = {}, {}
+    args = dict(n_blocks=50, max_parts=1)
+    a = plan_h3_ft_windows(35., **args, details=base)
+    b = plan_h3_ft_windows(35., **args, details=extra, held_grads=True, state_factor=2.)
+    assert a[0] and b[0]
+    assert len(b[0]) >= len(a[0])
+    assert extra["window_peak_gb"] <= 35.
+    from fizgig.web import batch_plan as bp
+    from fizgig.families.registry import get
+    from types import SimpleNamespace
+    r = bp.finetune_preview(get("minimax"),SimpleNamespace(),
+        {"dit_path":"header","finetune":True,"ft_optimizer":"adamw","ft_held_grads":True},.25,1,48.,48.)
+    assert r["ft_optimizer"] == "adamw"
+    assert r["ft_state_gib"] == 2*r["ft_window_weights_gib"]

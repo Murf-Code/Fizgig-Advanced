@@ -1832,6 +1832,9 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
     # size row doesn't vanish when the clips sit only under a sub-folder
     subs_on = "TRAIN_SUBFOLDERS" not in hidden and bool(values.get("TRAIN_SUBFOLDERS"))
     media = launch.dataset_media(image_folder, subs_on) if image_folder else set()
+    if "clip" in desc.media:
+        for folder in launch.form_dataset_folders(desc, {**values, "image_folder": image_folder}):
+            media |= launch.dataset_media(folder)
     if "clip" not in media:                          # clips' own size only when the folder holds clips
         hidden.add("CLIP_MEGAPIXELS")
     # what the run ignores (launch.plan): a slider or a fine-tune trains its own blocks (Model Area), and a
@@ -1845,8 +1848,8 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
     if kind == "finetune":       # the model itself trains: no LoRA (rank, alpha), every noise level, its own continue
         hidden |= {"MIN_TIMESTEP", "MAX_TIMESTEP", "NETWORK_DIM", "NETWORK_ALPHA", "RESUME_TRAINING"}
         if desc.key == "minimax":
-            notes["FAMILY_FT_OPTIMIZER"] = ("MiniMax H3's memory plan is measured for Adafactor. A different "
-                                            "Fine-tune optimizer is replaced with Adafactor, with a note in the log.")
+            notes["FAMILY_FT_OPTIMIZER"] = ("MiniMax H3 uses historical Adafactor calibration plus modeled state "
+                                            "for the selected optimizer. Other combinations are GPU-unverified.")
     if str(values.get("TARGET_LAYERS") or "") != "Custom":   # the block picker is Model Area's Custom
         hidden.add("TRAINING_BLOCKS")
     if desc.timestep_spread:                 # Timestep focus: the chosen preset's one line

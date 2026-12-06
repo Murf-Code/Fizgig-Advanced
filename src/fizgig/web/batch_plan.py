@@ -99,18 +99,8 @@ def models(desc, lookup):
 
 
 def video_folders(desc, values):
-    """Mirror the active dataset blocks, including subjects and regularisation."""
-    from fizgig.families import form, launch
-    v = {**form.DEFAULTS, **values}
-    kind = form._kind(desc, v)
-    multi = bool(v.get("FAMILY_MULTICONCEPT")) and desc.multi_concept and kind not in ("edit", "slider")
-    st = {**v, "subfolders": bool(v.get("TRAIN_SUBFOLDERS")), "multiconcept": multi,
-          "extra_folders": [v.get(d) for d, _, _ in form.CONCEPT_ROWS[:form.concept_count(v)-1]] if multi else []}
-    if launch.lora_reg_on(desc, st):
-        st.update(multiconcept=False, extra_folders=[], FAMILY_DOP=False, FAMILY_MULTI_PERSON=False)
-    return sorted({os.path.abspath(f) for f in
-                   [st.get("image_folder"), *st["extra_folders"], launch.reg_folder(desc, st),
-                    *(p for _, p in launch.run_subfolders(desc, st))] if f})
+    from fizgig.families import launch
+    return launch.form_dataset_folders(desc, values)
 
 
 def _video_files(folders):
@@ -418,7 +408,7 @@ def finetune_preview(desc, driver, run, mp, batch, free, card_gb):
     free_decimal = free / scale
     extra = quant.batch_extra(desc, mp, batch)
     requested_opt = run.get("ft_optimizer", "adafactor")
-    opt = "adafactor" if desc.key == "minimax" else requested_opt
+    opt = requested_opt
     state_factor = FT_OPTIMIZERS.get(opt, 0.)
     detail = {}
     act = frag = 0.
@@ -436,8 +426,10 @@ def finetune_preview(desc, driver, run, mp, batch, free, card_gb):
         windows, stream, _ = plan_h3_ft_windows(
             free_decimal - 2.6 - extra - act - frag, subset=subset,
             n_blocks=desc.n_blocks, max_parts=run.get("ft_max_parts", 0),
-            allow_stream=os.environ.get("FIZGIG_NO_FT_STREAM") != "1", details=detail)
-        overhead, margin, window_factor = 2.6, 1.5, 1.0
+            allow_stream=os.environ.get("FIZGIG_NO_FT_STREAM") != "1", details=detail,
+            held_grads=bool(run.get("ft_held_grads")), state_factor=state_factor)
+        overhead, margin = 2.6, 1.5
+        window_factor = (2.0 if run.get("ft_held_grads") else 1.0) + state_factor
     else:
         spec = driver.ft_spec(None)
         if spec is None:
@@ -464,9 +456,7 @@ def finetune_preview(desc, driver, run, mp, batch, free, card_gb):
     reason = ("Reference budget for the selected rotation layout; actual windows, allocator peaks and previews resolve at Start."
               if windows else "Minimum one-block reference budget; no rotation layout fits this reference on the selected card.")
     if desc.key == "minimax":
-        reason += " H3 uses historical still-image calibration; optimizer and held-gradient costs are not independently qualified."
-        if requested_opt != opt:
-            reason += f" Requested {requested_opt}; the current H3 backend resolves to {opt} at Start."
+        reason += " H3 uses historical still-image calibration plus modeled optimizer and held-gradient costs; GPU peaks are unverified."
     if video:
         reason += f" Clip {video.get('duration_source', 'scenario')}: {video['pixel_frames']} pixel frames ({video['latent_frames']} latent) at {video['spatial_mp']:g} MP; actual cached shapes may differ."
         if batch > 1:
@@ -487,7 +477,7 @@ def finetune_preview(desc, driver, run, mp, batch, free, card_gb):
                 ft_window_count=len(windows or ()), ft_streamed=bool(stream),
                 ft_windows=windows or [], ft_requested_optimizer=requested_opt,
                 ft_window_weights_gib=window, ft_optimizer=opt,
-                ft_state_gib=window*state_factor if desc.key != "minimax" and state_factor else None,
+                ft_state_gib=window*state_factor if state_factor else None,
                 ft_clip_activation_gib=act*scale if video else None,
                 video_reference=video, batch_memory_calibrated=not video or batch == 1)
 
@@ -766,7 +756,7 @@ if __name__ == "__main__":        # the subprocess: [family, precision, blocks_t
     driver = desc.load_driver()
     if run is not None:
         driver.set_options(run.get("family_options") or {})
-        if previewing and run.get("video_reference"):
+        if run.get("video_reference"):
             run["video_reference"] = resolve_video_reference(desc, run["video_reference"])
     if previewing and run and run.get("optimizer_preview_only"):
         print(json.dumps(optimizer_preview(desc, driver, run)))
@@ -786,7 +776,7 @@ if __name__ == "__main__":        # the subprocess: [family, precision, blocks_t
     def shared(n):
         area = float(mp)
         video = (run or {}).get("video_reference")
-        if previewing and desc.key == "vimoo" and video and not video.get("invalid"):
+        if desc.key == "vimoo" and video and not video.get("invalid"):
             area = max(area, video["latent_frames"]*video["spatial_mp"])
         return vram_plan.shared_plan(desc, driver, precision, int(swap), run=run,
                                      megapixels=area, pictures=n, free_gb=free,
@@ -795,6 +785,10 @@ if __name__ == "__main__":        # the subprocess: [family, precision, blocks_t
 
     def plan(n):
         if run is not None and desc.own_plan:
+            video = run.get("video_reference")
+            if desc.key == "minimax" and video and not video.get("invalid"):
+                area = max(float(mp), video["latent_frames"] * video["spatial_mp"])
+                return tuple(driver._plan(precision, int(swap), run, area, float(mp), n, quiet=True)[:2])
             return tuple(driver.plan_pictures(precision, int(swap), megapixels=float(mp), pictures=n, run=run))
         if run is not None:
             result = shared(n)
@@ -819,7 +813,13 @@ if __name__ == "__main__":        # the subprocess: [family, precision, blocks_t
         best = 1
         for n in (int(b) for b in launch.BATCH_SIZES[1:]):
             pn, sn = plan(n)
-            fits = shared(n)["fits"] if run is not None and not desc.own_plan else quant.fits(desc, pn, sn, free, float(mp), n)
+            video = (run or {}).get("video_reference")
+            if desc.key == "minimax" and video and not video.get("invalid"):
+                area = max(float(mp), video["latent_frames"] * video["spatial_mp"])
+                ref = driver._plan(pn, sn, run, area, float(mp), n, quiet=True, preview=True)
+                fits = ref["total_gb"] <= free
+            else:
+                fits = shared(n)["fits"] if run is not None and not desc.own_plan else quant.fits(desc, pn, sn, free, float(mp), n)
             if pn == p1 and sn <= s1 and fits:
                 best = n
         print(json.dumps(best))

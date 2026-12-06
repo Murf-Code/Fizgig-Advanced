@@ -18,6 +18,7 @@ Two invariants this module exists to protect:
    bit-exact from the source file.
 """
 
+import math
 import hashlib
 import json
 import logging
@@ -277,7 +278,8 @@ def ft_clip_activation_gb(latent_t, spatial_mp):
     return act, _FT_CLIP_FRAG_MARGIN_GB
 
 
-def plan_h3_ft_windows(usable_gb, subset=None, n_blocks=50, allow_stream=True, max_parts=0, details=None):
+def plan_h3_ft_windows(usable_gb, subset=None, n_blocks=50, allow_stream=True, max_parts=0, details=None,
+                       held_grads=False, state_factor=0.0):
     """The H3 component-window plan for a VRAM budget: (windows, stream, reasons).
 
     A thin wrapper over the family-agnostic plan_component_windows with H3's calibrated
@@ -287,9 +289,12 @@ def plan_h3_ft_windows(usable_gb, subset=None, n_blocks=50, allow_stream=True, m
     can't run FT at all. Pure so the tier table is pinnable without a card."""
     from fizgig.krea2.rotation import plan_component_windows
     span = sorted(int(b) for b in subset) if subset else range(int(n_blocks))
+    window_factor = (2.0 if held_grads else 1.0) + float(state_factor)
+    if not math.isfinite(window_factor) or window_factor < 1.0:
+        raise ValueError("Invalid H3 optimizer memory factor")
     return plan_component_windows(
         usable_gb, span, n_blocks,
-        {p: H3_COMPONENT_GB_PER_BLOCK[p] for p in H3_COMPONENT_PREFIXES},
+        {p: H3_COMPONENT_GB_PER_BLOCK[p] * window_factor for p in H3_COMPONENT_PREFIXES},
         overhead_gb=_FT_OVERHEAD_GB, trunk_gb_per_block=_FT_NF4_GB_PER_BLOCK,
         slots_gb=_FT_STREAM_SLOTS_GB, allow_stream=allow_stream,
         max_sane_windows=_FT_MAX_SANE_WINDOWS,
