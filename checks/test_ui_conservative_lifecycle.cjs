@@ -175,3 +175,35 @@ console.log("Form retry coalescing, earlier deadline and stale generation passed
   f.clearPreviewGallery(host);assert.equal(disconnected,1);assert.equal(host.children.length,0);
   console.log("Preview grid scrollbar stays responsive and observer disconnects before replacement.");
 })();
+
+(async()=>{
+  const index=fs.readFileSync("src/fizgig/web/static/index.html","utf8");
+  assert.ok(!index.includes('id="streamPinCard"'));
+  assert.ok(!index.includes('src="/stream_prefs.js"'));
+  const state={set:{}},requests=[],nodes=new Map();
+  const make=(tag,attrs={},...children)=>{
+    const n=node(tag,attrs,...children);
+    if(attrs.id)nodes.set(attrs.id,n);
+    return n;
+  };
+  const api=(path,body)=>new Promise((resolve,reject)=>requests.push({path,body,resolve,reject}));
+  const render=new Function("S","el","api","$","RECLAIM_ROWS","marginRow",
+    cut("function vramReclaimCard()","// the workbench tools' memory and speed")+"return vramReclaimCard;")(
+      state,make,api,id=>nodes.get(id),[],()=>make("div"));
+  let card=render(),pin=nodes.get("streamPin"),send=nodes.get("prefSendOnlySwap"),force=nodes.get("prefSendOnlyForce");
+  assert.ok(card.contains(pin));assert.ok(card.contains(send));assert.ok(card.contains(force));
+  assert.equal(pin.checked,false);assert.equal(send.checked,true);assert.equal(force.checked,false);
+  assert.equal(requests.length,0);
+  pin.checked=true;let saved=pin.onchange();
+  assert.equal(pin.disabled,true);assert.deepEqual(requests[0].body,{changes:{pin_block_swap:"1"}});
+  // A Preferences redraw while saving must not create another request or allow a second write.
+  card=render();pin=nodes.get("streamPin");assert.equal(pin.disabled,true);
+  requests[0].resolve({ok:true});await saved;
+  assert.equal(pin.checked,true);assert.equal(pin.disabled,false);assert.equal(state.set.pin_block_swap,"1");
+  pin.checked=false;saved=pin.onchange();requests[1].reject(new Error("Save failed"));await saved;
+  assert.equal(pin.checked,true);assert.equal(pin.disabled,false);assert.equal(nodes.get("streamPinStatus").textContent,"Save failed");
+  state.set.send_only_block_swap="0";card=render();
+  assert.equal(nodes.get("prefSendOnlySwap").checked,false);assert.equal(nodes.get("prefSendOnlyForce").disabled,true);
+  assert.equal(nodes.get("streamPin").checked,true);assert.equal(nodes.get("streamPin").disabled,false);
+  console.log("Training memory consolidates pinning, preserves defaults, saves once and survives redraw or failure.");
+})().catch(e=>{console.error(e);process.exitCode=1;});

@@ -4177,6 +4177,35 @@ function vramReclaimCard() {
     .then(() => { S.set.send_only_block_swap = sendOnly.checked ? "1" : "0"; sendForce.disabled = !sendOnly.checked; }));
   sendForce.addEventListener("change", () => api("/api/prefs", {changes: {send_only_force: sendForce.checked}})
     .then(() => { S.set.send_only_force = sendForce.checked ? "1" : "0"; }));
+  // Direct pinning is a preference for Krea 2 send-only swap, not an eligibility override.
+  // Keep it configurable even when send-only is off, preserving the saved preference for future runs.
+  const pin = el("input", {type: "checkbox", id: "streamPin"});
+  const pinStatus = el("span", {class: "field-hint", id: "streamPinStatus", role: "status"});
+  pin.checked = String(S.set.pin_block_swap ?? "0") === "1";
+  pin.disabled = !!S._pinSwapSaving;
+  pin.addEventListener("change", async () => {
+    if (S._pinSwapSaving) return;
+    const previous = String(S.set.pin_block_swap ?? "0") === "1";
+    const next = pin.checked;
+    S._pinSwapSaving = true;
+    pin.disabled = true;
+    let message;
+    try {
+      const data = await api("/api/prefs", {changes: {pin_block_swap: next ? "1" : "0"}});
+      if (data.error) throw new Error(data.error);
+      S.set.pin_block_swap = next ? "1" : "0";
+      message = "Saved for the next run.";
+    } catch (e) {
+      S.set.pin_block_swap = previous ? "1" : "0";
+      message = e.message;
+    } finally {
+      S._pinSwapSaving = false;
+      const current = $("streamPin") || pin;
+      current.checked = String(S.set.pin_block_swap) === "1";
+      current.disabled = false;
+      ($("streamPinStatus") || pinStatus).textContent = message;
+    }
+  });
   // background loading (training/prefetch.py): the next batches read from the cache while the GPU trains
   const bgLoad = el("input", {type: "checkbox", id: "prefBackgroundLoading"});
   bgLoad.checked = String(S.set.background_loading ?? "1") !== "0";
@@ -4203,8 +4232,15 @@ function vramReclaimCard() {
         "fine-tunes and other models keep the classic swap. It switches itself off for a run where it won't help " +
         "(low system RAM, only a few blocks swapped, or big pictures) and says why in the log."}),
       el("label", {class: "checkbox-label", style: "margin-left: 24px",
+        title: "Keep swapped Krea 2 weights in directly pinned host RAM instead of staging buffers."},
+        pin, " Prefer direct pinned RAM (Krea 2 training)"),
+      el("div", {class: "field-hint", style: "margin-left: 24px", text: "Off by default. May help systems with abundant RAM but can slow others down. " +
+        "Free-RAM guards can still select staged transfers. Applies next run; FIZGIG_PIN_SWAP overrides this preference."}),
+      el("div", {style: "margin-left: 24px"}, pinStatus),
+      el("label", {class: "checkbox-label", style: "margin-left: 24px",
         title: "Use faster block swap on every run it can, even where Fizgig expects it not to help."},
-        sendForce, " Even when it won't help"),
+        sendForce, " Override automatic eligibility checks"),
+      el("div", {class: "field-hint", style: "margin-left: 24px", text: "Force faster block swap even when it may reduce performance."}),
       el("label", {class: "checkbox-label", title: "While the graphics card trains on one step, Fizgig reads the " +
         "next steps' cached pictures and captions from the drive, so the card doesn't sit waiting for a slow drive. " +
         "The same pictures train in the same order with the same results; it only uses a little more system RAM " +
