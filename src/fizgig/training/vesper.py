@@ -75,11 +75,9 @@ def recipe_problems(*, args, selective, compensation, finetune, accumulation, ra
         valid_rate = False
     need(valid_rate, "Learning rate must be positive and finite, within Adaptive LR bounds when enabled.")
     need(equal(ema, .98), "EMA must be 0.98.")
-    need(not per_image, "Per-image LR must be off.")
-    need(not recaption, "Auto-recaption must be off.")
+    # Image weighting and epoch-boundary recaption use the shared trainer; they are not optimizer recipe constraints.
     need(not early_stop, "Validation early stop must be off.")
     need(not staged, "Staged training must be off.")
-    need(not warmup, "Look warm-up must be off.")
     need(adaptive or (str(scheduler or "constant").lower() == "constant" and equal(warmup_steps or 0, 0)),
          "Use a constant LR schedule with zero warm-up steps.")
     return errors
@@ -95,9 +93,13 @@ def continuation_counter(payload, *, method, step, scales):
     if saved_method != method or (payload.get("selector") is not None) != (method == "selective_global_replay"):
         raise RuntimeError("Vesper checkpoint training method differs; start from exported LoRA weights instead")
     counter = payload.get("counter")
-    if (type(counter) is not int or not 0 <= counter <= step or
-            (method == "selective_global_replay" and counter != step)):
+    if type(counter) is not int or not 0 <= counter <= step:
         raise RuntimeError("Vesper checkpoint step counters disagree")
+    # Skipped/excluded images advance the data step, not optimizer/selector updates.
+    if method == "selective_global_replay":
+        selector = payload["selector"]
+        if not isinstance(selector, dict) or selector.get("meta", {}).get("optimizer_steps") != counter:
+            raise RuntimeError("Vesper checkpoint selector/optimizer update counters disagree")
     if "scales" in payload and list(scales) != payload["scales"]:
         raise RuntimeError("Vesper checkpoint adapter scales differ")
     return counter

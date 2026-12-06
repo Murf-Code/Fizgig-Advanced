@@ -510,18 +510,20 @@ def test_image_loss_tracking_is_independent_of_optimizer(tmp_path, family, batch
         assert "--per_image_lr" not in cmd and "--warmup_look_outliers" not in cmd, opt
         assert cmd[cmd.index("--optimizer_type") + 1] == opt
 
-    # Queue/CLI plans may arrive without first applying the UI's forced values.
+    # Native rate controllers must retain both image-weighting options in UI and queue/CLI plans.
     for opt in ("automagic3", "automagic4", "prodigy"):
         v = {**base, "OPTIMIZER_TYPE": opt, "LEARNING_RATE": "1.0" if opt == "prodigy" else "0.000001",
-             "KREA2_LOSS_WATCH": False, "KREA2_PER_IMAGE_LR": opt != "prodigy",
-             "KREA2_WARMUP_LOOK": opt == "prodigy"}
+             "KREA2_LOSS_WATCH": False, "KREA2_PER_IMAGE_LR": True,
+             "KREA2_WARMUP_LOOK": True, "ADAPTIVE_LR": True}
         state = form.state(desc, v, str(d))
-        assert state["force"]["KREA2_LOSS_WATCH"] is True, opt
+        for key in ("KREA2_PER_IMAGE_LR", "KREA2_WARMUP_LOOK"):
+            assert key not in state["disabled"] + state["hidden"], opt
+            assert state["force"].get(key, True), opt
         p = launch.plan(desc, inputs(v))
         assert not p.problems, (opt, p.problems)
         cmd = next(s.cmd for s in p.stages if "train.py" in " ".join(s.cmd))
-        assert "--log_per_image_loss" in cmd, opt
-        assert "--per_image_lr" not in cmd and "--warmup_look_outliers" not in cmd, opt
+        assert "--per_image_lr" in cmd and "--warmup_look_outliers" in cmd, opt
+        assert "--adaptive_lr" not in cmd, opt
         assert cmd[cmd.index("--optimizer_type") + 1] == opt
         # Deliberately turning all watch features off must still work.
         off = {**v, "KREA2_PER_IMAGE_LR": False, "KREA2_WARMUP_LOOK": False}

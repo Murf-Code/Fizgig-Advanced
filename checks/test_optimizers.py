@@ -308,7 +308,7 @@ def test_form_state_prodigy_and_muon_transitions(tmp_path):
     krea = registry.get("krea2")
     sdxl = registry.get("sdxl")
 
-    # 1. Selecting prodigy locks LEARNING_RATE="1.0", disables Adaptive LR / warmup (per-image LR stays: a loss weight),
+    # 1. Selecting prodigy locks LEARNING_RATE="1.0", disables global Adaptive LR, preserves image weights,
     #    and auto-fills PRODIGY_DEFAULT_ARGS
     vals = {
         **form.DEFAULTS,
@@ -323,15 +323,15 @@ def test_form_state_prodigy_and_muon_transitions(tmp_path):
     assert "LEARNING_RATE" in st["disabled"]
     assert "ADAPTIVE_LR" in st["disabled"]
     assert "KREA2_PER_IMAGE_LR" not in st["disabled"]
-    assert "KREA2_WARMUP_LOOK" in st["disabled"]
+    assert "KREA2_WARMUP_LOOK" not in st["disabled"]
     assert "OPTIMIZER_ARGS" not in st["disabled"]
     assert {"ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX"} <= set(st["hidden"])
     assert st["force"]["LEARNING_RATE"] == "1.0"
     assert st["force"]["OPTIMIZER_ARGS"] == PRODIGY_DEFAULT_ARGS
     assert st["force"]["ADAPTIVE_LR"] is False
     assert "KREA2_PER_IMAGE_LR" not in st["force"]
-    assert st["force"]["KREA2_WARMUP_LOOK"] is False
-    assert st["notes"]["OPTIMIZER_TYPE"].endswith("Per-image LR still works, as a loss weight on each image.")
+    assert "KREA2_WARMUP_LOOK" not in st["force"]
+    assert st["notes"]["OPTIMIZER_TYPE"].endswith("Per-image weighting and look warm-up remain available.")
     st_off = form.state(krea, {**vals, "KREA2_PER_IMAGE_LR": False})   # its own state is left as it is, either way
     assert "KREA2_PER_IMAGE_LR" not in st_off["force"] and "KREA2_PER_IMAGE_LR" not in st_off["disabled"]
 
@@ -468,8 +468,8 @@ eval(code.slice(keyStart, keyEnd) + "\n" + snippet + "\nglobalThis.onValue = onV
 onValue({key: "OPTIMIZER_TYPE"}, "prodigy");
 if (S.values.LEARNING_RATE !== "1.0") throw new Error("Expected LR 1.0, got " + S.values.LEARNING_RATE);
 if (S.values.OPTIMIZER_ARGS !== PRODIGY_DEFAULT_ARGS) throw new Error("Expected prodigy args, got " + S.values.OPTIMIZER_ARGS);
-if (S.values.ADAPTIVE_LR !== false || S.values.KREA2_WARMUP_LOOK !== false) {
-  throw new Error("Expected adaptive/warmup off");
+if (S.values.ADAPTIVE_LR !== false || S.values.KREA2_WARMUP_LOOK !== true) {
+  throw new Error("Expected global adaptive off, look warmup preserved");
 }
 if (S.values.KREA2_PER_IMAGE_LR !== true) throw new Error("Expected per-image LR left on with prodigy");
 if (synced.includes("KREA2_PER_IMAGE_LR")) throw new Error("per-image LR should not be touched by prodigy");
@@ -531,18 +531,17 @@ def test_lr_scheduler_in_optimizer_section():
     assert "LR_WARMUP_STEPS" not in other_keys
 
 
-def test_automagic_still_turns_per_image_lr_off():
+@pytest.mark.parametrize("opt", ("automagic3", "automagic4"))
+def test_automagic_preserves_image_weights(opt):
     krea = registry.get("krea2")
-    st = form.state(krea, {**form.DEFAULTS, "OPTIMIZER_TYPE": "automagic3", "LEARNING_RATE": "1e-6",
+    st = form.state(krea, {**form.DEFAULTS, "OPTIMIZER_TYPE": opt, "LEARNING_RATE": "1e-6",
                            "ADAPTIVE_LR": True, "KREA2_PER_IMAGE_LR": True, "KREA2_WARMUP_LOOK": True})
-    assert {"ADAPTIVE_LR", "KREA2_PER_IMAGE_LR", "KREA2_WARMUP_LOOK"} <= set(st["disabled"])
-    assert st["force"]["ADAPTIVE_LR"] is False and st["force"]["KREA2_PER_IMAGE_LR"] is False
-    assert st["force"]["KREA2_WARMUP_LOOK"] is False
-    assert st["notes"]["OPTIMIZER_TYPE"] == ("automagic3 sets its own learning rate: Adaptive LR, per-image LR and the "
-                                             "look warm-up are off.")
+    assert "ADAPTIVE_LR" in st["disabled"] and st["force"]["ADAPTIVE_LR"] is False
+    for key in ("KREA2_PER_IMAGE_LR", "KREA2_WARMUP_LOOK"):
+        assert key not in st["disabled"] and key not in st["force"]
 
 
-@pytest.mark.parametrize("opt,lr,keeps", [("prodigy", "1.0", True), ("automagic3", "1e-6", False),
+@pytest.mark.parametrize("opt,lr,keeps", [("prodigy", "1.0", True), ("automagic3", "1e-6", True),
                                           ("adamw8bit", "1e-4", True)])
 def test_launch_per_image_lr_with_prodigy(tmp_path, opt, lr, keeps):
     krea = registry.get("krea2")
@@ -568,18 +567,19 @@ def test_launch_per_image_lr_with_prodigy(tmp_path, opt, lr, keeps):
     assert ("--per_image_lr" in cmd) is keeps
     assert "--log_per_image_loss" in cmd
     if opt != "adamw8bit":
-        assert "--warmup_look_outliers" not in cmd and "--adaptive_lr" not in cmd
+        assert "--adaptive_lr" not in cmd
+    assert "--warmup_look_outliers" in cmd
 
 
-def test_trainer_keeps_per_image_lr_only_for_prodigy():
+def test_trainer_preserves_image_weighting_with_native_rate():
+    import ast
     src = open(os.path.join(os.path.dirname(__file__), "..", "src", "fizgig", "families", "train.py"),
                encoding="utf-8").read()
-    blk = src[src.index("    elif owns_its_rate(optimizer):        # Automagic v3"):]
-    blk = blk[:blk.index("box_learning_rate = learning_rate")]
-    assert '_keeps_pilr = str(optimizer_type or "").strip().lower() == "prodigy"' in blk
-    assert "adaptive_lr = warmup_look_outliers = False" in blk
-    assert "if not _keeps_pilr:\n            per_image_lr = False" in blk
-    assert "m = 1.0                        # Automagic v3 / Prodigy owns the rate" in src   # lr_acc path untouched
+    blk = src[src.index("    elif owns_its_rate(optimizer):        # native rate controller"):]
+    blk = blk[:blk.index("    box_learning_rate = learning_rate")]
+    assert "adaptive_lr = False" in blk
+    assert "per_image_lr = False" not in blk and "warmup_look_outliers = False" not in blk
+    assert "m = 1.0                        # Automagic v3 / Prodigy owns the rate" in src
 
 
 def test_polora_factors_multiply_magnitude():

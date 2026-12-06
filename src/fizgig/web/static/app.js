@@ -2510,12 +2510,8 @@ function pickVesper() {
   }
   const values = {OPTIMIZER_TYPE:"lora_tsd", OPTIMIZER_ARGS:VESPER_ARGS, LEARNING_RATE:"0.005",
     FAMILY_EMA:"0.98 (recommended)", KREA2_SELECTIVE_COMPENSATION:false,
-    KREA2_PER_IMAGE_LR:false, KREA2_WARMUP_LOOK:false,
-    KREA2_AUTO_RECAPTION:false, VALIDATION_EARLY_STOP:false, STAGE_MP:"Off",
+    VALIDATION_EARLY_STOP:false, STAGE_MP:"Off",
     GRADIENT_ACCUMULATION:"1", MAX_GRAD_NORM:"0", LR_SCHEDULER:"constant", LR_WARMUP_STEPS:"0"};
-  if (S.schema.families.some(f => f.key === S.family && f.loss_watch !== false) &&
-      ["KREA2_PER_IMAGE_LR", "KREA2_WARMUP_LOOK", "KREA2_AUTO_RECAPTION"].some(k =>
-        [true, "true", "True", "1", 1].includes(S.values[k]))) values.KREA2_LOSS_WATCH = true;
   Object.assign(S.values, values);
   syncInputs(Object.keys(values));
   refreshStateSoon(); saveStateSoon();
@@ -2602,12 +2598,8 @@ function onValue(r, val) {
     if (opt === "prodigy") {
       S.values.LEARNING_RATE = "1.0";
       S.values.ADAPTIVE_LR = false;
-      // The look warm-up also turns on loss tracking; do not lose that reporting on an optimizer change.
-      if ([true, "true", "True", "1", 1].includes(S.values.KREA2_WARMUP_LOOK) &&
-          S.schema.families.some(f => f.key === S.family && f.loss_watch !== false)) S.values.KREA2_LOSS_WATCH = true;
-      S.values.KREA2_WARMUP_LOOK = false;               // per-image LR stays as it was: a loss weight with Prodigy
       S.values.OPTIMIZER_ARGS = curArgs || PRODIGY_DEFAULT_ARGS;
-      syncInputs(["LEARNING_RATE", "ADAPTIVE_LR", "KREA2_WARMUP_LOOK", "KREA2_LOSS_WATCH", "OPTIMIZER_ARGS"]);
+      syncInputs(["LEARNING_RATE", "ADAPTIVE_LR", "OPTIMIZER_ARGS"]);
     } else if (["adamw_me","lion_me","ademamix_me"].includes(opt)) {
       if(prevOpt!==opt){
         const v = {LEARNING_RATE: opt==="lion_me" ? "0.000025" : "0.00025", OPTIMIZER_ARGS:"weight_decay=0.01"};

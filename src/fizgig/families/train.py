@@ -3010,39 +3010,25 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     "native group LR, full probes, decay and skipped momentum are unchanged.")
     _polora = optimizer.__class__.__name__ == "Polora"
     if _polora:
-        # PoLoRA: Adaptive LR and per-image LR move its actual starting rate (magnitude_scale stays as set); the LR scheduler stands down. Its factor sizes go to the graph and,
+        # PoLoRA: Adaptive LR moves its actual starting rate (magnitude_scale stays as set); the LR scheduler stands down. Its factor sizes go to the graph and,
         # at the same steps, to the log (the graph's "PoLoRA factor size" switch shows or hides both).
         optimizer.log_norms_every = optimizer.record_every = optimizer.log_norms_every or POLORA_FACTOR_EVERY
         optimizer.set_magnitude_factors(image=1.0, adaptive=1.0)
         if per_image_lr:
-            logger.info("[per-image LR] on with PoLoRA: each image's factor scales the learning rate for its step")
+            logger.info("[per-image LR] on with PoLoRA: each image has its own loss weight")
         if adaptive_lr:
             logger.info("[adaptive_lr] on with PoLoRA: it moves the learning rate from its starting value "
                         "(magnitude_scale stays as set)")
-        if warmup_look_outliers:
-            log_per_image_loss = log_per_image_loss or desc.loss_watch
-            logger.info("[per-image LR] the look warm-up is off - PoLoRA sets its own step size")
-        warmup_look_outliers = False
         logger.info(f"[optimizer] {opt_label} steps at {optimizer_lr(optimizer):.2e}"
                     + (" (Adaptive LR moves it)" if adaptive_lr else "") + "; the LR scheduler stands down")
-    elif owns_its_rate(optimizer):        # Automagic v3 / Prodigy sets its own rate: the watcher and schedulers stand down
-        # Prodigy keeps per-image LR: it weights that image's loss (loss * mult), it never writes the group rate
-        _keeps_pilr = str(optimizer_type or "").strip().lower() == "prodigy"
+    elif owns_its_rate(optimizer):        # native rate controller: global Adaptive LR stands down
         if adaptive_lr:
-            logger.info(f"[adaptive_lr] off - {optimizer_type} sets its own learning rate (Prodigy/DAdapt/Automagic/PoLoRA "
-                        "style); scaling its estimate would fight it, so the watcher stands down")
-        if warmup_look_outliers or (per_image_lr and not _keeps_pilr):
-            logger.info(("[per-image LR] the look warm-up is off" if _keeps_pilr else
-                         "[per-image LR] per-image LR and the look warm-up are off") + " - the optimizer sets its own rate")
-        if per_image_lr and _keeps_pilr:
-            logger.info("[per-image LR] on with Prodigy, as a loss weight on each image")
-        if desc.loss_watch and (warmup_look_outliers or (per_image_lr and not _keeps_pilr)):
-            log_per_image_loss = True   # the optimizer owns its rate, not loss reporting
-        adaptive_lr = warmup_look_outliers = False
-        if not _keeps_pilr:
-            per_image_lr = False
+            logger.info(f"[adaptive_lr] off - {optimizer_type} owns its global learning rate")
+        adaptive_lr = False
         logger.info(f"[optimizer] {opt_label} owns the learning rate from here ({optimizer_lr(optimizer):.2e} is its start); "
                     f"the LR scheduler stands down")
+    if per_image_lr or warmup_look_outliers:
+        logger.info("[loss-watch] per-image weighting enabled; native optimizer rate controller unchanged")
     box_learning_rate = learning_rate
     adaptive = (AdaptiveLR.from_start(learning_rate, clip_signal=desc.adaptive_lr_clip_signal)
                 if adaptive_lr else None)
@@ -3145,8 +3131,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             if selective_global_replay:
                 from fizgig.training.vesper_checkpoint import restore_selector
                 restore_selector(driver, payload["selector"])
-                if driver._selective_optimizer_steps != global_step:
-                    raise RuntimeError("Vesper checkpoint selector step counters disagree")
+                if driver._selective_optimizer_steps != optimizer._step_count:
+                    raise RuntimeError("Vesper checkpoint selector/optimizer update counters disagree")
         elif selective_global_replay and meta.get("selective_global_replay") is None:
             logger.info("[selective-replay] the resume state has no block-check scores (the check was off): "
                         "starting the checks fresh.")

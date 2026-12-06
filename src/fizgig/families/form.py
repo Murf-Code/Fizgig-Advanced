@@ -509,7 +509,9 @@ def form(desc):
                  "tracking alone does not enable per-image adaptive LR."),
             _row("KREA2_PER_IMAGE_LR", "Per-image adaptive LR (throttle stuck images, boost healthy learned ones)",
                  "check", "Images that stay hard without improving train more gently (x0.7, then x0.5 down to x0.25); "
-                 "mined-out ones ease off (x0.6) and healthy learned ones get a gentle boost (x1.1). Batch size 1."),
+                 "mined-out ones ease off (x0.6) and healthy learned ones get a gentle boost (x1.1). "
+                 "These are per-image loss weights, not guaranteed changes in optimizer step size. Works with batched "
+                 "training where the driver supplies individual losses; the optimizer retains its native LR controller."),
             _row("KREA2_WARMUP_LOOK", "Warm up look outliers (unusual angles ease in at low LR - needs a Look "
                  "Filter scan)", "check", "Person LoRAs: images the Image Prep Look Filter scored as look outliers (tight angles, "
                  "profiles - real but unusual) start at x0.4 and ramp to x1.0 over the first ~4 epochs, so they refine "
@@ -1610,30 +1612,25 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
         if opt not in ("muon", "muon_me"):
             cleaned_args = strip_muon_args(cleaned_args)
     if opt in ("automagic3", "automagic4"):
-        disabled |= {"ADAPTIVE_LR", "KREA2_PER_IMAGE_LR", "KREA2_WARMUP_LOOK"}
-        force.update({k: False for k in ("ADAPTIVE_LR", "KREA2_PER_IMAGE_LR", "KREA2_WARMUP_LOOK") if values.get(k)})
-        if values.get("ADAPTIVE_LR"):            # turned off now: as it shows with Adaptive LR off
+        disabled.add("ADAPTIVE_LR")
+        if values.get("ADAPTIVE_LR"):
+            force["ADAPTIVE_LR"] = False
             hidden.discard("LEARNING_RATE")
             hidden |= {"ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX"}
-        notes["OPTIMIZER_TYPE"] = f"{opt} sets its own learning rate: Adaptive LR, per-image LR and the look " \
-                                  "warm-up are off."
-        if desc.loss_watch and (_on("KREA2_PER_IMAGE_LR") or _on("KREA2_WARMUP_LOOK")):
-            force["KREA2_LOSS_WATCH"] = True   # keep the watch when its adaptive controls stand down
+        notes["OPTIMIZER_TYPE"] = f"{opt} sets its own learning rate: global Adaptive LR is off. Per-image weighting and look warm-up remain available."
     elif opt == "prodigy":
         # per-image LR stays: with Prodigy it is a weight on that image's loss, not a write to the group rate
-        disabled |= {"LEARNING_RATE", "ADAPTIVE_LR", "KREA2_WARMUP_LOOK"}
-        force.update({k: False for k in ("ADAPTIVE_LR", "KREA2_WARMUP_LOOK") if values.get(k)})
+        disabled |= {"LEARNING_RATE", "ADAPTIVE_LR"}
+        if values.get("ADAPTIVE_LR"):
+            force["ADAPTIVE_LR"] = False
         hidden |= {"ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX"}
-        if desc.loss_watch and _on("KREA2_WARMUP_LOOK"):
-            force["KREA2_LOSS_WATCH"] = True
         if str(values.get("LEARNING_RATE") or "").strip() != "1.0":
             force["LEARNING_RATE"] = "1.0"
         want_args = cleaned_args or PRODIGY_DEFAULT_ARGS
         if want_args != raw_args:
             force["OPTIMIZER_ARGS"] = want_args
         notes["OPTIMIZER_TYPE"] = ("prodigy estimates its own learning rate (d): Learning Rate is locked to 1.0, and "
-                                   "Adaptive LR and the look warm-up are off. Per-image LR still works, as a loss "
-                                   "weight on each image.")
+                                   "global Adaptive LR is off. Per-image weighting and look warm-up remain available.")
         notes["OPTIMIZER_ARGS"] = ("Prodigy defaults: decouple=True weight_decay=0.01 d_coef=1.0 "
                                    "use_bias_correction=True safeguard_warmup=True (also accepts betas=0.9,0.99, "
                                    "d0=1e-6, slice_p=11).")
@@ -1663,15 +1660,6 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
             notes["OPTIMIZER_ARGS"] = str(exc) + ". " + notes["OPTIMIZER_ARGS"]
     from fizgig.training.vesper import is_candidate as _is_vesper
     if _is_vesper(opt, raw_args):
-        if desc.loss_watch:
-            # Reporting is independent of the compact optimizer recipe. Disable only
-            # the controls that alter image weights or captions, not the watch itself.
-            for key in ("KREA2_PER_IMAGE_LR", "KREA2_WARMUP_LOOK", "KREA2_AUTO_RECAPTION"):
-                disabled.add(key)
-                tips[key] = "Vesper-ME does not support this training modification. Per-image loss tracking is still available."
-                if _on(key):
-                    force[key] = False
-                    force["KREA2_LOSS_WATCH"] = True
         notes["OPTIMIZER_TYPE"] = ("Vesper-ME uses compact Round 13 on ordinary LoRA factors, with EMA 0.98. "
                                    "Supports Standard and, on Krea 2, Global/Selective Replay. Pause at an epoch boundary. "
                                    "Starting LR is not calibrated for every family.")

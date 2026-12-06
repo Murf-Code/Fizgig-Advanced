@@ -33,8 +33,6 @@ def test_resume_accum_is_initialized_before_real_trainer_guard():
     ({"LEARNING_RATE": "nan"}, "Learning rate"),
     ({"GRADIENT_ACCUMULATION": "2"}, "Gradient accumulation"),
     ({"FAMILY_EMA": "Off"}, "EMA"),
-    ({"KREA2_WARMUP_LOOK": True}, "Look warm-up"),
-    ({"KREA2_PER_IMAGE_LR": True}, "Per-image LR"),
     ({"LR_WARMUP_STEPS": "1"}, "constant LR schedule"),
 ])
 def test_launch_refuses_incompatible_vesper(tmp_path, changes, message):
@@ -156,10 +154,14 @@ def test_vesper_independent_of_training_method():
 
 
 def test_vesper_resume_separates_selector_from_optimizer_counter():
-    old = {"version":1,"step":8,"counter":8,"selector":{}}
+    old = {"version":1,"step":8,"counter":8,"selector":{"meta":{"optimizer_steps":8}}}
     assert vesper.continuation_counter(old, method="selective_global_replay", step=8, scales=[1.]) == 8
     with pytest.raises(RuntimeError, match="method differs"):
         vesper.continuation_counter(old, method="standard", step=8, scales=[1.])
+    skipped = {**old, "counter":7, "selector":{"meta":{"optimizer_steps":7}}}
+    assert vesper.continuation_counter(skipped, method="selective_global_replay", step=8, scales=[1.]) == 7
+    with pytest.raises(RuntimeError, match="update counters disagree"):
+        vesper.continuation_counter({**skipped, "selector":old["selector"]}, method="selective_global_replay", step=8, scales=[1.])
     standard = {"version":1,"step":8,"counter":7,"selector":None,"training_method":"standard","scales":[1.]}
     assert vesper.continuation_counter(standard, method="standard", step=8, scales=[1.]) == 7
     with pytest.raises(RuntimeError, match="method differs"):
@@ -169,18 +171,22 @@ def test_vesper_resume_separates_selector_from_optimizer_counter():
 
 
 @pytest.mark.parametrize("family", ("krea2", "anima", "moss_image"))
-@pytest.mark.parametrize("key", ("KREA2_PER_IMAGE_LR", "KREA2_WARMUP_LOOK", "KREA2_AUTO_RECAPTION"))
-def test_vesper_disables_loss_modification_but_preserves_tracking(family, key):
+def test_vesper_preserves_image_weighting_and_recaption(family, tmp_path):
     desc = get(family)
     v = {**form.DEFAULTS, "OPTIMIZER_TYPE": "lora_tsd", "OPTIMIZER_ARGS": vesper.COMPACT_ARGS,
-         "KREA2_LOSS_WATCH": False, "KREA2_PER_IMAGE_LR": False,
-         "KREA2_WARMUP_LOOK": False, "KREA2_AUTO_RECAPTION": False}
-    s = form.state(desc, {**v, key: True})
-    assert key in s["disabled"]
-    assert s["force"][key] is False
-    assert s["force"]["KREA2_LOSS_WATCH"] is True
-    assert "KREA2_LOSS_WATCH" not in s["disabled"] + s["hidden"]
-    s = form.state(desc, v)
-    assert not s["force"].get("KREA2_LOSS_WATCH", False)
-    s = form.state(desc, {**v, "KREA2_LOSS_WATCH": True})
-    assert s["force"].get("KREA2_LOSS_WATCH", True)
+         "LEARNING_RATE": ".005", "FAMILY_EMA": "0.98 (recommended)",
+         "GRADIENT_ACCUMULATION": "1", "STAGE_MP": "Off", "LR_SCHEDULER": "constant",
+         "LR_WARMUP_STEPS": "0", "VALIDATION_EARLY_STOP": False, "KREA2_SELECTIVE_COMPENSATION": False,
+         "KREA2_LOSS_WATCH": True, "KREA2_PER_IMAGE_LR": True,
+         "KREA2_WARMUP_LOOK": True, "KREA2_AUTO_RECAPTION": True}
+    s = form.state(desc, v, captioner="available")
+    for key in ("KREA2_LOSS_WATCH", "KREA2_PER_IMAGE_LR", "KREA2_WARMUP_LOOK", "KREA2_AUTO_RECAPTION"):
+        assert key not in s["disabled"] + s["hidden"], key
+        assert s["force"].get(key, True), key
+    inp = form.inputs(desc, v, models={}, python="python", repo_dir=str(tmp_path),
+                      image_folder=str(tmp_path), cache_root=str(tmp_path), samples_dir=str(tmp_path),
+                      captioner="available")
+    assert not [e for e in launch.start_problems(desc, inp) if e.startswith("Vesper-ME:")]
+    cmd = launch.train_command(desc, inp, launch.LaunchPlan())
+    assert {"--log_per_image_loss", "--per_image_lr", "--warmup_look_outliers", "--auto_recaption"} <= set(cmd)
+
