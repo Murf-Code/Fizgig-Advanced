@@ -1,12 +1,5 @@
 /* Shared by the pre-server desktop splash and web loading cover. */
 .boot-pigeon { position:relative; display:grid; place-items:center; flex:none;
-  width:min(80vw,309px,54vh); aspect-ratio:612 / 702; }
+  width:min(80vw,309px,54vh); aspect-ratio:612 / 702; background:#0d0c10; }
 .boot-pigeon[hidden] { display:none; }
-.boot-pigeon-fallback { margin:0; color:#c7bfcf; font:16px/1.2 monospace; white-space:pre; visibility:hidden; }
-.boot-pigeon-frame { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; opacity:0;
-  animation:boot-pigeon-frame var(--pigeon-period) steps(1,end) infinite; animation-delay:var(--pigeon-delay); }
-@keyframes boot-pigeon-frame { 0% {opacity:1} 12.5%,100% {opacity:0} }
-@media(prefers-reduced-motion:reduce) {
-  .boot-pigeon-frame { animation:none; }
-  .boot-pigeon-frame:first-child { opacity:1; }
-}
+.boot-pigeon-frame { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; }
