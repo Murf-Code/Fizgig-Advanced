@@ -542,7 +542,10 @@ def test_shared_auto_joint_budget_prefers_packed_only_when_native_cannot_fit(tmp
         four = plan(48., gpu=40., swap=26, precision=precision, pictures=4)
         assert two["provisional"] and four["provisional"]
         assert two["total_gb"] < four["total_gb"]
-        assert two["host_peak_gib"] < four["host_peak_gib"]
+        # Full RAW load can dominate the whole-run host peak. Train phase
+        # must grow, while the maximum over phases must not decrease.
+        assert two["host_peak_gib"] <= four["host_peak_gib"]
+        assert two["phase_peaks"]["train"]["host_gib"] < four["phase_peaks"]["train"]["host_gib"]
         assert not two["manual_vram_advisory"]
         assert two["storage_components"]["host_replay_modeled_gib"] * 2 == four["storage_components"]["host_replay_modeled_gib"]
         assert not plan(4., gpu=40., precision=precision, pictures=2)["fits"]
