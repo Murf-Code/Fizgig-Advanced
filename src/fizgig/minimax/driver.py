@@ -158,7 +158,12 @@ class MiniMaxDriver(FamilyDriver):
             if not quiet:
                 logger.info(f"[vram] {bsz} pictures a step: +{more:.1f} GB planned for the pictures past the first")
             adapter += more
-        if precision == "auto" and blocks_to_swap >= 0:
+        if precision != "auto" and blocks_to_swap >= 0:
+            # The trainer bypasses Auto planning when both settings are pinned.
+            # The graph must not quietly replace the user's explicit swap count.
+            mode, n = precision, blocks_to_swap
+            why = f"base precision and block swap pinned by the user ({mode}, {n})"
+        elif precision == "auto" and blocks_to_swap >= 0:
             # a hand-set swap skips the planner: the precision is the file's own, as in the old trainer
             mode, n = ("int8" if int8 else "nf4"), blocks_to_swap
             why = (f"chosen from the checkpoint, not from free VRAM, because Blocks Swap is set to {n} rather than "
@@ -186,7 +191,7 @@ class MiniMaxDriver(FamilyDriver):
             transient = T._INT8_TRANSIENT_GB if mode == "int8" else 0.
             need = T._ckpt_need_gb(mp, 1, resident, transient, adapter)
             if n > 0:
-                if mode == "int8" and "H2D-only" in why:
+                if mode == "int8" and ("H2D-only" in why or blocks_to_swap >= 0):
                     need += T._H2D_TRANSIENT_GB - n * T._H2D_PER_BLOCK_GB
                 else:
                     need += T._SWAP_TRANSIENT_GB - n * T._PER_BLOCK_GB
