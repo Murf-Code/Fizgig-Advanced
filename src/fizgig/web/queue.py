@@ -66,6 +66,20 @@ def add(family, values, image_folder, lora, output_dir):
     return item
 
 
+def add_many_held(entries):
+    """Persist a complete research group atomically; never overwrite another queue."""
+    items = [dict(id=uuid.uuid4().hex[:10], family=family, values=dict(values),
+                  image_folder=folder, lora=lora, output_dir=out,
+                  queued_at=time.strftime("%Y-%m-%d %H:%M"))
+             for family, values, folder, lora, out in entries]
+    with _lock:
+        if _q["items"]:
+            raise ValueError("The queue is not empty.")
+        write_json(QUEUE_FILE, items, default=str)
+        _q.update(items=items, held=True, reason="Replay tests ready.", waiting="", batch=True)
+    return items
+
+
 def clashes(output_dir, lora, skip=""):
     """A queued run that would save into the same files (same output folder and LoRA name), or None. skip: the item
     being edited, which may of course keep its own name."""

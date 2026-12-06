@@ -12,6 +12,7 @@ trains Krea 2 the way src/fizgig/krea2/trainer.py does:
   quantisation (INT8 / NF4) covers the blocks' Linears only, as the original's fp8 / int8 / NF4 paths
 """
 import re
+from contextlib import nullcontext
 
 import numpy as np
 
@@ -591,6 +592,14 @@ class Krea2Driver(FamilyDriver):
         txt, txtmask = self._text(cond, device)
         img, pos, mask = prepare(noised, txt.shape[1], patch, txtmask)
 
+        transfers = getattr(self, "_replay_transfers", None)
+        measure = transfers.measure if transfers is not None else lambda *_: nullcontext()
+        keep_final = (getattr(self, "_replay_keep_final", False) and device.type == "cuda"
+                      and not per and latents.shape[0] == 1)
+        if getattr(self, "_replay_capture_inputs", False):
+            from fizgig.krea2.replay_bench import digest_tensors
+            self._replay_input_sha256 = digest_tensors([("latent", latent), ("noise", noise), ("t", t),
+                ("text", txt), ("text_mask", txtmask), ("loss_mask", mask_weight), ("prior", base)])
         block_inputs = []
         with torch.no_grad(), torch.autocast(device_type=device.type, dtype=DTYPE):
             img = dit.first(img)
@@ -619,8 +628,10 @@ class Krea2Driver(FamilyDriver):
 
             for index, block in enumerate(dit.blocks):
                 if dit.blocks_to_swap:
-                    dit.offloader.wait_for_block(index)
-                block_inputs.append(combined.detach().to("cpu").contiguous())
+                    with measure("weight_wait_forward"):
+                        dit.offloader.wait_for_block(index)
+                with measure("block_snapshot_d2h", combined.numel()*combined.element_size()):
+                    block_inputs.append(combined.detach().to("cpu").contiguous())
                 # Keep grad mode enabled for the block's forward so attention chooses the same kernels as the
                 # ordinary LoRA training forward. Immediately detach the output: the next block gets the exact
                 # activation but no cross-block graph is retained in VRAM.
@@ -637,7 +648,11 @@ class Krea2Driver(FamilyDriver):
                 loss = picture_losses((pred.float() - target.float()).pow(2).mean(dim=-1), mask_weight).detach()
             else:
                 loss = self._block_local_objective(pred, target, mask_weight, base, prior).detach()
-            final_hidden = combined.detach().to("cpu").contiguous()
+            if keep_final:
+                final_hidden = combined.detach().contiguous()
+            else:
+                with measure("final_snapshot_d2h", combined.numel()*combined.element_size()):
+                    final_hidden = combined.detach().to("cpu").contiguous()
 
         self._pending_block_local = {
             "dit": dit,
@@ -667,6 +682,8 @@ class Krea2Driver(FamilyDriver):
             raise RuntimeError("No pending block-local flow loss is available for backward.")
         dit = state["dit"]
         n = len(dit.blocks)
+        transfers = getattr(self, "_replay_transfers", None)
+        measure = transfers.measure if transfers is not None else lambda *_: nullcontext()
         try:
             inputs = state["block_inputs"]
             if n == 0 or len(inputs) != n or state["final_hidden"] is None:
@@ -674,7 +691,11 @@ class Krea2Driver(FamilyDriver):
 
             # Start at the actual frozen Krea 2 readout. Its input requires grad, so autograd computes the exact
             # gradient that must enter the final transformer block, without retaining the model's full graph.
-            final_hidden = state["final_hidden"].to(state["device"], non_blocking=True).detach().requires_grad_(True)
+            saved = state["final_hidden"]
+            retained = saved.device.type == "cuda"
+            with measure("final_reload_h2d", 0 if retained else saved.numel()*saved.element_size()):
+                final_hidden = saved.to(state["device"], non_blocking=True).detach().requires_grad_(True)
+            del saved
             with torch.autocast(device_type=state["device"].type, dtype=DTYPE):
                 pred = dit.last(final_hidden, state["t_emb"])[:, :state["imglen"], :]
                 if state.get("per"):
@@ -695,18 +716,23 @@ class Krea2Driver(FamilyDriver):
             grad = final_hidden.grad
             if grad is None:
                 raise RuntimeError("Krea 2 final readout did not produce a gradient for its input.")
+            if retained:
+                # Do not extend the retained snapshot lifetime into block replay.
+                state["final_hidden"] = None
+                del final_hidden
 
             # Recompute one block at a time in reverse order. Each replay receives the downstream gradient, so the
             # LoRA gradients are the same chain-rule gradients as an ordinary full-model backward pass.
-            from contextlib import nullcontext
             scope = nullcontext
             if getattr(dit, "_refined_int4", False):
                 from fizgig.krea2.refined_int4_runtime import replay_scope
                 scope = replay_scope
             for index in range(n - 1, -1, -1):
                 if dit.blocks_to_swap:
-                    dit.offloader.wait_for_block(index)
-                x = inputs[index].to(state["device"], non_blocking=True).detach().requires_grad_(True)
+                    with measure("weight_wait_backward"):
+                        dit.offloader.wait_for_block(index)
+                with measure("block_reload_h2d", inputs[index].numel()*inputs[index].element_size()):
+                    x = inputs[index].to(state["device"], non_blocking=True).detach().requires_grad_(True)
                 # A fresh bounded cache for this block only, spanning forward and backward.
                 with scope():
                     with torch.autocast(device_type=state["device"].type, dtype=DTYPE):
