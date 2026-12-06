@@ -272,6 +272,48 @@ def optimizer_preview(desc, driver, run):
         optimizer_args=run.get("optimizer_args", ""), exact=inventory is not None))
 
 
+def preview_plan_result(desc, driver, run, req, shared, *, free, card_gb):
+    """Keep independent optimizer and total estimates available if either fails.
+
+    Preview failures remain explicit and logged; this does not catch training
+    or launch-planner failures or authorize an otherwise unsupported launch.
+    """
+    import traceback
+    precision, swap, mp, batch = req
+    try:
+        if run is None:
+            return {"unavailable": True, "reason": "The model file is unavailable."}
+        if desc.own_plan:
+            result = driver.memory_preview(precision, int(swap), megapixels=float(mp),
+                                           pictures=int(batch), run=run)
+        elif not desc.train_memory:
+            result = {"unavailable": True,
+                      "reason": "No calibrated total training-memory table for this family; optimizer memory is estimated separately.",
+                      "card_gb": card_gb, "free_gb": free}
+        else:
+            result = shared(int(batch))
+            if run.get("reference_only"):
+                result.update(reference_only=True, fits=None, auto_no_fit=False, manual_vram_advisory=False,
+                              reference_reason="Reference LoRA memory only; LoKR-specific runtime and optimizer memory are not calibrated.")
+            if result.get("total_gb") is None:
+                result.update(unavailable=True, reason="No calibrated memory figure for the resolved precision and configuration.")
+        if not isinstance(result, dict):
+            raise TypeError("Memory planner did not return a dictionary")
+    except Exception:
+        traceback.print_exc()
+        result = {"unavailable": True, "reason": "Total memory estimate failed. Check the Fizgig server console.",
+                  "card_gb": card_gb, "free_gb": free}
+    if run.get("network_type") == "lora" and not result.get("optimizer_components"):
+        try:
+            result.update(optimizer_preview(desc, driver, run))
+        except Exception:
+            traceback.print_exc()
+            # Do not discard a valid total just because its independent
+            # optimizer inventory could not be estimated.
+            result["optimizer_reason"] = "Optimizer estimate failed. Check the Fizgig server console."
+    return result
+
+
 def refined_preview_issue(desc, values, req, run):
     """Explain unsupported packed settings before drawing a misleading budget."""
     from fizgig.families import launch
@@ -511,24 +553,8 @@ if __name__ == "__main__":        # the subprocess: [family, precision, blocks_t
                                 pictures=n)[:2])
 
     if previewing:
-        if run is None:
-            result = {"unavailable": True, "reason": "The model file is unavailable."}
-        elif desc.own_plan:
-            result = driver.memory_preview(precision, int(swap), megapixels=float(mp), pictures=int(batch), run=run)
-            if run.get("network_type") == "lora":
-                result.update(optimizer_preview(desc, driver, run))
-        elif not desc.train_memory:
-            result = {"unavailable": True, "reason": "No calibrated total training-memory table for this family; optimizer memory is estimated separately.",
-                      "card_gb": quant.card_gb(), "free_gb": free}
-            if run.get("network_type") == "lora":
-                result.update(optimizer_preview(desc, driver, run))
-        else:
-            result = shared(int(batch))
-            if run.get("reference_only"):
-                result.update(reference_only=True, fits=None, auto_no_fit=False, manual_vram_advisory=False,
-                              reference_reason="Reference LoRA memory only; LoKR-specific runtime and optimizer memory are not calibrated.")
-            if result.get("total_gb") is None:
-                result.update(unavailable=True, reason="No calibrated memory figure for the resolved precision and configuration.")
+        result = preview_plan_result(desc, driver, run, (precision, swap, mp, batch),
+                                     shared, free=free, card_gb=quant.card_gb())
         print(json.dumps(result))
         raise SystemExit
 
