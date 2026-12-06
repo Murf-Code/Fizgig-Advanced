@@ -5163,20 +5163,19 @@ class Handler(BaseHTTPRequestHandler):
                                               bool(vals.get("FAMILY_MULTI_PERSON")))
                     st["placeholders"] = mpn.pop("__placeholders", {})
                     st["notes"].update(mpn)
-                if st["kind"] != "finetune":
-                    from fizgig.web import batch_plan
-                    with _lock:
-                        busy = (_run["proc"] is not None and _run["proc"].poll() is None
-                            or _run["state"] in ("starting", "running"))
-                        cache_epoch = _run.get("started_at")
-                    st["vram_plan"], vpending = batch_plan.preview(
-                        desc, {**vals, **st.get("force", {}), "image_folder": b.get("image_folder") or "",
-                               "vram_reclaim": {k: prefs.get(k, d) for k, d in launch.RECLAIM_PREF_DEFAULTS.items()}},
-                        gpu_env(dict(os.environ, PYTHONPATH=os.path.join(BASE_DIR, "src")), prefs),
-                        busy=busy, files=batch_plan.models(desc, lambda k: pref_path(prefs, k)),
-                        margin_gb=prefs.get("vram_margin_gb"), cache_epoch=cache_epoch)
-                    # The memory panel has a dedicated, fast result channel.
-                    st["vram_pending"] = vpending
+                from fizgig.web import batch_plan
+                with _lock:
+                    busy = (_run["proc"] is not None and _run["proc"].poll() is None
+                        or _run["state"] in ("starting", "running"))
+                    cache_epoch = _run.get("started_at")
+                st["vram_plan"], vpending = batch_plan.preview(
+                    desc, {**vals, **st.get("force", {}), "image_folder": b.get("image_folder") or "",
+                           "vram_reclaim": {k: prefs.get(k, d) for k, d in launch.RECLAIM_PREF_DEFAULTS.items()}},
+                    gpu_env(dict(os.environ, PYTHONPATH=os.path.join(BASE_DIR, "src")), prefs),
+                    busy=busy, files=batch_plan.models(desc, lambda k: pref_path(prefs, k)),
+                    margin_gb=prefs.get("vram_margin_gb"), cache_epoch=cache_epoch)
+                # The memory panel has a dedicated, fast result channel.
+                st["vram_pending"] = vpending
                 if desc.batch_training and "BATCH_SIZE" not in st["disabled"]:   # what the batch needs on this card
                     from fizgig.web import batch_plan
                     with _lock:
@@ -5197,9 +5196,10 @@ class Handler(BaseHTTPRequestHandler):
                             desc, vals.get("DATASET_MEGAPIXELS") or 1.0, _card_total_gb(prefs))
                 if st["kind"] == "finetune" and desc.finetune:      # the fine-tune card's plan line (the desktop's)
                     from fizgig.web import ft_plan
-                    st["notes"]["FAMILY_FT_ROTATIONS"], st["pending"] = ft_plan.line(
+                    st["notes"]["FAMILY_FT_ROTATIONS"], ft_pending = ft_plan.line(
                         desc, vals, pref_path(prefs, desc.pref_for("dit")),
                         gpu_env(dict(os.environ, PYTHONPATH=os.path.join(BASE_DIR, "src")), prefs))
+                    st["pending"] = st.get("pending") or ft_pending
                 return self.json(st)
             if path == "/api/captions/write_all":     # Edit / Slider pairs: one line as every photo's caption
                 return self.json(write_all_captions(str(b.get("text") or "").strip(), str(b.get("folder") or ""),
