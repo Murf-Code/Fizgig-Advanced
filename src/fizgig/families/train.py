@@ -2414,12 +2414,15 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     state_arch += ":refined-int4-v1"
             if desc.key == "krea2":
                 from fizgig.families.hardware_plan import enforce_launch_assessment
-                gate = enforce_launch_assessment(planned, qualification=refined_base is not None and
+                _fixed_batch_joint = bsz > 1 and (global_replay or refined_base is not None)
+                if _fixed_batch_joint and not (planned.get("provisional") and planned.get("fits") and planned.get("host_fit") is True):
+                    raise RuntimeError("Memory preflight: fixed batched Krea 2 needs a known fitting joint GPU/RAM estimate; " + planned["reason"])
+                gate = enforce_launch_assessment(planned, qualification=bsz == 1 and refined_base is not None and
                                           requested_precision != "auto" and requested_swap >= 0
                                           and network_dim == 32 and _vram_mp <= 1.048576,
                                           require_auto_budget=requested_precision == "auto" or requested_swap == -1
-                                              or auto_joint_resolved,
-                                          manual_vram=requested_precision != "auto" and requested_swap >= 0
+                                              or auto_joint_resolved or _fixed_batch_joint,
+                                          manual_vram=not _fixed_batch_joint and requested_precision != "auto" and requested_swap >= 0
                                               and not auto_joint_resolved and not batch_size_auto)
                 if gate == "manual_vram_warning":
                     say(logger, f"[vram] Manual precision/block swap: conservative launch budget {planned['total_gb']:.2f} GiB "
@@ -2727,6 +2730,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         load_mode = planned.get("native_load_mode") if planned is not None and precision == "int8" else None
         dit, swapped = quant.load_base(driver, dit_path, device, precision, blocks_to_swap, send_only=send_only,
                                         **({"native_load_mode": load_mode} if load_mode else {}))
+    if global_replay and bsz > 1 and swapped and not hasattr(getattr(dit, "offloader", None), "copier"):
+        raise RuntimeError("Batched Krea 2 replay requires H2D-only block streaming; classic fallback is not qualified")
     if resolved_krea2_base is not None:
         resolved_krea2_base["swap"] = int(swapped)
     if int8_rotated_backward:            # experimental, opt-in (modules/int8_train.py): an INT8 backward too
