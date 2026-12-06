@@ -3164,6 +3164,8 @@ function updateVramResidency(host, plan) {
 // VRAM_LABEL_MATH_BEGIN
 function vramPlanLabel(plan) {
   if (!plan) return "";
+  if (plan.finetune) return "Fine-tune · "+(plan.ft_window_count ? plan.ft_window_count+" rotation window(s)" : "No reference layout")+
+    (plan.ft_streamed ? " · streamed frozen blocks" : "");
   const precision = plan.precision === "refined_int4" ? "Refined INT4" :
     typeof plan.precision === "string" ? plan.precision.toUpperCase() : "";
   const resolved = Number.isInteger(plan.swap) && plan.swap >= 0;
@@ -3173,6 +3175,7 @@ function vramPlanLabel(plan) {
   return [precision && (plan.precision_auto ? "Auto: "+precision : precision),swap].filter(Boolean).join(" · ");
 }
 function vramSpillStatus(plan, c) {
+  if (plan?.reference_only) return {tone:"muted",text:"Reference budget · actual fit unverified"};
   if (!c || c.freeHeadroom === null || !Number.isFinite(c.freeHeadroom))
     return {tone:"muted",text:"Spill risk unknown · free VRAM unavailable"};
   if (plan?.gpu_storage_fit === false || c.freeHeadroom < -1e-8)
@@ -3563,7 +3566,7 @@ function renderSystemRam(host, plan) {
 function renderOptimizerVram(plan, kind) {
   const panel = document.querySelector("#trainingMemoryVisualizer");
   if (!panel) return;
-  panel.hidden = kind === "finetune";
+  panel.hidden = false;
   const views = panel._memoryViews;
   if (!views) return;
   renderTotalVram(views.total, plan);
@@ -3591,6 +3594,22 @@ function renderOptimizerVram(plan, kind) {
   }
   const view = host._view;
   const c = plan && plan.optimizer_components;
+  if (plan?.finetune && Number.isFinite(plan.ft_window_weights_gib)) {
+    view.valid = false; // never retain LoRA bars on a fine-tune
+    view.notice.hidden = false;
+    view.notice.textContent = "Fine-tune optimizer: "+(plan.ft_optimizer || "Adafactor");
+    view.subtitle.hidden = false;
+    view.subtitle.textContent = "Active rotation window · BF16 weights";
+    view.rows.hidden = true;
+    view.footer.hidden = false;
+    view.footer.textContent = plan.ft_window_weights_gib.toFixed(2)+" GiB window weights"+
+      (Number.isFinite(plan.ft_state_gib) ? " · "+plan.ft_state_gib.toFixed(2)+" GiB modeled optimizer state" :
+      " · optimizer state included in reference overhead or unqualified")+
+      " · gradients and workspace are not independently measured.";
+    host.classList.remove("vram-updating");
+    host.title = "Fine-tune window reference; no LoRA optimizer inventory.";
+    return;
+  }
   if (!c || !["weights_gib","gradients_gib","state_gib","workspace_gib","resident_gib"].every(k => Number.isFinite(c[k]) && c[k] >= 0)) {
     const pending = !!(plan && plan.pending), previous = pending && view.valid;
     view.notice.textContent = pending ? (previous ? "Updating estimate…" : "Estimating memory…") :
