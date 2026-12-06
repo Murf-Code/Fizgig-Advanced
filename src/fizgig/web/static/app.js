@@ -2935,6 +2935,8 @@ function vramCapacityBreakdown(plan) {
   const excluded = label => /^(?:Safety margin|\d+ GB card reserve)$/i.test(label);
   const category = label => {
     if (/additional batch memory/i.test(label)) return "batch";
+    if (/active window BF16 weights/i.test(label)) return "weights";
+    if (/clip activation estimate/i.test(label)) return "runtime";
     if (/workspace/i.test(label)) return "workspace";
     if (/compile/i.test(label)) return "compile";
     if (/^EMA(?: adjustment)?$/i.test(label)) return "ema";
@@ -3175,7 +3177,7 @@ function vramPlanLabel(plan) {
   return [precision && (plan.precision_auto ? "Auto: "+precision : precision),swap].filter(Boolean).join(" · ");
 }
 function vramSpillStatus(plan, c) {
-  if (plan?.reference_only) return {tone:"muted",text:"Reference budget · actual fit unverified"};
+  if (plan?.finetune || plan?.video_reference) return {tone:"muted",text:"Reference budget · actual fit unverified"};
   if (!c || c.freeHeadroom === null || !Number.isFinite(c.freeHeadroom))
     return {tone:"muted",text:"Spill risk unknown · free VRAM unavailable"};
   if (plan?.gpu_storage_fit === false || c.freeHeadroom < -1e-8)
@@ -3210,7 +3212,7 @@ function vramLaunchWarning(plan, c) {
 
 // VRAM_RECOMMENDATIONS_BEGIN
 function vramReductionActions(plan, capacity, values, keys) {
-  if (!plan || !capacity || !values || !((capacity.over > 0) || (capacity.launchOver > 0) || plan.gpu_storage_fit === false)) return [];
+  if (!plan || plan.finetune || !capacity || !values || !((capacity.over > 0) || (capacity.launchOver > 0) || plan.gpu_storage_fit === false)) return [];
   // Do not change the architecture or training method of a resumed checkpoint.
   const resumed = !!String(values.RESUME_TRAINING || "").trim();
   const actions = [];
@@ -3583,12 +3585,12 @@ function renderOptimizerVram(plan, kind) {
       ["LoRA weights","weights"],["Gradients","gradients"],["Compile allowance","compile"]]) {
       const fill = el("div",{class:"optimizer-vram-fill vram-color-"+color});
       fill.style.width = "0%";
-      const value = el("b");
+      const value = el("b"), name = el("span",{text:label});
       const line = el("div",{class:"optimizer-vram-line"},
         el("div",{class:"optimizer-vram-label"},el("span",{class:"optimizer-vram-name"},
-          el("span",{class:"total-vram-swatch vram-color-"+color,"aria-hidden":"true"}),el("span",{text:label})),value),
+          el("span",{class:"total-vram-swatch vram-color-"+color,"aria-hidden":"true"}),name),value),
         el("div",{class:"optimizer-vram-track","aria-hidden":"true"},fill));
-      host._view.items[color] = {line,fill,value};
+      host._view.items[color] = {line,fill,value,name};
       rows.append(line);
     }
   }
@@ -3600,8 +3602,19 @@ function renderOptimizerVram(plan, kind) {
     view.notice.textContent = "Fine-tune optimizer: "+(plan.ft_optimizer || "Adafactor");
     view.subtitle.hidden = false;
     view.subtitle.textContent = "Active rotation window · BF16 weights";
-    view.rows.hidden = true;
+    view.rows.hidden = false;
     view.footer.hidden = false;
+    const ftValues = {weights:plan.ft_window_weights_gib,state:plan.ft_state_gib};
+    const ftScale = Math.max(1,2**Math.ceil(Math.log2(Math.max(1,...Object.values(ftValues).filter(Number.isFinite)))));
+    for (const [color,item] of Object.entries(view.items)) {
+      const amount = ftValues[color];
+      item.line.hidden = !Number.isFinite(amount);
+      if (!item.line.hidden) {
+        item.fill.style.width = (100*amount/ftScale)+"%";
+        item.value.textContent = amount.toFixed(2)+" GiB";
+      }
+    }
+    view.items.weights.name.textContent = plan.ft_window_count ? "Active window weights" : "Minimum window reference";
     view.footer.textContent = plan.ft_window_weights_gib.toFixed(2)+" GiB window weights"+
       (Number.isFinite(plan.ft_state_gib) ? " · "+plan.ft_state_gib.toFixed(2)+" GiB modeled optimizer state" :
       " · optimizer state included in reference overhead or unqualified")+
@@ -3621,6 +3634,7 @@ function renderOptimizerVram(plan, kind) {
     return;
   }
   view.valid = true;
+  view.items.weights.name.textContent = "LoRA weights";
   view.notice.hidden = true;
   view.subtitle.hidden = view.rows.hidden = view.footer.hidden = false;
   host.classList.remove("vram-updating");
