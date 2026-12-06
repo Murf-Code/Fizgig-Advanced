@@ -7669,3 +7669,33 @@ body:has(.caption-removal-backdrop){overflow:hidden}
   #tab-training .fg-training-action-slot { transition:none; transform:none; }
   #tab-training #runNowSay:not(:empty) { animation:none; }
 }
+
+
+/* Training toolbar: separate activity from memory, keep status geometry steady,
+   and reserve saturated button fills for primary and safety actions. */
+#tab-training .training-workspace-header .run-perf { flex-direction:column; align-items:flex-start; }
+#tab-training .run-perf > .perf-group { display:flex; flex-wrap:wrap; align-items:center; gap:4px 6px; max-width:100%; }
+#tab-training .run-perf > .perf-group[hidden] { display:none; }
+#tab-training .run-perf .perf-chip { font-variant-numeric:tabular-nums; }
+#tab-training .training-live-actions #btnImageLoss {
+  background:color-mix(in srgb,var(--special-soft) 15%,var(--bg-inset));
+  border-color:color-mix(in srgb,var(--special-soft) 48%,var(--border));
+  color:color-mix(in srgb,var(--special-soft) 65%,var(--text-primary));
+}
+#tab-training .training-live-actions #btnImageLoss:hover:not(.is-off) {
+  background:color-mix(in srgb,var(--special-soft) 23%,var(--bg-inset));
+  border-color:var(--special-soft);
+}
+#tab-training .training-control-heading { min-height:24px; }
+#tab-training .training-control-heading #runStatus {
+  min-height:1.5em; line-height:1.5; font-variant-numeric:tabular-nums;
+}
+#tab-training #runStatus .training-status-phase { font-weight:600; }
+#tab-training #runStatus .training-status-epoch { color:var(--text-primary); white-space:nowrap; }
+#tab-training #runStatus .training-status-step { font-weight:600; white-space:nowrap; }
+#tab-training #runStatus .training-status-name { color:var(--text-secondary); overflow-wrap:anywhere; }
+@media (min-width:1100px) {
+  #tab-training .training-control-heading #runStatus:not([data-tone=error]) {
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  }
+}
