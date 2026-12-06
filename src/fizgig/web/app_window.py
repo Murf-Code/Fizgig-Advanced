@@ -1018,6 +1018,8 @@ def main():
         server_ready = wait_server(startup_cancel) if direct_start else False
         if direct_start and server_ready:
             first = _last_pod(port) or url
+            if first != url:
+                home = url  # preserve app-key login when returning from the remembered pod
             navigated.set()
             initial_page = {"url": first}
         elif direct_start:
