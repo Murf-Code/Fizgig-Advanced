@@ -35,6 +35,14 @@ class RollingBest:
         self.epoch = None
         self.seg = None
         self.last_training_step = None
+        self.clock_offset = 0
+        self.cooldown_step = None
+
+    def clock(self, step):
+        return int(step) + self.clock_offset
+
+    def cooldown_elapsed(self, step):
+        return self.cooldown_step is None or self.clock(step) - self.cooldown_step >= self.cooldown
 
     def _candidate(self, score, step, seg=None):
         score, step = float(score), int(step)
@@ -42,11 +50,11 @@ class RollingBest:
             return None
         if self.mode == "validation" and self.best is not None and seg != self.seg:
             # Different fixed images, captions or noise parameters make scores incomparable.
-            self.best, self.step, self.epoch = None, None, None
+            self.best, self.step, self.epoch, self.cooldown_step = None, None, None, None
         if self.best is not None:
             if score >= self.best * (1.0 - self.min_delta):
                 return None
-            if step - self.step < self.cooldown:
+            if not self.cooldown_elapsed(step):
                 return None
         return score
 
@@ -79,16 +87,17 @@ class RollingBest:
             return None
         return self._candidate(loss, step, seg=seg)
 
-    def saved(self, score, step, epoch, *, seg=None):
+    def saved(self, score, step, epoch, *, seg=None, cooldown_step=None):
         """Call only after the safetensors write and atomic rename both succeed."""
         self.best = float(score)
         self.step = int(step)
+        self.cooldown_step = self.clock(step) if cooldown_step is None else int(cooldown_step)
         self.epoch = int(epoch)
         self.seg = seg
 
     def snapshot(self):
         return {"version": 1, "mode": self.mode, "score": self.best, "step": self.step,
-                "epoch": self.epoch, "seg": self.seg, "window": self.window,
+                "epoch": self.epoch, "seg": self.seg, "cooldown_step": self.cooldown_step, "window": self.window,
                 "cooldown": self.cooldown, "min_delta": self.min_delta}
 
     def restore(self, path, *, checkpoint_exists, run_id=None):
@@ -106,11 +115,13 @@ class RollingBest:
                     (int(d.get("window")) != self.window or int(d.get("cooldown")) != self.cooldown)):
                 return False
             score, step, epoch = float(d["score"]), int(d["step"]), int(d["epoch"])
-            if not math.isfinite(score) or score < 0 or step < 0 or epoch < 0:
+            cooldown_step = d.get("cooldown_step", step)
+            if (not math.isfinite(score) or score < 0 or step < 0 or epoch < 0
+                    or type(cooldown_step) is not int or cooldown_step < 0):
                 return False
         except (OSError, ValueError, TypeError, KeyError, OverflowError):
             return False
-        self.saved(score, step, epoch, seg=d.get("seg"))
+        self.saved(score, step, epoch, seg=d.get("seg"), cooldown_step=cooldown_step)
         return True
 
 
@@ -166,7 +177,7 @@ def previous_checkpoint(legacy_path, meta_path, mode, *, run_id=None):
             return None
         if run_id is not None and data.get("run_id") != run_id:
             return None
-        named = checkpoint_path(legacy_path, data["step"], data.get("run_id"))
+        named = checkpoint_path(legacy_path, data.get("file_step", data["step"]), data.get("run_id"))
         if "checkpoint_filename" in data:
             if data["checkpoint_filename"] != os.path.basename(named):
                 return None
@@ -202,7 +213,7 @@ def retained_checkpoint(folder, name, mode, *, run_id=None):
         if (type(step) is not int or step < 0 or type(epoch) is not int or epoch < 0
                 or type(score) not in (int, float) or not math.isfinite(score) or score < 0):
             return None
-        named = checkpoint_path(legacy, step, data.get("run_id"))
+        named = checkpoint_path(legacy, data.get("file_step", step), data.get("run_id"))
         if "checkpoint_filename" in data:
             if data["checkpoint_filename"] != os.path.basename(named):
                 return None
@@ -234,13 +245,16 @@ def publish(tracker, legacy_path, meta_path, *, score, step, epoch, seg, run_id,
     """Publish a new, independently named checkpoint, then commit its score.
     A failed metadata write leaves both the prior file and tracker intact.
     """
-    path = checkpoint_path(legacy_path, step, run_id)
+    # The file sequence follows the monotonic clock; the marker retains the real graph step.
+    clock_step = tracker.clock(step)
+    path = checkpoint_path(legacy_path, clock_step, run_id)
     previous = previous_checkpoint(legacy_path, meta_path, tracker.mode, run_id=run_id)
     if previous == path:
         raise RuntimeError("Best checkpoint already committed at this run/step")
     install_checkpoint(path, write)
     snapshot = {**tracker.snapshot(), "score": float(score), "step": int(step),
                 "epoch": int(epoch), "seg": seg, "run_id": run_id,
+                "cooldown_step": clock_step, "file_step": clock_step,
                 "checkpoint_filename": os.path.basename(path)}
     try:
         save_snapshot(meta_path, snapshot)

@@ -3108,7 +3108,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     resume_es = None                 # the early stop's count, from the resumed state
     resume_validation_snapshot = None
     validation_snapshot_token = None
+    validation_snapshot_segment = None
     resume_validation_best = None
+    best_clock_offset = 0
     best_run_id = os.environ.get("FIZGIG_RUN_ID") or uuid.uuid4().hex
     resume_validation_cadence = None
     es = None                        # early stopping on the validation loss (training/early_stop.py)
@@ -3117,6 +3119,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         start_epoch, global_step, meta = _load_state(resume_state_dir, net, optimizer, device, state_arch,
                                                      untagged_own=desc.resumes_untagged_states, driver=driver,
                                                      already_resolved=True)
+        saved_best_clock = meta.get("best_checkpoint_clock", global_step)
         if vesper_candidate:
             vesper.require_resume_recipe(meta, order=_order_contract, rate=box_learning_rate,
                                          batch=bsz, accumulation=accum, adaptive=adaptive is not None,
@@ -3159,6 +3162,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if meta.get("best_run_id") == best_run_id:
             resume_validation_snapshot = meta.get("validation_snapshot")
             resume_validation_best = meta.get("validation_best")
+            if type(saved_best_clock) is int and saved_best_clock >= 0:
+                best_clock_offset = saved_best_clock - global_step
         else:
             resume_es = None
         resume_validation_cadence = meta.get("validation_cadence")
@@ -3940,10 +3945,11 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                             calibration_path=calibration_file, training_generator=gen, vesper_payload=vesper_payload,
                             extra={"learning_rate": box_learning_rate,
                                    "best_run_id": best_run_id,
+                                   "best_checkpoint_clock": global_step + step_off + best_clock_offset,
                                    "ema_schedule": "short" if _short_ema else "fixed",
                                    "validation_cadence": validation_cadence.snapshot(),
-                                   "validation_snapshot": {"token": validation_snapshot_token, "seg": validator.seg}
-                                   if validator is not None else None,
+                                   "validation_snapshot": {"token": validation_snapshot_token, "seg": validation_snapshot_segment}
+                                   if validation_snapshot_token is not None else None,
                                    "validation_best": {"score": _meta_best[0], "epoch": _meta_best[1],
                                                        "seg": _meta_best_seg},
                                    **({"refined_int4_base": refined_base} if refined_base is not None else {}),
@@ -4460,6 +4466,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             if (resume_state_dir and isinstance(_token, str) and len(_token) == 32
                     and all(c in "0123456789abcdef" for c in _token)):
                 _vs = validator.restore(run_metadata_path(_vsnap, best_run_id + ":" + _token))
+            if _vs == "kept" and validator.seg != _prior_seg:
+                validator.batches, validator._saved, _vs = {}, False, "changed"
             if _vs == "kept":
                 validation_snapshot_token = _token
                 logger.info("[validation] Resumed with the same validation images and captions as before.")
@@ -4473,6 +4481,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     validator.seg = max(validator.seg, _prior_seg + 1)
                     say(logger, "[validation] Original validation snapshot unavailable or changed; starting a new "
                                 f"section from epoch {start_epoch + 1}.")
+            validation_snapshot_segment = validator.seg
             if val_held and not validator.ready:   # held out: never drawn by training, so kept straight from the cache
                 validator.prefill([], val_held)
     if calibration_active and calibration_info and not calibration_info.get("resume"):
@@ -4556,6 +4565,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             )
             best_tracker = RollingBest(best_checkpoint_mode, window=best_checkpoint_window,
                                        cooldown=best_checkpoint_cooldown, min_delta=best_checkpoint_min_delta)
+            best_tracker.clock_offset = best_clock_offset
             suffix = "train" if best_checkpoint_mode == "train" else "val"
             best_auto_path = os.path.join(output_dir, f"{output_name}-best-{suffix}.safetensors")
             shared_meta = os.path.join(output_dir, f".{output_name}-best-{suffix}.json")
@@ -4703,8 +4713,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         """Observe only settled optimizer weights, including short final windows."""
         if (best_tracker is not None and best_checkpoint_mode == "train"
                 and len(best_tracker.values) >= best_tracker.window - 1
-                and (best_tracker.step is None or
-                     step_off + global_step - best_tracker.step >= best_tracker.cooldown)):
+                and best_tracker.cooldown_elapsed(step_off + global_step)):
             _flush()
             score = best_tracker.training_candidate(step_off + global_step)
             if score is not None:

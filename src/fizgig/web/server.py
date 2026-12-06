@@ -1479,7 +1479,9 @@ def output_folders() -> list:
 
 # an epoch checkpoint, Save now (-step0001234), early stop (-best) or rolling best.
 # Keep the longest suffixes before plain -best, so these stay grouped under the run.
-_CKPT = re.compile(r"^(.*)-(?:(\d{6})|step(\d{7})|best(?:-train|-val)?)$")
+_CKPT = re.compile(r"^(.*?)-(?:(\d{6})|step(\d{7,})|best(?:-train|-val)?|"
+                   r"best-early-[0-9a-f]{32}-run[0-9a-f]{16}|"
+                   r"best-(?:train|val)(?:-run[0-9a-f]{16})?-step\d{7,})$")
 
 
 def list_outputs(fizgig_only=True) -> dict:

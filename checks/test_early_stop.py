@@ -176,3 +176,11 @@ def test_continue_retains_original_best(tiny, tmp_path):
     original.write_bytes((out / "t.safetensors").read_bytes())
     assert _run(T, cfg, out, resume=str(out / "t-000003-state"), **args) == "done"
     assert _same(original, out / "t.safetensors")
+
+
+def test_owned_best_outputs_stay_grouped():
+    from fizgig.web.server import _CKPT
+    for stem in ("t-best-early-" + "a"*32 + "-run" + "b"*16,
+                 "t-best-val-run" + "a"*16 + "-step0000105",
+                 "t-best-train-step0000105", "t-best", "t-000001"):
+        assert _CKPT.match(stem).group(1) == "t"

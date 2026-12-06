@@ -316,3 +316,27 @@ def test_partial_window_can_publish_at_update_without_double_recording():
     assert list(t.values) == [.2, .1]
     assert t.training(float("nan"), 4, ready=False) is None
     assert t.training_candidate(4) is None
+
+
+def test_cooldown_clock_survives_rebased_batch_steps(tmp_path):
+    from pathlib import Path
+    from fizgig.training.best_checkpoint import publish, previous_checkpoint, retained_checkpoint
+    base = str(tmp_path / "t-best-val.safetensors")
+    meta = str(tmp_path / ".t-best-val.json")
+    t = RollingBest("validation", cooldown=5)
+    writer = lambda path: Path(path).write_bytes(b"model")
+    old = publish(t, base, meta, score=1., step=100, epoch=1, seg=0, run_id="r", write=writer)
+    resumed = RollingBest("validation", cooldown=5)
+    resumed.clock_offset = 100 - 25  # the same completed history, now displayed as step 25
+    assert resumed.restore(meta, checkpoint_exists=True, run_id="r")
+    assert resumed.validation(.5, 29, seg=0) is None
+    assert resumed.validation(.5, 30, seg=0) == .5
+    new = publish(resumed, base, meta, score=.5, step=30, epoch=2, seg=0, run_id="r", write=writer)
+    assert new != old and new.endswith("-step0000105.safetensors")
+    assert previous_checkpoint(base, meta, "validation", run_id="r") == new
+    # A second rebase carries the clock rather than reusing the current display step.
+    again = RollingBest("validation", cooldown=5)
+    again.clock_offset = resumed.clock(30) - 12
+    assert again.restore(meta, checkpoint_exists=True, run_id="r")
+    assert again.validation(.25, 16, seg=0) is None
+    assert again.validation(.25, 17, seg=0) == .25
