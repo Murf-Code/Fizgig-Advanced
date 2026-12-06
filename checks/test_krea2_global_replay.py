@@ -298,7 +298,8 @@ def test_selective_global_replay_state_round_trips():
         ("selective_global_replay_h2d", {0, 2, 4, 6}),
     ],
 )
-def test_h2d_replay_matches_global_loss_and_active_lora_gradients(method, active_blocks):
+@pytest.mark.parametrize("batch", [1, 2, 4, 8])
+def test_h2d_replay_matches_global_loss_and_active_lora_gradients(method, active_blocks, batch):
     """H2D-only ring reuse is safe for manual replay: each block's graph is backpropagated before a slot is reused."""
     import copy
     from fizgig.families.lora import LoRALinear, TRAINABLE
@@ -332,16 +333,16 @@ def test_h2d_replay_matches_global_loss_and_active_lora_gradients(method, active
         replay_driver._set_selective_active_parameters()
 
     direct_driver = Krea2Driver()
-    latents = torch.randn(1, 2, 4, 4)
+    latents = torch.randn(batch, 2, 4, 4)
     cond = {
-        "hidden_states": torch.randn(1, 3, 1, 16),
-        "attention_mask": torch.tensor([[True, True, True]]),
+        "hidden_states": torch.randn(batch, 3, 1, 16),
+        "attention_mask": torch.tensor([[True, True, True]] * batch),
     }
-    replay_loss, info = replay_driver.training_loss(
-        dit_replay, latents, cond, torch.Generator().manual_seed(24680))
-    direct_loss, _ = direct_driver.training_loss(
-        dit_direct, latents, cond, torch.Generator().manual_seed(24680))
-    assert info["block_local"] is True
+    replay_fn = replay_driver.training_loss if batch == 1 else replay_driver.training_loss_batch
+    direct_fn = direct_driver.training_loss if batch == 1 else direct_driver.training_loss_batch
+    replay_loss, info = replay_fn(dit_replay, latents, cond, torch.Generator().manual_seed(24680))
+    direct_loss, _ = direct_fn(dit_direct, latents, cond, torch.Generator().manual_seed(24680))
+    assert replay_driver._pending_block_local is not None
     assert torch.allclose(replay_loss, direct_loss.detach(), rtol=2e-3, atol=2e-3)
 
     replay_driver.backward_training_loss(0.4)
@@ -992,3 +993,34 @@ def test_loss_watch_replay_coefficients_and_empty_retained_batch():
     torch.testing.assert_close(per.grad, torch.tensor(coeff))
     assert watch.weigh({"per": torch.tensor([2.])}, ["excluded"], coefficients=True)[2:] == ([], [0.])
     assert watch.weigh({"per": torch.tensor([2.])}, ["image"], coefficients=True)[2:] == ([0], [2.])
+
+
+def test_unequal_microbatch_window_uses_actual_retained_image_count():
+    import copy
+    torch.manual_seed(571)
+    dit, net = _polora_lora_dit()
+    control = copy.deepcopy(dit)
+    replay, standard = Krea2Driver(), Krea2Driver()
+    replay.set_options({"training_method":"global_replay"})
+    generator_a = torch.Generator().manual_seed(101)
+    generator_b = torch.Generator().manual_seed(101)
+    count = 0
+    objective = 0.
+    # Unequal group sizes, including a singleton tail and one excluded image.
+    for n, coeff in [(4, [1., 0., .4, 2.]), (1, [.7])]:
+        latents = torch.randn(n, 2, 4, 4)
+        cond = {"hidden_states": torch.randn(n, 3, 1, 16),
+                "attention_mask": torch.ones(n, 3, dtype=torch.bool)}
+        _, direct = standard.training_loss_batch(control, latents, cond, generator_a)
+        replay.training_loss_batch(dit, latents, cond, generator_b)
+        replay.backward_training_loss(coefficients=coeff)
+        count += sum(w != 0 for w in coeff)
+        objective = objective + (direct["per"] * torch.tensor(coeff)).sum()
+    assert count == 4
+    (objective / count).backward()
+    for actual, reference in zip(dit.parameters(), control.parameters()):
+        if reference.grad is not None:
+            actual.grad.div_(count)
+            torch.testing.assert_close(actual.grad, reference.grad, rtol=2e-2, atol=2e-3)
+        else:
+            assert actual.grad is None
