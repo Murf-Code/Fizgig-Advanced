@@ -41,6 +41,15 @@
   <link rel="stylesheet" href="/startup-pigeon.css" onerror="fizgigRetry(this)">
   <link rel="stylesheet" href="/caption_tagbench_theme.css" onerror="fizgigRetry(this)">
 <style>
+  /* Critical startup paint: independent of the external stylesheet and its retry. */
+  body:has(#bootCover:not(.done)) { background:#0d0c10; }
+  #bootCover:not(.done) { position:fixed; inset:0; z-index:2147483001; background:#0d0c10;
+    color:#c7bfcf; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; }
+  #bootCover.done { display:none; }
+  body:has(#bootCover:not(.done)) > :is(.window-titlebar,.app-window-body) { visibility:hidden; }
+  body:has(#bootCover:not(.done)) #loginModal.active { z-index:2147483002; }
+  #bootCover .boot-pigeon { position:relative; display:grid; place-items:center; flex:none; width:min(80vw,309px,54vh); aspect-ratio:612 / 702; }
+  #bootCover .boot-pigeon-frame { position:absolute; inset:0; width:100%; height:100%; }
   img.sample-blur-pending { opacity: 0 !important; }
   img.sample-blur-obscured { filter: blur(32px) !important; clip-path: inset(0); cursor: pointer !important; }
   .sample-blur-label { display: block; font-size: .78rem; color: var(--text-muted, currentColor); padding: 3px 6px; text-align: center; }
