@@ -16,7 +16,7 @@ cautious one), plus LEARN_HEADROOM_GB when it lowers the plan. Runs of the same 
 optimizer count first, then the same model and precision, then the same model at another precision (half of a
 lowering only). A run that renders previews only lowers its plan from runs whose previews were measured (the
 figures are the preview's peak on most families). The small card's reserve and the safety margin (Preferences >
-Training memory, default 1.5 GB) stay on top of all of it. Kept in user_data/vram_history.json.
+Training memory, default 0.3 GiB) stay on top of all of it. Kept in user_data/vram_history.json.
 """
 from __future__ import annotations
 
