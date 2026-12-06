@@ -54,6 +54,44 @@ const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default
   assert.equal(logWrap.word,1);assert.equal(logWrap.number,1);assert.ok(logWrap.long>1);
   assert.equal(logWrap.wordBreak,"normal");assert.equal(logWrap.overflowWrap,"anywhere");
   await page.locator("#console").evaluate(n=>n.remove());
+  // Exercise the actual action toolbar with reduced motion, including a
+  // transient disabled state that must not hide a newly usable control.
+  await page.evaluate(()=>{
+    const section=document.createElement("section");section.id="tab-training";section.style.display="block";
+    section.innerHTML='<div class="training-workspace-header"><div class="field-row training-live-actions"><button class="btn" id="motionStart">Start Training</button><button class="btn" id="motionPause">Pause</button><button class="btn" id="motionLoss" aria-disabled="true">Per-image loss</button><button class="btn" id="motionSample" style="display:none">Sample now</button></div><div id="runStatus"></div><div id="runNowSay"></div></div><button disabled id="outsideAction">Outside</button>';
+    document.body.append(section);
+  });
+  await page.addScriptTag({content:"(()=>{"+slice("// TRAINING_ACTION_UX_BEGIN","// TRAINING_ACTION_UX_END")+"\nconst $=id=>document.getElementById(id);const RUN_LABELS={idle:'Idle'};window.drawTrainingStatus=trainingStatusDraw;window.trainingActionNotice=trainingActionNotice;trainingActionMotion(document.querySelector('.training-live-actions'));})();"});
+  const actionSlot=id=>page.locator("#"+id).locator("..");
+  assert.equal(await actionSlot("motionStart").getAttribute("data-open"),"true");
+  assert.equal(await actionSlot("motionLoss").getAttribute("data-open"),"false");
+  assert.equal(await actionSlot("motionSample").getAttribute("data-open"),"false");
+  assert.equal(await page.locator("#outsideAction").evaluate(n=>n.parentElement.classList.contains("fg-training-action-slot")),false);
+  await page.locator("#motionStart").evaluate(n=>n.disabled=true);
+  assert.equal(await actionSlot("motionStart").getAttribute("data-open"),"true");
+  await page.locator("#motionStart").evaluate(n=>n.disabled=false);
+  await page.waitForTimeout(850);
+  assert.equal(await actionSlot("motionStart").getAttribute("data-open"),"true");
+  await page.locator("#motionStart").evaluate(n=>n.disabled=true);
+  await page.waitForFunction(()=>document.querySelector("#motionStart").parentElement.dataset.open==="false");
+  assert.equal(await actionSlot("motionStart").evaluate(n=>n.getBoundingClientRect().width),0);
+  assert.equal(await actionSlot("motionStart").evaluate(n=>n.inert),true);
+  await page.locator("#motionStart").evaluate(n=>n.disabled=false);
+  await page.waitForFunction(()=>document.querySelector("#motionStart").parentElement.dataset.open==="true");
+  assert.ok(await actionSlot("motionStart").evaluate(n=>n.getBoundingClientRect().width)>0);
+  await page.locator("#motionLoss").evaluate(n=>n.setAttribute("aria-disabled","false"));
+  await page.waitForFunction(()=>document.querySelector("#motionLoss").parentElement.dataset.open==="true");
+  await page.locator("#motionSample").evaluate(n=>n.style.display="");
+  await page.waitForFunction(()=>document.querySelector("#motionSample").parentElement.dataset.open==="true");
+  assert.equal(await actionSlot("motionSample").evaluate(n=>getComputedStyle(n).overflow),"visible");
+  await page.evaluate(()=>window.drawTrainingStatus({running:true,state:"running",stage:"Training",validation_active:true,progress:{step:15,total_steps:25}}));
+  assert.equal(await page.locator("#runStatus").textContent(),"Validating · Step 15 / 25");
+  assert.equal(await page.locator("#runStatus").getAttribute("data-tone"),"success");
+  await page.evaluate(()=>window.drawTrainingStatus({state:"failed"}));
+  assert.equal(await page.locator("#runStatus").getAttribute("data-tone"),"error");
+  await page.evaluate(()=>window.trainingActionNotice("Failed to save","error"));
+  assert.equal(await page.locator("#runNowSay").getAttribute("data-tone"),"error");
+  await page.locator("#tab-training").evaluate(n=>n.remove());
   const panel=page.locator(".fg-choice-panel");
   const closed=()=>page.waitForFunction(()=>!document.querySelector(".fg-choice-panel"));
   const value=id=>page.locator(id).inputValue();

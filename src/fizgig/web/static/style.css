@@ -7642,6 +7642,7 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 #tab-training .training-live-actions[data-motion-ready=true] { gap:0; }
 #tab-training .fg-training-action-slot { display:inline-flex; align-items:center; flex:0 0 auto; min-width:0; overflow:clip; width:0; margin-inline-start:0; opacity:0; transform:translateY(4px) scale(.96); transition:width 250ms cubic-bezier(.2,.75,.25,1), margin 250ms ease, opacity 190ms ease, transform 250ms cubic-bezier(.2,.75,.25,1); }
 #tab-training .fg-training-action-slot[data-open=true] { margin-inline-start:6px; opacity:1; transform:none; }
+#tab-training .fg-training-action-slot[data-open=true][data-settled=true] { overflow:visible; }
 #tab-training .fg-training-action-slot > button { flex:0 0 auto; width:max-content; max-width:none; }
 #tab-training #runStatus, #tab-training #runNowSay { font-variant-numeric:tabular-nums; }
 #tab-training [data-tone=success] { color:var(--success); }

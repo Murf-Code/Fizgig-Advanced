@@ -5229,7 +5229,7 @@ function trainingActionMotion(host) {
     const slot=document.createElement("span");
     slot.className="fg-training-action-slot";
     btn.before(slot);slot.append(btn);slots.set(btn,slot);
-    slot.dataset.open="false";slot.style.width="0px";
+    slot.dataset.open="false";slot.inert=true;slot.style.width="0px";
     resize.observe(btn);
   }
   const setOpen=(btn,slot,open)=>{
@@ -5238,9 +5238,17 @@ function trainingActionMotion(host) {
       const next=[...slots.keys()].find(b=>b!==btn&&!trainingActionUnavailable(b)&&b.style.display!=="none");
       next?.focus({preventScroll:true});
     }
+    clearTimeout(slot._settleTimer);
     slot.dataset.open=String(open);
+    slot.dataset.settled="false";
     slot.inert=!open;
     slot.style.width=open?btn.offsetWidth+"px":"0px";
+    // Once expanded, let the theme hover/focus border and glow escape the clip.
+    if(open){
+      const settle=()=>{if(slot.dataset.open==="true")slot.dataset.settled="true";};
+      if(window.matchMedia("(prefers-reduced-motion: reduce)").matches)settle();
+      else slot._settleTimer=setTimeout(settle,260);
+    }
   };
   const sync=()=>{
     for(const [btn,slot] of slots){
@@ -5274,6 +5282,7 @@ function trainingStatusText(r) {
   if(r.state==="stopped")return ["neutral","Stopped"+suffix];
   if(!live)return ["neutral",(RUN_LABELS[r.state]||r.state)+suffix];
   if(r.pause)return ["warning",(r.save_stop?"Saving restore point…":"Pausing after current epoch…")+step+suffix];
+  if(r.state==="starting")return ["success","Starting…"+suffix];
   if(r.validation_active)return ["success","Validating"+epoch+step+suffix];
   if(p.note && /^(Caching|Making previews)/i.test(p.note))return ["success",p.note+suffix];
   if(r.stage==="Training")return ["success","Training"+epoch+step+suffix];
