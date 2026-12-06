@@ -2376,6 +2376,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         optimizer_type=optimizer_type, optimizer_args=optimizer_args, training_adapter=training_adapter, context_lora_path=context_lora_path,
         train_blocks=train_blocks, global_replay=global_replay, family_options=family_options,
         selective_global_replay=selective_global_replay, auto_batch=batch_size_auto,
+        gradient_accumulation_steps=1 if slider else max(1, int(gradient_accumulation_steps or 1)),
+        gradient_checkpointing=gradient_checkpointing, compile_blocks=compile_blocks,
         auto_reclaim=auto_reclaim_vram, refined_archive=refined_int4_archive,
         refined_auto=deferred_joint, preview_mp=sample_width*sample_height/1e6,
         ema_decay=0.98 if str(ema_decay).lower().startswith("short") else ema_decay)
