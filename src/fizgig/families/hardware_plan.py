@@ -178,7 +178,7 @@ def krea2_replay_storage(inventory, precision, swap, megapixels, pictures=1):
     """
     if (precision not in ("bf16", "int8", "refined_int4")
             or type(swap) is not int or not 0 <= swap <= 26
-            or pictures != 1 or not math.isfinite(megapixels) or megapixels <= 0
+            or type(pictures) is not int or pictures < 1 or not math.isfinite(megapixels) or megapixels <= 0
             or not inventory):
         return None
     names = {"attn.wq", "attn.wk", "attn.wv", "attn.gate", "attn.wo",
@@ -212,7 +212,7 @@ def krea2_replay_storage(inventory, precision, swap, megapixels, pictures=1):
     # Model snapshots: 28 block inputs + final hidden, padded to 256 tokens.
     # Pixel area alone is approximate until actual bucket/token census exists.
     tokens = math.ceil((megapixels*1e6/256 + 512)/256)*256
-    replay = 29*tokens*6144*2
+    replay = pictures*29*tokens*6144*2
     return {
         "main_weights_gib": 28*block/2**30,
         "gpu_main_weights_gib": (28-swap)*block/2**30,
@@ -343,7 +343,8 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
                                host_total_gib=None, direct_pin=False, preview_mp=1., rank=32, history_gib=0.,
                                global_replay=True, optimizer_growth_gib=0.,
                                selective_host_gib=0., selective_gpu_gib=0.,
-                               refined_native_peak=None, history_by_precision=None):
+                               refined_native_peak=None, history_by_precision=None,
+                               pictures=1, batch_extra_gib=0.):
     """Provisional joint planner for ordinary replay, including higher rank/MP.
 
     The measured anchor is at 26 swaps, not a zero-swap calibration.
@@ -356,7 +357,10 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
     """
     if (not all(math.isfinite(v) for v in (raw_gib, rank, megapixels, adjustment_gib, history_gib, preview_mp,
                                                 optimizer_growth_gib, selective_host_gib, selective_gpu_gib))
-            or raw_gib <= 0 or rank < 1 or megapixels <= 0 or preview_mp <= 0):
+            or raw_gib <= 0 or rank < 1 or megapixels <= 0 or preview_mp <= 0
+            or type(pictures) is not int or pictures < 1
+            or not math.isfinite(batch_extra_gib) or batch_extra_gib < 0
+            or (pictures > 1 and batch_extra_gib <= 0)):
         return ()
     native_full = krea2_replay_storage(inventory, "int8", 26, megapixels)
     if native_full is None:
@@ -375,12 +379,12 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
         if anchor is None:
             continue
         for n in swaps:
-            c = krea2_replay_storage(inventory, p, n, megapixels)
+            c = krea2_replay_storage(inventory, p, n, megapixels, pictures)
             if c is None:
                 continue
             gpu = (REPLAY_RESERVED_ANCHOR_GIB[p] + REPLAY_DEVICE_ALLOWANCE_GIB
                    + c["gpu_main_weights_gib"] - anchor["gpu_main_weights_gib"]
-                   + adjustment + resolution_growth)
+                   + adjustment + resolution_growth + batch_extra_gib)
             if not global_replay:
                 # Standard retains checkpoint boundaries on device rather than
                 # Global Replay's CPU snapshots. The replay anchor is not a
