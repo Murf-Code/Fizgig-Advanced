@@ -132,3 +132,7 @@ Baseline 031154b7: all six push workflows passed. Vesper validation early stop i
 Follow-up regression fixtures: actual tiny CPU lead trainer exercises both successful helper delta-file combination and failed-helper catch-up across a two-epoch round (including a partial accumulation window). Actual compact Vesper optimizer tiny-trainer plateau fixture checks epoch-boundary stop, sealed state counter, continuation and retained winning weights. These are not a real remote helper or CUDA qualification. CI results pending.
 
 Added a separate-process tiny CPU helper integration fixture using the production lead and helper training loops and real trained delta exchange via local files. It checks eight helper images, a nonzero delta, successful combination, no helper-local validation observations, and one settled validation at the two-epoch boundary. The web Helpers network transport and actual GPU devices remain unverified. CI pending.
+
+### Training action bar and live status — 2026-12-06
+
+Scoped delayed action-button collapse (750 ms, 250 ms width/fade/slide), theme status colors, reported epoch/step ticker, explicit validation start/end signals, short action notices, warning/error log coloring with text-node selection and copy preserved. Controls are restored automatically when available; settings controls unchanged. Reduced-motion support and JS status regressions added. CI and desktop visual verification pending.

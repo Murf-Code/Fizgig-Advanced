@@ -7636,3 +7636,21 @@ body:has(.caption-removal-backdrop){overflow:hidden}
   #tab-training .training-leaves[data-leaf-resizing] .training-leaf { transition:none!important; }
  }
 }
+
+/* Compact live action bar: theme-aware, measured width + opacity/slide; no
+   spacer left behind by a disabled control. Existing display conditions stay intact. */
+#tab-training .training-live-actions[data-motion-ready=true] { gap:0; }
+#tab-training .fg-training-action-slot { display:inline-flex; align-items:center; flex:0 0 auto; min-width:0; overflow:clip; width:0; margin-inline-start:0; opacity:0; transform:translateY(4px) scale(.96); transition:width 250ms cubic-bezier(.2,.75,.25,1), margin 250ms ease, opacity 190ms ease, transform 250ms cubic-bezier(.2,.75,.25,1); }
+#tab-training .fg-training-action-slot[data-open=true] { margin-inline-start:6px; opacity:1; transform:none; }
+#tab-training .fg-training-action-slot > button { flex:0 0 auto; width:max-content; max-width:none; }
+#tab-training #runStatus, #tab-training #runNowSay { font-variant-numeric:tabular-nums; }
+#tab-training [data-tone=success] { color:var(--success); }
+#tab-training [data-tone=warning] { color:var(--warning); }
+#tab-training [data-tone=error], #console .fg-log-error { color:var(--danger); }
+#console .fg-log-warning { color:var(--warning); }
+#tab-training #runNowSay:not(:empty) { animation:fg-action-note-in 200ms ease both; }
+@keyframes fg-action-note-in { from {opacity:0;transform:translateY(-3px);} to {opacity:1;transform:none;} }
+@media(prefers-reduced-motion:reduce) {
+  #tab-training .fg-training-action-slot { transition:none; transform:none; }
+  #tab-training #runNowSay:not(:empty) { animation:none; }
+}

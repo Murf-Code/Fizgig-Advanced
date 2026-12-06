@@ -287,6 +287,7 @@ def run_or_skip(validator, driver, dit, device, net=None, swapped=False):
     details in the log at debug level, and failed=True (the trainer then turns the check off for the run); run's
     own clean-up has put the model back in its training layout by then."""
     from fizgig.training.numerical_safety import NumericalError
+    logger.info("[validation] check started")
     try:
         return validator.run(driver, dit, device, net, swapped=swapped), False
     except NumericalError:
@@ -298,3 +299,5 @@ def run_or_skip(validator, driver, dit, device, net=None, swapped=False):
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
         return None, True
+    finally:
+        logger.info("[validation] check finished")

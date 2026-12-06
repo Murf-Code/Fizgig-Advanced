@@ -5203,13 +5203,107 @@ const runBody = () => ({family: S.family, values: S.values, image_folder: S.imag
 function showProblems(list, okText) {
   const box = $("problems"), bad = (list || []).length;
   box.classList.toggle("ok", !bad && !!okText);
+  box.dataset.tone=bad?"error":"success";
   box.textContent = bad ? "Can't start yet:\n• " + list.join("\n• ") : (okText || "");
 }
+
+// TRAINING_ACTION_UX_BEGIN
+function trainingActionUnavailable(btn) {
+  return btn.disabled || btn.getAttribute("aria-disabled")==="true";
+}
+// Scoped to the live toolbar, never to the settings form. Keep the original buttons
+// and handlers intact. Delayed collapse avoids a flicker on short API operations.
+function trainingActionMotion(host) {
+  if(!host || host.dataset.motionReady)return;
+  host.dataset.motionReady="true";
+  const slots=new Map();
+  const resize=new ResizeObserver(entries=>{
+    for(const entry of entries){
+      const btn=entry.target, slot=slots.get(btn);
+      if(slot && slot.dataset.open==="true" && btn.style.display!=="none")
+        slot.style.width=btn.offsetWidth+"px";
+    }
+  });
+  for(const btn of [...host.children]){
+    if(!btn.matches("button"))continue;
+    const slot=document.createElement("span");
+    slot.className="fg-training-action-slot";
+    btn.before(slot);slot.append(btn);slots.set(btn,slot);
+    slot.dataset.open="false";slot.style.width="0px";
+    resize.observe(btn);
+  }
+  const setOpen=(btn,slot,open)=>{
+    if(slot.dataset.open===String(open))return;
+    if(!open && document.activeElement===btn){
+      const next=[...slots.keys()].find(b=>b!==btn&&!trainingActionUnavailable(b)&&b.style.display!=="none");
+      next?.focus({preventScroll:true});
+    }
+    slot.dataset.open=String(open);
+    slot.inert=!open;
+    slot.style.width=open?btn.offsetWidth+"px":"0px";
+  };
+  const sync=()=>{
+    for(const [btn,slot] of slots){
+      const unavailable=trainingActionUnavailable(btn), absent=btn.style.display==="none";
+      if(absent){
+        clearTimeout(slot._hideTimer);slot._hideTimer=null;setOpen(btn,slot,false);
+      }else if(!unavailable){
+        clearTimeout(slot._hideTimer);slot._hideTimer=null;
+        setOpen(btn,slot,true);slot.style.width=btn.offsetWidth+"px";
+      }else if(slot.dataset.open==="true" && !slot._hideTimer){
+        slot._hideTimer=setTimeout(()=>{
+          slot._hideTimer=null;
+          if(trainingActionUnavailable(btn))setOpen(btn,slot,false);
+        },750);
+      }else if(slot.dataset.open==="false")slot.inert=true;
+    }
+  };
+  const observer=new MutationObserver(sync);
+  for(const btn of slots.keys())observer.observe(btn,{subtree:true,attributes:true,
+    attributeFilter:["disabled","aria-disabled","style"],childList:true,characterData:true});
+  sync();
+}
+function trainingStatusText(r) {
+  const p=r.progress||{}, live=r.running||["starting","running","pausing"].includes(r.state);
+  const suffix=r.lora?" · "+r.lora:"";
+  const step=Number.isFinite(p.step)&&p.total_steps>0?" · Step "+p.step.toLocaleString()+" / "+p.total_steps.toLocaleString():"";
+  const epoch=p.epoch!=null&&p.total_epochs?" · Epoch "+p.epoch+" / "+p.total_epochs:"";
+  if(r.state==="failed")return ["error","Failed · Check log"+suffix];
+  if(r.state==="paused")return ["warning",(r.resume?"Paused · Restore point saved":"Paused")+suffix];
+  if(r.state==="completed")return ["success","Training complete"+suffix];
+  if(r.state==="stopped")return ["neutral","Stopped"+suffix];
+  if(!live)return ["neutral",(RUN_LABELS[r.state]||r.state)+suffix];
+  if(r.pause)return ["warning",(r.save_stop?"Saving restore point…":"Pausing after current epoch…")+step+suffix];
+  if(r.validation_active)return ["success","Validating"+epoch+step+suffix];
+  if(p.note && /^(Caching|Making previews)/i.test(p.note))return ["success",p.note+suffix];
+  if(r.stage==="Training")return ["success","Training"+epoch+step+suffix];
+  return ["success",(r.stage||"Starting…")+suffix];
+}
+function trainingStatusDraw(r) {
+  const node=$("runStatus");
+  const [tone,message]=trainingStatusText(r);
+  node.dataset.tone=tone;
+  if(node.textContent!==message)node.textContent=message;
+}
+function trainingActionNotice(message,tone="success") {
+  const node=$("runNowSay");
+  clearTimeout(node._noticeTimer);
+  node.dataset.tone=tone;
+  node.textContent=message;
+  if(tone!=="error")node._noticeTimer=setTimeout(()=>{node.textContent="";},4500);
+}
+function trainingLogTone(line) {
+  if(/(?:^|\s)(?:ERROR|CRITICAL):[\w.-]+:|^\s*✖|^\s*Traceback \(most recent call last\):|^\s*(?:[\w.]*Error|[\w.]*Exception):/i.test(line))return "error";
+  if(/(?:^|\s)WARNING:[\w.-]+:|^\s*⚠|^\s*warning:/i.test(line))return "warning";
+  return "";
+}
+// TRAINING_ACTION_UX_END
 
 // the Start checks' warnings (launch.start_checks): shown with Start anyway, never a block
 function showWarnings(list, body) {
   const box = $("problems");
   box.classList.remove("ok");
+  box.dataset.tone="warning";
   box.replaceChildren(el("div", {text: "Worth a look before you start:\n• " + list.join("\n• ")}),
     el("div", {class: "field-row"},
       el("button", {class: "btn btn-primary btn-sm", text: "Start anyway", onclick: () => start("/api/start", {...body, anyway: true})}),
@@ -5309,6 +5403,7 @@ function showStoppingRun() {
   for(const id of ["runBadge","runCardBadge"]){
     const node=$(id);if(node){node.textContent="Stopping";node.dataset.state="running";}
   }
+  $("runStatus").dataset.tone="warning";
   $("runStatus").textContent="Stopping…";
 }
 async function stopRun() {
@@ -5327,7 +5422,7 @@ async function stopRun() {
   finally {
     if(S.stopRequest===request)S.stopRequest=null;
     await pollRun();
-    if(error)$("runStatus").textContent=error;
+    if(error){$("runStatus").dataset.tone="error";$("runStatus").textContent=error;}
   }
 }
 const RUN_LABELS = {idle: "Idle", starting: "Starting", running: "Running", pausing: "Pausing", paused: "Paused",
@@ -5407,7 +5502,7 @@ async function pollRun(signal) {
   liveNote(live && ctxIsLiveRun());
   $("runPodNote").style.display = S.onPod && live ? "" : "none";     // a pod's run doesn't need this page open
   const label = RUN_LABELS[r.state] || r.state;
-  $("runStatus").textContent = r.lora ? `${label}: ${r.lora}${r.stage ? " · " + r.stage : ""}` : label;
+  trainingStatusDraw(r);
   $("runBadge").textContent = label;
   $("runBadge").dataset.state = r.state;
   $("runCardBadge").textContent = label;
@@ -5474,7 +5569,7 @@ async function pollRun(signal) {
   const ftRun = r.values && r.values.FAMILY_KIND && /fine-tune/i.test(String(r.values.FAMILY_KIND));
   const nowOk = !!(r.running && r.stage === "Training" && runDesc && !runDesc.no_pause && !ftRun);
   for (const id of ["btnSampleNow", "btnSaveNow", "btnReclaimNow"]) $(id).style.display = nowOk ? "" : "none";
-  if (!nowOk) $("runNowSay").textContent = "";
+  if (!nowOk) {clearTimeout($("runNowSay")._noticeTimer);$("runNowSay").textContent = "";}
   // Move to…: a LoRA run training or paused here goes on on another computer, and comes back the same way
   const mv = r.move || null, moving = mv && ["moving", "back", "moved"].includes(mv.state);
   const moveOk = !!(runDesc && !runDesc.no_pause && !ftRun && !moving &&
@@ -5809,7 +5904,7 @@ function followLog() {
   const held = S.logHeld = S.logHeld || [];
   let queued = false;
   const live = () => {
-    if (!out.lastChild || out.lastChild.nodeType !== 3) { out.textContent = ""; out.append(document.createTextNode("")); }
+    if (!out.lastChild || out.lastChild.nodeType !== 3) out.append(document.createTextNode(""));
     return out.lastChild;
   };
   const trim = () => {
@@ -5817,8 +5912,9 @@ function followLog() {
     while (over > 0 && out.firstChild !== out.lastChild) {
       const first = out.firstChild;
       if (selTouches(first)) return false;
-      if (first.nodeValue.length <= over) { over -= first.nodeValue.length; first.remove(); }
-      else { first.nodeValue = first.nodeValue.slice(over); over = 0; }
+      const size=first.textContent.length;
+      if (size <= over) { over -= size; first.remove(); }
+      else { first.textContent = first.textContent.slice(over); over = 0; }
     }
     return true;
   };
@@ -5829,7 +5925,27 @@ function followLog() {
     let cur = live();
     if (selTouches(cur)) return;   // resumes on selectionchange
     let tail = cur.nodeValue, done = "";
-    const put = () => { if (done) { out.insertBefore(document.createTextNode(done), cur); done = ""; } cur.nodeValue = tail; };
+    const put = () => {
+      if(done){
+        const fragment=document.createDocumentFragment();
+        // Group adjacent lines of equal severity: the normal path still uses
+        // text nodes, with spans only for warnings/errors. Never use innerHTML.
+        let tone="", chunk="";
+        const flush=()=>{
+          if(!chunk)return;
+          const node=tone?document.createElement("span"):document.createTextNode(chunk);
+          if(tone){node.className="fg-log-"+tone;node.textContent=chunk;}
+          fragment.append(node);chunk="";
+        };
+        for(const line of done.match(/[^\n]*\n|[^\n]+$/g)||[]){
+          const next=trainingLogTone(line);
+          if(next!==tone){flush();tone=next;}
+          chunk+=line;
+        }
+        flush();out.insertBefore(fragment,cur);done="";
+      }
+      cur.nodeValue=tail;
+    };
     while (held.length) {
       const line = held.shift();
       if (line === "\u0000clear\n") { out.textContent = ""; cur = live(); tail = done = ""; S.logFollowing=true; S.logUnread=false; continue; }   // a new run: its own log from here
@@ -23149,15 +23265,13 @@ function wire() {
   });
   $("btnResume").addEventListener("click", resumeClick);
   $("btnMove").addEventListener("click", () => { if (S.moveOpen) { S.moveOpen = false; pollRun(); } else moveOpen(); });
-  const now = (what, say) => api("/api/run/now", {what}).then(() => { $("runNowSay").textContent = say; })
-    .catch((e) => { $("runNowSay").textContent = e.message; });
+  trainingActionMotion(document.querySelector(".training-live-actions"));
+  const now = (what, say) => api("/api/run/now", {what}).then(() => trainingActionNotice(say))
+    .catch((e) => trainingActionNotice(e.message,"error"));
   // a prompt typed a moment ago is sent first (the live change waits 700 ms for the typing to stop)
-  $("btnSampleNow").addEventListener("click", async () => { if (S.values.__SAMPLE_LIVE) await sampleLiveSend(); now("sample", "Previews are made after the current step - " +
-    "they show with the others, under the epoch in progress."); });
-  $("btnSaveNow").addEventListener("click", () => now("save", "The LoRA is saved after the current step, as " +
-    "<name>-step<step>.safetensors beside its checkpoints."));
-  $("btnReclaimNow").addEventListener("click", () => now("reclaim", "After the current step the run's memory " +
-    "moves back into VRAM - close other GPU apps first. The console says how it went."));
+  $("btnSampleNow").addEventListener("click", async () => { if (S.values.__SAMPLE_LIVE) await sampleLiveSend(); now("sample", "Preview requested · After current step"); });
+  $("btnSaveNow").addEventListener("click", () => now("save", "Checkpoint requested · After current step"));
+  $("btnReclaimNow").addEventListener("click", () => now("reclaim", "VRAM reclaim requested · After current step"));
   wirePods();
   wireHelpers();
   helpLoad(true);

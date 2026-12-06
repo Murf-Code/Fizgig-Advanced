@@ -331,3 +331,17 @@ assert.ok(app.includes('text: name || label, title: name || label'));
   assert.equal(input[1].rows.length,2);
   assert.ok(app.includes('ctxKind()==="draft"&&!ctxIsLiveRun()'));
 }
+
+const uxStart=app.indexOf("// TRAINING_ACTION_UX_BEGIN"),uxEnd=app.indexOf("// TRAINING_ACTION_UX_END");
+const ux=new Function("RUN_LABELS",app.slice(uxStart,uxEnd)+"\nreturn {trainingStatusText,trainingLogTone,trainingActionUnavailable};")({idle:"Idle"});
+assert.deepEqual(ux.trainingStatusText({running:true,state:"running",stage:"Training",progress:{step:12,total_steps:100,epoch:1,total_epochs:3}}),["success","Training · Epoch 1 / 3 · Step 12 / 100"]);
+assert.deepEqual(ux.trainingStatusText({running:true,state:"running",stage:"Training",validation_active:true,progress:{step:12,total_steps:100}}),["success","Validating · Step 12 / 100"]);
+assert.deepEqual(ux.trainingStatusText({running:true,state:"running",stage:"Cache Preparation",progress:{note:"Caching latents: 3 of 8"}}),["success","Caching latents: 3 of 8"]);
+assert.equal(ux.trainingStatusText({state:"failed"})[0],"error");
+assert.equal(ux.trainingStatusText({state:"paused",resume:true})[0],"warning");
+assert.equal(ux.trainingLogTone("ERROR:__main__:failed to load"),"error");
+assert.equal(ux.trainingLogTone("WARNING:__main__:cache mismatch"),"warning");
+assert.equal(ux.trainingLogTone("INFO:__main__:previous errors: 0"),"");
+assert.equal(ux.trainingActionUnavailable({disabled:false,getAttribute:()=> "true"}),true);
+assert.equal(ux.trainingActionUnavailable({disabled:false,getAttribute:()=> "false"}),false);
+assert.ok(css.includes(".fg-training-action-slot[data-open=true]"));

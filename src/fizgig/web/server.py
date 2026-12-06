@@ -2395,6 +2395,7 @@ def _run_stages(stages, out_dir):
                 webqueue.on_run_ended("stopped", _run.get("lora"), _queue_starter)
                 return
             _run["stage"] = stage.name
+            _run["validation_active"] = False
             if stage.name == "Training" and not _run.get("training_at"):
                 _run["training_at"] = time.time()
                 if _run.get("recaching"):
@@ -2429,6 +2430,9 @@ def _run_stages(stages, out_dir):
         mem = oom.Watch()                       # GPU / system-RAM messages, and the Auto plan the trainer chose
         for line in proc.stdout:
             append_log(line)
+            if "[validation] check started" in line or "[validation] check finished" in line:
+                with _lock:
+                    _run["validation_active"] = "[validation] check started" in line
             _es = early_stop_note(line)
             if _es:
                 with _lock:
