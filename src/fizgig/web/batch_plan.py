@@ -96,12 +96,12 @@ def models(desc, lookup):
 
 
 def video_reference(desc, values):
-    """Supported maximum-length H3 clip scenario, not a scan of decoded data.
+    """Supported maximum-length clip scenario, not a scan of decoded data.
 
     The trainer measures cached per-item shapes later; the UI deliberately
     uses a labeled conservative scenario before cache creation.
     """
-    if getattr(desc, "key", "") != "minimax":
+    if getattr(desc, "key", "") not in ("minimax", "vimoo"):
         return None
     from fizgig.families import launch
     folder = values.get("image_folder") or ""
@@ -115,7 +115,8 @@ def video_reference(desc, values):
     except (ValueError, IndexError, TypeError):
         return {"invalid": True}
     frames = int(desc.clip_spec.max_frames)
-    return dict(pixel_frames=frames, latent_frames=2+5*((frames-5)//17), spatial_mp=mp)
+    latent = 2+5*((frames-5)//17) if desc.key == "minimax" else 1+(frames-1)//4
+    return dict(pixel_frames=frames, latent_frames=latent, spatial_mp=mp)
 
 
 def ft_run_for(desc, values, dit, margin_gb):
@@ -378,6 +379,8 @@ def finetune_preview(desc, driver, run, mp, batch, free, card_gb):
         base_factor = max(spec.window_factor, 2.0) if run.get("ft_held_grads") else spec.window_factor
         spec = dataclasses.replace(spec, window_factor=base_factor+state_factor,
                                    streams=spec.streams and os.environ.get("FIZGIG_NO_FT_STREAM") != "1")
+        if video and desc.key == "vimoo":
+            mp = max(mp, video["latent_frames"]*video["spatial_mp"])
         old_margin = ft.MARGIN_GB
         ft.MARGIN_GB = vram_plan.margin(run.get("margin_gb"))
         try:
@@ -455,7 +458,16 @@ def preview_plan_result(desc, driver, run, req, shared, *, free, card_gb):
                       "reason": "No calibrated total training-memory table for this family; optimizer memory is estimated separately.",
                       "card_gb": card_gb, "free_gb": free}
         else:
-            result = shared(int(batch))
+            video = run.get("video_reference")
+            if video and video.get("invalid"):
+                result = {"unavailable": True, "reason": "Enter a valid clip target megapixel setting."}
+            else:
+                result = shared(int(batch))
+                if video and desc.key == "vimoo":
+                    result.update(reference_only=True, fits=None, auto_no_fit=False,
+                                  manual_vram_advisory=False, provisional=True,
+                                  video_reference=video, batch_memory_calibrated=int(batch)==1,
+                                  reference_reason=f"Vimoo clip scenario: {video['pixel_frames']} pixel frames ({video['latent_frames']} latent) at {video['spatial_mp']:g} MP. Token-load extrapolation; actual cached shapes, preview peaks and fit are unverified.")
             if run.get("reference_only"):
                 result.update(reference_only=True, fits=None, auto_no_fit=False, manual_vram_advisory=False,
                               reference_reason="Reference LoRA memory only; LoKR-specific runtime and optimizer memory are not calibrated.")
@@ -511,7 +523,7 @@ def preview(desc, values, env, busy=False, files=None, margin_gb=None, cache_epo
         return {"unavailable": True, "busy": True,
                 "reason": "Memory estimate paused during training. It will refresh when the run ends."}, False
     from fizgig.families import launch
-    if desc.key == "krea2" and not launch.ft_on(desc, values):
+    if desc.key == "krea2" and not (getattr(desc, "finetune", False) and launch.ft_on(desc, values)):
         problem = launch.krea2_swap_problem(values.get("BLOCKS_SWAP"))
         if problem:
             return {"unavailable": True, "reason": problem}, False
@@ -702,8 +714,12 @@ if __name__ == "__main__":        # the subprocess: [family, precision, blocks_t
 
     from fizgig.families import vram_plan
     def shared(n):
+        area = float(mp)
+        video = (run or {}).get("video_reference")
+        if previewing and desc.key == "vimoo" and video and not video.get("invalid"):
+            area = max(area, video["latent_frames"]*video["spatial_mp"])
         return vram_plan.shared_plan(desc, driver, precision, int(swap), run=run,
-                                     megapixels=float(mp), pictures=n, free_gb=free,
+                                     megapixels=area, pictures=n, free_gb=free,
                                      margin_gb=run.get("margin_gb"), gpu=torch.cuda.get_device_name(0),
                                      previews=run.get("previews", False))
 
