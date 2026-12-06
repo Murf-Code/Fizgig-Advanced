@@ -223,3 +223,23 @@ assert.ok(source.includes("Could not refresh training settings:"),"Expose form r
    assert.ok(source.includes("advanced.append(residency);"));
    console.log("Compact launch summary and retained advanced diagnostics passed.");
  }
+
+// During debounce, never present a previous configuration as a current fit.
+{
+  let renders=0, notes=0;
+  const state={state:{kind:"standard",vram_plan:{fits:true,total_gb:8}}};
+  const pending=vm.runInNewContext(
+    extract("function markVramPending()","async function refreshState()")+"\nmarkVramPending",
+    {S:state,$:()=>({}),showVramPlan:(_note,plan)=>{assert.equal(plan.pending,true);notes++;},
+      renderOptimizerVram:(plan,kind)=>{assert.equal(plan.pending,true);assert.equal(kind,"standard");renders++;}});
+  pending();
+  assert.equal(state.state.vram_plan.pending,true);
+  assert.equal(state.state.vram_plan.fits,undefined);
+  pending();
+  assert.equal(renders,1);assert.equal(notes,1);
+  state.state.vram_plan={fits:false,total_gb:15};
+  pending();
+  assert.equal(renders,2);assert.equal(notes,2);
+  console.log("Immediate VRAM estimate invalidation and repeated-edit coalescing passed.");
+}
+
