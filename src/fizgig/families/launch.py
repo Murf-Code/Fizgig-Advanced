@@ -2612,9 +2612,8 @@ def precision_problems(desc, inputs):
         if archive and (not os.path.isfile(archive) or os.path.getsize(archive) != ARCHIVE_BYTES):
             errors.append("Refined INT4 archive is missing or has the wrong size. Set the locked local file in Preferences.")
         if (ft_on(desc, inputs) or slider_on(desc, inputs) or edit_on(desc, inputs)
-                or batch_size(desc, inputs) != 1
                 or str(inputs.get("NETWORK_TYPE") or "").startswith("LoKR")):
-            errors.append("Refined INT4 qualification needs ordinary batch-1 LoRA training.")
+            errors.append("Refined INT4 qualification needs ordinary fixed-batch LoRA training.")
         return errors
     if ft_on(desc, inputs) or prec == "auto":
         return []
