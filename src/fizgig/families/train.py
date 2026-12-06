@@ -2390,11 +2390,13 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if not resume_state_dir and requested_swap == -1:
             blocks_to_swap = -1
     planned = None
+    own_planned = False
     if precision == "auto" or blocks_to_swap < 0 or (desc.key == "krea2" and not finetune):
         req = (precision, blocks_to_swap)
         mp = _vram_mp
         own = driver.plan_run(precision, blocks_to_swap, group=group, run=run_plan)
         if own is not None:
+            own_planned = True
             precision, blocks_to_swap, why = own
         else:
             planned = vram_plan.shared_plan(
@@ -2970,7 +2972,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             _oargs = (_oargs + f" weight_decay={desc.optimizer_weight_decay:g}").strip()
         optimizer, opt_label = create_optimizer(optimizer_type, opt_params, learning_rate, _oargs,
                                                 eps_floor_8bit=desc.optimizer_eps_floor_8bit)
-        if "(fallback)" in opt_label and planned is not None:
+        if "(fallback)" in opt_label and (planned is not None or own_planned):
             raise RuntimeError("Auto VRAM plan cannot guarantee capacity after optimizer fallback; select AdamW explicitly and restart.")
         if planned is not None and planned.get("target_inventory") is not None:
             from fizgig.families.lora import TRAINABLE
