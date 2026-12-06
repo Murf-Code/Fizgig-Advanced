@@ -6356,7 +6356,7 @@ body:has(.caption-removal-backdrop){overflow:hidden}
   background:transparent; color:var(--text-secondary); font:inherit; cursor:pointer; }
 .vram-view-switch button[aria-pressed="true"] { background:var(--bg-inset); border-color:var(--border); color:var(--text-primary); font-weight:600; }
 .vram-view-switch button:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
-/* Pointer-following fill on inactive memory segments; the selected segment
+/* Shared pointer-following fill on inactive memory and validation segments; the selected segment
    retains its existing background, border and keyboard-focus treatment. */
 @property --vram-hover-fill {
   syntax: "<percentage>";
@@ -6364,11 +6364,11 @@ body:has(.caption-removal-backdrop){overflow:hidden}
   initial-value: 0%;
 }
 @media (hover:hover) and (prefers-reduced-motion:no-preference) {
-  .vram-view-switch button {
+  :is(.vram-view-switch,.fg-segmented) button {
     --vram-hover-fill:0%;
     transition:--vram-hover-fill 330ms ease-in-out;
   }
-  .vram-view-switch button[aria-pressed="false"]:not(:disabled) {
+  :is(.vram-view-switch,.fg-segmented) button[aria-pressed="false"]:not(:disabled) {
     background-image:radial-gradient(ellipse 65% 180% at var(--vram-hover-x,50%) var(--vram-hover-y,50%),
       color-mix(in srgb,var(--accent) calc(var(--vram-hover-fill) * .34),transparent),
       color-mix(in srgb,var(--accent) calc(var(--vram-hover-fill) * .12),transparent) 55%,
@@ -6376,7 +6376,7 @@ body:has(.caption-removal-backdrop){overflow:hidden}
       linear-gradient(color-mix(in srgb,var(--accent) calc(var(--vram-hover-fill) * .07),transparent),
         color-mix(in srgb,var(--accent) calc(var(--vram-hover-fill) * .07),transparent));
   }
-  .vram-view-switch button[aria-pressed="false"]:not(:disabled):hover { --vram-hover-fill:100%; }
+  :is(.vram-view-switch,.fg-segmented) button[aria-pressed="false"]:not(:disabled):hover { --vram-hover-fill:100%; }
 }
 
 .optimizer-vram [hidden] { display:none !important; }
@@ -6769,7 +6769,7 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 .fg-validation-card>.fg-category-card,.fg-validation-card>div:last-child>.fg-category-card { border:0; padding:0; background:transparent; }
 .fg-validation-card .fg-card-heading { margin-bottom:8px; }
 .fg-segmented { position:relative; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); isolation:isolate; gap:0; border:1px solid var(--border); border-radius:8px; margin-bottom:8px; overflow:hidden; }
-.fg-segmented>button { z-index:1; border:0!important; border-radius:0!important; background:transparent!important; padding:6px 3px; min-width:0; font-size:11px; white-space:normal; }
+.fg-segmented>button { z-index:1; border:0!important; border-radius:0!important; background-color:transparent!important; padding:6px 3px; min-width:0; font-size:11px; white-space:normal; }
 .fg-segmented>button[aria-pressed="true"] { color:var(--text-primary); }
 .fg-segment-indicator { position:absolute; pointer-events:none; top:0; bottom:0; left:0; width:33.333333%; box-sizing:border-box; background:var(--bg-hover); border-radius:7px; transition:transform 200ms cubic-bezier(.2,.7,.25,1); }
 @media(max-width:580px){ .fg-category-grid{grid-template-columns:minmax(0,1fr);} .fg-dashboard-card,.fg-validation-card{padding:9px;} }

@@ -28,7 +28,7 @@ const context={el,S,document:{querySelector:()=>panel},
     if(plan?.over) host.append(el("div",{class:"optimizer-vram-content"}));
   },
   renderSystemRam(){}};
-const code=extract("function buildVramVisualizer()","// VRAM_SLIDE_MATH_BEGIN")+
+const code=extract("function segmentedMoveGlow(","// VRAM_SLIDE_MATH_BEGIN")+
   extract("function renderOptimizerVram(","async function refreshState()")+
   "\n({buildVramVisualizer,renderOptimizerVram})";
 const {buildVramVisualizer,renderOptimizerVram}=vm.runInNewContext(code,context);

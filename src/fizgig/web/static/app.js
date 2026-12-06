@@ -3144,6 +3144,15 @@ function vramCapacityBreakdown(plan) {
 }
 // VRAM_CAPACITY_MATH_END
 
+function segmentedMoveGlow(e) {
+  if (e.pointerType === "touch") return;
+  const button = e.currentTarget;
+  const r = button.getBoundingClientRect();
+  if (!r.width || !r.height) return;
+  button.style.setProperty("--vram-hover-x", ((e.clientX-r.left)/r.width*100)+"%");
+  button.style.setProperty("--vram-hover-y", ((e.clientY-r.top)/r.height*100)+"%");
+}
+
 function buildVramVisualizer() {
   const panel = el("section",{class:"optimizer-vram",id:"trainingMemoryVisualizer","aria-label":"Memory visualizer"});
   const total = el("div",{class:"total-vram-content"});
@@ -3158,19 +3167,9 @@ function buildVramVisualizer() {
     ram.hidden = page !== "ram";
     for (const [key,button] of Object.entries(buttons)) button.setAttribute("aria-pressed", String(key === page));
   };
-  // Keep the hover illumination local to the memory-view switch.
-  // CSS fades the fill; only its center follows the pointer.
-  const moveGlow = e => {
-    if (e.pointerType === "touch") return;
-    const button = e.currentTarget;
-    const r = button.getBoundingClientRect();
-    if (!r.width || !r.height) return;
-    button.style.setProperty("--vram-hover-x", ((e.clientX-r.left)/r.width*100)+"%");
-    button.style.setProperty("--vram-hover-y", ((e.clientY-r.top)/r.height*100)+"%");
-  };
   for (const [key,label] of [["total","Total VRAM"],["optimizer","Optimizer"],["ram","System RAM"]]) {
     buttons[key] = el("button",{type:"button",text:label,onclick:()=>select(key),
-      onpointerenter:moveGlow,onpointermove:moveGlow});
+      onpointerenter:segmentedMoveGlow,onpointermove:segmentedMoveGlow});
     tabs.append(buttons[key]);
   }
   panel.append(tabs,total,optimizer,ram);
@@ -10079,7 +10078,8 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
   const indicator = el("span",{class:"fg-segment-indicator","aria-hidden":"true"});
   toolbar.append(indicator);
   const buttons = modes.map(([id, label]) => {
-    const btn = el("button", {class: "btn btn-sm", type: "button", text: label});
+    const btn = el("button", {class: "btn btn-sm", type: "button", text: label,
+      onpointerenter:segmentedMoveGlow,onpointermove:segmentedMoveGlow});
     if (id === "groups" && !groups.length) { btn.disabled = true; btn.title = "No validation group data"; }
     toolbar.append(btn);
     btn.addEventListener("click", () => showValidation(id, true));

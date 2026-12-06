@@ -269,7 +269,7 @@ const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default
   assert.equal(await page.locator("#runLoss").evaluate(n=>getComputedStyle(n).marginTop),"0px");
   // Actual category renderer: only plotted groups have colored legend values;
   // the step total is attached to the right-hand epoch legend, not above it.
-  await page.addScriptTag({content:"(()=>{"+slice("const LG_KEY =","// PoLoRA's factor size lines")+slice("/* TRAINING_LOSS_UX_BEGIN */","/* TRAINING_LOSS_UX_END */")+slice("/* TRAINING_STARTUP_BEGIN */","/* TRAINING_STARTUP_END */")+slice("// One top-layer dialog, independent","// Category charts are supplementary")+"\nlet lgClipN=0;const S={run:{}};const trainingMotionObserver=null;const trainingLossRevealStop=()=>{};const trainingAnimate=()=>{};const trainingMotionWatch=()=>{};let categoryState;window.testHoverFields=trainingHoverFields;window.testCheckpointMarker=trainingSavedCheckpointMarker;window.mountCategories=(data,signalStyles,live=false)=>{try{localStorage.removeItem(TRAIN_VALIDATION_MODE);}catch(_){};S.run.running=live;categoryState={seen:new Set(['Validation loss','Epoch & running averages','Training loss','Learning rate']),signalStyles};document.querySelector('#runLoss').append(splitTrainingGraphs(data,categoryState));};window.refreshExpanded=data=>updateTrainingGraph(categoryState,data);})();"});
+  await page.addScriptTag({content:"(()=>{"+slice("const LG_KEY =","// PoLoRA's factor size lines")+slice("/* TRAINING_LOSS_UX_BEGIN */","/* TRAINING_LOSS_UX_END */")+slice("/* TRAINING_STARTUP_BEGIN */","/* TRAINING_STARTUP_END */")+slice("function segmentedMoveGlow(","function buildVramVisualizer()")+slice("// One top-layer dialog, independent","// Category charts are supplementary")+"\nlet lgClipN=0;const S={run:{}};const trainingMotionObserver=null;const trainingLossRevealStop=()=>{};const trainingAnimate=()=>{};const trainingMotionWatch=()=>{};let categoryState;window.testHoverFields=trainingHoverFields;window.testCheckpointMarker=trainingSavedCheckpointMarker;window.mountCategories=(data,signalStyles,live=false)=>{try{localStorage.removeItem(TRAIN_VALIDATION_MODE);}catch(_){};S.run.running=live;categoryState={seen:new Set(['Validation loss','Epoch & running averages','Training loss','Learning rate']),signalStyles};document.querySelector('#runLoss').append(splitTrainingGraphs(data,categoryState));};window.refreshExpanded=data=>updateTrainingGraph(categoryState,data);})();"});
   await page.locator("#tab-training").evaluate(n=>n.style.width="1000px");
   await page.evaluate(()=>window.mountCategories({steps:3030,stride:2,points:[[1,1,.1,.001],[3030,2,.09,.001]],epochs:[[1,1],[2,1515]],epoch_mean:[[1514,1,.1],[3030,2,.09]],running_avg:[[1,.1],[3030,.09]],val:[[1514,1,.125],[3030,2,.1236]],val_groups:[[1514,1,[.127,.12,.128]],[3030,2,[.126,.1171,.1276]]]}));
   const categories=page.locator("#runLoss > .fg-category-grid");
@@ -277,6 +277,20 @@ const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default
   await validation.locator(".loss-graph-svg").waitFor();
   const values=()=>validation.locator(".lg-group-latest").allTextContents();
   assert.deepEqual(await values(),["0.1260","0.1171","0.1276"]);
+
+  // The real validation selector uses the same animated, pointer-local fill as
+  // the memory selector without replacing its sliding selection indicator.
+  await page.emulateMedia({reducedMotion:"no-preference"});
+  const averageButton=validation.getByRole("button",{name:"Avg. validation"});
+  await averageButton.hover({position:{x:10,y:8}});
+  await page.waitForFunction(()=>{
+    const n=document.querySelector(".fg-validation-card .fg-segmented button:nth-of-type(2)");
+    return n&&getComputedStyle(n).getPropertyValue("--vram-hover-fill").trim()==="100%"&&n.style.getPropertyValue("--vram-hover-x")!=="";
+  });
+  assert.match(await averageButton.evaluate(n=>getComputedStyle(n).backgroundImage),/radial-gradient/);
+  assert.equal(await averageButton.getAttribute("aria-pressed"),"false");
+  assert.equal(await validation.getByRole("button",{name:"All",exact:true}).getAttribute("aria-pressed"),"true");
+  await page.emulateMedia({reducedMotion:"reduce"});
   await validation.getByRole("button",{name:"Avg. validation"}).click();
   await validation.locator(".loss-graph-svg").waitFor();
   assert.deepEqual(await values(),[]);
