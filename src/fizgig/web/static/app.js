@@ -3679,15 +3679,31 @@ function scheduleFormRefresh(requestId, delay) {
   }, delay);
   formRefreshTimer = entry;
 }
+// Immediately mark a retained graph as a previous configuration, even
+// during the input debounce. Repeated edits reuse the pending display.
+function markVramPending() {
+  if (!S.state?.vram_plan || S.state.vram_plan.pending) return;
+  const pending = {pending:true};
+  S.state.vram_plan = pending;
+  const note = $("note_BLOCKS_SWAP");
+  if (note) showVramPlan(note,pending);
+  renderOptimizerVram(pending,S.state.kind);
+}
+
 async function refreshState() {
   cancelFormRefresh();
+  markVramPending();
   const requestId = S._formRequestId = (S._formRequestId || 0) + 1;
   const snapshot = JSON.stringify({family:S.family,values:S.values,image_folder:S.imageFolder});
   let next;
   try { next = await api("/api/form/state", JSON.parse(snapshot)); }
   catch (err) {
     if (requestId === S._formRequestId && snapshot === JSON.stringify({family:S.family,values:S.values,image_folder:S.imageFolder})) {
-      renderOptimizerVram({unavailable:true,reason:"Could not refresh training settings: "+err.message},S.state?.kind);
+      const failure = {unavailable:true,reason:"Could not refresh training settings: "+err.message};
+      if (S.state) S.state.vram_plan = failure;
+      const note = $("note_BLOCKS_SWAP");
+      if (note) showVramPlan(note,failure);
+      renderOptimizerVram(failure,S.state?.kind);
     }
     return;
   }
@@ -3953,6 +3969,7 @@ function refreshStateSoon() {
     adaptiveNote.textContent="";
   // Invalidate any older form/estimate immediately, even during debounce.
   S._formRequestId = (S._formRequestId || 0) + 1;
+  markVramPending();
   refreshFormDebounced();
 }
 
