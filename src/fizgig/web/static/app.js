@@ -379,9 +379,7 @@ async function boot() {
   }
   await chooseFamily(st.family && S.schema.order.includes(st.family) ? st.family : S.schema.order[0]);
   showTab("start");                // Fizgig always opens on Start (its News card), never the last tab used
-  // The forms are ready; the startup animation never adds an artificial wait.
   window.name = "fizgig-window";
-  $("bootCover").classList.add("done");
   newsCard();
   wire();
   $("podsTabBtn").style.display = S.onPod ? "none" : "";      // on a pod there's nothing to connect to
@@ -394,6 +392,8 @@ async function boot() {
   fileManagerLinks(pr.file_manager);
   phoneCard();
   podLocalInit();                                             // in the app window on a pod: this computer's folders
+  // Reveal only after synchronous workspace setup, without an artificial wait.
+  $("bootCover").classList.add("done");
   welcomeShow(pr);
   sysmemTipShow(pr);
   const runTick = nonOverlappingPoll(pollRun), statsTick = nonOverlappingPoll(pollStats);
