@@ -400,6 +400,70 @@ const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default
   assert.deepEqual(markerStyle,{fill:"rgb(232, 232, 232)",stroke:"rgb(48, 48, 56)",animation:"none"});
   assert.ok((await star.locator("title").textContent()).includes("Step 250 · Epoch 2"));
   await page.locator("#checkpointMarkerFixture").evaluate(n=>n.remove());
+
+  // Actual layered-leaf geometry and pointer interaction, independent of the trainer.
+  {
+    const resizePage=await browser.newPage({viewport:{width:1500,height:800},reducedMotion:"reduce"});
+    const resizeErrors=[];resizePage.on("pageerror",e=>resizeErrors.push(e.message));
+    try{
+      // Use an origin with working localStorage; no server or trainer calls.
+      await resizePage.route("http://fizgig-resize.test/**",r=>r.fulfill({contentType:"text/html",body:"<!doctype html><body></body>"}));
+      await resizePage.goto("http://fizgig-resize.test/");
+      const mount=async()=>{
+        await resizePage.setContent('<style>'+css+'</style><style>body{display:block!important;padding:0;overflow:auto!important;height:auto!important} #tab-training{width:100%;min-height:0!important}</style><section id="tab-training" class="active"><div id="trainingLeaves" class="training-leaves" data-leaf="training"><div id="trainingSettingsLeaf" class="training-leaf training-settings-leaf" inert aria-hidden="true">Setup</div><div id="trainingMonitorLeaf" class="training-leaf training-monitor-leaf"><input id="resizeValue" value="keep"><div style="height:420px"></div></div><button id="trainingLeafEdge" class="training-leaf-edge"><span class="training-edge-handle">Setup</span></button></div></section>');
+        await resizePage.addScriptTag({content:"(()=>{const $=id=>document.getElementById(id);"+slice("/* TRAINING_LEAF_RESIZE_BEGIN */","/* TRAINING_LEAF_RESIZE_END */")+"wireTrainingLeafResize();})();"});
+      };
+      await mount();
+      const front=resizePage.locator("#trainingMonitorLeaf"), rear=resizePage.locator("#trainingSettingsLeaf");
+      const grip=resizePage.locator(".training-leaf-resize");
+      const width=async n=>(await n.boundingBox()).width;
+      const initial=await width(front), rearInitial=await width(rear);
+      const dragBy=async dx=>{
+        const r=await grip.boundingBox(),x=r.x+r.width/2,y=r.y+100;
+        await resizePage.mouse.move(x,y);
+        assert.equal(await grip.evaluate(n=>getComputedStyle(n).cursor),"ew-resize");
+        await resizePage.mouse.down();
+        await resizePage.mouse.move(x+dx,y,{steps:6});
+        await resizePage.mouse.up();
+      };
+      await dragBy(160);
+      assert.ok(Math.abs(await width(front)-(initial-160))<2);
+      assert.equal(await width(rear),rearInitial);
+      assert.equal(await front.locator("input").inputValue(),"keep");
+      assert.equal(await resizePage.locator("#trainingLeaves").getAttribute("data-leaf"),"training");
+      const saved=await width(front);
+      await resizePage.reload();
+      await mount();
+      assert.ok(Math.abs(await width(front)-saved)<2,"Persisted width restores");
+      await dragBy(700);
+      assert.ok(await width(front)>=700 && await width(front)<saved);
+      await dragBy(-550);
+      assert.ok(await width(front)>initial);
+      const widest=await width(front);
+      const g=await grip.boundingBox();
+      await resizePage.mouse.move(g.x+5,g.y+100);
+      await resizePage.mouse.down();
+      await resizePage.mouse.move(g.x+105,g.y+100,{steps:5});
+      await resizePage.keyboard.press("Escape");
+      await resizePage.mouse.up();
+      assert.ok(Math.abs(await width(front)-widest)<2,"Escape restores previous width");
+      await grip.dblclick();
+      assert.ok(Math.abs(await width(front)-initial)<2,"Double click restores default");
+      await resizePage.evaluate(()=>{
+        const l=document.getElementById("trainingLeaves"),s=document.getElementById("trainingSettingsLeaf"),t=document.getElementById("trainingMonitorLeaf");
+        l.dataset.leaf="settings";s.inert=false;s.removeAttribute("aria-hidden");t.inert=true;t.setAttribute("aria-hidden","true");
+      });
+      const setupInitial=await width(rear);
+      await dragBy(-120);
+      assert.ok(Math.abs(await width(rear)-(setupInitial-120))<2,"Setup resizes in the opposite direction");
+      await resizePage.setViewportSize({width:700,height:800});
+      assert.equal(await grip.isVisible(),false);
+      assert.ok(await resizePage.locator("#trainingLeafEdge").isVisible());
+      await resizePage.setViewportSize({width:1500,height:800});
+      assert.ok(Math.abs(await width(rear)-(setupInitial-120))<2,"Desktop width restores after narrow mode");
+      assert.deepEqual(resizeErrors,[]);
+    }finally{await resizePage.close();}
+  }
   assert.deepEqual(errors,[]);
   console.log("Chromium: picker mouse/keyboard, filter aliases, Escape, native exclusions, restored values, three-zone graph and computed colors passed.");
  }finally{await browser.close();}

@@ -7598,3 +7598,32 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 :is(#tab-training,.fg-graph-dialog) .fg-signal-field.is-live[data-signal-style="digital-waveform"] .fg-signal-column > span:nth-child(9) { animation-name:fg-waveform-row-8; }
 @keyframes fg-waveform-row-8 { 0% { opacity:0.68; } 4.1667% { opacity:0.68; } 8.3333% { opacity:0.68; } 12.5% { opacity:0.68; } 16.6667% { opacity:0.68; } 20.8333% { opacity:0.68; } 25% { opacity:0.68; } 29.1667% { opacity:0.68; } 33.3333% { opacity:0.68; } 37.5% { opacity:0.68; } 41.6667% { opacity:0.68; } 45.8333% { opacity:0.68; } 50% { opacity:0.68; } 54.1667% { opacity:0.68; } 58.3333% { opacity:0.68; } 62.5% { opacity:0.68; } 66.6667% { opacity:0.68; } 70.8333% { opacity:0.68; } 75% { opacity:0.68; } 79.1667% { opacity:0.68; } 83.3333% { opacity:0.68; } 87.5% { opacity:0.68; } 91.6667% { opacity:0.68; } 95.8333% { opacity:0.68; } 100% { opacity:0.68; } }
 @media(prefers-reduced-motion:reduce) { :is(#tab-training,.fg-graph-dialog) .fg-signal-field.is-live .fg-signal-column > span { animation:none!important; } }
+
+
+/* Invisible foreground border resize; the existing rear navigation remains a button. */
+#tab-training .training-leaf-resize { display:none; }
+@media(min-width:761px) {
+ @container training-workspace (min-width:641px) {
+  #tab-training .training-leaves {
+    --leaf-front-peek:clamp(64px,var(--leaf-user-peek,var(--leaf-peek)),max(var(--leaf-peek),min(40cqw,calc(100cqw - 716px))));
+  }
+  #tab-training .training-leaves[data-leaf=settings] .training-settings-leaf,
+  #tab-training .training-leaves[data-leaf=training] .training-monitor-leaf {
+    width:calc(100% - var(--leaf-front-peek));
+  }
+  #tab-training .training-leaves[data-leaf=training] .training-monitor-leaf {
+    transform:translateX(var(--leaf-front-peek));
+  }
+  #tab-training .training-leaves .training-leaf-edge { width:var(--leaf-front-peek); }
+  #tab-training .training-leaf-resize {
+    display:block; position:absolute; z-index:5; top:2px; bottom:18px;
+    width:10px; background:transparent; cursor:ew-resize; touch-action:none;
+    user-select:none;
+  }
+  #tab-training .training-leaves[data-leaf=training] .training-leaf-resize { left:calc(var(--leaf-front-peek) - 3px); }
+  #tab-training .training-leaves[data-leaf=settings] .training-leaf-resize { right:calc(var(--leaf-front-peek) - 3px); }
+  #tab-training .training-leaves[data-leaf-resizing],
+  #tab-training .training-leaves[data-leaf-resizing] * { cursor:ew-resize!important; user-select:none!important; }
+  #tab-training .training-leaves[data-leaf-resizing] .training-leaf { transition:none!important; }
+ }
+}

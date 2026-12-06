@@ -1194,7 +1194,107 @@ function trainingMonitorSelect(host,id) {
   panel.hidden=!next;
   return next;
 }
+/* TRAINING_LEAF_RESIZE_BEGIN */
+// Presentation-only resize. The existing navigation strip and both leaves stay mounted.
+function wireTrainingLeafResize() {
+  const tab=$("tab-training"), leaves=$("trainingLeaves");
+  if(!tab || !leaves || leaves.querySelector(".training-leaf-resize"))return;
+  const key="fizgig.training.leafPeek.v1";
+  const grip=document.createElement("div");
+  grip.className="training-leaf-resize";
+  grip.setAttribute("aria-hidden","true");
+  leaves.append(grip);
+  let drag=null, frame=null;
+  const getSaved=()=>{
+    try {
+      const value=Number(localStorage.getItem(key));
+      return Number.isFinite(value)&&value>0&&value<=40?value:null;
+    }catch{return null;}
+  };
+  const setPeek=value=>{
+    if(value==null)leaves.style.removeProperty("--leaf-user-peek");
+    else leaves.style.setProperty("--leaf-user-peek",value+"cqw");
+  };
+  const save=value=>{
+    try{
+      if(value==null)localStorage.removeItem(key);
+      else localStorage.setItem(key,String(value));
+    }catch{/* Resizing works even if storage is unavailable. */}
+  };
+  setPeek(getSaved());
+  const bounds=()=>{
+    const style=getComputedStyle(tab);
+    const width=tab.clientWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight);
+    const normal=Math.max(84,Math.min(160,width*.12));
+    // Leave room for the existing 42px navigation tab; keep at least 700px
+    // of foreground content whenever the normal desktop layout allows it.
+    return {width,min:64,max:Math.max(normal,Math.min(width*.4,width-716))};
+  };
+  const currentPeek=()=>{
+    const front=$(leaves.dataset.leaf==="training"?"trainingMonitorLeaf":"trainingSettingsLeaf");
+    const style=getComputedStyle(leaves);
+    return leaves.clientWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight)-front.offsetWidth;
+  };
+  const active=()=>tab.classList.contains("active")&&getComputedStyle(grip).display!=="none";
+  const paint=()=>{
+    frame=null;
+    if(!drag || drag.next==null)return;
+    setPeek(drag.next);
+  };
+  const finish=commit=>{
+    if(!drag)return;
+    const state=drag;
+    if(frame!=null){cancelAnimationFrame(frame);frame=null;}
+    if(commit && state.next!=null && state.page===leaves.dataset.leaf && active()){
+      setPeek(state.next);
+      save(state.next);
+    }else if(state.next!=null)setPeek(state.before);
+    drag=null;
+    leaves.removeAttribute("data-leaf-resizing");
+    if(grip.hasPointerCapture(state.id))grip.releasePointerCapture(state.id);
+  };
+  grip.addEventListener("pointerdown",e=>{
+    if(drag||e.button!==0||!e.isPrimary||!active())return;
+    const limit=bounds();
+    if(!Number.isFinite(limit.width)||limit.width<=0)return;
+    e.preventDefault();
+    grip.setPointerCapture(e.pointerId);
+    const before=parseFloat(leaves.style.getPropertyValue("--leaf-user-peek"));
+    drag={id:e.pointerId,page:leaves.dataset.leaf,x:e.clientX,start:currentPeek(),
+      before:Number.isFinite(before)?before:null,limit,next:null};
+    leaves.setAttribute("data-leaf-resizing","");
+  });
+  grip.addEventListener("pointermove",e=>{
+    if(!drag||e.pointerId!==drag.id)return;
+    if(drag.page!==leaves.dataset.leaf||!active()){finish(false);return;}
+    const delta=(e.clientX-drag.x)*(drag.page==="training"?1:-1);
+    if(drag.next==null&&Math.abs(delta)<2)return;
+    const {width,min,max}=drag.limit;
+    drag.next=Math.max(min,Math.min(max,drag.start+delta))/width*100;
+    if(frame==null)frame=requestAnimationFrame(paint);
+  });
+  grip.addEventListener("pointerup",e=>{if(drag?.id===e.pointerId)finish(true);});
+  grip.addEventListener("pointercancel",e=>{if(drag?.id===e.pointerId)finish(false);});
+  grip.addEventListener("lostpointercapture",e=>{if(drag?.id===e.pointerId)finish(false);});
+  grip.addEventListener("dblclick",e=>{
+    if(!active())return;
+    e.preventDefault();finish(false);setPeek(null);save(null);
+  });
+  window.addEventListener("blur",()=>finish(false));
+  document.addEventListener("keydown",e=>{
+    if(drag&&e.key==="Escape"){e.preventDefault();finish(false);}
+  });
+  // A run can automatically bring Training forward while a drag is in progress.
+  const observer=new MutationObserver(()=>{
+    if(drag&&(drag.page!==leaves.dataset.leaf||!active()))finish(false);
+  });
+  observer.observe(leaves,{attributes:true,attributeFilter:["data-leaf"]});
+  observer.observe(tab,{attributes:true,attributeFilter:["class"]});
+}
+/* TRAINING_LEAF_RESIZE_END */
+
 function wireTrainingWorkspace() {
+  wireTrainingLeafResize();
   $("trainingLeafEdge").addEventListener("click",()=>trainingLeaf($("trainingLeaves").dataset.leaf==="settings"?"training":"settings",{focus:true}));
   const secondary=$("trainingMonitorSecondary");
   const tabs=[...secondary.querySelectorAll(".training-monitor-tab")];
