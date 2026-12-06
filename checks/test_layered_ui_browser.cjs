@@ -310,10 +310,13 @@ const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default
   await page.emulateMedia({reducedMotion:"no-preference"});
   const averageButton=validation.getByRole("button",{name:"Avg. validation"});
   await averageButton.hover({position:{x:10,y:8}});
-  await page.waitForFunction(()=>{
-    const n=document.querySelector(".fg-validation-card .fg-segmented button:nth-of-type(2)");
-    return n&&getComputedStyle(n).getPropertyValue("--vram-hover-fill").trim()==="100%"&&n.style.getPropertyValue("--vram-hover-x")!=="";
-  });
+  // The startup placeholder has its own disabled validation selector.
+  // Inspect the actual hovered live button, not the first matching card.
+  const averageHandle=await averageButton.elementHandle();
+  try {
+    await page.waitForFunction(n=>getComputedStyle(n).getPropertyValue("--vram-hover-fill").trim()==="100%"&&
+      n.style.getPropertyValue("--vram-hover-x")!=="",averageHandle);
+  } finally { await averageHandle.dispose(); }
   assert.match(await averageButton.evaluate(n=>getComputedStyle(n).backgroundImage),/radial-gradient/);
   assert.equal(await averageButton.getAttribute("aria-pressed"),"false");
   assert.equal(await validation.getByRole("button",{name:"All",exact:true}).getAttribute("aria-pressed"),"true");

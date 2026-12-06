@@ -27,6 +27,19 @@ def read_many(paths, revision, probe, *, cache_path=None, max_new=32, seconds=12
     deadline = time.monotonic() + seconds
     seen = {}
     count = 0
+    pending_rows = []
+
+    def flush_rows():
+        if db is None or not pending_rows:
+            return
+        try:
+            db.executemany("INSERT OR REPLACE INTO metadata VALUES (?,?,?,?)", pending_rows)
+            db.commit()
+        except sqlite3.Error:
+            db.rollback()
+        finally:
+            pending_rows.clear()
+
     try:
         for path in paths:
             rev = revision(path)
@@ -59,15 +72,16 @@ def read_many(paths, revision, probe, *, cache_path=None, max_new=32, seconds=12
                 seen[path] = facts
             if db is not None:
                 try:
-                    db.execute("INSERT OR REPLACE INTO metadata VALUES (?,?,?,?)", (path,key,json.dumps(facts),time.time()))
-                    # Keep transactions short without a durable commit per clip.
-                    if count % 16 == 0:
-                        db.commit()
+                    pending_rows.append((path,key,json.dumps(facts),time.time()))
+                    # Probe outside write transactions; hold the SQLite lock
+                    # only while inserting a small group of completed results.
+                    if len(pending_rows) >= 16:
+                        flush_rows()
                 except (ValueError, sqlite3.Error):
                     pass
         if db is not None:
             try:
-                db.commit()
+                flush_rows()
                 total = db.execute("SELECT COUNT(*) FROM metadata").fetchone()[0]
                 if total > MAX_ROWS:
                     # Never evict the dataset currently being resolved. A dataset

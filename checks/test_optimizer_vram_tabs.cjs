@@ -83,6 +83,7 @@ optButton.onclick();panel=buildVramVisualizer();assert.equal(panel.children[2].h
   S.values.SAMPLE_EVERY_N_EPOCHS=3;
   renderOptimizerVram(busy,"standard");
   assert.equal(panel.children[1].lastPlan,estimate);
+  S.values.SAMPLE_ENABLED=true;
   S.values.SAMPLE_PROMPT="first prompt";
   const withPreview={optimizer_components:components,over:true};
   renderOptimizerVram(withPreview,"standard");
@@ -104,6 +105,17 @@ optButton.onclick();panel=buildVramVisualizer();assert.equal(panel.children[2].h
   renderOptimizerVram(busy,"standard");
   assert.equal(panel.children[1].lastPlan,busy);
   assert.equal(panel.children[2]._view.rows.hidden,true);
+  S.fam={model_keys:["base","training_adapter"]};
+  S.prefs={base:"dit",training_adapter:"adapter-a",unrelated_model:"other"};
+  renderOptimizerVram(fresh,"standard");
+  S.prefs.unrelated_model="new unrelated";
+  renderOptimizerVram(busy,"standard");
+  assert.equal(panel.children[1].lastPlan,fresh);
+  S.prefs.training_adapter="adapter-b";
+  renderOptimizerVram(busy,"standard");
+  assert.equal(panel.children[1].lastPlan,busy);
+  delete S.fam;
+  delete S.prefs;
 }
 console.log("Optimizer tab ownership, over-budget rendering, refresh, unavailable base, switching and retained training estimates passed.");
 

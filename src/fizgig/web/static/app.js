@@ -3708,9 +3708,11 @@ function memoryEstimateIdentity(kind) {
   const values = Object.fromEntries(Object.entries(S.values || {}).filter(([key])=>!unrelated.has(key)));
   // The planner uses prompt presence, not its text. Resolution and enabled
   // state remain dependencies, as do all unfamiliar family-specific options.
-  values.SAMPLE_PROMPT = !!String(values.SAMPLE_PROMPT || "").trim();
-  const prefs = S.fam?.model_files ? Object.fromEntries(
-    S.fam.model_files.map(m=>[m.pref_key,S.prefs?.[m.pref_key] || ""])) : (S.prefs || {});
+  values.SAMPLE_PROMPT = !!(values.SAMPLE_ENABLED && String(values.SAMPLE_PROMPT || "").trim());
+  // model_keys includes training adapters and option-dependent files as well
+  // as the base model. If the schema lacks it, retain all model preferences.
+  const prefs = Array.isArray(S.fam?.model_keys) ? Object.fromEntries(
+    S.fam.model_keys.map(key=>[key,S.prefs?.[key] || ""])) : (S.prefs || {});
   const ordered = obj => Object.fromEntries(Object.entries(obj || {}).sort(([a],[b])=>a.localeCompare(b)));
   const settings = S.set || {};
   return JSON.stringify([S.family,kind,S.imageFolder,ordered(values),ordered(prefs),

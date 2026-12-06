@@ -103,3 +103,15 @@ User approved eight fixes directly on fizgig-wip. Shared ordinary training now r
 Follow-up: standard multi-image accumulation now sums retained-image gradients before normalization (except DOP/manual paths with distinct auxiliary objectives). Vesper supports Off and fixed finite EMA decay choices; its resume path verifies unchanged EMA presence and decay against the sealed checkpoint. Short-run EMA still needs an explicit resolved-ramp continuation contract. Preserve epoch-boundary restrictions and actual pair/compensation requirements. Added partial/unequal microbatch and launch eligibility regressions; no CUDA certification.
 
 Additional safeguards: fine-tune optimizer availability is resolved before sizing the rotation, including Adafactor's actual dependency fallback label/state cost; epoch-end validation is persisted even without previews. Temporarily unreadable clips are retried after five minutes instead of consuming every metadata probe budget and starving later files. Secondary-subject video UI/planner regression added.
+
+
+## Independent audit follow-up — 2026-12-06
+
+Sol's read-only review at `bc9fc074` identified three P1 trainer defects and additional test, EMA, calibration and video-planning issues. The following direct integration commits address those findings without adding optimizer compatibility gates:
+
+- `89b3fdda`: run-specific rolling-best sidecars and owner-checked restore/cleanup; completed-update best selection and interval-based validation across full/partial accumulation windows; persisted validation cadence. Old sidecars without provable ownership are left untouched rather than used to delete or inherit another run's best.
+- `adb1c638`: short-run EMA sized in planned optimizer updates, persisted decay/ramp for continuation, Vesper short-run EMA support; malformed calibration fields isolated; repaired regression fixtures and added CI coverage.
+- `ab7954b8`: protect active video metadata above the normal cache row limit; incomplete inventory cannot shorten maximum estimates; retain VRAM estimates across unrelated sample timing/prompt edits, with conservative invalidation of unknown options.
+- Follow-up: avoid holding SQLite write transactions across metadata probes, keep all family model-key dependencies in retained-plan identity, and scope the browser hover assertion to the actual live selector rather than a disabled startup placeholder.
+
+Verification: the first integration's Checks, ME optimizer, Refined INT4, PureSOAP and Python syntax workflows passed; the layered browser job exposed test-fixture issues. Later head checks must be reverified. No CUDA or native Windows training qualification is claimed. Still open: Vesper validation early-stop continuation, phase-specific calibration under changing layouts, fully shared backend/frontend memory identity, repeated-inventory and hover performance benchmarks, and large disjoint active dataset cache behavior. No previously closed Global Replay throughput experiments reopened.
