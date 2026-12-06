@@ -4880,100 +4880,111 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     _p.requires_grad_(True)
                 loss, _info = torch.tensor(_l), {"t": _t}
             else:
-                if _many:
-                    _frozen_now = _step_freeze(driver.step_frozen_blocks(batch))
-                    loss, _info = _batch_loss(batch, latents)
-                else:
-                    cond = driver.batch_cond(batch, device)
-                    # caption dropout: this step's draw from the step number, so a resumed run drops the same steps
-                    if uncond is not None and random.Random(global_step * 7919 + 17).random() < caption_dropout:
-                        cond = {**cond, **{k: v.to(device) for k, v in uncond.items()}}
-                    refs = [batch[k].to(device) for k in sorted((k for k in batch if k.startswith("latents_control_")),
-                                                                key=lambda k: int(k.rsplit("_", 1)[1]))]
-                    # per-step routing (a family's step_frozen_blocks): those blocks' trainable weights sit out this
-                    # step's forward and backward, so the backward stops at the first trained block and they get no grad
-                    _frozen_now = _step_freeze(driver.step_frozen_blocks(batch))
-                    _lm = _loss_mask(batch)
-                    loss, _info = driver.training_loss(dit, latents, cond, gen, min_t=min_timestep, max_t=max_timestep,
-                                                       **({"refs": refs} if refs else {}),
-                                                       **({"loss_mask": _lm} if _lm is not None else {}),
-                                                       **({"prior": prior} if prior is not None and _lm is not None
-                                                          and not any(side_by_side(k) for k in
-                                                                      batch.get("item_keys") or [])
-                                                          else {}))
-                require_finite(loss, f"forward loss ({_where})")
-                if "lr_mult" in _info and lr_acc:
-                    lr_acc[-1] *= _info["lr_mult"]     # where the step landed (the H3 noise-band LR)
-                if pending == 0 and optimizer is not None:
-                    optimizer.zero_grad(set_to_none=True)
-                _fw = folder_loss_mult(batch.get("item_keys"), folder_weights)
-                _coeff = None
-                if _batched_krea:
-                    _weighted = watch.weigh(_info, batch.get("item_keys"), reg_keys, reg_lr_multiplier, coefficients=True)
-                    if _weighted is None:
+                _frozen_now = []
+                try:
+                    if _many:
+                        _frozen_now = _step_freeze(driver.step_frozen_blocks(batch))
+                        loss, _info = _batch_loss(batch, latents)
+                    else:
+                        cond = driver.batch_cond(batch, device)
+                        # caption dropout: this step's draw from the step number, so a resumed run drops the same steps
+                        if uncond is not None and random.Random(global_step * 7919 + 17).random() < caption_dropout:
+                            cond = {**cond, **{k: v.to(device) for k, v in uncond.items()}}
+                        refs = [batch[k].to(device) for k in sorted((k for k in batch if k.startswith("latents_control_")),
+                                                                    key=lambda k: int(k.rsplit("_", 1)[1]))]
+                        # per-step routing (a family's step_frozen_blocks): those blocks' trainable weights sit out this
+                        # step's forward and backward, so the backward stops at the first trained block and they get no grad
+                        _frozen_now = _step_freeze(driver.step_frozen_blocks(batch))
+                        _lm = _loss_mask(batch)
+                        loss, _info = driver.training_loss(dit, latents, cond, gen, min_t=min_timestep, max_t=max_timestep,
+                                                           **({"refs": refs} if refs else {}),
+                                                           **({"loss_mask": _lm} if _lm is not None else {}),
+                                                           **({"prior": prior} if prior is not None and _lm is not None
+                                                              and not any(side_by_side(k) for k in
+                                                                          batch.get("item_keys") or [])
+                                                              else {}))
+                    require_finite(loss, f"forward loss ({_where})")
+                    if "lr_mult" in _info and lr_acc:
+                        lr_acc[-1] *= _info["lr_mult"]     # where the step landed (the H3 noise-band LR)
+                    if pending == 0 and optimizer is not None:
+                        optimizer.zero_grad(set_to_none=True)
+                    _fw = folder_loss_mult(batch.get("item_keys"), folder_weights)
+                    _coeff = None
+                    if _batched_krea:
+                        _weighted = watch.weigh(_info, batch.get("item_keys"), reg_keys, reg_lr_multiplier, coefficients=True)
+                        if _weighted is None:
+                            if global_replay:
+                                driver.discard_training_loss()
+                            raise RuntimeError("Batched Krea 2 loss is missing per-image data")
+                        _wb = _weighted[:3]
+                        _coeff = _weighted[3]
+                        if not _wb[2]:
+                            if global_replay:
+                                driver.discard_training_loss()
+                            for _p in _frozen_now:
+                                _p.requires_grad_(True)
+                            lr_acc.pop()
+                            recorder.drop(step=i)
+                            global_step += 1
+                            progress.update(1)
+                            continue
+                    else:
+                        _wb = watch.weigh(_info, batch.get("item_keys"), reg_keys, reg_lr_multiplier) if _many else None
+                    if _wb is not None:                # a batch: each picture at its own weight (loss_watch.Watch.weigh)
+                        _scaled, loss, _kept = _wb
+                        if _fw != 1.0:
+                            _scaled = _scaled * _fw      # folder weight: recorded loss stays the unweighted mean
+                        mult = _fw
+                    else:
+                        if reg_keys and all(str(k) in reg_keys for k in batch.get("item_keys") or [None]):
+                            mult = reg_lr_multiplier * _fw  # a regularisation image: a fixed nudge, never the watch's
+                        else:
+                            mult = watch.multiplier(batch) * _fw  # per-image LR: the raw loss is still what's recorded
+                        _scaled = loss * mult if mult != 1.0 else loss
+                    _dc = dop_cond_for(batch, cond) if dop_cond and global_step % dop_every == 0 else None
+                    _dk = str((batch.get("item_te_paths") or [None])[0])
+                    if _dc is not None and ftr is not None and dop_ft and _dk in dop_ft:
+                        # one backward for both: the free-each-gradient fine-tune steps each weight as its gradient
+                        # lands, so a second backward would be a second optimizer step
+                        _dl = _dop_ft_loss(driver, dit, dop_ft[_dk], _dc, device)
+                        _scaled = _scaled + dop_weight * _dl
+                        dop_sum[0] += _dl.item()
+                        dop_sum[1] += 1
+                        _dc = None
+                    if ftr is not None and ftr.fused is not None:
+                        ftr.fused.scale = lr_acc[-1] if lr_acc else 1.0   # each weight steps in this backward's hooks
+                    require_finite(_scaled, f"weighted loss ({_where})")
+                    if phase is not None:
+                        phase.mark("forward_prepare")
+                    if _batched_krea:
+                        _count = len(_kept)
+                        if global_replay:
+                            driver.backward_training_loss(float(_fw) * _count, coefficients=_coeff)
+                        else:
+                            (_scaled * _count).backward()
+                        _window_images += _count
+                    elif getattr(driver, "manual_loss_backward", False):
+                        if _wb is not None:
+                            raise RuntimeError("Global replay does not support batched loss weighting.")
+                        driver.backward_training_loss(float(mult) / (accum if accum > 1 else 1))
+                    else:
+                        (_scaled / accum if accum > 1 else _scaled).backward()
+                    if _dc is not None and ftr is None:
+                        dop_sum[0] += _dop_step(driver, dit, net, latents, _dc, gen, weight=dop_weight,
+                                                min_t=min_timestep, max_t=max_timestep, accum=accum,
+                                                swapped=bool(swapped))
+                        dop_sum[1] += 1
+                    for _p in _frozen_now:
+                        _p.requires_grad_(True)
+                except BaseException:
+                    if _batched_krea:
                         if global_replay:
                             driver.discard_training_loss()
-                        raise RuntimeError("Batched Krea 2 loss is missing per-image data")
-                    _wb = _weighted[:3]
-                    _coeff = _weighted[3]
-                    if not _wb[2]:
-                        if global_replay:
-                            driver.discard_training_loss()
+                        if optimizer is not None:
+                            optimizer.zero_grad(set_to_none=True)
                         for _p in _frozen_now:
                             _p.requires_grad_(True)
-                        lr_acc.pop()
-                        recorder.drop(step=i)
-                        global_step += 1
-                        progress.update(1)
-                        continue
-                else:
-                    _wb = watch.weigh(_info, batch.get("item_keys"), reg_keys, reg_lr_multiplier) if _many else None
-                if _wb is not None:                # a batch: each picture at its own weight (loss_watch.Watch.weigh)
-                    _scaled, loss, _kept = _wb
-                    if _fw != 1.0:
-                        _scaled = _scaled * _fw      # folder weight: recorded loss stays the unweighted mean
-                    mult = _fw
-                else:
-                    if reg_keys and all(str(k) in reg_keys for k in batch.get("item_keys") or [None]):
-                        mult = reg_lr_multiplier * _fw  # a regularisation image: a fixed nudge, never the watch's
-                    else:
-                        mult = watch.multiplier(batch) * _fw  # per-image LR: the raw loss is still what's recorded
-                    _scaled = loss * mult if mult != 1.0 else loss
-                _dc = dop_cond_for(batch, cond) if dop_cond and global_step % dop_every == 0 else None
-                _dk = str((batch.get("item_te_paths") or [None])[0])
-                if _dc is not None and ftr is not None and dop_ft and _dk in dop_ft:
-                    # one backward for both: the free-each-gradient fine-tune steps each weight as its gradient
-                    # lands, so a second backward would be a second optimizer step
-                    _dl = _dop_ft_loss(driver, dit, dop_ft[_dk], _dc, device)
-                    _scaled = _scaled + dop_weight * _dl
-                    dop_sum[0] += _dl.item()
-                    dop_sum[1] += 1
-                    _dc = None
-                if ftr is not None and ftr.fused is not None:
-                    ftr.fused.scale = lr_acc[-1] if lr_acc else 1.0   # each weight steps in this backward's hooks
-                require_finite(_scaled, f"weighted loss ({_where})")
-                if phase is not None:
-                    phase.mark("forward_prepare")
-                if _batched_krea:
-                    _count = len(_kept)
-                    if global_replay:
-                        driver.backward_training_loss(float(_fw) * _count, coefficients=_coeff)
-                    else:
-                        (_scaled * _count).backward()
-                    _window_images += _count
-                elif getattr(driver, "manual_loss_backward", False):
-                    if _wb is not None:
-                        raise RuntimeError("Global replay does not support batched loss weighting.")
-                    driver.backward_training_loss(float(mult) / (accum if accum > 1 else 1))
-                else:
-                    (_scaled / accum if accum > 1 else _scaled).backward()
-                if _dc is not None and ftr is None:
-                    dop_sum[0] += _dop_step(driver, dit, net, latents, _dc, gen, weight=dop_weight,
-                                            min_t=min_timestep, max_t=max_timestep, accum=accum,
-                                            swapped=bool(swapped))
-                    dop_sum[1] += 1
-                for _p in _frozen_now:
-                    _p.requires_grad_(True)
+                    raise
             if phase is not None:
                 phase.mark("backward_replay")
             pending += 1
