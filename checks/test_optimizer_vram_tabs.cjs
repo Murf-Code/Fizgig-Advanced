@@ -245,8 +245,10 @@ assert.ok(source.includes("Could not refresh training settings:"),"Expose form r
 
 // Fine-tune and LoRA reuse the same graph without leaking ranks or unknown bars.
 {
+  panel=buildVramVisualizer();
   renderOptimizerVram({finetune:true,ft_window_count:3,ft_optimizer:"adamw",
     ft_window_weights_gib:4,ft_state_gib:8},"finetune");
+  const view=panel.children[2]._view;
   assert.equal(panel.hidden,false);
   assert.equal(view.items.weights.name.textContent,"Active window weights");
   assert.equal(view.items.weights.value.textContent,"4.00 GiB");
