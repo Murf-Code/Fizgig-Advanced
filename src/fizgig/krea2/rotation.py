@@ -146,7 +146,7 @@ def snap_ft_epochs(max_epochs, cycle_epochs, start_window=0, rotate_every=1):
 def plan_component_windows(usable_gb, span, n_blocks, comp_gb, overhead_gb,
                            trunk_gb_per_block, slots_gb, allow_stream=True,
                            max_sane_windows=12, spans=None, trunk_credit=True, pack_margin_gb=0.0,
-                           max_parts=0):
+                           max_parts=0, details=None):
     """The family-agnostic component-window plan: (windows, stream, reasons).
 
     comp_gb: ordered (prefix -> bf16 GB per block). windows: RotationSchedule component
@@ -209,6 +209,40 @@ def plan_component_windows(usable_gb, span, n_blocks, comp_gb, overhead_gb,
             return overhead_gb + w
         return overhead_gb + w - (per_gb * w if trunk_credit else 0.0) + pack_margin_gb
 
+    def report(windows, stream):
+        # Optional preview diagnostics only; never change the selection.
+        if details is not None:
+            details.clear()
+            def parts(w):
+                return w if isinstance(w, list) else [w]
+            peaks = []
+            for w in windows or ():
+                entries = parts(w)
+                weight = 0.0
+                resident = set()
+                for e in entries:
+                    if isinstance(e, tuple):
+                        p, lo, hi = e
+                        blocks = {b for b in span_of(p) if lo <= b <= hi}
+                    else:
+                        p, blocks = e, set(span_of(e))
+                    resident.update(blocks)
+                    weight += len(blocks) * comp_gb[p]
+                if stream:
+                    base = overhead_gb - trunk_gb_per_block * int(n_blocks) + slots_gb
+                    peak = base + len(resident) * trunk_gb_per_block + weight
+                else:
+                    peak = need(entries) if len(entries) > 1 else overhead_gb + weight
+                peaks.append((peak, weight))
+            minimum = min(overhead_gb + fattest,
+                          overhead_gb - trunk_gb_per_block * int(n_blocks) + slots_gb
+                          + trunk_gb_per_block + fattest) if allow_stream else overhead_gb + fattest
+            peak, weight = max(peaks, default=(minimum, fattest))
+            details.update(window_peak_gb=peak, window_cost_gb=weight,
+                           minimum_reference_gb=minimum, window_count=len(windows or ()),
+                           streamed=bool(stream), planned=bool(windows))
+        return windows, stream, reasons
+
     groups = []
     for p in sorted(prefixes, key=lambda q: -full[q]):        # first-fit decreasing
         for g in groups:
@@ -222,7 +256,7 @@ def plan_component_windows(usable_gb, span, n_blocks, comp_gb, overhead_gb,
         groups = sorted((sorted(g, key=order.get) for g in groups), key=lambda g: order[g[0]])
         reasons.append(f"{len(prefixes)} parts packed into {len(groups)} window(s), each at full depth (largest "
                        f"~{max(need(g) for g in groups):.1f} GB of {usable:.1f} usable)")
-        return [g if len(g) > 1 else g[0] for g in groups], False, reasons
+        return report([g if len(g) > 1 else g[0] for g in groups], False)
 
     # Full-speed plan: everything resident, split only what the budget forces. Viable
     # only when at least a 1-block window of the fattest component fits the cap.
@@ -241,12 +275,12 @@ def plan_component_windows(usable_gb, span, n_blocks, comp_gb, overhead_gb,
             if need > usable:
                 reasons.append(f"{prefix} across {len(span_of(prefix))} block(s) would peak "
                                f"~{need:.1f} GB vs {usable:.1f} usable — depth-split")
-        return plain, False, reasons
+        return report(plain, False)
 
     if not allow_stream:
         reasons.append(f"{usable:.1f} GB usable cannot hold the frozen trunk + a component "
                        f"window at full residency, and streaming is disabled")
-        return (plain or None), False, reasons
+        return report(plain or None, False)
 
     # Streaming plan: only the active chunk's blocks stay resident; every other block's
     # frozen weights ring in from CPU. Per-chunk peak ≈ overhead − reclaimed + slots + window.
@@ -260,13 +294,13 @@ def plan_component_windows(usable_gb, span, n_blocks, comp_gb, overhead_gb,
         if chunks is None:
             reasons.append(f"{usable:.1f} GB usable cannot fit even a 1-block {prefix} "
                            f"window with streaming (~{base + per_block:.1f} GB needed)")
-            return None, True, reasons
+            return report(None, True)
         stream_windows.extend(chunks)
     reasons.append(f"{usable:.1f} GB usable is below the resident plan — frozen "
                    f"out-of-window blocks stream from CPU "
                    f"(~{trunk_gb_per_block * n_blocks:.1f} GB staged in RAM, "
                    f"steps slower for the PCIe trips)")
-    return stream_windows, True, reasons
+    return report(stream_windows, True)
 
 
 # Krea 2 component-FT VRAM model. One measured anchor exists: 27.67 GB peak on the 5090
