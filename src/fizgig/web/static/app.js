@@ -2940,7 +2940,7 @@ function vramCapacityBreakdown(plan) {
     if (/^EMA(?: adjustment)?$/i.test(label)) return "ema";
     if (/rank adjustment/i.test(label)) return "adapter";
     if (/LoRA, gradients and optimizer state/i.test(label)) return "adapter";
-    if (/floor|learned upward/i.test(label)) return "reserve";
+    if (/floor|learned upward|uncalibrated BF16 runtime headroom/i.test(label)) return "reserve";
     return "other";
   };
   const modeled = Number.isFinite(plan.display_peak_gb) && plan.display_peak_gb >= 0;
@@ -3614,7 +3614,8 @@ function renderOptimizerVram(plan, kind) {
   const max = view.scale;
   const optName = c.optimizer_variant || ({muon_me:"Muon-ME",polaris_me:"Polaris-ME",puresoap:"PureSOAP",lora_tsd:"LoRA-TSD",adamw_me:"AdamW-ME",adamw8bit_me:"AdamW8bit",lion_me:"Lion-ME",ademamix_me:"AdEMAMix-ME",
     adamw:"AdamW",adamw8bit:"AdamW8bit",pagedadamw8bit:"Paged AdamW8bit"})[c.optimizer] || c.optimizer || "Optimizer";
-  view.subtitle.textContent = optName+" · Rank "+c.rank+" · "+(c.exact_targets?"Matched targets":"Approximate targets")+" · 0–"+max+" GiB scale";
+  const factorPrecision = c.factor_storage_bytes === 2 ? " · BF16 factors" : "";
+  view.subtitle.textContent = optName+" · Rank "+c.rank+" · "+(c.exact_targets?"Matched targets":"Approximate targets")+factorPrecision+" · 0–"+max+" GiB scale";
   for (const [color,value] of Object.entries(values)) {
     const item = view.items[color];
     item.line.hidden = color === "compile" && value === 0;
