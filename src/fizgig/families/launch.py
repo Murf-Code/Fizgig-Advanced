@@ -2590,6 +2590,10 @@ def precision_problems(desc, inputs):
         problem = krea2_swap_problem(inputs.get("blocks_swap", inputs.get("BLOCKS_SWAP")))
         if problem:
             return [problem]
+    if (getattr(desc, "key", "") == "krea2" and batch_size(desc, inputs) > 1
+            and prec not in ("auto", "int8", "refined_int4")
+            and "training_method=global_replay" in option_tokens(desc, inputs)[0]):
+        return ["Batched Krea 2 replay requires Native INT8 or Refined INT4."]
     if len(desc.precisions) < 2 or not desc.driver:
         return []
     if prec == "refined_int4":
