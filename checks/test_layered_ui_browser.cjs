@@ -276,6 +276,29 @@ const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default
   const validation=categories.locator(".fg-validation-card");
   await validation.locator(".loss-graph-svg").waitFor();
   const values=()=>validation.locator(".lg-group-latest").allTextContents();
+
+  // Inspect the actual floating badges, not just the text below each plot.
+  const inspectCategory=async(scope,title,labels)=>{
+    const svg=scope.locator('svg.loss-graph-svg[aria-label="'+title+'"]');
+    await svg.waitFor();
+    await svg.evaluate(n=>{
+      const r=n.getBoundingClientRect();
+      n.dispatchEvent(new PointerEvent("pointermove",{clientX:r.left+r.width*.5,clientY:r.top+r.height*.5,bubbles:true}));
+    });
+    const badge=svg.locator(".lg-hover-values");
+    assert.ok(await badge.isVisible(),title);
+    const text=await badge.locator("text").allTextContents();
+    for(const label of labels)assert.ok(text.some(t=>t.startsWith(label+" ")),title+": "+text.join(" | "));
+    assert.ok(text.every(t=>!/^Epoch \d+$/.test(t)));
+    if(title==="Learning rate")assert.equal(text[0],"Learning rate 1.00e-3");
+    await svg.evaluate(n=>n.dispatchEvent(new PointerEvent("pointerleave")));
+    assert.equal(await badge.isVisible(),false);
+  };
+  await inspectCategory(categories,"Learning rate",["Learning rate"]);
+  await inspectCategory(categories,"Training loss",["Step loss","Smoothed"]);
+  await inspectCategory(categories,"Epoch & running averages",["Epoch average","Running average"]);
+  await inspectCategory(categories,"Validation loss",["Average","Group 1","Group 2","Group 3"]);
+
   assert.deepEqual(await values(),["0.1260","0.1171","0.1276"]);
 
   // The real validation selector uses the same animated, pointer-local fill as
@@ -295,10 +318,12 @@ const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default
   await validation.locator(".loss-graph-svg").waitFor();
   assert.deepEqual(await values(),[]);
   assert.deepEqual(await validation.locator(".lg-key").allTextContents(),["Average"]);
+  await inspectCategory(categories,"Validation loss",["Average"]);
   await validation.getByRole("button",{name:"Groups",exact:true}).click();
   await validation.locator(".loss-graph-svg").waitFor();
   assert.deepEqual(await values(),["0.1260","0.1171","0.1276"]);
   assert.equal(await validation.locator(".lg-key").count(),3);
+  await inspectCategory(categories,"Validation loss",["Group 1","Group 2","Group 3"]);
   const stepDetail=categories.locator(".lg-step-detail");
   assert.equal(await stepDetail.count(),1);
   assert.equal(await stepDetail.textContent(),"3030 steps · every 2th step drawn");

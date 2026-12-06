@@ -89,7 +89,9 @@ assert.ok(css.includes('.lg-summary-row { display:flex; align-items:center; just
   assert.ok(combined.includes('ctl("Snap to epochs",snapOn)'));
   assert.ok(combined.includes('set.snapEpochs=snapOn.checked;lgSave(set);onSettingsChange?.();'));
   assert.ok(categories.includes("trainingEpochHover(ends,rawStep,settings.snapEpochs!==false)"));
-  assert.ok(categories.includes('epochLabel.style.display = "none"; base();'));
+  assert.ok(categories.includes('hoverLabel.style.display = "none"; base();'));
+  assert.ok(categories.includes('name+" "+fmt(point[1],options.rate)'));
+  assert.ok(!categories.includes('epochText.textContent = "Epoch "'));
   assert.ok(categories.includes("nearest(a, step)"));
 }
 

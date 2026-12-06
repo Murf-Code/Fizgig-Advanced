@@ -10050,14 +10050,18 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
       const t = mk("title", {}); t.textContent = "Early stop at step " + data.stop.step; mark.append(t); svg.append(mark);
     }
     const cursor = mk("line", {y1: T, y2: H - B, class: "lg-cursor", style: "display:none"});
-    const epochLabel = mk("g", {style:"display:none;pointer-events:none", "aria-hidden":"true"});
-    const epochBg = mk("rect", {rx:5, height:22, fill:"var(--bg-raised)", stroke:"var(--border)"});
-    const epochText = mk("text", {y:15, fill:"var(--text-primary)", "font-size":11, "font-weight":600});
-    epochLabel.append(epochBg,epochText);
-    svg.append(cursor,epochLabel);
+    const hoverLabel = mk("g", {class:"lg-hover-values",style:"display:none;pointer-events:none", "aria-hidden":"true"});
+    const hoverBg = mk("rect", {rx:5, fill:"var(--bg-raised)", stroke:"var(--border)"});
+    // Reuse one text node per visible series. The full inspector below the
+    // graph still reports all series and their exact sampled steps.
+    const maxHoverRows = Math.max(1,Math.floor((H-B-T-8)/14));
+    const hoverRows = Array.from({length:Math.min(entries.length,maxHoverRows)},(_,i)=>
+      mk("text", {x:8,y:15+i*14,fill:"var(--text-primary)", "font-size":11, "font-weight":600}));
+    hoverLabel.append(hoverBg,...hoverRows);
+    svg.append(cursor,hoverLabel);
     if (options.savedEpoch) {
       const star = trainingSavedCheckpointMarker(data.best_checkpoint,x0,x1,X,Y,Y,false,H-B,mk,options.savedEpoch);
-      if (star) svg.insertBefore(star,epochLabel);
+      if (star) svg.insertBefore(star,hoverLabel);
     }
     host.replaceChildren(svg);
     host._categoryKey = title;
@@ -10077,22 +10081,35 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
       if (!r.width) return;
       const pointerX = (ev.clientX-r.left)/r.width*W;
       const rawStep = x0 + (x1 - x0) * Math.max(0, Math.min(1, (pointerX-L)/(W-L-R)));
-      const {step,epoch} = trainingEpochHover(ends,rawStep,settings.snapEpochs!==false);
+      const {step} = trainingEpochHover(ends,rawStep,settings.snapEpochs!==false);
       const cx = X(step);
       cursor.setAttribute("x1", cx); cursor.setAttribute("x2", cx); cursor.style.display = "";
-      epochLabel.style.display = epoch == null ? "none" : "";
-      if (epoch != null) {
-        epochText.textContent = "Epoch " + epoch;
-        epochText.setAttribute("x",8);
-        const width = Math.ceil(epochText.getComputedTextLength())+16;
-        epochBg.setAttribute("width",width);
+      const samples = entries.map(([s,a])=>({name:s.name,point:nearest(a, step)}));
+      const labels = samples.map(({name,point})=>name+" "+fmt(point[1],options.rate));
+      read.textContent = samples.map(({name,point})=>name+" "+fmt(point[1],options.rate)+" (step "+point[0]+")").join(" · ");
+      // The cursor can still snap to epochs, but the badge describes the
+      // data on this particular chart, even with snapping disabled.
+      hoverLabel.style.display = hoverRows.length ? "" : "none";
+      if (hoverRows.length) {
+        const room = Math.max(1,W-L-R-16);
+        let textWidth = 0;
+        hoverRows.forEach((node,i)=>{
+          node.textContent = i===hoverRows.length-1 && labels.length>hoverRows.length
+            ? "+"+(labels.length-i)+" more below" : labels[i];
+          node.removeAttribute("textLength");
+          node.removeAttribute("lengthAdjust");
+          const natural = node.getComputedTextLength();
+          if(natural>room){node.setAttribute("textLength",room);node.setAttribute("lengthAdjust","spacingAndGlyphs");}
+          textWidth = Math.max(textWidth,Math.min(room,natural));
+        });
+        const width = Math.ceil(textWidth)+16, height = 8+14*hoverRows.length;
+        hoverBg.setAttribute("width",width);hoverBg.setAttribute("height",height);
         const px = Math.max(L,Math.min(W-R-width,cx+9+width<=W-R ? cx+9 : cx-width-9));
-        const py = Math.max(T,Math.min(H-B-22,(ev.clientY-r.top)/(r.height||H)*H-28));
-        epochLabel.setAttribute("transform","translate("+px+" "+py+")");
+        const py = Math.max(T,Math.min(H-B-height,(ev.clientY-r.top)/(r.height||H)*H-height-6));
+        hoverLabel.setAttribute("transform","translate("+px+" "+py+")");
       }
-      read.textContent = entries.map(([s, a]) => { const p = nearest(a, step); return s.name + " " + fmt(p[1], options.rate) + " (step " + p[0] + ")"; }).join(" · ");
     });
-    svg.addEventListener("pointerleave", () => { cursor.style.display = "none"; epochLabel.style.display = "none"; base(); });
+    svg.addEventListener("pointerleave", () => { cursor.style.display = "none"; hoverLabel.style.display = "none"; base(); });
     base();
     };
     const observer=new ResizeObserver(()=>{if(host.isConnected)draw();});
