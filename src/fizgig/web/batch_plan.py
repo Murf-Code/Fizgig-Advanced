@@ -273,16 +273,22 @@ def preview_display(desc, req, got, *, auto_batch=False):
 def optimizer_preview(desc, driver, run):
     """Header-only tensor estimates independent of GPU budget or archive availability."""
     from fizgig.families import vram_plan
-    own_inventory = getattr(driver, "optimizer_target_inventory", None)
-    if callable(own_inventory):
-        inventory = own_inventory(run.get("dit_path")) or None
-    else:
-        inventory = vram_plan.target_inventory(driver, run.get("dit_path"),
-            blocks=run.get("train_blocks"), global_replay=run.get("global_replay"))
+    inventory = vram_plan.target_inventory(driver, run.get("dit_path"),
+        blocks=run.get("train_blocks"), global_replay=run.get("global_replay"))
+    exact = inventory is not None
+    if inventory is None:
+        own_inventory = getattr(driver, "optimizer_target_inventory", None)
+        if callable(own_inventory):
+            inventory = own_inventory(run.get("dit_path")) or None
+            blocks = set(run.get("train_blocks") or ())
+            if inventory is not None and blocks:
+                inventory = [(name, shape) for name, shape in inventory if driver.block_of(name) in blocks]
+    # The family-specific legacy header census can be broader than the actual
+    # loader target map; only a fully matched static census is called exact.
     shapes = [shape for _, shape in inventory] if inventory is not None else vram_plan.linear_shapes(run.get("dit_path"))
     return dict(optimizer_components=vram_plan.optimizer_components(
         desc, shapes, run.get("network_dim", 16), run.get("optimizer_type"),
-        optimizer_args=run.get("optimizer_args", ""), exact=inventory is not None))
+        optimizer_args=run.get("optimizer_args", ""), exact=exact))
 
 
 def preview_plan_result(desc, driver, run, req, shared, *, free, card_gb):
