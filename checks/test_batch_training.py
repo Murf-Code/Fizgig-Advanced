@@ -465,3 +465,69 @@ def test_a_single_item_step_in_a_batched_run_trains_alone():
     assert any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
                and n.func.id == "_batch_loss" for n in ast.walk(dispatch))
     assert "if bsz > 1 else None" not in src and "and bsz > 1 and _wb" not in src
+
+
+@pytest.mark.parametrize("family", ("anima", "moss_image"))
+@pytest.mark.parametrize("batch_size", ("1", "4"))
+def test_image_loss_tracking_is_independent_of_optimizer(tmp_path, family, batch_size):
+    import sys
+    from PIL import Image
+    from fizgig.families import form, launch
+    from fizgig.families.registry import get as get_family
+
+    desc = get_family(family)
+    assert desc.loss_watch and desc.batch_training
+    d = tmp_path / "imgs"
+    d.mkdir()
+    Image.new("RGB", (64, 64)).save(d / "p.png")
+    (d / "p.txt").write_text("zwxem a photo")
+    models = {}
+    for mf in desc.model_files:
+        f = tmp_path / f"{mf.pref_key}.safetensors"
+        f.write_bytes(b"0")
+        models[mf.pref_key] = str(f)
+
+    def inputs(values):
+        return form.inputs(desc, values, models=models, python=sys.executable, repo_dir=str(tmp_path),
+                           image_folder=str(d), cache_root=str(tmp_path / "cache"),
+                           samples_dir=str(tmp_path / "out" / "sample"))
+
+    base = {**form.DEFAULTS, "LORA_NAME": "t", "LORA_OUTPUT_DIR": str(tmp_path / "out"),
+            "DATASET_CONFIG": str(tmp_path / "dataset.toml"), "BATCH_SIZE": batch_size,
+            "KREA2_LOSS_WATCH": True, "KREA2_PER_IMAGE_LR": False, "KREA2_WARMUP_LOOK": False,
+            "KREA2_AUTO_RECAPTION": False, "ADAPTIVE_LR": False, "OPTIMIZER_ARGS": ""}
+    # The selectable catalog, including entries backed by optional packages when installed.
+    # This is a form/command test, not certification that each optimizer runs on CUDA.
+    for opt in form._optimizers():
+        if opt in ("adamw_me", "lion_me", "ademamix_me"):
+            continue  # bounded research candidates are not offered on these families
+        v = {**base, "OPTIMIZER_TYPE": opt, "LEARNING_RATE": "1.0" if opt == "prodigy" else "0.0001"}
+        state = form.state(desc, v, str(d))
+        assert "KREA2_LOSS_WATCH" not in state["disabled"] + state["hidden"], opt
+        assert state["force"].get("KREA2_LOSS_WATCH", True), opt
+        cmd = launch.train_command(desc, inputs(v), launch.LaunchPlan())
+        assert "--log_per_image_loss" in cmd, opt
+        assert "--per_image_lr" not in cmd and "--warmup_look_outliers" not in cmd, opt
+        assert cmd[cmd.index("--optimizer_type") + 1] == opt
+
+    # Queue/CLI plans may arrive without first applying the UI's forced values.
+    for opt in ("automagic3", "automagic4", "prodigy"):
+        v = {**base, "OPTIMIZER_TYPE": opt, "LEARNING_RATE": "1.0" if opt == "prodigy" else "0.000001",
+             "KREA2_LOSS_WATCH": False, "KREA2_PER_IMAGE_LR": opt != "prodigy",
+             "KREA2_WARMUP_LOOK": opt == "prodigy"}
+        state = form.state(desc, v, str(d))
+        assert state["force"]["KREA2_LOSS_WATCH"] is True, opt
+        p = launch.plan(desc, inputs(v))
+        assert not p.problems, (opt, p.problems)
+        cmd = next(s.cmd for s in p.stages if "train.py" in " ".join(s.cmd))
+        assert "--log_per_image_loss" in cmd, opt
+        assert "--per_image_lr" not in cmd and "--warmup_look_outliers" not in cmd, opt
+        assert cmd[cmd.index("--optimizer_type") + 1] == opt
+        # Deliberately turning all watch features off must still work.
+        off = {**v, "KREA2_PER_IMAGE_LR": False, "KREA2_WARMUP_LOOK": False}
+        state = form.state(desc, off, str(d))
+        assert not state["force"].get("KREA2_LOSS_WATCH", False), opt
+        p = launch.plan(desc, inputs(off))
+        assert not p.problems, (opt, p.problems)
+        cmd = next(s.cmd for s in p.stages if "train.py" in " ".join(s.cmd))
+        assert "--log_per_image_loss" not in cmd, opt

@@ -505,7 +505,8 @@ def form(desc):
                  "Follows every image's loss through the run. Most images do their work early and are simply learned "
                  "by the end, which is what you want; a few stay hard, often because the caption doesn't match the "
                  "picture. Each image's progress, with its thumbnail and its caption to edit, is under Per-image loss "
-                 "on the run card while it trains, and in Runs & outputs."),
+                 "on the run card while it trains, and in Runs & outputs. Works with every compatible optimizer; "
+                 "tracking alone does not enable per-image adaptive LR."),
             _row("KREA2_PER_IMAGE_LR", "Per-image adaptive LR (throttle stuck images, boost healthy learned ones)",
                  "check", "Images that stay hard without improving train more gently (x0.7, then x0.5 down to x0.25); "
                  "mined-out ones ease off (x0.6) and healthy learned ones get a gentle boost (x1.1). Batch size 1."),
@@ -1616,11 +1617,15 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
             hidden |= {"ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX"}
         notes["OPTIMIZER_TYPE"] = f"{opt} sets its own learning rate: Adaptive LR, per-image LR and the look " \
                                   "warm-up are off."
+        if desc.loss_watch and (_on("KREA2_PER_IMAGE_LR") or _on("KREA2_WARMUP_LOOK")):
+            force["KREA2_LOSS_WATCH"] = True   # keep the watch when its adaptive controls stand down
     elif opt == "prodigy":
         # per-image LR stays: with Prodigy it is a weight on that image's loss, not a write to the group rate
         disabled |= {"LEARNING_RATE", "ADAPTIVE_LR", "KREA2_WARMUP_LOOK"}
         force.update({k: False for k in ("ADAPTIVE_LR", "KREA2_WARMUP_LOOK") if values.get(k)})
         hidden |= {"ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX"}
+        if desc.loss_watch and _on("KREA2_WARMUP_LOOK"):
+            force["KREA2_LOSS_WATCH"] = True
         if str(values.get("LEARNING_RATE") or "").strip() != "1.0":
             force["LEARNING_RATE"] = "1.0"
         want_args = cleaned_args or PRODIGY_DEFAULT_ARGS

@@ -3020,6 +3020,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             logger.info("[adaptive_lr] on with PoLoRA: it moves the learning rate from its starting value "
                         "(magnitude_scale stays as set)")
         if warmup_look_outliers:
+            log_per_image_loss = log_per_image_loss or desc.loss_watch
             logger.info("[per-image LR] the look warm-up is off - PoLoRA sets its own step size")
         warmup_look_outliers = False
         logger.info(f"[optimizer] {opt_label} steps at {optimizer_lr(optimizer):.2e}"
@@ -3035,6 +3036,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                          "[per-image LR] per-image LR and the look warm-up are off") + " - the optimizer sets its own rate")
         if per_image_lr and _keeps_pilr:
             logger.info("[per-image LR] on with Prodigy, as a loss weight on each image")
+        if desc.loss_watch and (warmup_look_outliers or (per_image_lr and not _keeps_pilr)):
+            log_per_image_loss = True   # the optimizer owns its rate, not loss reporting
         adaptive_lr = warmup_look_outliers = False
         if not _keeps_pilr:
             per_image_lr = False
