@@ -2922,9 +2922,9 @@ def form_dataset_folders(desc, values):
     multi = bool(v.get("FAMILY_MULTICONCEPT")) and desc.multi_concept and kind not in ("edit", "slider")
     st = {**v, "subfolders": bool(v.get("TRAIN_SUBFOLDERS")), "multiconcept": multi,
           "extra_folders": [v.get(d) for d, _, _ in form.CONCEPT_ROWS[:form.concept_count(v)-1]] if multi else []}
+    st.update(FAMILY_FT=kind == "finetune", FAMILY_EDIT=kind == "edit", FAMILY_SLIDER=kind == "slider")
     if lora_reg_on(desc, st):
         st.update(multiconcept=False, extra_folders=[], FAMILY_DOP=False, FAMILY_MULTI_PERSON=False)
-    st.update(FAMILY_FT=kind == "finetune", FAMILY_EDIT=kind == "edit", FAMILY_SLIDER=kind == "slider")
     return active_dataset_folders(desc, st)
 
 

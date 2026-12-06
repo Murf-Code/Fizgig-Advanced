@@ -1444,7 +1444,9 @@ class _FineTune:
             self.fused.detach()
         gc.collect()
         torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats()
         n = self.be.rotate(want)
+        self.rotation_peak_gib = torch.cuda.max_memory_reserved() / 2**30
         torch.cuda.reset_peak_memory_stats()
         params = self.be.trainable_params()
         logger.info(f"[finetune] epoch {epoch + 1 + self.epochs_done}: window {self.sched.window_at(epoch) + 1}/"
@@ -2563,6 +2565,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     _memory_cal_run = None
     _memory_cal_reference = None
     _memory_cal_windows = set()
+    _memory_cal_phases = {}
     if not share_worker and torch.cuda.is_available() and (finetune or desc.key in ("minimax", "vimoo")):
         try:
             clip = None
@@ -3474,7 +3477,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
 
     _train_peak = [0.0]                      # training's own reserved peak over the epochs so far
 
-    def _vram_record():
+    def _vram_record(completed_epoch=None):
         """What the plan said against what this run held - training's peak and its previews' (vram_plan.record)."""
         if _memory_cal_run is not None and _train_peak[0] > 0:
             try:
@@ -3483,7 +3486,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 reference = _memory_cal_reference
                 complete = True
                 if ftr is not None:
-                    _memory_cal_windows.add(ftr.sched.window_at(epoch))
+                    if completed_epoch is not None:
+                        _memory_cal_windows.add(ftr.sched.window_at(completed_epoch))
                     actual.update(ft_windows=ftr.sched.components, ft_streamed=ftr.streamer is not None,
                                   ft_optimizer=ftr.opt_kind)
                     reference = ftr.memory_reference_gib
@@ -3492,7 +3496,13 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 mc.record(recipe, f"{output_name}:{_meta_t0}", predicted=reference, measured=_train_peak[0],
                           preview=PREVIEW_PEAK_GB[0] or None, complete=complete,
                           runtime={"checkpointing": gradient_checkpointing, "partial_checkpoint_blocks": gc_off_blocks,
-                                   "compile": do_compile, "epoch": epoch+1, "windows_seen": len(_memory_cal_windows)})
+                                   "compile": do_compile, "optimizer": ftr.opt_kind if ftr is not None else opt_label,
+                                   "streaming": ("rotation" if ftr is not None and ftr.streamer else
+                                                 "h2d" if getattr(dit, "_h2d_offloader", None) is not None else
+                                                 "parking" if swapped else "resident"),
+                                   "resolved_swap": int(swapped or 0),
+                                   "epoch": completed_epoch+1 if completed_epoch is not None else None,
+                                   "windows_seen": len(_memory_cal_windows)}, phases=_memory_cal_phases)
             except Exception:
                 logger.debug("[memory calibration] could not save local observation", exc_info=True)
         if not (_vram_learn and not share_worker and torch.cuda.is_available() and _train_peak[0] > 0):
@@ -3521,8 +3531,11 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         run and training carries on, as the original Krea 2 trainer did: a picture is never worth the run."""
         if encoded is None or previews_off[0]:
             return
-        if torch.cuda.is_available():         # training's peak so far, before the preview resets the counter
-            _train_peak[0] = max(_train_peak[0], torch.cuda.max_memory_reserved() / 1024 ** 3)
+        if torch.cuda.is_available():         # preserve training peak before the preview resets the counter
+            if ftr is None:
+                _train_peak[0] = max(_train_peak[0], torch.cuda.max_memory_reserved() / 1024 ** 3)
+            if _memory_cal_run is not None:
+                torch.cuda.reset_peak_memory_stats()
         parked = []
         try:
             if desc.preview_park_optimizer and can_park_optimizer_state(optimizer):
@@ -3549,6 +3562,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 st[k] = st[k].to(device)
             restore_all([("optimizer tensor", lambda st=st, k=k: restore_optimizer_tensor(st, k))
                          for st, k in parked])
+            if _memory_cal_run is not None:
+                _memory_cal_phases["preview"] = max(_memory_cal_phases.get("preview", 0.),
+                    PREVIEW_PEAK_GB[0], torch.cuda.max_memory_reserved()/2**30)
+                torch.cuda.reset_peak_memory_stats()
 
     ov_cache = [None, None]                  # the override's prompts and their encoding, kept while they don't change
 
@@ -4538,11 +4555,18 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             return
         _tv = time.time()
         from fizgig.training.val_loss import run_or_skip
+        if _memory_cal_run is not None:
+            _train_peak[0] = max(_train_peak[0], torch.cuda.max_memory_reserved()/2**30)
+            torch.cuda.reset_peak_memory_stats()
         try:      # a failed check is never fatal: one console line, the details in the log, no more checks this run
             r, failed = run_or_skip(validator, driver, dit, device, net, swapped=bool(swapped))
             if r is not None:       # its time per forward pass: what a training step should take (slow_step)
                 slow_watch.set_pass(r[2], len(validator.batches) * len(validator.ts))
         finally:
+            if _memory_cal_run is not None:
+                _memory_cal_phases["validation"] = max(_memory_cal_phases.get("validation", 0.),
+                    torch.cuda.max_memory_reserved()/2**30)
+                torch.cuda.reset_peak_memory_stats()
             progress.start_t += time.time() - _tv       # the bar's s/it is training speed
         if failed:
             validator = None
@@ -4811,6 +4835,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if ftr is not None and ftr.needs_window(epoch):
             optimizer = params = None       # let go of the outgoing window before the swap, or both sit in VRAM
             params, optimizer = ftr.enter(epoch)                 # the epoch's window, and a fresh optimizer for it
+            if _memory_cal_run is not None:
+                _memory_cal_phases["rotation"] = max(_memory_cal_phases.get("rotation", 0.), ftr.rotation_peak_gib)
         if ftr is not None and dop_cond and dop_ft is None:
             if ftr.epochs_done > 0 or start_epoch > 0:      # continued: the model is no longer the original
                 if os.path.isfile(dop_ft_file):
@@ -5179,7 +5205,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     f"peak VRAM {torch.cuda.max_memory_reserved() / 1024 ** 3:.1f} GB")
         _train_peak[0] = max(_train_peak[0], torch.cuda.max_memory_reserved() / 1024 ** 3
                              if torch.cuda.is_available() else 0.0)
-        _vram_record()
+        _vram_record(completed_epoch=epoch)
         steplog.flush()
         # Research-proven settled epoch-boundary clear; never discard an accumulation window.
         if desc.key == "krea2" and optimizer is not None and ftr is None and not share_worker and not pending:
@@ -5230,6 +5256,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 save_lora(os.path.join(output_dir, f"{output_name}-{n_ep:06d}.safetensors"), done)
                 if cadence and sample_every_n_epochs:
                     previews(n_ep)
+                    _vram_record()
                 if os.path.exists(pause_flag):
                     logger.info(f"[pause] requested - rotation complete at epoch {n_ep}, checkpoint saved; exiting "
                                 f"cleanly (continue from {output_name}-{n_ep:06d}.safetensors)")
@@ -5299,6 +5326,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         ftr.be.cleanup()                  # the final checkpoint holds everything the scratch did
         if sample_every_n_epochs:
             previews(max_train_epochs + ftr.epochs_done)
+            _vram_record()
         logger.info(f"Fine-tune complete -> {final}")
         return final
     if stop_now[0]:

@@ -1515,3 +1515,35 @@ def test_h3_rotation_accounts_for_held_gradients_and_state():
         {"dit_path":"header","finetune":True,"ft_optimizer":"adamw","ft_held_grads":True},.25,1,48.,48.)
     assert r["ft_optimizer"] == "adamw"
     assert r["ft_state_gib"] == 2*r["ft_window_weights_gib"]
+
+
+def test_clip_metadata_incremental_and_replaced_files(tmp_path):
+    from fizgig.families.clip_metadata import read_many
+    from fizgig.web.batch_plan import _file_revision
+    paths = [str(tmp_path / f"{i}.mp4") for i in range(40)]
+    from pathlib import Path
+    for p in paths:
+        Path(p).write_bytes(b"clip")
+    calls = []
+    def probe(p, **kw):
+        calls.append(p)
+        return {"duration":1., "fps":24.}
+    kw = dict(cache_path=str(tmp_path/"clip.sqlite"), max_new=32)
+    assert len(read_many(paths,_file_revision,probe,**kw)) == 32
+    assert len(read_many(paths,_file_revision,probe,**kw)) == 40
+    assert len(calls) == 40
+    Path(paths[0]).write_bytes(b"replacement")
+    assert len(read_many(paths,_file_revision,probe,**kw)) == 40
+    assert calls[-1] == paths[0] and len(calls) == 41
+
+
+def test_local_calibration_does_not_mix_resolved_runtime(tmp_path):
+    from fizgig.families import memory_calibration as mc
+    recipe = {"v":mc.VERSION, "test":1}
+    mc.record(recipe,"one",predicted=8.,measured=9.,complete=True,runtime={"checkpointing":True},
+              phases={"preview":10.},path=tmp_path)
+    mc.record(recipe,"two",predicted=8.,measured=12.,complete=True,runtime={"checkpointing":False},
+              phases={"validation":13.},path=tmp_path)
+    result = mc.annotate({"peak_gb":8.},recipe,path=tmp_path)["local_calibration"]
+    assert "training_reserved_gib" not in result and len(result["variants"]) == 2
+    assert {x["training_reserved_gib"] for x in result["variants"]} == {9.,12.}

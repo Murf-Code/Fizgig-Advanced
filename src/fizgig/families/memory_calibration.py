@@ -13,7 +13,7 @@ import tempfile
 import time
 
 KEEP = 128
-VERSION = 1
+VERSION = 2
 
 
 def directory():
@@ -55,6 +55,8 @@ def profile(family, run, result, mp, batch, hw):
         return None
     return {"v": VERSION, "family": family, "model": model, "hardware": hw,
             "mode": "finetune" if fine else run.get("network_type", "lora"),
+            "train_blocks": sorted(run.get("train_blocks") or []),
+            "replay": bool(run.get("global_replay")), "selective": bool(run.get("selective_global_replay")),
             "precision": "nf4" if fine else result["precision"],
             "swap": 0 if fine else result["swap"],
             "windows": result.get("ft_windows") if fine else None,
@@ -83,18 +85,21 @@ def _finite(value):
     return isinstance(value, (float, int)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
 
 
-def record(recipe, run_id, *, predicted, measured, preview=None, complete=False, runtime=None, path=None):
+def record(recipe, run_id, *, predicted, measured, preview=None, complete=False, runtime=None, phases=None, path=None):
     """One atomic file per run, bounded locally; never mixes partial rotations into matches."""
     if recipe is None or not _finite(measured) or measured <= 0:
         return
     root = Path(path) if path is not None else directory()
     root.mkdir(parents=True, exist_ok=True)
     # Include the recipe so a changed layout during a run cannot overwrite another.
-    key = hashlib.sha256(_json([recipe, str(run_id)]).encode()).hexdigest()
+    runtime = runtime or {}
+    resolved = {k: v for k, v in runtime.items() if k not in ("epoch", "windows_seen")}
+    key = hashlib.sha256(_json([recipe, resolved, str(run_id)]).encode()).hexdigest()
     target = root / (key + ".json")
     row = {"profile": recipe, "t": time.time(), "predicted_gib": predicted if _finite(predicted) else None,
            "training_reserved_gib": measured, "preview_reserved_gib": preview if _finite(preview) else None,
-           "complete": bool(complete), "runtime": runtime or {}}
+           "complete": bool(complete), "runtime": runtime, "resolved": resolved,
+           "phase_peaks_gib": {k:v for k,v in (phases or {}).items() if _finite(v)}}
     name = None
     try:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=root, delete=False) as f:
@@ -135,13 +140,29 @@ def annotate(result, recipe, *, path=None):
     rows = matching(recipe, path=path)
     if not rows:
         return result
-    peak = max(r["training_reserved_gib"] for r in rows)
-    ref = result.get("peak_gb")
-    delta = peak-ref if _finite(ref) else None
-    result["local_calibration"] = {"runs": len(rows), "training_reserved_gib": peak,
-                                   "reference_delta_gib": delta}
-    note = f" Local calibration: {len(rows)} matching run(s), highest observed PyTorch training reserved peak {peak:.2f} GiB."
-    if delta is not None:
-        note += f" {delta:+.2f} GiB versus this reference."
-    result["reference_reason"] = (result.get("reference_reason") or "") + note + " Advisory only; no automatic budget reduction."
+    groups = {}
+    for row in rows:
+        groups.setdefault(_json(row.get("resolved", {})), []).append(row)
+    variants = []
+    for key, group in sorted(groups.items()):
+        peak = max(r["training_reserved_gib"] for r in group)
+        phases = {}
+        for row in group:
+            for phase, value in row.get("phase_peaks_gib", {}).items():
+                if _finite(value):
+                    phases[phase] = max(phases.get(phase, 0.), value)
+        variants.append({"runtime": json.loads(key), "runs": len(group),
+                         "training_reserved_gib": peak, "phase_peaks_gib": phases})
+    result["local_calibration"] = {"runs": len(rows), "variants": variants}
+    if len(variants) != 1:
+        note = f" Local calibration: {len(rows)} observations in {len(variants)} distinct runtime configurations; no combined peak."
+    else:
+        peak = variants[0]["training_reserved_gib"]
+        ref = result.get("peak_gb")
+        delta = peak-ref if _finite(ref) else None
+        result["local_calibration"].update(training_reserved_gib=peak, reference_delta_gib=delta)
+        note = f" Local calibration: {len(rows)} matching requested recipe run(s), observed training reserved peak {peak:.2f} GiB."
+        if delta is not None:
+            note += f" {delta:+.2f} GiB versus this reference."
+    result["reference_reason"] = (result.get("reference_reason") or "") + note + " Advisory only; resolved runtime may differ."
     return result

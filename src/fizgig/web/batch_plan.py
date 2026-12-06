@@ -145,15 +145,19 @@ def resolve_video_reference(desc, video):
     from fizgig.families import clips
     files = _video_files(video["folders"])
     grid = clips.grid_frames(desc.clip_spec)
-    if not files or len(files) > 32:
+    if not files:
         return video
     revision = hashlib.sha256(repr([(p, _file_revision(p)) for p in files]).encode()).hexdigest()
     if revision != video.get("dataset_revision"):
         return video
+    from fizgig.families.clip_metadata import read_many
+    facts = read_many(files, _file_revision, clips.probe)
+    if len(facts) != len(files):
+        return {**video, "duration_source": f"maximum fallback ({len(facts)}/{len(files)} metadata records)"}
     counts = []
     for path in files:
         try:
-            info = clips.probe(path, timeout=2)
+            info = facts[path]
             duration, fps = info.get("duration"), info.get("fps")
             if not duration or not fps or abs(fps-desc.clip_spec.fps) > .01:
                 return video
