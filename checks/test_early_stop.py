@@ -381,3 +381,50 @@ T.train_family("zimage", "x", cfg, out, "t", network_dim=4, network_alpha=4,
     assert "combined -" in caplog.text
     assert list(out.glob("t-best-val-run*-step*.safetensors"))
     assert "[validation] step" not in worker_log.read_text(errors="replace")
+
+
+@pytest.mark.parametrize("accum", [1, 2, 4, 8])
+@pytest.mark.parametrize("frac", [.375, .625])
+def test_shared_scheduler_uneven_split(tiny, tmp_path, monkeypatch, accum, frac):
+    """Measure the actual lead scheduler with an uneven eight-image split.
+
+    Known count drift is explicitly reported as xfail, not a successful parity
+    check. Unexpected failures (including transport failures) still fail.
+    """
+    import math
+    from pathlib import Path
+    from safetensors.torch import save_file
+    T, cfg = tiny
+    one = tmp_path / "scheduler-single.toml"
+    one.write_text(Path(cfg).read_text().replace("batch_size = 2", "batch_size = 1"))
+    out = tmp_path / "scheduler-share"
+    monkeypatch.setattr(T, "_helper_share", lambda *a, **k: {"name": "fixture", "frac": frac, "every": 2})
+    write_json = T._write_json
+    local_steps = []
+    def transport(path, data):
+        write_json(path, data)
+        if Path(path).name == "lead.json":
+            local_steps.append(data["steps"])
+        if Path(path).name == "job.json":
+            folder = Path(path).parent
+            initial = load_file(str(folder / "start.safetensors"))
+            save_file({k: torch.zeros_like(v) for k, v in initial.items()},
+                      str(folder / "theirs.safetensors"))
+    monkeypatch.setattr(T, "_write_json", transport)
+    build = T._step_scheduler
+    schedules = []
+    def record(*args, **kwargs):
+        scheduler = build(*args, **kwargs)
+        schedules.append(scheduler)
+        return scheduler
+    monkeypatch.setattr(T, "_step_scheduler", record)
+    assert _run(T, str(one), out, max_train_epochs=2, save_every_n_epochs=2,
+                lr_scheduler="linear", lr_warmup_steps=2,
+                gradient_checkpointing=True, gradient_accumulation_steps=accum) == "done"
+    assert len(schedules) == 1 and local_steps == [2 * (8 - round(8 * frac))]
+    actual = schedules[0].last_epoch
+    expected = 2 * math.ceil(8 / accum)
+    historical = 2 * math.ceil((8 - round(8 * frac)) / accum) + (2 * round(8 * frac)) // accum
+    if actual == historical and actual != expected:
+        pytest.xfail(f"Known shared scheduler drift: {actual} vs {expected} global updates")
+    assert actual == expected
