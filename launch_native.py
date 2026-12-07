@@ -112,11 +112,8 @@ def splash(proc, ready, desktop=False):
         cells = [[canvas.create_text(x0+c*cw, y0+r*rh, anchor='nw', font=font, text='') for c in range(data['cols'])] for r in range(data['rows'])]
         start = time.monotonic()
         previous = None
-        def tick():
+        def draw(i):
             nonlocal previous
-            if ready.exists() or proc.poll() is not None or time.monotonic()-start > (60 if desktop else 150):
-                window.destroy(); return
-            i = int((time.monotonic()-start)*1000/data['duration_ms']) % len(frames)
             if i != previous:
                 frame = frames[i]
                 old = frames[previous] if previous is not None else None
@@ -126,12 +123,20 @@ def splash(proc, ready, desktop=False):
                         if old is None or ch != old['text'][r][c] or color != old['colors'][r][c]:
                             canvas.itemconfigure(cells[r][c], text=ch if ch != ' ' else '', fill=palette[color])
                 previous = i
+        def tick():
+            if ready.exists() or proc.poll() is not None or time.monotonic()-start > (60 if desktop else 150):
+                window.destroy(); return
+            draw(int((time.monotonic()-start)*1000/data['duration_ms']) % len(frames))
             # Poll handoff independently of the animation, so the splash never
             # holds the real app for another 250 ms frame.
             window.after(20 if desktop else data['duration_ms'], tick)
         # Prepare the full-size first frame before mapping the splash window.
         if ready.exists() or proc.poll() is not None:
             window.destroy(); return
+        draw(0)
+        if ready.exists() or proc.poll() is not None:
+            window.destroy(); return
+        start = time.monotonic()
         window.deiconify()
         tick(); window.mainloop()
     except Exception:
