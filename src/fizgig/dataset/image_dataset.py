@@ -1595,7 +1595,7 @@ class ImageDataset(torch.utils.data.Dataset):
 
         latent_cache_files = glob.glob(os.path.join(glob.escape(self.cache_directory), f"*_{self.architecture}.safetensors"))
         smart = getattr(self, "smart_bucket_plan", None)
-        if smart is not None or self.balance_buckets:
+        if smart is not None or getattr(self, "balance_buckets", False):
             latent_cache_files.sort()  # exact initial order on every process and resume
         smart_seen = set()
 
@@ -1785,7 +1785,7 @@ class ImageDataset(torch.utils.data.Dataset):
             missing = sorted(set(smart['items']) - smart_seen)
             raise ValueError(f"Smart Bucketing: {len(missing)} planned images lack compatible caches; prepare caches again ({', '.join(missing[:5])})")
         self.batch_manager = BucketBatchManager(bucketed, self.batch_size, num_timestep_buckets=num_timestep_buckets,
-                                                balance_buckets=self.balance_buckets)
+                                                balance_buckets=getattr(self, "balance_buckets", False))
         if self.tag_settings.active and self.variant_seed is not None:
             from fizgig.dataset.tag_variants import VariantPicker
             self.batch_manager.variants = VariantPicker(self.tag_settings, self.variant_seed)
@@ -1835,7 +1835,10 @@ class ImageDataset(torch.utils.data.Dataset):
         # always has (a trainer's own global draws follow on from it). Read on background loading's helper thread
         # (training/prefetch.py), the global state is handed over with the batch instead, and set when it is taken.
         rng = random.Random(self.seed + self.current_epoch)
-        self.batch_manager.shuffle(rng, epoch=max(0, self.current_epoch - 1), seed=self.seed)
+        if getattr(self.batch_manager, "balance_buckets", False):
+            self.batch_manager.shuffle(rng, epoch=max(0, self.current_epoch - 1), seed=self.seed)
+        else:
+            self.batch_manager.shuffle(rng)
         sink = getattr(_GLOBAL_RANDOM, "sink", None)
         if sink is None:
             random.setstate(rng.getstate())

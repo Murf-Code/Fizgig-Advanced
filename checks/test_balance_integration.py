@@ -57,3 +57,88 @@ def test_exposure_weights_reach_backward_coefficients():
     scaled.backward()
     assert torch.allclose(p.grad, torch.tensor([.25,.75]))
     assert coeff == [.25,.75] and kept == [0,1] and raw.item() == 2
+
+
+def test_native_cache_to_full_batches_and_epoch_replay(tmp_path):
+    from PIL import Image
+    from safetensors.torch import save_file
+    from fizgig.dataset.image_dataset import ImageDataset
+    from fizgig.training.epoch_order import generator_for_epoch
+
+    photo = tmp_path / "photos"
+    cache = tmp_path / "cache"
+    photo.mkdir()
+    cache.mkdir()
+    for i, size in enumerate([(800,800)] * 3 + [(800,704)] * 2 + [(640,800)] * 4):
+        p = photo / f"p{i:02}.png"
+        Image.new("RGB", size).save(p)
+        p.with_suffix(".txt").write_text("concept")
+
+    def dataset(balance, epoch):
+        ds = ImageDataset((992,992), ".txt", 4, 1, True, True,
+                          image_directory=str(photo), cache_directory=str(cache),
+                          architecture="anima", balance_buckets=balance)
+        ds.set_seed(42, SimpleNamespace(value=epoch))
+        return ds
+
+    native = dataset(False, 1)
+    geometry = {}
+    for res, items in native.retrieve_latent_cache_batches(1):
+        w, h = res
+        for it in items:
+            geometry[it.item_key] = res
+            save_file({f"latent_{h//8}x{w//8}": torch.zeros(16,h//8,w//8)}, it.latent_cache_path)
+            save_file({"cond__mock": torch.zeros(1,4)}, it.text_encoder_output_cache_path)
+    native.prepare_for_training()
+    assert native.num_train_items == 9
+    before = {p.name: p.stat().st_mtime_ns for p in cache.iterdir()}
+
+    def batches(epoch):
+        ds = dataset(True, epoch)
+        ds.prepare_for_training()
+        assert ds.num_train_items == 9 and len(ds) == 3
+        gen = torch.Generator()
+        generator_for_epoch(gen, 42, epoch-1)
+        order = torch.randperm(len(ds), generator=gen).tolist()
+        result = []
+        for i in order:
+            b = ds[i]
+            assert b["latents"].shape[0] == 4
+            assert len(b["item_keys"]) == len(b["balance_weights"]) == 4
+            assert len({geometry[k] for k in b["item_keys"]}) == 1
+            result.append((b["item_keys"], b["balance_weights"]))
+        return result
+
+    first = batches(1)
+    second = batches(2)
+    assert first == batches(1) and second == batches(2)
+    assert set(k for keys, _ in first+second for k in keys) == set(geometry)
+    assert before == {p.name: p.stat().st_mtime_ns for p in cache.iterdir()}
+
+
+def test_launch_geometry_and_queue_roundtrip(tmp_path, monkeypatch):
+    import toml
+    from fizgig.families import launch
+    from fizgig.families.registry import get
+    from fizgig.web import queue
+
+    keys = {"ENABLE_BUCKET": False, "SMART_BUCKETING": False, "BALANCE_BUCKETS": True}
+    monkeypatch.setattr(queue, "QUEUE_FILE", str(tmp_path / "queue.json"))
+    monkeypatch.setattr(queue, "_q", {"items": [], "held": False, "reason": "", "waiting": "",
+                                      "timer": None, "for_pause": False, "failed": [], "batch": False})
+    item = queue.add("krea2", keys, str(tmp_path), "balance", str(tmp_path))
+    queue.load()
+    assert queue.get(item["id"])["values"] == keys
+    assert queue.update(item["id"], "krea2", keys, str(tmp_path), "balance", str(tmp_path))
+    queue.load()
+    saved = queue.get(item["id"])["values"]
+    cfg = toml.loads(launch.dataset_toml(get("krea2"), {
+        **saved, "enable_bucket": False, "no_upscale": True, "megapixels": 1,
+        "BATCH_SIZE": "4", "image_folder": str(tmp_path)}))
+    assert cfg["general"]["enable_bucket"] is True
+    assert cfg["general"]["bucket_no_upscale"] is True
+    assert cfg["general"]["balance_buckets"] is True
+    assert not any("smart_bucket_plan" in d for d in cfg["datasets"])
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        launch.dataset_toml(get("krea2"), {**saved, "SMART_BUCKETING": True,
+            "megapixels": 1, "image_folder": str(tmp_path)})

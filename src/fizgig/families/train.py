@@ -2233,7 +2233,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     from fizgig.training import epoch_order as _epoch_order
     balance_bucket_layout = _epoch_order.layout(group) if balance_bucket_mode else None
     if balance_bucket_mode and resume_state_dir and _reg_meta.get("balance_bucket_layout") != balance_bucket_layout:
-        raise RuntimeError("Balance Buckets checkpoint inventory or batch size changed; restore the saved layout or start from LoRA weights.")
+        if _reg_meta.get("live_schedule_changed") and not _reg_meta.get("mid_epoch"):
+            logger.warning("[balance buckets] rebuilding rotation after live dataset changes; continuation is not trajectory-exact")
+        else:
+            raise RuntimeError("Balance Buckets checkpoint inventory or batch size changed; restore the saved layout or start from LoRA weights.")
     _saved_order = _reg_meta.get("epoch_order") or {}
     _saved_mid = _reg_meta.get("mid_epoch") or {}
     # Legacy staged mid-epoch states predate the independent low-resolution stream. Preserve their
@@ -2334,6 +2337,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     _launch = uuid.uuid4().hex[:12]      # this launch: a re-run of the same name is a new training share
     # what keeps this run on one GPU (the share's half would train without it), for the Helpers tab to say so
     _share_off = ("a fine-tune" if finetune else
+                  "Balance Buckets rotation" if balance_bucket_mode else
                   "a regularisation dataset" if any(getattr(ds, "is_reg", False) for ds in group.datasets) else
                   "Start at a smaller size" if low_loader is not None else
                   "Your subject and other people" if dop else

@@ -7207,6 +7207,9 @@ body:has(.caption-removal-backdrop){overflow:hidden}
 
 /* Keep cache preparation next to bucket settings, separated from the bucket-specific switches. */
 #tab-training .form-group[data-group="buckets"] > .form-group-rows { align-items:center; }
+#tab-training .form-group[data-group="buckets"] > .form-group-rows > .form-row:is([data-key="ENABLE_BUCKET"],[data-key="SMART_BUCKETING"],[data-key="BALANCE_BUCKETS"]) {
+  min-width:0; flex:0 0 auto;
+}
 #tab-training .form-group[data-group="buckets"] > .form-group-rows > .form-row[data-key="ENABLE_CACHE"] {
   border:0; border-left:1px solid var(--border); border-radius:0; padding:4px 0 4px 14px;
   background:transparent; box-shadow:none; flex:0 1 auto; align-self:center;

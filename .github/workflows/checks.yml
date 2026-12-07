@@ -36,8 +36,10 @@ jobs:
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -r checks/requirements.txt
           pip install bitsandbytes==0.50.2
-      - name: Smart Bucketing CPU regressions
-        run: python -m pytest --durations=10 -q checks/test_smart_bucketing.py checks/test_balance_buckets.py checks/test_balance_integration.py
+      - name: Smart and Balance Buckets CPU and toggle regressions
+        run: |
+          python -m pytest --durations=10 -q checks/test_smart_bucketing.py checks/test_balance_buckets.py checks/test_balance_integration.py
+          node checks/test_bucket_modes.cjs
       - name: Durable settings and recovery regressions
         run: python -m pytest -q checks/test_durable_user_data.py
       - name: Refined INT4 download and file discovery regressions
