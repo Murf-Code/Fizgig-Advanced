@@ -5059,6 +5059,8 @@ function webPasswordRows() {
   if (S.onPod) return [el("div", {class: "field-hint", text: "Password: this pod's FIZGIG_PASSWORD from the template, or the " +
     "one the pod made up and printed in its log on its first start."})];
   const P = S.pw;
+  const firewall = firewallRow();
+  S.firewallView = firewall;
   const input = el("input", {type: "password", class: "w-path", autocomplete: "new-password",
     placeholder: P.saved ? "saved - type a new one to replace it" : "8 characters or more"});
   const show = el("input", {type: "checkbox", onchange: () => { input.type = show.checked ? "text" : "password"; }});
@@ -5097,28 +5099,33 @@ function webPasswordRows() {
       P.saved = r.saved; P.changed = true; input.value = "";
       input.placeholder = P.saved ? "saved - type a new one to replace it" : "8 characters or more";
       say.textContent = (r.saved ? "Saved: restart Fizgig for it to apply. " : "Removed: restart Fizgig for it to apply. ") + base(); paint();
+      firewall.refreshFirewall();
     } catch (e) { say.textContent = e.message; }
   };
   input.addEventListener("change", () => input.value.trim() && save(input.value.trim()));
   say.textContent = base(); paint();
   return [el("div", {class: "field-row"}, el("span", {class: "field-label", text: "Password:"}), input,
-    el("label", {class: "checkbox-label"}, show, " Show"), remove, restart), say, links, firewallRow()];
+    el("label", {class: "checkbox-label"}, show, " Show"), remove, restart), say, links, firewall];
 }
 
 // Windows Firewall, on the computer Fizgig runs on: is Fizgig let through on this network, and a button that lets it
 // (our two rules, private networks only; Windows asks for an administrator's OK). A page from elsewhere gets nothing.
-let firewallPending = null;
-function firewallStatus() {
-  if (firewallPending) return firewallPending;
-  const pending = api("/api/lan/firewall");
+let firewallPending = null, firewallRevision = 0;
+function trackFirewall(pending) {
   firewallPending = pending;
   const clear = () => { if (firewallPending === pending) firewallPending = null; };
   pending.then(clear, clear);
   return pending;
 }
+function firewallStatus() {
+  if (firewallPending) return firewallPending;
+  const revision = firewallRevision;
+  return trackFirewall(api("/api/lan/firewall").then(d =>
+    revision === firewallRevision ? d : firewallStatus()));
+}
 function allowFirewall() {
-  firewallPending = null;
-  return api("/api/lan/firewall", {});
+  firewallRevision++;
+  return trackFirewall(api("/api/lan/firewall", {}));
 }
 function firewallRow() {
   const row = el("div", {class: "field-row", style: "display:none"});
@@ -22561,7 +22568,10 @@ function showTab(name) {
     const [py, wy] = name === "prefs" ? [0, 0] : S.tabScroll["tab-" + name] || [0, 0];   // Preferences: always its top
     restoreTabScroll(name,pane,py,wy);
   }
-  if (name === "prefs" && S.prefsDirty) renderPrefs();
+  if (name === "prefs") {
+    if (S.prefsDirty) renderPrefs();
+    else if (was?.id !== "tab-prefs") S.firewallView?.refreshFirewall();
+  }
   if (name === "captions") loadCaptions();
   if (name === "prep") loadPrep();
   if (name === "studio") studioOpen();
