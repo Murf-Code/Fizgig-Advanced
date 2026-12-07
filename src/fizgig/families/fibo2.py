@@ -11,7 +11,7 @@ so it loads in ComfyUI over the checkpoint.
 # Preferences point (the Hub cache under models--briaai--Fibo-2.0-dev/snapshots/...).
 _CANON = "briaai/Fibo-2.0-dev"
 
-from fizgig.training.optimizers import MUON_DEFAULT_ARGS
+from fizgig.training.optimizer_metadata import MUON_DEFAULT_ARGS
 from fizgig.families.description import (
     FamilyDescription,
     LoRAFormat,

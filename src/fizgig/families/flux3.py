@@ -4,7 +4,7 @@
 Sources: the model cards (huggingface.co/black-forest-labs/flux-3-image-klein, -base, -comfy) and the reference code
 (github.com/black-forest-labs/flux-3-image-klein, Apache-2.0).
 """
-from fizgig.training.optimizers import MUON_DEFAULT_ARGS
+from fizgig.training.optimizer_metadata import MUON_DEFAULT_ARGS
 from fizgig.families.description import FamilyDescription, LoRAFormat, ModelFile, SamplingSettings, TextEncoderBuild
 from fizgig.training import timestep_spread
 

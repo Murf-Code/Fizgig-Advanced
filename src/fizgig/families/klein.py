@@ -4,7 +4,7 @@ and Preferences keys, ComfyUI-compatible kohya keys like the original's, and its
 a fresh cache, never mixed with the original's). Facts are the original trainer's (training/trainer.py,
 klein/model_utils.py, networks/lora_klein.py), cited per value.
 """
-from fizgig.training.optimizers import MUON_DEFAULT_ARGS
+from fizgig.training.optimizer_metadata import MUON_DEFAULT_ARGS
 from fizgig.families.description import GENERAL_NEGATIVE, FamilyDescription, LoRAFormat, ModelFile, SamplingSettings
 from fizgig.training import timestep_spread
 

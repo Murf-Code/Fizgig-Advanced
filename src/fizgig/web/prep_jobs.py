@@ -12,8 +12,13 @@ import threading
 import time
 
 from fizgig.dataset import prep, prep_progress
-from fizgig.utils.image import flatten
 from fizgig.utils.upright import upright
+
+
+def flatten(image, background=(255, 255, 255)):
+    """Defer the tensor-backed image module until an actual Prep operation."""
+    from fizgig.utils.image import flatten as flatten_image
+    return flatten_image(image, background)
 
 _lock = threading.Lock()
 _job = {"state": "idle", "log": "", "folder": "", "started": 0.0}

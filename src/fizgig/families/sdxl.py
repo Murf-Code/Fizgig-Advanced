@@ -2,7 +2,7 @@
 Pony, RealVis and the rest load the same way). The checkpoint carries the UNet, VAE and both CLIP text encoders, so
 the VAE and text-encoder rows are optional overrides (ModelFile.inside). Driver: sdxl/driver.py.
 """
-from fizgig.training.optimizers import MUON_DEFAULT_ARGS
+from fizgig.training.optimizer_metadata import MUON_DEFAULT_ARGS
 from fizgig.families.description import FamilyDescription, FamilyOption, LoRAFormat, ModelFile, SamplingSettings
 from fizgig.training import timestep_spread
 

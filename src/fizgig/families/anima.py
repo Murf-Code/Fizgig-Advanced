@@ -4,7 +4,7 @@ adapter, Qwen3 0.6B text encoder, Qwen-Image VAE. Driver: anima/driver.py.
 Facts from the model card, ComfyUI's implementation and the trainers that support it (diffusion-pipe, sd-scripts,
 AI-Toolkit, OneTrainer), and community reports (Hugging Face discussions, note.com, the Japanese wikis), Oct 2026.
 """
-from fizgig.training.optimizers import MUON_DEFAULT_ARGS
+from fizgig.training.optimizer_metadata import MUON_DEFAULT_ARGS
 from fizgig.families.description import FamilyDescription, LoRAFormat, ModelFile, SamplingSettings, SpeedLoRA
 from fizgig.training import timestep_spread
 

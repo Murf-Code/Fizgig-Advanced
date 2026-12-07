@@ -5,7 +5,7 @@ Trains on photos and clips (24 fps, 4n + 1 frames) from the single files Vimoo s
 text, SigLIP for image-to-video, Wan 2.2's TI2V VAE and the distilled LoRA that renders in 12 steps. The model code is
 in fizgig/vimoo/ (a port of Vimoo's diffusers fork with the ComfyUI file's names, so the LoRA loads in ComfyUI).
 """
-from fizgig.training.optimizers import MUON_DEFAULT_ARGS
+from fizgig.training.optimizer_metadata import MUON_DEFAULT_ARGS
 from fizgig.families.description import (
     ClipSpec,
     FamilyDescription,

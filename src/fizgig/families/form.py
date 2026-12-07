@@ -254,7 +254,7 @@ _OPTIMIZER_UI_ORDER = tuple(OPTIMIZER_CHOICE_LABELS)
 
 
 def _optimizers():
-    from fizgig.training.optimizers import available_optimizers
+    from fizgig.training.optimizer_metadata import available_optimizers
     try:
         names = [name for name in available_optimizers(probe=False) if name != "soap"]
         order = {name: i for i, name in enumerate(_OPTIMIZER_UI_ORDER)}
@@ -1250,14 +1250,14 @@ def apply_preset(desc, values, preset, whole=False):
         if o.tab != "model" and o.key not in p and o.setting and o.setting in p:
             out[o.key] = p[o.setting]
     if str(p.get("OPTIMIZER_TYPE") or "").lower() == "puresoap":
-        from fizgig.training.optimizers import PURESOAP_DEFAULT_ARGS, PURESOAP_DEFAULT_LR
+        from fizgig.training.optimizer_metadata import PURESOAP_DEFAULT_ARGS, PURESOAP_DEFAULT_LR
         if not str(p.get("OPTIMIZER_ARGS") or "").strip():
             out["OPTIMIZER_ARGS"] = PURESOAP_DEFAULT_ARGS
         if not str(p.get("LEARNING_RATE") or "").strip():
             out["LEARNING_RATE"] = PURESOAP_DEFAULT_LR
         return out
     if "OPTIMIZER_ARGS" not in p:
-        from fizgig.training.optimizers import strip_muon_args, strip_polora_args, strip_prodigy_args
+        from fizgig.training.optimizer_metadata import strip_muon_args, strip_polora_args, strip_prodigy_args
         _opt_p = str(out.get("OPTIMIZER_TYPE") or "").strip().lower()
         _oa = str(out.get("OPTIMIZER_ARGS") or "")
         if _opt_p != "prodigy":
@@ -1266,7 +1266,7 @@ def apply_preset(desc, values, preset, whole=False):
             _oa = strip_muon_args(_oa)
         if _opt_p not in ("polora", "polaris_me"):
             _oa = strip_polora_args(_oa, _opt_p)        # LoRA-TSD keeps magnitude_scale
-        from fizgig.training.optimizers import LORA_TSD_ONLY_KEYS, SOAP_ONLY_KEYS, _strip_keys
+        from fizgig.training.optimizer_metadata import LORA_TSD_ONLY_KEYS, SOAP_ONLY_KEYS, _strip_keys
         for _own, _keys in (("soap", SOAP_ONLY_KEYS), ("lora_tsd", LORA_TSD_ONLY_KEYS)):
             if _opt_p != _own:
                 _oa = _strip_keys(_oa, "", _keys)
@@ -1595,7 +1595,7 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
         if str(values.get("OPTIMIZER_TYPE", "")).strip().lower() == "lora_tsd" and kind not in ("slider", "finetune"):
             notes["ADAPTIVE_LR"] = "LoRA-TSD adapts its real learning rate; magnitude_scale stays as set, and each step's change stays " \
                                    "capped by max_delta_norm times magnitude_scale."
-        from fizgig.training.optimizers import (
+        from fizgig.training.optimizer_metadata import (
             MUON_DEFAULT_ARGS, PRODIGY_DEFAULT_ARGS, strip_muon_args, strip_prodigy_args,
         )
         opt = str(values.get("OPTIMIZER_TYPE", "")).strip().lower()
@@ -1642,7 +1642,7 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
     elif opt == "adamw8bit_me":
         notes["OPTIMIZER_TYPE"] = OPTIMIZER_TYPE_TIPS[opt]
     elif opt == "puresoap":
-        from fizgig.training.optimizers import PURESOAP_DEFAULT_ARGS, puresoap_kwargs
+        from fizgig.training.optimizer_metadata import PURESOAP_DEFAULT_ARGS, puresoap_kwargs
         if not raw_args:
             force["OPTIMIZER_ARGS"] = PURESOAP_DEFAULT_ARGS
         notes["OPTIMIZER_TYPE"] = "PureSOAP: tested LR 0.00025, EMA 0.98. FP32 matrix factors; no full-model fine-tuning."

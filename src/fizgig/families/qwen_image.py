@@ -4,7 +4,7 @@ Facts from the phase-0 research (26 Sep 2026; full notes in the Desktop fizgig_f
 RESEARCH_qwen_image_2_1_*.md files). Sources are cited per value. Training entry points stay None until
 the family is trained through its driver (qwen_image21/driver.py) by the generic cache + train entry points.
 """
-from fizgig.training.optimizers import MUON_DEFAULT_ARGS
+from fizgig.training.optimizer_metadata import MUON_DEFAULT_ARGS
 from fizgig.families.description import (
     GENERAL_NEGATIVE, FamilyDescription, LoRAFormat, ModelFile, SamplingSettings, SpeedLoRA,
 )

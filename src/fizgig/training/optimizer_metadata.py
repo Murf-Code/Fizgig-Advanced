@@ -1,0 +1,227 @@
+"""Lightweight optimizer defaults, discovery and argument validation.
+
+Keep UI/schema consumers independent of PyTorch. Runtime probing remains opt-in
+via the same available_optimizers API; training re-exports these definitions.
+"""
+from __future__ import annotations
+
+import ast
+import importlib
+import importlib.util
+import math
+
+# Default Prodigy LoRA kwargs (auto-filled in the UI's Optimizer Args box when prodigy is selected,
+# and applied as defaults in create_optimizer unless overridden in Optimizer Args).
+PRODIGY_DEFAULT_ARGS = "decouple=True weight_decay=0.01 d_coef=1.0 use_bias_correction=True safeguard_warmup=True"
+PRODIGY_ONLY_KEYS = ("decouple", "d_coef", "use_bias_correction", "safeguard_warmup",
+                     "d0", "beta3", "growth_rate", "slice_p", "fsdp_in_use")
+
+# Default Muon LoRA kwargs (RMS-matched to AdamW so standard 1e-4..2e-4 LRs and schedulers apply).
+MUON_DEFAULT_ARGS = "adjust_lr_fn=match_rms_adamw weight_decay=0.01 momentum=0.95 nesterov=True ns_steps=5"
+MUON_ONLY_KEYS = ("adjust_lr_fn", "momentum", "nesterov", "ns_steps", "ns_coefficients")
+# PoLoRA's own Optimizer Args (fizgig/training/polora, Apache-2.0). The UI pre-fills magnitude_scale=3; other defaults live in
+# the Polora class. ns_steps is shared with Muon, so it is not stripped when switching between the two.
+POLORA_ONLY_KEYS = ("magnitude_scale", "curvature_beta", "beta1", "delta", "higham_iters", "compile",
+                    "decay_start", "decay_type", "log_norms_every")
+# SOAP's (fizgig/training/soap.py, MIT) and LoRA-TSD's (fizgig/training/lora_tsd.py, MIT) own Optimizer Args.
+# LoRA-TSD shares momentum and ns_steps with Muon: they're kept for it.
+SOAP_ONLY_KEYS = ("shampoo_beta", "precondition_frequency", "max_precond_dim", "merge_dims", "precondition_1d",
+                  "normalize_grads", "data_format", "correct_bias")
+LORA_TSD_ONLY_KEYS = ("ball_iters", "max_delta_norm", "ridge_eps", "balance", "zero_eps", "log_every",
+                      "research_r13", "tangent_lr_scale", "budget", "tangent_clip")
+# the Muon keys each pair-wise optimizer reads too (not stripped for it)
+_SHARED_MUON_KEYS = {"polaris_me": ("ns_steps",), "polora": ("ns_steps",), "lora_tsd": ("ns_steps", "momentum")}
+# PoLoRA's keys LoRA-TSD reads too (not stripped for it): magnitude_scale, pre-filled at 3 for both
+SHARED_POLORA_KEYS = {"lora_tsd": ("magnitude_scale",), "polaris_me": POLORA_ONLY_KEYS,
+                      "adafactor": ("beta1",)}
+
+
+def _strip_keys(raw: str, default_str: str, only_keys: tuple[str, ...]) -> str:
+    s = (raw or "").strip()
+    if not s or s == default_str:
+        return ""
+    kept, had_special = [], False
+    for tok in s.split():
+        key = tok.partition("=")[0].strip()
+        if key in only_keys:
+            had_special = True
+        else:
+            kept.append(tok)
+    if had_special and all(k.partition("=")[0].strip() == "weight_decay" for k in kept):
+        return ""
+    return " ".join(kept)
+
+
+def strip_prodigy_args(raw: str) -> str:
+    """Remove Prodigy-specific key=value tokens from an Optimizer Args string when switching to
+    another optimizer."""
+    return _strip_keys(raw, PRODIGY_DEFAULT_ARGS, PRODIGY_ONLY_KEYS)
+
+
+def strip_muon_args(raw: str) -> str:
+    """Remove Muon-specific key=value tokens from an Optimizer Args string when switching to
+    another optimizer."""
+    return _strip_keys(raw, MUON_DEFAULT_ARGS, MUON_ONLY_KEYS)
+
+
+def strip_polora_args(raw: str, to: str = "") -> str:
+    """Remove PoLoRA-specific key=value tokens from an Optimizer Args string when switching to
+    another optimizer (`to`: the one it switches to - LoRA-TSD keeps magnitude_scale)."""
+    keep = SHARED_POLORA_KEYS.get((to or "").strip().lower(), ())
+    return _strip_keys(raw, "", tuple(k for k in POLORA_ONLY_KEYS if k not in keep))
+
+
+# they never fall back to AdamW (#292)
+PURESOAP_DEFAULT_ARGS = "max_precond_dim=512 precondition_frequency=10 weight_decay=0.01"
+PURESOAP_DEFAULT_LR = "0.00025"
+PURESOAP_MAX_PRECOND = 3072
+NEW_OPTIMIZERS = ("prodigy", "muon", "muon_me", "automagic4", "polora", "polaris_me", "soap", "puresoap", "lora_tsd", "adamw_me", "lion_me", "ademamix_me", "adamw8bit_me")
+PAIR_OPTIMIZERS = ("polora", "polaris_me", "lora_tsd")     # trained as (down, up) pairs: polora_pairs(net), plain LoRA only
+
+# name -> (import to test, one-line description shown in the GUI/CLI help)
+# Removed by decision (2026-07-28): prodigy, came, adafactor — the "manage their own LR"
+# family. They fight Adaptive LR by design (prodigy wants lr=1.0 as a multiplier, adafactor
+# relative_step stores lr=None, came is an Adafactor variant), two of the three needed
+# external packages, and both prodigy and adafactor caused real bugs (silent AdamW fallback
+# at lr=1.0; TypeError against the adaptive watcher). Exotic optimizers remain available
+# via the full module.path.ClassName form.
+# Prodigy came back with #292 (@Murf-Code): vendored (fizgig/training/prodigy.py, no package),
+# Adaptive LR and the scheduler stand down for it (owns_its_rate), and it never falls back to
+# AdamW. CAME stays out; Adafactor came back at a fixed rate (#312, see its entry).
+_CATALOG = {
+    "adamw8bit":          ("bitsandbytes", "AdamW, 8-bit state (default — the validated recipe)"),
+    "adamw":              (None,           "AdamW, fp32 state, CUDA-fused where available"),
+    "adamw_me":           (None, "AdamW-ME — experimental bounded non-fused foreach groups (32 MiB); not a memory improvement over native fused AdamW"),
+    "lion_me":            ("bitsandbytes", "Lion-ME — experimental FP32 bounded packed dispatch (128 MiB), LR 0.000025"),
+    "ademamix_me":        ("bitsandbytes", "AdEMAMix-ME — experimental FP32 bounded packed dispatch (32 MiB), LR 0.00025"),
+    # Back 9 Nov 2026 (#312) at a FIXED rate (relative_step off, the rate is the Learning Rate box), so Adaptive LR
+    # and the scheduler drive it like any other: the old bugs came from relative_step's lr=None. Every full
+    # fine-tune trains on it by default.
+    "adafactor":          ("transformers",  "Adafactor - factored state, far smaller than AdamW's; the fine-tune default"),
+    "pagedadamw8bit":     ("bitsandbytes", "AdamW8bit that pages state to CPU under pressure"),
+    "ademamix8bit":       ("bitsandbytes", "AdEMAMix — second slow EMA, aimed at long runs"),
+    "pagedademamix8bit":  ("bitsandbytes", "AdEMAMix8bit with CPU paging"),
+    "lion8bit":           ("bitsandbytes", "Lion — sign updates; use ~1/10 the AdamW LR"),
+    # PoLoRA, vendored (fizgig/training/polora, Apache-2.0): trains each LoRA's down/up pair together.
+    # Sets its own step size from the Learning Rate (no scheduler, no Adaptive LR). Chris's runs: 2e-2 with
+    # magnitude_scale=2 to 3. Needs a plain LoRA (not LoKR).
+    "polora":             (None,           "PoLoRA - trains each down/up pair together, sets its own step size (no scheduler; Adaptive LR and per-image LR move its learning rate, magnitude_scale stays as set). LR 2e-2 with magnitude_scale=3 (pre-filled; 2.5-3 works well at LR 2e-2); its factor sizes are logged every 25 steps (log_norms_every=50 changes that)"),
+    # Ostris's Automagic v3, vendored (fizgig/training/automagic3.py, MIT). One learning rate per
+    # parameter group, nudged up while update signs hold steady and down while they alternate;
+    # the LR given is only its START (1e-6 is its own default). MiniMax H3 LoRA experiment,
+    # 17 Sep 2026 — unmeasured against the AdamW recipe until an A/B says otherwise.
+    "automagic3":         (None,           "Automagic v3 (Ostris) — sets its own learning rate from the update signs; "
+                                            "the LR box is its start, 1e-6 recommended. Experiment"),
+    # Automagic v4 (fizgig/training/automagic4.py, MIT): v3 plus a per-weight brake on the most
+    # sensitive weights and a rate controller that settles instead of annealing to zero.
+    "automagic4":         (None,           "Automagic v4 (Ostris) — like v3, sets its own learning rate, and evens "
+                                            "out how hard each weight is pushed; the LR box is its start, 1e-6 "
+                                            "recommended"),
+    "prodigy":            (None,           "Prodigy — estimates the learning rate itself; the Learning Rate box is "
+                                            "locked to 1.0 (a multiplier)"),
+    "muon_me":            (None, "Muon-ME — bounded FP32 momentum Muon; same LR as Muon; 128 MiB scratch estimate"),
+    "polaris_me":         (None, "Polaris-ME — bounded PoLoRA execution; LR 2e-2, magnitude_scale=3; 128 MiB scratch estimate"),
+    "muon":               (None,           "Muon — orthogonalized momentum, step size matched to AdamW's, so AdamW's "
+                                            "learning rates apply"),
+    # SOAP, vendored (fizgig/training/soap.py, MIT): Adam in the eigenbasis of Shampoo's preconditioner. A test option
+    # for the smaller models' LoRAs (Anima, SDXL) - two preconditioner matrices per weight, refreshed every 10 steps.
+    "puresoap":           (None, "PureSOAP — native SOAP with a bounded covariance dimension (512 by default), FP32 LoRA factors; start at LR 0.00025"),
+    "soap":               (None,           "SOAP - Adam run in Shampoo's eigenbasis; AdamW's learning rates apply. "
+                                            "Slower and heavier than AdamW - an experiment for smaller models (Anima, "
+                                            "SDXL)"),
+    # LoRA-TSD, adapted (fizgig/training/lora_tsd.py, MIT): spectral steepest descent on the rank-r tangent space of
+    # each down/up pair. An experiment next to PoLoRA; plain LoRA only. magnitude_scale scales each step and its
+    # cap, as PoLoRA's does (pre-filled at 3: at 1 the steps were too small to change the previews much).
+    "lora_tsd":           (None,           "LoRA-TSD - trains each down/up pair together by spectral descent on the "
+                                            "LoRA's own shape (an experiment next to PoLoRA). LR 5e-3 with "
+                                            "magnitude_scale=3 (pre-filled; it makes each step bigger, and the cap "
+                                            "on each step's change, max_delta_norm=0.1, grows with it). Adaptive LR "
+                                            "and per-image LR move its learning rate"),
+}
+
+DEFAULT_OPTIMIZER = "adamw8bit"
+
+# What a full fine-tune can train with (families/ft.py make_optimizer, one optimizer per weight at the fine-tune's
+# fixed rate), Adafactor first - the default. Muon, Prodigy and Automagic are LoRA optimizers: a fine-tune given one
+# trains with Adafactor and says so. The number is the optimizer state per GB of the window's bf16 weights, which
+# the fine-tune planner adds to each window (Adafactor's factored state is in every family's measured overhead).
+FT_OPTIMIZERS = {"adafactor": 0.0, "adamw8bit": 1.0, "pagedadamw8bit": 1.0, "ademamix8bit": 1.5,
+                 "pagedademamix8bit": 1.5, "lion8bit": 0.5, "adamw": 2.0, "cmuon": 1.0}
+FT_DEFAULT_OPTIMIZER = "adafactor"
+
+
+def ft_optimizer(name) -> str:
+    """The optimizer a fine-tune runs for this choice: itself when a fine-tune can use it, else Adafactor."""
+    n = str(name or "").strip().lower()
+    return n if n in FT_OPTIMIZERS else FT_DEFAULT_OPTIMIZER
+
+
+def available_optimizers(*, probe: bool = True) -> list[str]:
+    """Catalog entries with their backing package available.
+
+    UI discovery uses probe=False: check installation without loading optional
+    native libraries (notably bitsandbytes' ROCm runtime) merely to draw a combo.
+    Actual optimizer construction still imports and validates its implementation.
+    """
+    out = []
+    for name, (module, _desc) in _CATALOG.items():
+        if module is None:
+            out.append(name)
+            continue
+        try:
+            if probe:
+                importlib.import_module(module)
+            elif importlib.util.find_spec(module) is None:
+                continue
+            out.append(name)
+        except Exception:
+            pass
+    return out
+
+
+def describe(name: str) -> str:
+    key = name.lower()
+    if key == "adamw8bit_me":  # legacy saved runs only; not a selectable optimizer
+        key = "adamw8bit"
+    return _CATALOG.get(key, (None, "custom optimizer"))[1]
+
+
+def parse_optimizer_args(raw: str) -> dict:
+    """`"weight_decay=0.01 betas=0.9,0.99"` -> `{"weight_decay": 0.01, "betas": (0.9, 0.99)}`.
+
+    Values go through `ast.literal_eval`, so tuples, bools and None all survive; anything that
+    isn't a literal is kept as a plain string rather than being executed.
+    """
+    kwargs = {}
+    for tok in (raw or "").split():
+        if "=" not in tok:
+            raise ValueError(f"optimizer arg {tok!r} is not key=value")
+        key, value = tok.split("=", 1)
+        if value.lower() in ("true", "false"):
+            kwargs[key] = value.lower() == "true"
+            continue
+        try:
+            kwargs[key] = ast.literal_eval(value)
+        except (ValueError, SyntaxError):
+            kwargs[key] = value
+    return kwargs
+
+
+def puresoap_kwargs(raw: str = "") -> dict:
+    """The public bounded recipe: no silent stripping or unrestricted fallback."""
+    args = parse_optimizer_args(raw)
+    defaults = parse_optimizer_args(PURESOAP_DEFAULT_ARGS)
+    extra = set(args) - set(defaults)
+    if extra:
+        raise ValueError("PureSOAP accepts only max_precond_dim, precondition_frequency and weight_decay; "
+                         "unsupported: " + ", ".join(sorted(extra)))
+    args = {**defaults, **args}
+    cap, freq, decay = (args[k] for k in ("max_precond_dim", "precondition_frequency", "weight_decay"))
+    if type(cap) is not int or not 1 <= cap <= PURESOAP_MAX_PRECOND:
+        raise ValueError(f"PureSOAP max_precond_dim must be an integer from 1 to {PURESOAP_MAX_PRECOND}")
+    if type(freq) is not int or freq < 1:
+        raise ValueError("PureSOAP precondition_frequency must be a positive integer")
+    if type(decay) not in (float, int) or not math.isfinite(decay) or decay < 0:
+        raise ValueError("PureSOAP weight_decay must be finite and nonnegative")
+    args["weight_decay"] = float(decay)
+    return args

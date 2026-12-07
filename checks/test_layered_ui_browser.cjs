@@ -147,31 +147,63 @@ const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default
     await page.addStyleTag({content:fs.readFileSync(path.join(dir,"startup-pigeon.css"),"utf8")});
     const addHost=()=>{const host=document.createElement("div");host.id="startupPigeon";host.className="boot-pigeon";
       host.innerHTML='<pre class="boot-pigeon-fallback">ASCII fallback</pre>';document.body.append(host);};
+    // Real renderer and canvas, with a deterministic clock local to its timers.
+    await page.evaluate(()=>{
+      window.pigeonClock={now:0,pending:[]};
+      window.advancePigeon=ms=>{
+        const clock=window.pigeonClock;
+        clock.now+=ms;
+        clock.pending.splice(0).forEach(fn=>fn());
+        return clock.pending.length;
+      };
+    });
+    const mountPigeon=()=>page.addScriptTag({content:
+      "((setTimeout,performance)=>{"+renderer+"\n})(fn=>window.pigeonClock.pending.push(fn),{now:()=>window.pigeonClock.now});"});
+    const waitCanvas=()=>page.waitForFunction(()=>document.querySelectorAll("#startupPigeon canvas").length===1);
+    const pixels=()=>page.locator("#startupPigeon canvas").evaluate(n=>n.toDataURL());
     await page.evaluate(addHost);
-    await page.addScriptTag({content:renderer});
-    await page.waitForFunction(()=>document.querySelectorAll("#startupPigeon canvas").length===8);
+    await mountPigeon();
+    await waitCanvas();
     const frames=page.locator("#startupPigeon canvas");
+    assert.equal(await frames.count(),1);
     assert.equal(await frames.first().evaluate(n=>getComputedStyle(n).animationName),"none");
     assert.equal(await frames.first().evaluate(n=>getComputedStyle(n).opacity),"1");
-    assert.equal(await frames.nth(1).evaluate(n=>getComputedStyle(n).opacity),"0");
+    assert.deepEqual(await frames.first().evaluate(n=>[n.width,n.height]),[612,702]);
+    assert.equal(await page.locator("#startupPigeon .boot-pigeon-fallback").count(),0);
+    const first=await pixels();
+    await page.evaluate(()=>{window.firstPigeonCanvas=document.querySelector("#startupPigeon canvas");});
+    assert.equal(await page.evaluate(()=>window.advancePigeon(250)),1);
+    assert.equal(await pixels(),first,"reduced motion stays on the first frame");
     await page.emulateMedia({reducedMotion:"no-preference"});
-    assert.equal(await frames.first().evaluate(n=>getComputedStyle(n).animationDuration),"2s");
+    assert.equal(await page.evaluate(()=>window.advancePigeon(250)),1);
+    assert.notEqual(await pixels(),first,"animation advances");
+    assert.equal(await page.evaluate(()=>window.firstPigeonCanvas===document.querySelector("#startupPigeon canvas")),true);
+    assert.equal(await frames.count(),1);
     await page.emulateMedia({reducedMotion:"reduce"});
+    assert.equal(await page.evaluate(()=>window.advancePigeon(250)),1);
+    assert.equal(await pixels(),first,"reduced motion restores the first frame");
     await page.locator("#startupPigeon").evaluate(n=>n.remove());
+    assert.equal(await page.evaluate(()=>window.advancePigeon(250)),0,"removed host stops its animation");
     await page.evaluate(addHost);
     await page.evaluate(data=>{
       const embedded=document.createElement("script");embedded.type="application/json";embedded.id="startupPigeonData";
       embedded.textContent=JSON.stringify(data);document.body.append(embedded);
       window.savedPigeonFetch=window.fetch;window.fetch=()=>{throw Error("desktop must not fetch");};
     },JSON.parse(fs.readFileSync(path.join(dir,"pigeon-frames.json"),"utf8")));
-    await page.addScriptTag({content:renderer});
-    await page.waitForFunction(()=>document.querySelectorAll("#startupPigeon canvas").length===8);
+    await mountPigeon();
+    await waitCanvas();
+    assert.equal(await pixels(),first);
+    await page.locator("#startupPigeon").evaluate(n=>{n.hidden=true;});
+    assert.equal(await page.evaluate(()=>window.advancePigeon(250)),0,"hidden host stops its animation");
     await page.locator("#startupPigeon").evaluate(n=>n.remove());
     await page.evaluate(addHost);
     await page.evaluate(()=>{document.getElementById("startupPigeonData").textContent="malformed";});
-    await page.addScriptTag({content:renderer});
+    await mountPigeon();
     await page.evaluate(()=>Promise.resolve());
     assert.equal(await page.locator("#startupPigeon .boot-pigeon-fallback").count(),1);
+    assert.equal(await page.locator("#startupPigeon canvas").count(),0);
+    assert.equal(await page.evaluate(()=>window.pigeonClock.pending.length),0);
+    await page.evaluate(()=>{delete window.pigeonClock;delete window.advancePigeon;delete window.firstPigeonCanvas;});
     await page.evaluate(()=>{document.getElementById("startupPigeonData").remove();document.getElementById("startupPigeon").remove();
       window.fetch=window.savedPigeonFetch;delete window.savedPigeonFetch;});
   }

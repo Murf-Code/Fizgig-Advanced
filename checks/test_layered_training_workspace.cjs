@@ -338,7 +338,8 @@ assert.deepEqual(ux.trainingStatusText({running:true,state:"running",stage:"Trai
 assert.deepEqual(ux.trainingStatusText({running:true,state:"running",stage:"Training",validation_active:true,progress:{step:12,total_steps:100}}),["success","Validating · Step 12 / 100"]);
 assert.deepEqual(ux.trainingStatusText({running:true,state:"running",stage:"Cache Preparation",progress:{note:"Caching latents: 3 of 8"}}),["success","Caching latents: 3 of 8"]);
 assert.equal(ux.trainingStatusText({state:"failed"})[0],"error");
-assert.equal(ux.trainingStatusText({state:"paused",resume:true})[0],"warning");
+assert.deepEqual(ux.trainingStatusText({state:"paused",resume:true}),["success","Paused · Restore point saved"]);
+assert.deepEqual(ux.trainingStatusText({state:"paused",resume:false}),["warning","Paused"]);
 assert.equal(ux.trainingLogTone("ERROR:__main__:failed to load"),"error");
 assert.equal(ux.trainingLogTone("WARNING:__main__:cache mismatch"),"warning");
 assert.equal(ux.trainingLogTone("INFO:__main__:previous errors: 0"),"");

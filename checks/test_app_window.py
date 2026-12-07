@@ -505,3 +505,28 @@ console.log(JSON.stringify({gets,posts,builds}));
     out = subprocess.run(["node", "-e", harness + prefs + "}\n" + firewall + checks],
                          capture_output=True, text=True, check=True, timeout=10)
     assert json.loads(out.stdout) == {"gets": 1, "posts": 1, "builds": 1}
+
+def test_optimizer_metadata_and_family_discovery_do_not_import_torch(tmp_path):
+    """Real fresh interpreter: UI metadata must not load optimizer kernels."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    src = Path(__file__).resolve().parents[1] / "src"
+    env = dict(os.environ, PYTHONPATH=str(src))
+    code = """
+import sys
+from fizgig.training import optimizer_metadata as m
+from fizgig.families import registry, form
+from fizgig.web import prep_jobs
+assert registry.get('klein') is not None
+assert 'muon' in form._optimizers()
+assert 'muon_me' in m.available_optimizers(probe=False)
+assert m.parse_optimizer_args(m.MUON_DEFAULT_ARGS)['ns_steps'] == 5
+assert m.puresoap_kwargs()['max_precond_dim'] == 512
+assert 'torch' not in sys.modules
+assert 'fizgig.training.optimizers' not in sys.modules
+"""
+    result = subprocess.run([sys.executable, "-c", code], cwd=tmp_path,
+                            env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr

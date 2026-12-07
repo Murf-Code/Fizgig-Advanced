@@ -7,7 +7,7 @@ Sources: the model card, Tongyi's reference code, ComfyUI's implementation, AI-T
 """
 import dataclasses
 
-from fizgig.training.optimizers import MUON_DEFAULT_ARGS
+from fizgig.training.optimizer_metadata import MUON_DEFAULT_ARGS
 from fizgig.families.description import GENERAL_NEGATIVE, FamilyDescription, LoRAFormat, ModelFile, SamplingSettings
 from fizgig.training import timestep_spread
 
