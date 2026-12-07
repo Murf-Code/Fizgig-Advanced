@@ -3,6 +3,7 @@
 Events contain fixed milestone names, elapsed clocks and PID only. Each process
 buffers its own records and flushes a separate JSONL file at a phase boundary.
 """
+import atexit
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,8 @@ import uuid
 
 _enabled = os.environ.get("FIZGIG_STARTUP_PROFILE") == "1"
 _lock = threading.Lock()
+_write_lock = threading.Lock()
+_flush_pending = False
 _events = []
 _run = ""
 _deadline = time.monotonic() + 180
@@ -52,17 +55,44 @@ def mark(phase, *, duration_ms=None):
 def flush():
     if not _enabled:
         return
-    with _lock:
-        if not _events:
+    # Serialize file writes, but allow milestone collection during disk I/O.
+    with _write_lock:
+        with _lock:
+            pending = _events[:]
+            _events.clear()
+        if not pending:
             return
-        pending = _events[:]
         try:
             root = Path(__file__).resolve().parents[2]
             folder = Path(os.environ.get("FIZGIG_USER_DATA") or root / "user_data") / "logs" / "startup"
             folder.mkdir(parents=True, exist_ok=True)
-            # One file per process avoids cross-process append contention.
             with (folder / f"startup-{_run}-{os.getpid()}.jsonl").open("a", encoding="utf-8") as f:
-                f.writelines(json.dumps(row, separators=(",", ":")) + "\n" for row in pending)
-            del _events[:len(pending)]
+                f.writelines(json.dumps(row, separators=(",", ":")) + "\\n" for row in pending)
         except OSError:
-            pass  # optional diagnostics must never prevent startup
+            with _lock:
+                _events[:0] = pending
+                del _events[256:]
+
+
+def flush_async():
+    global _flush_pending
+    if not _enabled:
+        return
+    with _lock:
+        if _flush_pending:
+            return
+        _flush_pending = True
+
+    def worker():
+        global _flush_pending
+        try:
+            flush()
+        finally:
+            with _lock:
+                _flush_pending = False
+
+    threading.Thread(target=worker, daemon=True).start()
+
+
+if _enabled:
+    atexit.register(flush)
