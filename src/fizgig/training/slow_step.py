@@ -47,7 +47,7 @@ class SlowStepWatch:
         suggestion = (f"consider Blocks Swap {more}" if more > self.swap
                       else "consider a smaller batch or resolution")
         return (f"[vram] Training speed: {now:.1f} s/step. "
-                f"If VRAM stays tight, {suggestion}.")
+                f"Possible spill into system RAM. If VRAM stays tight, {suggestion}.")
 
 
 def warmup_line(now_s, start_s):
