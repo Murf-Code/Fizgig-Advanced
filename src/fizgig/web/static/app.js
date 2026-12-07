@@ -350,7 +350,12 @@ async function boot() {
   // can overlap (prefs can include hardware discovery). Keep all required data
   // available before rendering any controls.
   const [st, uploadRoot, pr] = await Promise.all([
-    api("/api/state"),
+    api("/api/state").then(async st => {
+      // Folder is known before hardware discovery/preferences finish.
+      S.imageFolder = st.image_folder || "";
+      await loadTrigger();
+      return st;
+    }),
     api("/api/upload/root").catch(() => null),
     api("/api/prefs"),
   ]);
@@ -378,7 +383,6 @@ async function boot() {
   S.capSaved = st.captions || {};
   S.prepSaved = st.prep || {};
   $("imageFolder").value = S.imageFolder;
-  await loadTrigger();
   for (const sel of document.querySelectorAll(".family-pick")) {     // Start's, Samples' and Training's: one choice
     sel.innerHTML = "";
     for (const f of S.schema.families) sel.append(el("option", {value: f.key, text: f.gui_label || f.display_name}));
@@ -22719,6 +22723,7 @@ notifyAppWindowReady();
 // The optional external splash is independent of bridge-health readiness.
 // Release it once the UI (or actionable login/error) has been painted.
 let startupVisible = false, startupHandoffSent = false, runtimeWatchStarted = false;
+let startupHandoffAttempts = 0;
 function startRuntimeWatch() {
   const a = window.pywebview?.api;
   if (!a?.runtime_heartbeat || runtimeWatchStarted) return;
@@ -22761,8 +22766,18 @@ function notifyStartupVisible() {
   const release = () => {
     if (startupHandoffSent) return;
     startupHandoffSent = true;
-    Promise.resolve(a.startup_visible()).catch(() => { startupHandoffSent = false; });
-    startRuntimeWatch();
+    startupHandoffAttempts++;
+    // Retry a transient bridge/marker error, but never add a minimum splash time.
+    const retry = () => {
+      startupHandoffSent = false;
+      if (startupHandoffAttempts < 5) setTimeout(notifyStartupVisible, 100);
+    };
+    try {
+      Promise.resolve(a.startup_visible()).then(ok => {
+        if (ok === false) retry();
+        else startRuntimeWatch();
+      }, retry);
+    } catch (e) { retry(); }
   };
   requestAnimationFrame(() => requestAnimationFrame(release));
   // Occluded WebView engines can throttle animation callbacks.
