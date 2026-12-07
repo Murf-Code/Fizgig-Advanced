@@ -1023,14 +1023,24 @@ def main():
                         threading.Thread(target=startup_profile.flush, daemon=True).start()
                 return ok
 
-            def startup_timings(self, timings):
+            def startup_profile_enabled(self):
+                return startup_profile.enabled()
+
+            def startup_timings(self, timings, event="menu-ready"):
                 if not startup_profile.enabled() or not isinstance(timings, dict):
                     return
-                for phase in ("boot", "schema", "settings", "family", "wiring", "paint"):
+                if event not in ("menu-ready", "login-visible", "login-complete", "error-visible", "handoff-ack"):
+                    return
+                startup_profile.mark("frontend." + event)
+                for phase in ("boot", "schema", "settings", "family", "wiring", "handoff",
+                              "render-start", "render-samples", "render-training", "render-preferences", "form-request"):
                     value = timings.get(phase)
                     if isinstance(value, (int, float)):
                         startup_profile.mark("frontend." + phase, duration_ms=value)
-                threading.Thread(target=startup_profile.flush, daemon=True).start()
+                startup_profile.flush_async()
+
+            def runtime_ready(self):
+                recovery.ready()
 
             def runtime_heartbeat(self, visible, tab="", metrics=None):
                 recovery.heartbeat(visible, tab, metrics)
