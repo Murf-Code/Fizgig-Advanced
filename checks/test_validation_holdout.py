@@ -121,12 +121,16 @@ def test_start_picks_your_images_or_about_a_tenth_and_says_so(tmp_path):
         return p, json.loads(files[str(tmp_path / "dataset_holdout.json")])
     assert form.DEFAULTS["VALIDATION_HOLDOUT"] is True and form.DEFAULTS["VALIDATION_LOSS"] is False
     p, h = plan()                                                   # on by default, validation loss off
-    assert h["how"] == "auto" and len(h["paths"]) == 1
+    assert h["how"] == "auto" and len(h["paths"]) == 2
     assert "holdout_file = " in p.dataset_toml
     cache = [s.cmd for s in p.stages if s.name == "Cache Preparation"][0]
     train = p.stages[-1].cmd
     assert "--holdout_cache" in cache and "--validation_loss" in train and "--validation_early_stop" not in train
-    assert any(ln.startswith("[validation] Hold-out: 1 picture(s) set aside") for ln in p.console)
+    assert any(ln.startswith("[validation] Hold-out: 2 picture(s) set aside") for ln in p.console)
+    p, h = plan(VALIDATION_EARLY_STOP=True)
+    assert "--validation_early_stop" in p.stages[-1].cmd
+    p, h = plan(VALIDATION_HOLDOUT=False, VALIDATION_LOSS=True)  # legacy training-only setup
+    assert not h["paths"] and "--validation_loss" in p.stages[-1].cmd
     p, h = plan(VALIDATION_PICKED=["p3.png", "p6.png"])             # your picked images are the hold-out
     assert h["how"] == "picked" and h["names"] == ["p3.png", "p6.png"]
     p, h = plan(VALIDATION_HOLDOUT=False)                           # off: an empty list, nothing in the TOML

@@ -2020,6 +2020,12 @@ function compactLearningHelp(r) {
   return {label, btn, box, refresh};
 }
 
+// The old fixed-only flag is retained for historical runs/presets, but there is just one visible switch.
+function validationImagesChecked(values) {
+  const on = v => !["false", "0", "off", "none", ""].includes(String(v ?? "").trim().toLowerCase());
+  return on(values.VALIDATION_HOLDOUT ?? true) || on(values.VALIDATION_LOSS);
+}
+
 function renderRow(r, compactSection = false) {
   // its kind sets its layout (style.css): boxes in the grid, switches as tiles, a choice of pills, files and notes
   // across the card - from the schema's row kind, so every model's form lays out the same way
@@ -2076,7 +2082,7 @@ function renderRow(r, compactSection = false) {
   const explain = !compactHelp && r.explain ? explainParts(r.explain) : null;
   if (r.kind === "check") {
     input = el("input", {type: "checkbox", id: "f_" + r.key, onchange: (e) => set(e.target.checked)});
-    input.checked = !!v;
+    input.checked = r.key === "VALIDATION_HOLDOUT" ? validationImagesChecked(S.values) : !!v;
     const lab = el("label", {class: "checkbox-label"}, input, " " + (compactHelp?.label || r.label));
     if (r.tip && !compactHelp) {                  // its explanation on hover (the ⓘ shows there is one), not a line under it
       lab.title = r.tip;
@@ -2749,6 +2755,7 @@ function onValue(r, val) {
   const wasVesper = r.key === "OPTIMIZER_TYPE" && isVesper(S.values);
   const prev = S.values[r.key];
   S.values[r.key] = val;
+  if (r.key === "VALIDATION_HOLDOUT") S.values.VALIDATION_LOSS = false; // explicit switch change replaces legacy mode
   if (r.key === "FAMILY_PREVIEW_SMALL") S.values._chosen_FAMILY_PREVIEW_SMALL = true;   // the person's own choice: kept
   if (r.key in POLORA_BOXES) {           // a PoLoRA box: its word in Optimizer Args (an empty box: PoLoRA's default)
     let v = r.key === "POLORA_COMPILE" ? (val ? "True" : "False") : String(val ?? "").trim();   // compile is on by default
@@ -2934,7 +2941,7 @@ function syncInputs(keys) {
       const a = choiceAlias(row, S.values[k]);
       if (a) S.values[k] = a;
     }
-    if (i.type === "checkbox") i.checked = !!S.values[k]; else i.value = S.values[k] ?? "";
+    if (i.type === "checkbox") i.checked = k === "VALIDATION_HOLDOUT" ? validationImagesChecked(S.values) : !!S.values[k]; else i.value = S.values[k] ?? "";
   }
   if (keys.includes("OPTIMIZER_ARGS") && !keys.includes("OPTIMIZER_TYPE")) {
     const i=$("f_OPTIMIZER_TYPE"), v=optimizerDisplayValue(S.values);
@@ -7480,8 +7487,8 @@ function valPicked(r) {
 function valPickRow(r, wrap) {
   const list = el("div", {class: "val-picks"});
   const clear = el("button", {class: "btn btn-sm", text: "Clear all", onclick: () => save([])});
-  const add = el("button", {class: "btn", text: "Pick images…", title: "Choose the training images to check (the Likeness picker: click to select or unselect, ✕ to close)",
-    onclick: () => likenessPicker({mode: "multi-toggle", title: "Validation loss: pick the training images to check",
+  const add = el("button", {class: "btn", text: "Pick images…", title: "Choose which images to validate",
+    onclick: () => likenessPicker({mode: "multi-toggle", title: "Pick validation images",
       picked: valPicked(r), onToggle: (names) => save(names)})});
   const draw = () => {
     const names = valPicked(r);
@@ -7491,7 +7498,7 @@ function valPickRow(r, wrap) {
       el("span", {class: "pair-name", text: n}),
       el("button", {class: "btn btn-sm pair-x", text: "✕", title: "Don't check this image",
         onclick: () => save(valPicked(r).filter((x) => x !== n))}))));
-    if (!names.length) list.append(el("span", {class: "field-hint", text: "None picked - Fizgig picks evenly from the main folder (Images to check)."}));
+    if (!names.length) list.append(el("span", {class: "field-hint", text: "None selected — Fizgig picks images automatically."}));
     clear.style.display = names.length ? "" : "none";
   };
   function save(names) { onValue(r, names); draw(); }

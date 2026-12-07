@@ -110,8 +110,11 @@ def test_form_and_command(tmp_path):
     rows = {r["key"]: r for sec in form.form(desc)["sections"] if sec["id"] == "validation" for r in sec["rows"]}
     assert rows["VALIDATION_EARLY_STOP"]["kind"] == "check" and form.DEFAULTS["VALIDATION_EARLY_STOP"] is False
     assert form.DEFAULTS["VALIDATION_PATIENCE"] == "3"
-    st = form.state(desc, {**form.DEFAULTS})
+    st = form.state(desc, {**form.DEFAULTS, "VALIDATION_HOLDOUT": False})
     assert {"VALIDATION_EARLY_STOP", "VALIDATION_PATIENCE"} <= set(st["disabled"])   # Image Validation off
+    st = form.state(desc, {**form.DEFAULTS})
+    assert "VALIDATION_EARLY_STOP" not in st["disabled"]
+    assert "VALIDATION_PATIENCE" in st["disabled"]
     st = form.state(desc, {**form.DEFAULTS, "VALIDATION_LOSS": True})
     assert "VALIDATION_EARLY_STOP" not in st["disabled"] and "VALIDATION_PATIENCE" in st["disabled"]
     st = form.state(desc, {**form.DEFAULTS, "VALIDATION_LOSS": True, "VALIDATION_EARLY_STOP": True})

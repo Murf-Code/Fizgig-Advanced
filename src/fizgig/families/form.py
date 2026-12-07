@@ -163,7 +163,7 @@ DEFAULTS = {
     "SAVE_LATER": False, "SAVE_UNTIL_EPOCH": "10", "SAVE_EVERY_AFTER": "1",
     "SEED": "42", "BLOCKS_SWAP": "Auto (detect from GPU)", "RESUME_TRAINING": "", "OPTIMIZER_TYPE": "adamw8bit",
     "OPTIMIZER_ARGS": "", "GRADIENT_ACCUMULATION": "1", "BATCH_SIZE": "1", "MAX_GRAD_NORM": "1.0", "LR_SCHEDULER": "constant",
-    "LR_WARMUP_STEPS": "", "VALIDATION_LOSS": False, "VALIDATION_IMAGES": "4", "VALIDATION_GROUPS": "1", "VALIDATION_TIMESTEPS": "4",
+    "LR_WARMUP_STEPS": "", "VALIDATION_LOSS": False, "VALIDATION_IMAGES": "2", "VALIDATION_GROUPS": "2", "VALIDATION_TIMESTEPS": "4",
     "VALIDATION_SEED": "42", "VALIDATION_EVERY_STEPS": "0", "VALIDATION_PICKED": [], "VALIDATION_HOLDOUT": True, "INT8_ROTATED_BACKWARD": False,
     "POLORA_MAGNITUDE": "", "POLORA_CURVATURE": "", "POLORA_COMPILE": True, "PURESOAP_BOUND": "512",
     "VALIDATION_EARLY_STOP": False, "VALIDATION_PATIENCE": "3",
@@ -1032,42 +1032,21 @@ def form(desc):
     # the fixed validation loss: its own collapsible card on the Samples tab, after the preview cards (its keys are
     # VALIDATION_*, so presets carry them as before - only SAMPLE_* stay out of presets)
     add("validation", "Image Validation", "samples", [
-        _row("VALIDATION_LOSS", "Fixed validation loss (a steadier loss line on the graph)", "check",
-             "Each check scores the same few training images with the same noise, so the number only moves when "
-             "the LoRA does. It goes down while the LoRA learns and turns back up when it starts to overcook. It "
-             "uses no extra memory and adds a few seconds a check. Off by default.", full=True),
-        _row("VALIDATION_PICKED", "Your images to check (optional)", "valpick", "Pick the training images to "
-             "check from your dataset, one at a time. None picked: Fizgig picks evenly from pictures in the main "
-             "training folder, not from subfolders (Images to check). With the hold-out on (below), these are the "
-             "pictures set aside.", default=[]),
-        _row("VALIDATION_IMAGES", "Images to check", hint="Used when you haven't picked any: picked evenly from "
-             "pictures in the main training folder (not subfolders), the same ones every check (and every run of "
-             "this dataset). With the hold-out on, Fizgig sets aside about a tenth of those pictures, up to this "
-             "many (for each group, with Validation groups below)."),
+        _row("VALIDATION_HOLDOUT", "Validation images", "check",
+             "Sets aside a few images and checks them consistently during training to help detect overfitting. "
+             "Off: all images train.", full=True),
+        _row("VALIDATION_PICKED", "Pick validation images (optional)", "valpick", default=[]),
+        _row("VALIDATION_IMAGES", "Images per group", hint="Maximum automatic picks per group. "
+             "Smaller datasets use fewer images."),
         _row("VALIDATION_GROUPS", "Validation groups", "choice",
-             "1 checks the images as one set, as it always has. 2 or 3 checks that many separate sets of Images to "
-             "check (Fizgig picks them for you, or deals your own picked images between them) and draws each set as "
-             "its own thin line on the loss graph, shifted onto the average so you can compare their shape (the hover "
-             "shows each group's real loss). If every line dips on the same epoch, the dip is real; if only one does, "
-             "that set just had a bad check. Early stop and Adaptive LR keep going by the "
-             "average. Each check takes that many times longer, and with the hold-out on up to a fifth of your "
-             "pictures are set aside.", ["1", "2", "3"], default="1"),
-        _row("VALIDATION_HOLDOUT", "Hold the validation images out of training", "check",
-             "On (default): a few pictures are set aside before the cache is made and never train, so validation "
-             "measures pictures the LoRA hasn't seen - it turns up when the LoRA starts to overcook instead of just "
-             "memorising. Your picked images are the ones set aside; none picked, Fizgig picks about a tenth from "
-             "the main training folder, not from subfolders (about a fifth with Validation groups; none for under 5 "
-             "pictures). They come back to the "
-             "dataset when the run stops, pauses or ends, and a resume "
-             "sets aside the same ones. Works with or without Fixed validation loss. Off: every picture trains.",
-             full=True),
+             "Separate groups help distinguish real changes from unusual results. More groups take longer to check.",
+             ["1", "2", "3"]),
         _row("VALIDATION_TIMESTEPS", "Noise levels per image", hint="Evenly spaced from low to high noise "
              "(4 = 0.125, 0.375, 0.625, 0.875)."),
         _row("VALIDATION_SEED", "Validation seed", hint="The fixed noise. Keep it the same to compare runs."),
         # one value as before (0 = each epoch, N = every N steps), shown as a choice: old runs load as they ran
         _row("VALIDATION_EVERY_STEPS", "How often to check", "valevery", "Every epoch checks once at the end of "
-             "each epoch (recommended). Every N steps checks that often instead, starting once each picked image "
-             "has come up in training.", default="0", n_default=str(VALIDATION_N_DEFAULT)),
+             "each epoch (recommended), or check every N steps.", default="0", n_default=str(VALIDATION_N_DEFAULT)),
         _row("BEST_CHECKPOINT_MODE", "Automatically keep best mid-epoch checkpoint", "choice",
              "Optional, separate from epoch saves and Save Now. Smoothed training loss considers the average "
              "of recent steps (individual batch lows are noisy). Fixed validation loss compares the same images "
@@ -1092,8 +1071,7 @@ def form(desc):
              "loss before the run stops (a tiny change, under 0.1%, doesn't count as better)."),
         _row("ADAPTIVE_LR_ON_VAL", "Adaptive LR: use validation loss", "check",
              "On (default): Adaptive LR uses both the validation loss and the training loss. Validation leads and "
-             "training loss confirms it. Off: it uses smoothed training loss only. Needs Fixed validation loss and "
-             "Adaptive LR on.", full=True),
+             "training loss confirms it. Off: uses training loss only.", full=True),
     ], collapsed=True)
     # the Training tab's order: what every run sets, then (after the Extras divider) the features you choose to use
     order = {sid: i for i, sid in enumerate(TRAINING_ORDER)}
@@ -1489,18 +1467,26 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
         notes["BEST_CHECKPOINT_MODE"] = ("Uses fixed validation measurements. When How often to check is "
                                           "Every epoch, Fizgig automatically checks at mid-epoch steps "
                                           "(about half an epoch or 100 steps, whichever is smaller).")
-    if not (_on("VALIDATION_LOSS") or _best_mode == "Fixed validation loss"):
-        # Early stop and the rolling validation-best mode can both enable validation.
-
+    # The unified switch is backed by hold-out. Legacy training-image validation and rolling best
+    # validation remain supported without rewriting saved runs or presets.
+    _held = launch.holdout_on(values)
+    _fixed = _on("VALIDATION_LOSS")
+    _validation = _held or _fixed or _best_mode == "Fixed validation loss"
+    if _fixed and not _held:
+        notes["VALIDATION_HOLDOUT"] = ("This saved setup checks training images. Switch off and back on "
+                                       "to use held-out images.")
+    elif not _held and _best_mode == "Fixed validation loss":
+        notes["VALIDATION_HOLDOUT"] = "Best checkpoint still checks training images."
+    if not _validation:
         disabled |= {"VALIDATION_EARLY_STOP", "VALIDATION_PATIENCE"}
-        tips["VALIDATION_EARLY_STOP"] = "Turn on Fixed validation loss first: early stop goes by it."
+        tips["VALIDATION_EARLY_STOP"] = "Turn on Validation images first."
     elif not _on("VALIDATION_EARLY_STOP"):
         disabled.add("VALIDATION_PATIENCE")
     if not desc.adaptive_lr:                            # no Adaptive LR on this model: nothing to judge
         hidden.add("ADAPTIVE_LR_ON_VAL")
-    elif not _on("VALIDATION_LOSS"):
+    elif not _validation:
         disabled.add("ADAPTIVE_LR_ON_VAL")
-        tips["ADAPTIVE_LR_ON_VAL"] = "Turn on Fixed validation loss first: without it Adaptive LR uses the training loss."
+        tips["ADAPTIVE_LR_ON_VAL"] = "Turn on Validation images first."
     elif not _on("ADAPTIVE_LR"):
         disabled.add("ADAPTIVE_LR_ON_VAL")
         tips["ADAPTIVE_LR_ON_VAL"] = "Turn on Adaptive LR (Learning Rate section) to use this."
@@ -1508,17 +1494,17 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
         disabled.add("VALIDATION_IMAGES")
         notes["VALIDATION_IMAGES"] = "Not used: your picked images are checked instead."
     from fizgig.training.val_pick import clamp_groups
-    _vg = clamp_groups(values.get("VALIDATION_GROUPS") or 1)
+    _vg = clamp_groups(values.get("VALIDATION_GROUPS", DEFAULTS["VALIDATION_GROUPS"]) or 1)
     _picks = len(picked_list(values.get("VALIDATION_PICKED")))
     if _vg > 1 and _picks:
         notes["VALIDATION_GROUPS"] = (f"Your {_picks} picked image(s) are dealt between the groups." if _picks >= _vg
                                       else f"Only {_picks} picked image(s): that many groups, one image each.")
     elif _vg > 1:
         try:
-            _per = max(1, int(str(values.get("VALIDATION_IMAGES") or "4").strip()))
+            _per = max(1, int(str(values.get("VALIDATION_IMAGES") or DEFAULTS["VALIDATION_IMAGES"]).strip()))
         except ValueError:
-            _per = 4
-        notes["VALIDATION_GROUPS"] = f"{_vg} groups of {_per} images: {_vg * _per} in all, {_vg}x the time a check takes."
+            _per = int(DEFAULTS["VALIDATION_IMAGES"])
+        notes["VALIDATION_GROUPS"] = f"{_vg} groups of {_per} images: {_vg * _per} in all, up to the dataset limit."
     poll = False                                  # something is under way (a download): the page asks again soon
     ck_turbo = False                              # previews on a preview checkpoint that takes the Turbo LoRA
     hidden |= ({"TURBO_MISSING"} if speed_file else

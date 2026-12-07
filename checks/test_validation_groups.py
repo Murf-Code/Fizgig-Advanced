@@ -222,10 +222,14 @@ def _flag(cmd, name):
 
 
 def test_form_row_and_default():
-    assert form.DEFAULTS["VALIDATION_GROUPS"] == "1"
+    assert form.DEFAULTS["VALIDATION_GROUPS"] == "2"
+    assert form.DEFAULTS["VALIDATION_IMAGES"] == "2"
     rows = {r["key"]: r for s in form.form(DESC)["sections"] for r in s["rows"]}
     row = rows["VALIDATION_GROUPS"]
-    assert row["kind"] == "choice" and row["choices"] == ["1", "2", "3"] and row["default"] == "1"
+    assert row["kind"] == "choice" and row["choices"] == ["1", "2", "3"] and row["default"] == "2"
+    assert rows["VALIDATION_IMAGES"]["default"] == "2"
+    assert rows["VALIDATION_HOLDOUT"]["label"] == "Validation images"
+    assert "VALIDATION_LOSS" not in rows
     assert "colour" not in row["hint"].lower() and "test" not in row["hint"].lower()
 
 
@@ -242,9 +246,9 @@ def test_command_line_carries_the_groups(tmp_path):
         st = _inputs(tmp_path, VALIDATION_LOSS=True, VALIDATION_GROUPS=val)
         cmd = launch.train_command(DESC, st, _Plan())
         assert _flag(cmd, "--validation_groups") == want, (val, want)
-        assert _flag(cmd, "--validation_images") == "4"
-    st = _inputs(tmp_path, VALIDATION_LOSS=True)                       # nothing set: the old default
-    assert _flag(launch.train_command(DESC, st, _Plan()), "--validation_groups") == "1"
+        assert _flag(cmd, "--validation_images") == "2"
+    st = _inputs(tmp_path, VALIDATION_LOSS=True)                       # new form default
+    assert _flag(launch.train_command(DESC, st, _Plan()), "--validation_groups") == "2"
 
 
 def test_holdout_pick_uses_the_groups(tmp_path):
