@@ -1012,8 +1012,9 @@ def main():
             def startup_visible(self):
                 """The real UI, login or startup error can now replace the native splash."""
                 from fizgig.web.startup_ready import ready
-                ready()
+                ok = ready()
                 recovery.ready()
+                return ok
 
             def runtime_heartbeat(self, visible, tab="", metrics=None):
                 recovery.heartbeat(visible, tab, metrics)
