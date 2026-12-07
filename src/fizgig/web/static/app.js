@@ -10527,6 +10527,7 @@ function drawTrainingLoss(d) {
   // Don't replace an actual graph control while the user is adjusting it.
   // A placeholder must never prevent the first real data or a different run.
   if (sameRun && !placeholder && (graph?.querySelector(".lg-settings[open]") || graph?.contains(document.activeElement) || graph?.matches(":hover"))) return;
+  const graphBegan = typeof performance !== "undefined" ? performance.now() : 0;
   const signature = JSON.stringify(d);
   if (sameRun && (host._lossSignature === signature && graph)) {host._lossData=d;return;}
   // Keep an in-progress entrance intact; the next poll can use the newer cached data.
@@ -10548,6 +10549,13 @@ function drawTrainingLoss(d) {
   host._lossSignature = signature;
   host._lossData = d;
   updateTrainingGraph(host._categoryState,d);
+  // Only measure actual reconstruction. Never change the graph's data,
+  // render quality or cadence to make the diagnostic number smaller.
+  if (graphBegan && typeof performance !== "undefined") {
+    const ms = performance.now() - graphBegan;
+    const perf = S.runtimeGraphPerf ||= {count:0,total:0,max:0};
+    perf.count++; perf.total += ms; perf.max = Math.max(perf.max,ms);
+  }
 }
 async function runLossTick(training) {
   const now = Date.now(), key=trainingGraphKey(S.run);
@@ -22716,7 +22724,16 @@ function startRuntimeWatch() {
   if (!a?.runtime_heartbeat || runtimeWatchStarted) return;
   runtimeWatchStarted = true;
   const heartbeat = () => {
-    try { Promise.resolve(a.runtime_heartbeat(!document.hidden, activeTab() || "")).catch(() => {}); }
+    try {
+      const graph = S.runtimeGraphPerf, vram = S.stats?.vram;
+      const metrics = {
+        stage: S.run?.stage || S.run?.state || "idle",
+        vram_used_mib: vram?.[0] / 2**20, vram_total_mib: vram?.[1] / 2**20,
+        graph_count: graph?.count || 0, graph_mean_ms: graph?.count ? graph.total / graph.count : 0,
+        graph_max_ms: graph?.max || 0
+      };
+      Promise.resolve(a.runtime_heartbeat(!document.hidden, activeTab() || "", metrics)).catch(() => {});
+    }
     catch (e) { /* renderer may be unavailable */ }
   };
   heartbeat();
