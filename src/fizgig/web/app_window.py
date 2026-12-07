@@ -510,7 +510,7 @@ def _stop(proc):
             pass
 
 
-def _unhook_requests():
+def _unhook_requests(recovery=None):
     """pywebview's WebView2 window passes every request the page makes through Python on the window's UI thread
     (for its request_sent / response_received events, which Fizgig doesn't use). A clip streams as many byte-range
     requests, so playing one froze the window - the pointer included - while it loaded. The hook is taken off as
@@ -574,6 +574,8 @@ def _unhook_requests():
                     reason = str(getattr(event, "Reason", "unknown"))
                     code = getattr(event, "ExitCode", None)
                     _log(f"[app] WebView2 ProcessFailed: kind={kind} reason={reason} exit={code}")
+                    if recovery is not None:
+                        recovery.request(kind)
                 except Exception:
                     pass
             try:
@@ -584,6 +586,21 @@ def _unhook_requests():
                 _log("[app] WebView2 ProcessFailed diagnostics installed")
             except Exception as exc:
                 _log(f"[app] WebView2 ProcessFailed diagnostics unavailable: {type(exc).__name__}: {exc}")
+            if recovery is not None:
+                try:
+                    from System.Windows.Forms import Keys
+                    def key_down(_control, e):
+                        if e.Control and e.Shift and e.KeyCode == Keys.R:
+                            e.Handled = True
+                            e.SuppressKeyPress = True
+                            recovery.request("manual", manual=True)
+                    self.form.KeyPreview = True
+                    self.form.KeyDown += key_down
+                    sender.KeyDown += key_down
+                    self._fizgig_recovery_key = key_down
+                    _log("[app] WebView2 host recovery shortcut installed")
+                except Exception as exc:
+                    _log(f"[app] WebView2 native shortcut unavailable: {type(exc).__name__}")
         except Exception as exc:
             _log(f"[app] WebView2 request hook setup failed: {type(exc).__name__}: {exc}")
         _text_menu(sender)
@@ -876,6 +893,10 @@ def main():
     fallback = [""]                       # why the window gave way to the browser, when it did
     startup_cancel = threading.Event()
     shutdown_authorized = [False]
+    from fizgig.web.desktop_recovery import DesktopRecovery, install_linux_hooks, session_diagnostics
+    recovery = DesktopRecovery(lambda target: window.load_url(target), webbrowser.open,
+                               lambda target: not _is_local(target, port) or is_fizgig(port), _log)
+    recovery.set_target(url)
 
     def wait_server(cancel=None):
         # Start the server as before, but wait off the GUI thread so the real window can paint.
@@ -916,7 +937,7 @@ def main():
         why = _windows_engine_problem()
         if why:
             raise RuntimeError(why)
-        _unhook_requests()
+        _unhook_requests(recovery)
         _downloads_remember_folder()
         # Unlike the normal Edge browser, the former app wrapper forcibly
         # disabled hardware video decoding. Keep Chromium's normal renderer
@@ -933,11 +954,10 @@ def main():
         _log("[app] WebView2 rendering: " + acceleration_warning(webview_args))
         if os.environ.get("FIZGIG_WEBVIEW2_NO_BLUR") == "1":
             _log("[app] DIAGNOSTIC: backdrop blur disabled in desktop WebView2 only")
-        if gpu_disabled(_prefs()):
-            _log("[app] App window GPU rendering DISABLED by explicit preference. "
-                 "This software path may significantly slow image scrolling.")
-        else:
-            _log("[app] App window GPU rendering enabled (default or explicit preference).")
+        disable_gpu = gpu_disabled(_prefs())
+        _log(f"[app] App window GPU disable requested={disable_gpu}; actual support depends on renderer.")
+        if own is not None:
+            _log(f"[app] owned server pid={own.pid}; port={port}")
 
         class Api:
             """What a page in the window - a pod's page included - can ask of it: to come back to this computer, and
@@ -953,6 +973,16 @@ def main():
                 """The real UI, login or startup error can now replace the native splash."""
                 from fizgig.web.startup_ready import ready
                 ready()
+                recovery.ready()
+
+            def runtime_heartbeat(self, visible, tab=""):
+                recovery.heartbeat(visible, tab)
+
+            def runtime_error(self, kind, line=0):
+                recovery.frontend_error(kind, line)
+
+            def runtime_recover(self):
+                return recovery.request("manual", manual=True)
 
             def home(self):
                 # after this call has returned to the page: pywebview hands the page a reply, and the page must
@@ -1028,6 +1058,7 @@ def main():
             if first != url:
                 home = url  # preserve app-key login when returning from the remembered pod
             navigated.set()
+            recovery.set_target(first)
             initial_page = {"url": first}
         elif direct_start:
             _log("[app] local server did not start; see the console with python fizgig.py --web")
@@ -1117,6 +1148,7 @@ def main():
                         "e.textContent='*,*::before,*::after{backdrop-filter:none!important;"
                         "-webkit-backdrop-filter:none!important}';document.head.append(e)})()")
                 cur = window.get_current_url() or ""
+                recovery.set_target(url if _is_local(cur, port) else cur)
                 if _is_local(cur, port):
                     window.set_title("Fizgig")
                     if left[0]:
@@ -1130,6 +1162,7 @@ def main():
                 # Remote pages may be older and lack the startup-visible bridge.
                 from fizgig.web.startup_ready import ready
                 ready()
+                recovery.ready()  # remote/older builds may not provide startup_visible
                 left[0] = cur.split("#")[0]
                 name = _pod_name(cur)
                 window.set_title(f"Fizgig — {name}")
@@ -1277,6 +1310,7 @@ def main():
                 if startup_cancel.is_set():
                     return
                 navigated.set()
+                recovery.set_target(first)
                 try:
                     window.load_url(first)
                 except Exception as exc:
@@ -1297,9 +1331,15 @@ def main():
                          "within 30 seconds (check for JavaScript or WebView2 startup errors)")
         threading.Thread(target=watchdog, daemon=True).start()
         profile = user_file("app_profile")
+        restore_hooks = (install_linux_hooks(webview, recovery, disable_gpu, _log)
+                         if sys.platform.startswith("linux") else lambda: None)
         try:
+            # Optional diagnostics run independently of initial UI paint.
+            threading.Thread(target=session_diagnostics, args=(_log,), daemon=True).start()
             webview.start(private_mode=False, storage_path=profile, icon=_icon(profile))
         finally:
+            restore_hooks()
+            recovery.close()
             startup_cancel.set()
             started.set()
         if fallback[0]:
@@ -1330,6 +1370,7 @@ def main():
             except KeyboardInterrupt:
                 pass
     finally:
+        recovery.close()
         if shutdown_authorized[0]:
             _stop(own)
         elif own is not None and own.poll() is None:
