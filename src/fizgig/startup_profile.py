@@ -67,7 +67,7 @@ def flush():
             folder = Path(os.environ.get("FIZGIG_USER_DATA") or root / "user_data") / "logs" / "startup"
             folder.mkdir(parents=True, exist_ok=True)
             with (folder / f"startup-{_run}-{os.getpid()}.jsonl").open("a", encoding="utf-8") as f:
-                f.writelines(json.dumps(row, separators=(",", ":")) + "\\n" for row in pending)
+                f.writelines(json.dumps(row, separators=(",", ":")) + "\n" for row in pending)
         except OSError:
             with _lock:
                 _events[:0] = pending
