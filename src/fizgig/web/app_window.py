@@ -693,9 +693,8 @@ _MUTEX = []
 
 def _one_window() -> bool:
     """Windows: one Fizgig window per Fizgig folder. Launched again while it's open, that window comes forward and
-    this launch ends (False). One still closing gets 15 s to go; one that never appeared (its WebView2 stuck, say,
-    on a profile the window before it hadn't let go of yet) is ended, so it can't keep a server - and an old
-    password - running unseen. True: carry on and open."""
+    this launch ends (False). One still closing gets 15 s to go. Never terminate
+    another desktop process tree: it may own active training. True: carry on and open."""
     if os.name != "nt":
         return True
     try:
@@ -743,11 +742,11 @@ def _one_window() -> bool:
             return False
         if k.WaitForSingleObject(h, 15000) in (0, 0x80):        # it was closing
             return mine()
-        if other:                                              # no window after all that: stuck, so ended
-            subprocess.run(["taskkill", "/PID", str(other), "/T", "/F"], capture_output=True,
-                           creationflags=0x08000000)
-            k.WaitForSingleObject(h, 5000)
-        return mine()
+        _log("[app] Another desktop host still owns the session; refusing to kill its process tree.")
+        port = saved_port(_prefs())
+        if is_fizgig(port):
+            webbrowser.open(f"http://127.0.0.1:{port}/")
+        return False
     except Exception:
         return True
 
