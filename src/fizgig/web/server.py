@@ -41,7 +41,7 @@ from fizgig.web import prep_jobs
 from fizgig.families import refmod
 from fizgig.web import studio
 from fizgig.web.port import PORT_DEFAULT, PORT_WALK, listening, on_pod, on_runpod, on_vast, saved_port
-from fizgig.web.schema import get_schema
+from fizgig.web.schema import get_schema, initial_schema, warm_startup_schema
 from fizgig.krea2.generation_attention import preference_available as sageattention_option
 
 logger = logging.getLogger("fizgig.web")
@@ -3911,7 +3911,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/notifications":
             return self.json(push_notifications.status())
         if path == "/api/schema":
-            return self.json({**get_schema(ref_dit_set=bool(pref_path(load_prefs(), "minimax_ref_dit"))),
+            return self.json({**initial_schema(ref_dit_set=bool(pref_path(load_prefs(), "minimax_ref_dit"))),
                               "logged_in": True, "outdated": _code_stamp() > _STARTED_CODE + 1})
         if path == "/api/pod/files_login":          # the sidebar pill: the file manager's login, for whoever is in
             from fizgig.web import pod_stop
@@ -6823,7 +6823,7 @@ def run_server(host, port=None, password=None, password_arg=False, open_browser=
         # more on a slow disk. Built now, while the window or browser opens, the page has it sooner (#249)
         def _warm():
             try:
-                get_schema(ref_dit_set=False)
+                warm_startup_schema(ref_dit_set=bool(pref_path(load_prefs(), "minimax_ref_dit")))
             except Exception:                      # the page's own ask says what's wrong
                 pass
         threading.Thread(target=_warm, daemon=True).start()
