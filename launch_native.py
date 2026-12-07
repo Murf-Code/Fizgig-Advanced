@@ -11,6 +11,12 @@ import time
 ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / 'src/fizgig/web/static'
 MODES = ('desktop', 'browser', 'headless')
+_profile = None
+
+
+def _profile_mark(phase):
+    if _profile is not None:
+        _profile.mark(phase)
 
 
 def default_mode():
@@ -63,6 +69,7 @@ def splash(proc, ready, desktop=False):
         import tkinter.font as tkfont
         data = json.loads((STATIC / 'pigeon-frames.json').read_text(encoding='utf-8'))
         window = tk.Tk()
+        _profile_mark("launcher.tk-ready")
     except Exception:
         return
     try:
@@ -138,7 +145,9 @@ def splash(proc, ready, desktop=False):
             window.destroy(); return
         start = time.monotonic()
         window.deiconify()
+        _profile_mark("launcher.splash-mapped")
         tick(); window.mainloop()
+        _profile_mark("launcher.splash-dismissed")
     except Exception:
         try: window.destroy()
         except Exception: pass
@@ -147,6 +156,15 @@ def splash(proc, ready, desktop=False):
 def main():
     if sys.argv[1:] == ['--prepared'] and 'FIZGIG_NATIVE_ARGS' in os.environ:
         return prepared()
+    global _profile
+    if os.environ.get("FIZGIG_STARTUP_PROFILE") == "1":
+        # Load the standalone stdlib profiler without importing Fizgig's ROCm
+        # initialization before the native launcher selects its GPU backend.
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("_native_startup_profile", ROOT / "src/fizgig/startup_profile.py")
+        _profile = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_profile)
+        _profile.mark("launcher.entry")
     parser = argparse.ArgumentParser(description='Fizgig Advanced native launcher')
     group = parser.add_mutually_exclusive_group()
     for mode in MODES:
@@ -154,18 +172,24 @@ def main():
     parser.add_argument('--no-splash', action='store_true')
     args, extra = parser.parse_known_args()
     mode = args.mode or default_mode()
+    _profile_mark("launcher.preferences-read")
     if mode == 'desktop' and extra:
         parser.error('Server options require --browser or --headless')
     env = dict(os.environ)
     env.pop('FIZGIG_SPLASH_READY', None)
     cmd = command(mode, extra)
-    if is_rocm():
+    rocm = is_rocm()
+    _profile_mark("launcher.backend-detected")
+    if rocm:
         env['FIZGIG_NATIVE_ARGS'] = json.dumps([mode, extra])
         if os.name == 'nt':
             cmd = [os.environ.get('COMSPEC', 'cmd.exe'), '/d', '/c', 'Launch Fizgig AMD.bat']
         else:
             cmd = ['bash', str(ROOT / 'launch_fizgig_amd.sh')]
     if mode == 'headless':
+        if _profile is not None:
+            _profile.mark("launcher.headless-exec")
+            _profile.flush()
         if os.name != 'nt':
             os.execvpe(cmd[0], cmd, env)
         return subprocess.call(cmd, cwd=ROOT, env=env, creationflags=subprocess.CREATE_NEW_CONSOLE)
@@ -180,8 +204,11 @@ def main():
         flags = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {'start_new_session': True}
         with log.open('ab') as output:
             proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=output, stderr=output, **flags)
+        _profile_mark("launcher.child-launched")
         if external_splash:
             splash(proc, ready, desktop=desktop_splash)
+        if _profile is not None:
+            _profile.flush()
         if proc.poll() not in (None, 0):
             raise RuntimeError('Fizgig could not start. See '+str(log))
     return 0
