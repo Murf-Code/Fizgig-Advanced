@@ -42,7 +42,12 @@ def test_form_row_and_greying(tmp_path):
     assert "validation loss" in on and "training loss" in on
     assert "training loss only" in off and "validation loss" not in off
     assert rows["ADAPTIVE_LR_ON_VAL"]["kind"] == "check" and form.DEFAULTS["ADAPTIVE_LR_ON_VAL"] is True
-    assert "ADAPTIVE_LR_ON_VAL" in form.state(desc, {**form.DEFAULTS, "ADAPTIVE_LR": True})["disabled"]
+    # Hold-out is now the default validation source. Explicitly disable both
+    # sources to exercise the no-validation case, and cover the new default.
+    assert "ADAPTIVE_LR_ON_VAL" in form.state(desc, {**form.DEFAULTS, "VALIDATION_HOLDOUT": False,
+        "VALIDATION_LOSS": False, "ADAPTIVE_LR": True})["disabled"]
+    assert "ADAPTIVE_LR_ON_VAL" not in form.state(desc, {**form.DEFAULTS, "VALIDATION_HOLDOUT": True,
+        "VALIDATION_LOSS": False, "ADAPTIVE_LR": True})["disabled"]
     assert "ADAPTIVE_LR_ON_VAL" in form.state(desc, {**form.DEFAULTS, "VALIDATION_LOSS": True})["disabled"]
     st = form.state(desc, {**form.DEFAULTS, "VALIDATION_LOSS": True, "ADAPTIVE_LR": True})
     assert "ADAPTIVE_LR_ON_VAL" not in st["disabled"]
