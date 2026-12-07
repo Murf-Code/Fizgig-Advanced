@@ -142,11 +142,11 @@ def _amd_gpu_row():
         return None
 
 
-def _has_nvidia():
+def _has_nvidia(rows=None):
     """An NVIDIA card on this machine (nvidia-smi lists one; ROCm's AMD fallback rows don't count)."""
     try:
         return any("nvidia" in str(g.get("name") or "").lower() or str(g.get("uuid") or "").startswith("GPU-")
-                   for g in list_gpus())
+                   for g in (list_gpus() if rows is None else rows))
     except Exception:
         return False
 
@@ -3923,6 +3923,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/prefs":
             from fizgig.web import pod_stop
             p = load_prefs()
+            gpus = list_gpus()
             return self.json({"models": {k: str(p.get(k) or "") for d in training_families()
                                          for k in form.model_keys(d)},
                               "cache_dir": str(p.get("cache_dir") or ""),
@@ -3945,14 +3946,14 @@ class Handler(BaseHTTPRequestHandler):
                               # the launch tip to turn off CUDA Sysmem Fallback: Windows with an NVIDIA card (nvidia-smi
                               # answers), until Don't show this again
                               "sysmem_tip": sys.platform == "win32" and str(p.get("sysmem_tip_hidden") or "") != "1"
-                              and _has_nvidia(),
+                              and _has_nvidia(gpus),
                               "qt_disable_gpu": __import__("fizgig.web.webview2_performance", fromlist=["gpu_disabled"]).gpu_disabled(p),
                               # the app window's GPU switch: Linux's (Qt WebEngine) and Windows' (WebView2) windows
                               "qt_gpu_option": sys.platform.startswith("linux") or sys.platform == "win32",
                               "launch_mode": p.get("launch_mode") if p.get("launch_mode") in ("desktop", "browser", "headless") else "desktop",
                               "password_env": bool(os.environ.get("FIZGIG_PASSWORD")) or getattr(self, "password_arg", False),
                               "lan_ip": __import__("fizgig.web.port", fromlist=["x"]).lan_ip(),
-                              "cuda_device": str(p.get("cuda_device") or ""), "gpus": list_gpus(),
+                              "cuda_device": str(p.get("cuda_device") or ""), "gpus": gpus,
                               "pod": {"stop_when_done": str(p.get("runpod_stop_when_done") or "0") == "1",
                                       "key_saved": bool(str(p.get("runpod_api_key") or "").strip()),
                                       "key_env": bool((os.environ.get("RUNPOD_STOP_API_KEY") or "").strip()),
