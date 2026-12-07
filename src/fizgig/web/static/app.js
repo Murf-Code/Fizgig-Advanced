@@ -22762,9 +22762,9 @@ function startRuntimeWatch() {
 function notifyStartupVisible() {
   startupVisible = true;
   const a = window.pywebview && window.pywebview.api;
-  if (!a || !a.startup_visible || startupHandoffSent) return;
+  if (!a || !a.startup_visible || startupHandoffSent || startupHandoffAttempts >= 5) return;
   const release = () => {
-    if (startupHandoffSent) return;
+    if (startupHandoffSent || startupHandoffAttempts >= 5) return;
     startupHandoffSent = true;
     startupHandoffAttempts++;
     // Retry a transient bridge/marker error, but never add a minimum splash time.
@@ -22775,7 +22775,7 @@ function notifyStartupVisible() {
     try {
       Promise.resolve(a.startup_visible()).then(ok => {
         if (ok === false) retry();
-        else startRuntimeWatch();
+        startRuntimeWatch();
       }, retry);
     } catch (e) { retry(); }
   };
