@@ -302,7 +302,8 @@ assert.equal(S.values.OPTIMIZER_ARGS,"max_precond_dim=96 precondition_frequency=
 onValue({key:"OPTIMIZER_TYPE"},"adamw");
 assert.equal(S.values.OPTIMIZER_ARGS,"");
 """
-    subprocess.run(["node","-e",helpers+"\n"+body+"\n"+harness],check=True)
+    bucket_helpers = app[app.index("const BUCKET_MODE_KEYS="):start]
+    subprocess.run(["node","-e",helpers+"\n"+bucket_helpers+"\n"+body+"\n"+harness],check=True)
 
 
 def test_public_vram_estimate_tracks_eligible_axes(monkeypatch):
