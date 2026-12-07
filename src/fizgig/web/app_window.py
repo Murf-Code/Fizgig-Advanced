@@ -26,7 +26,7 @@ from fizgig.web.port import free_from, is_fizgig, listening, saved_port
 
 from fizgig.user_data import user_file  # noqa: E402  (Fizgig's own files: user_data/)
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
-from fizgig import user_data  # noqa: E402
+from fizgig import user_data, startup_profile  # noqa: E402
 PREFS_FILE = user_data.PREFS_FILE
 
 
@@ -922,6 +922,7 @@ def main():
             port = free_from(port + 1) or port
         key = secrets.token_urlsafe(24)
         own = _start_server(port, key)
+    startup_profile.mark("desktop.server-selected")
     url = f"http://127.0.0.1:{port}/" + (f"?app_key={key}" if key else "")
     home = f"http://127.0.0.1:{port}/"
     fallback = [""]                       # why the window gave way to the browser, when it did
@@ -940,6 +941,7 @@ def main():
             if cancel is not None and cancel.is_set():
                 return False
             if is_fizgig(port):
+                startup_profile.mark("desktop.http-identity-confirmed")
                 return True
             if own is None or own.poll() is not None:
                 break
@@ -1008,13 +1010,27 @@ def main():
                 if not page_ready.is_set():
                     _log("[app] desktop page acknowledged the WebView2 bridge")
                 page_ready.set()
+                startup_profile.mark("desktop.bridge-ready")
 
             def startup_visible(self):
                 """The real UI, login or startup error can now replace the native splash."""
                 from fizgig.web.startup_ready import ready
                 ok = ready()
                 recovery.ready()
+                if ok:
+                    startup_profile.mark("desktop.splash-acknowledged")
+                    if startup_profile.enabled():
+                        threading.Thread(target=startup_profile.flush, daemon=True).start()
                 return ok
+
+            def startup_timings(self, timings):
+                if not startup_profile.enabled() or not isinstance(timings, dict):
+                    return
+                for phase in ("boot", "schema", "settings", "family", "wiring", "paint"):
+                    value = timings.get(phase)
+                    if isinstance(value, (int, float)):
+                        startup_profile.mark("frontend." + phase, duration_ms=value)
+                threading.Thread(target=startup_profile.flush, daemon=True).start()
 
             def runtime_heartbeat(self, visible, tab="", metrics=None):
                 recovery.heartbeat(visible, tab, metrics)
@@ -1382,6 +1398,7 @@ def main():
         try:
             # Optional diagnostics run independently of initial UI paint.
             threading.Thread(target=session_diagnostics, args=(_log,), daemon=True).start()
+            startup_profile.mark("desktop.webview-start")
             webview.start(private_mode=False, storage_path=profile, icon=_icon(profile))
         finally:
             restore_hooks()
