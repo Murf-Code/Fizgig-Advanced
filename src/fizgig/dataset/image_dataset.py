@@ -1227,7 +1227,7 @@ class ImageDataset(torch.utils.data.Dataset):
             "num_repeats": self.num_repeats,
             "enable_bucket": bool(self.enable_bucket),
             "bucket_no_upscale": bool(self.bucket_no_upscale),
-            **({"smart_bucketing": True} if self.smart_bucket_plan is not None else {}),
+            **({"smart_bucketing": True} if getattr(self, "smart_bucket_plan", None) is not None else {}),
         }
         if self.image_directory is not None:
             metadata["image_directory"] = os.path.basename(self.image_directory)
@@ -1469,7 +1469,7 @@ class ImageDataset(torch.utils.data.Dataset):
 
     @staticmethod
     def latent_cache_matches_reso(cache_file: str, bucket_reso: Tuple[int, int],
-                                  architecture: str) -> Optional[bool]:
+                                  architecture: str, *, strict_still: bool = False) -> Optional[bool]:
         """Does the cached latent inside `cache_file` match `bucket_reso` (pixel w, h)?
 
         The cache FILENAME encodes the original image size, which never changes — so a cache
@@ -1493,6 +1493,18 @@ class ImageDataset(torch.utils.data.Dataset):
             from safetensors import safe_open
             with safe_open(cache_file, framework="pt") as f:
                 keys = list(f.keys())
+                if strict_still:
+                    h, w = int(bucket_reso[1]) // factor, int(bucket_reso[0]) // factor
+                    main = [k for k in keys if k.startswith("latent_") and not k.startswith("latent_control_")]
+                    # Some photo drivers retain a singleton frame dimension. Accept
+                    # its explicit H,W order, not a transposed or multi-frame latent.
+                    if len(main) != 1:
+                        return False
+                    k = main[0]
+                    shape = tuple(f.get_slice(k).get_shape())
+                    return (k in (f"latent_{h}x{w}", f"latent_1x{h}x{w}")
+                            and (len(shape) == 3 or (len(shape) == 4 and shape[1] == 1))
+                            and shape[-2:] == (h, w))
         except Exception:
             return None
         expected = {int(bucket_reso[0]) // factor, int(bucket_reso[1]) // factor}
@@ -1610,8 +1622,9 @@ class ImageDataset(torch.utils.data.Dataset):
                 # A cache written at a different Target Megapixels has the SAME filename (it
                 # encodes the original size, not the bucket) — training on it would silently run
                 # at the old resolution. Skip it and tell the user to re-run cache preparation.
-                _reso_ok = self.latent_cache_matches_reso(cache_file, bucket_reso, self.architecture)
-                if _reso_ok is False:
+                _reso_ok = (self.latent_cache_matches_reso(cache_file, bucket_reso, self.architecture, strict_still=True)
+                            if smart is not None else self.latent_cache_matches_reso(cache_file, bucket_reso, self.architecture))
+                if _reso_ok is False or (smart is not None and _reso_ok is not True):
                     skipped_wrong_reso += 1
                     continue
                 if _reso_ok == "smaller":

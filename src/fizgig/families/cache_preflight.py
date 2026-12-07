@@ -58,7 +58,7 @@ def _metadata(path):
         return None, ()
 
 
-def _latent_ok(path, source, stamp, bucket, arch, vae_stamp):
+def _latent_ok(path, source, stamp, bucket, arch, vae_stamp, *, strict_still=False):
     md, keys = _metadata(path)
     if md is None or not any(k.startswith("latent_") and not k.startswith("latent_control_") for k in keys):
         return False
@@ -83,6 +83,8 @@ def _latent_ok(path, source, stamp, bucket, arch, vae_stamp):
         except OSError:
             return False
     # Same validation as the encoder's --skip_existing, including patch/latent factor.
+    if strict_still:
+        return ImageDataset.latent_cache_matches_reso(path, bucket, arch, strict_still=True) is True
     return ImageDataset.latent_cache_matches_reso(path, bucket, arch) is True
 
 
@@ -157,7 +159,8 @@ def scan(desc, toml_text, *, held_paths=None, vae_model="", text_model=""):
                 expected_text.add(os.path.normcase(os.path.normpath(txt)))
                 caption = read_caption(os.path.splitext(source)[0] + ext).strip()
                 count += 1
-                if not _latent_ok(lat, source, stamp, bucket, desc.arch_id, latent_stamp):
+                if not _latent_ok(lat, source, stamp, bucket, desc.arch_id, latent_stamp,
+                                  strict_still=smart is not None and stem not in held):
                     stale_lat += 1
                 if not _text_ok(txt, caption, desc.arch_id, txt_stamp):
                     stale_text += 1

@@ -11,7 +11,7 @@ from fizgig.dataset import smart_bucketing as sb
 
 def pictures(tmp_path):
     paths = []
-    for i, size in enumerate([(800, 800)] * 8 + [(800, 704), (816, 704), (832, 704), (848, 704)]):
+    for i, size in enumerate([(800, 800)] * 8 + [(800, 704), (816, 704), (832, 704), (848, 720)]):
         path = tmp_path / f"p{i:02}.png"
         Image.new("RGB", size).save(path)
         path.with_suffix(".txt").write_text("concept")
@@ -83,6 +83,12 @@ def test_actual_cache_geometry_and_holdout(tmp_path):
     assert len(ds) == sb.report(p)[1]["steps"]
     assert ds.num_train_items == len(paths)
     # A missing optimized latent must not silently drop a training image.
-    next(cache.glob("*_anima.safetensors")).unlink()
+    # A transposed tensor is not compatible even when both dimensions are present.
+    key = "p08"
+    w, h = actual[key]
+    latent = next(cache.glob(f"{key}_*_anima.safetensors"))
+    save_file({f"latent_{w//8}x{h//8}": torch.zeros(16,w//8,h//8)}, str(latent))
+    assert not ImageDataset.latent_cache_matches_reso(str(latent), (w,h), "anima", strict_still=True)
+    latent.unlink()
     with pytest.raises(ValueError, match="lack compatible caches"):
         ds.prepare_for_training()
