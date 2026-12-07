@@ -305,7 +305,7 @@ def test_runtime_diagnostics_accept_only_bounded_metrics():
     r.close()
 
 
-def test_desktop_import_does_not_import_server_or_torch():
+def test_desktop_import_does_not_import_server_or_torch(tmp_path):
     import os
     import subprocess
     import sys
@@ -314,11 +314,13 @@ def test_desktop_import_does_not_import_server_or_torch():
     env = dict(os.environ, PYTHONPATH=str(root / "src"))
     env.pop("FIZGIG_GPU_BACKEND", None)  # ROCm has intentional GPU setup
     result = subprocess.run([sys.executable, "-c",
-        "import sys; from fizgig.web.app_window import main; "
+        "import sys, pathlib, fizgig; "
+        "assert pathlib.Path(fizgig.__file__).resolve().parent == pathlib.Path(__import__('os').environ['PYTHONPATH']) / 'fizgig'; "
+        "from fizgig.web.app_window import main; "
         "assert 'fizgig.web.server' not in sys.modules; "
         "assert 'torch' not in sys.modules; "
         "from fizgig.web import main as web; assert callable(web)"],
-        env=env, cwd=root, capture_output=True, text=True, timeout=30)
+        env=env, cwd=tmp_path, capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
 
 
