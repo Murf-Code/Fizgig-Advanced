@@ -299,9 +299,9 @@ def test_group_lines_shift_onto_the_average_and_keep_the_real_loss():
     js = open(os.path.join(ROOT, "web", "static", "app.js"), encoding="utf-8").read()
     assert "shifted onto the " in js and "average to compare their shape" in js
     assert "offset to the average" in js
-    # the form help and the training notes agree
+    # The setup hint describes the groups; the graph itself explains the overlay.
+    # Do not tie the numerical regression below to exact setup-help prose.
     form_src = open(os.path.join(ROOT, "families", "form.py"), encoding="utf-8").read()
-    assert "shifted onto the average so you can compare their shape" in form_src
     assert "under the average" not in form_src
     start = js.index("function valSections(val)")
     end = js.index("function vgMark(")
