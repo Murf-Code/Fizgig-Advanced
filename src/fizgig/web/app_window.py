@@ -1020,7 +1020,7 @@ def main():
                 if ok:
                     startup_profile.mark("desktop.splash-acknowledged")
                     if startup_profile.enabled():
-                        threading.Thread(target=startup_profile.flush, daemon=True).start()
+                        startup_profile.flush_async()
                 return ok
 
             def startup_profile_enabled(self):
@@ -1422,6 +1422,8 @@ def main():
         if not shutdown_authorized[0]:
             raise RuntimeError("the native interface exited without an acknowledged Quit")
     except Exception as e:
+        startup_profile.mark("desktop.browser-fallback")
+        startup_profile.flush_async()
         # no engine here (a Linux machine without GTK/WebKit or Qt, Windows without WebView2) or a window that never
         # showed the page: the browser, and how to get the window
         how = (f"For the window, install (or reinstall) Microsoft Edge WebView2 Runtime: {WEBVIEW2_URL}"
@@ -1445,6 +1447,8 @@ def main():
             except KeyboardInterrupt:
                 pass
     finally:
+        startup_profile.mark("desktop.exit")
+        startup_profile.flush_async()
         recovery.close()
         if shutdown_authorized[0]:
             _stop(own)
