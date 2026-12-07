@@ -21,7 +21,6 @@ import json
 import os
 import random
 import re
-from fizgig.utils.image import flatten
 from fizgig.utils.upright import open_upright
 
 from fizgig.dataset.caption_file import read_caption
@@ -350,6 +349,7 @@ def build(subjects, ext=".txt", seed=42, log=print, face_first=True):
     training photo next to a stranger, side at random, the caption stranger-first with the fused trigger). The
     training photo's half: see _picks. Rebuilt only when what it was built from changes."""
     from PIL import Image
+    from fizgig.utils.image import flatten
     people = strangers()
     faces = _Faces(log)
     for s in subjects:
