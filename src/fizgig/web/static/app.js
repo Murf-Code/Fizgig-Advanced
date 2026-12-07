@@ -342,8 +342,14 @@ document.addEventListener("error", (e) => {
 }, true);
 
 // ---- start-up ----------------------------------------------------------------------------------------------
+let startupTimings = {};
+function startupClock() { return typeof performance !== "undefined" ? performance.now() : 0; }
 async function boot() {
+  const began = startupClock();
+  let phase = began;
   try { S.schema = await api("/api/schema"); } catch (e) { if (e.message === "login") return; throw e; }
+  startupTimings.schema = startupClock() - phase;
+  phase = startupClock();
   // Fizgig was updated while this web UI kept running the old server: some new parts won't work until it restarts
   $("outdatedBanner").style.display = S.schema.outdated ? "" : "none";
   // Schema is the authentication gate. Once it succeeds, these independent reads
@@ -359,6 +365,8 @@ async function boot() {
     api("/api/upload/root").catch(() => null),
     api("/api/prefs"),
   ]);
+  startupTimings.settings = startupClock() - phase;
+  phase = startupClock();
   S.uploadRoot = uploadRoot;   // before the forms: where Choose… starts
   S.prefs = pr.models || {};
   S.captioner = pr.captioner;              // the secondary captioning model's row
@@ -388,6 +396,8 @@ async function boot() {
     for (const f of S.schema.families) sel.append(el("option", {value: f.key, text: f.gui_label || f.display_name}));
   }
   await chooseFamily(st.family && S.schema.order.includes(st.family) ? st.family : S.schema.order[0], false, st);
+  startupTimings.family = startupClock() - phase;
+  phase = startupClock();
   showTab("start");                // Fizgig always opens on Start (its News card), never the last tab used
   window.name = "fizgig-window";
   newsCard();
@@ -419,6 +429,8 @@ async function boot() {
   });
   // Checkpoint directory scans and DOM rebuilds are only needed on the visible Training view.
   setInterval(() => { if (activeTab() === "training" && !document.hidden) loadCheckpoints(); }, 15000);
+  startupTimings.wiring = startupClock() - phase;
+  startupTimings.boot = startupClock() - began;
   notifyStartupVisible();
 }
 
@@ -22723,7 +22735,7 @@ notifyAppWindowReady();
 // The optional external splash is independent of bridge-health readiness.
 // Release it once the UI (or actionable login/error) has been painted.
 let startupVisible = false, startupHandoffSent = false, runtimeWatchStarted = false;
-let startupHandoffAttempts = 0;
+let startupHandoffAttempts = 0, startupPaintBegan = null;
 function startRuntimeWatch() {
   const a = window.pywebview?.api;
   if (!a?.runtime_heartbeat || runtimeWatchStarted) return;
@@ -22761,6 +22773,7 @@ function startRuntimeWatch() {
 }
 function notifyStartupVisible() {
   startupVisible = true;
+  if (startupPaintBegan === null) startupPaintBegan = startupClock();
   const a = window.pywebview && window.pywebview.api;
   if (!a || !a.startup_visible || startupHandoffSent || startupHandoffAttempts >= 5) return;
   const release = () => {
@@ -22775,6 +22788,10 @@ function notifyStartupVisible() {
     try {
       Promise.resolve(a.startup_visible()).then(ok => {
         if (ok === false) retry();
+        else if (typeof a.startup_timings === "function") {
+          startupTimings.paint = startupClock() - startupPaintBegan;
+          Promise.resolve(a.startup_timings({...startupTimings})).catch(() => {});
+        }
         startRuntimeWatch();
       }, retry);
     } catch (e) { retry(); }
