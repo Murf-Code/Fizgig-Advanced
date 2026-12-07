@@ -303,3 +303,115 @@ def test_runtime_diagnostics_accept_only_bounded_metrics():
     assert len(logs) == 1 and "line=10" in logs[0]
     assert "test-secret" not in logs[0]
     r.close()
+
+
+def test_desktop_import_does_not_import_server_or_torch():
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    env = dict(os.environ, PYTHONPATH=str(root / "src"))
+    env.pop("FIZGIG_GPU_BACKEND", None)  # ROCm has intentional GPU setup
+    result = subprocess.run([sys.executable, "-c",
+        "import sys; from fizgig.web.app_window import main; "
+        "assert 'fizgig.web.server' not in sys.modules; "
+        "assert 'torch' not in sys.modules; "
+        "from fizgig.web import main as web; assert callable(web)"],
+        env=env, cwd=root, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+
+
+def test_startup_schema_reuses_only_matching_isolated_results(monkeypatch):
+    from fizgig.web import schema
+    calls = []
+    monkeypatch.setattr(schema, "get_schema", lambda ref_dit_set=False:
+        calls.append(ref_dit_set) or {"families": [{"ref": ref_dit_set}]})
+    schema.arm_startup_schema()
+    try:
+        schema.warm_startup_schema(False)
+        a = schema.initial_schema(False)
+        a["families"][0]["ref"] = "changed"
+        assert schema.initial_schema(False) == {"families": [{"ref": False}]}
+        assert calls == [False]
+        assert schema.initial_schema(True) == {"families": [{"ref": True}]}
+        assert calls == [False, True]
+        schema._startup_until = schema._startup_armed_until = 0
+        assert schema.initial_schema(True) == {"families": [{"ref": True}]}
+        assert calls == [False, True, True]
+    finally:
+        schema._startup_result = None
+        schema._startup_until = schema._startup_armed_until = 0
+
+
+def test_startup_schema_request_can_win_race_and_warm_failure_retries(monkeypatch):
+    from fizgig.web import schema
+    import pytest
+    calls = []
+    def build(ref_dit_set=False):
+        calls.append(ref_dit_set)
+        if len(calls) == 1:
+            raise RuntimeError("warm failure")
+        return {"families": []}
+    monkeypatch.setattr(schema, "get_schema", build)
+    schema.arm_startup_schema()
+    try:
+        with pytest.raises(RuntimeError):
+            schema.warm_startup_schema(True)
+        assert schema.initial_schema(True) == {"families": []}
+        schema.warm_startup_schema(True)
+        assert calls == [True, True]
+    finally:
+        schema._startup_result = None
+        schema._startup_until = schema._startup_armed_until = 0
+
+
+def test_nvidia_tip_reuses_inventory(monkeypatch):
+    from fizgig.web import server
+    def unexpected():
+        raise AssertionError("must reuse rows")
+    monkeypatch.setattr(server, "list_gpus", unexpected)
+    assert server._has_nvidia([{"name": "NVIDIA card", "uuid": "GPU-a"}])
+    assert server._has_nvidia([{"name": "Other", "uuid": "GPU-b"}])
+    assert not server._has_nvidia([{"name": "AMD GPU", "uuid": ""}])
+    assert not server._has_nvidia([])
+
+
+def test_splash_marker_transient_failure_can_retry(tmp_path, monkeypatch):
+    import os
+    from pathlib import Path
+    from fizgig.web.startup_ready import ready
+    marker = tmp_path / "ready"
+    monkeypatch.setenv("FIZGIG_SPLASH_READY", str(marker))
+    touch = Path.touch
+    def denied(*args, **kwargs):
+        raise OSError("transient")
+    monkeypatch.setattr(Path, "touch", denied)
+    assert ready() is False
+    assert os.environ["FIZGIG_SPLASH_READY"] == str(marker)
+    monkeypatch.setattr(Path, "touch", touch)
+    assert ready() is True and marker.exists()
+    assert "FIZGIG_SPLASH_READY" not in os.environ
+
+
+def test_opt_in_startup_profile_is_local_and_bounded(tmp_path, monkeypatch):
+    import importlib.util
+    import json
+    import os
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    monkeypatch.setenv("FIZGIG_USER_DATA", str(tmp_path))
+    monkeypatch.setenv("FIZGIG_STARTUP_PROFILE", "1")
+    monkeypatch.delenv("FIZGIG_STARTUP_ID", raising=False)
+    spec = importlib.util.spec_from_file_location("startup_profile_test", root / "src/fizgig/startup_profile.py")
+    profile = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(profile)
+    profile.mark("desktop.import-complete", duration_ms=2.5)
+    profile.mark("https://secret.invalid/?token=private")
+    profile.flush()
+    files = list((tmp_path / "logs/startup").glob("*.jsonl"))
+    assert len(files) == 1 and os.environ["FIZGIG_STARTUP_ID"] in files[0].name
+    rows = [json.loads(line) for line in files[0].read_text().splitlines()]
+    assert len(rows) == 1 and rows[0]["phase"] == "desktop.import-complete"
+    assert rows[0]["duration_ms"] == 2.5
+    assert "private" not in files[0].read_text()
