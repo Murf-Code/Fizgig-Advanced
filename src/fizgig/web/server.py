@@ -2575,13 +2575,14 @@ def _stop_and_wait(timeout=20.0):
     """Stop the run (if one is training) and wait until its record says so - before the server goes away."""
     if not _stop():
         return False
-    t = time.time()
-    while time.time() - t < timeout:
+    deadline = time.monotonic() + timeout
+    while True:
         with _lock:
             if _run["proc"] is None:
-                break
+                return True
+        if time.monotonic() >= deadline:
+            return False
         time.sleep(0.25)
-    return True
 
 
 def _vesper_values(vals):
