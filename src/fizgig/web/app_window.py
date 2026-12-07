@@ -527,6 +527,7 @@ def _unhook_requests(recovery=None):
         return
 
     def on_ready(self, sender, args):
+        startup_profile.mark("desktop.webview2-initialization-callback")
         ready(self, sender, args)
         try:
             if not args.IsSuccess:
@@ -1033,6 +1034,7 @@ def main():
                     return
                 startup_profile.mark("frontend." + event)
                 for phase in ("boot", "schema", "settings", "family", "wiring", "handoff",
+                              "state-request", "prefs-request", "upload-root", "trigger-request",
                               "render-start", "render-samples", "render-training", "render-preferences", "form-request"):
                     value = timings.get(phase)
                     if isinstance(value, (int, float)):
@@ -1132,6 +1134,7 @@ def main():
             initial_page = {"html": desktop_splash_html(error=True)}
         else:
             initial_page = {"html": desktop_splash_html()}
+        startup_profile.mark("desktop.window-requested")
         window = webview.create_window(
             "Fizgig", **initial_page, background_color="#0d0c10",
             width=int(geom.get("width") or 1440), height=int(geom.get("height") or 920),
@@ -1195,6 +1198,7 @@ def main():
             zoom_keys_done[0] = True
 
         def loaded():
+            startup_profile.mark("desktop.document-loaded")
             if os.name == "nt":
                 taskbar_identity()
             if not navigated.is_set():
