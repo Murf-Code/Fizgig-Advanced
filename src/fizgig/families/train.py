@@ -1991,12 +1991,18 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     from fizgig.dataset import smart_bucketing as _sb
     smart_bucket_layout = _sb.signature(user_config)
     smart_bucket_plans = _sb.snapshot(user_config)
+    balance_bucket_mode = any(getattr(ds, "balance_buckets", False) for ds in group.datasets)
+    if balance_bucket_mode and smart_bucket_layout:
+        raise ValueError("Smart Bucketing and Balance Buckets are mutually exclusive")
     if resume_state_dir and not finetune:
         state_file = os.path.join(resume_state_dir, "training_state.json")
         saved_layout = None
         if os.path.isfile(state_file):
             with open(state_file, encoding="utf-8") as f:
-                saved_layout = json.load(f).get("smart_bucket_layout")
+                _bucket_state = json.load(f)
+                saved_layout = _bucket_state.get("smart_bucket_layout")
+                if bool(_bucket_state.get("balance_bucket_mode")) != balance_bucket_mode:
+                    raise RuntimeError("Balance Buckets checkpoint mode changed; restore the saved mode or start from LoRA weights.")
         _sb.require_resume(saved_layout, smart_bucket_layout)
     def _validate_krea2_cache(group):
         if desc.key != "krea2":
@@ -2225,6 +2231,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     _reg_capped = bool(_reg_resume.capped(group, reg_per_epoch))
     _reg_limit(group, reg_per_epoch, say=True, quota_mode=_reg_mode)
     from fizgig.training import epoch_order as _epoch_order
+    balance_bucket_layout = _epoch_order.layout(group) if balance_bucket_mode else None
+    if balance_bucket_mode and resume_state_dir and _reg_meta.get("balance_bucket_layout") != balance_bucket_layout:
+        raise RuntimeError("Balance Buckets checkpoint inventory or batch size changed; restore the saved layout or start from LoRA weights.")
     _saved_order = _reg_meta.get("epoch_order") or {}
     _saved_mid = _reg_meta.get("mid_epoch") or {}
     # Legacy staged mid-epoch states predate the independent low-resolution stream. Preserve their
@@ -2318,6 +2327,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             and int(_reg_mid["steps_per_epoch"]) != steps_per_epoch):
         raise RuntimeError("[resume] steps per epoch changed for a capped regularisation restore point; "
                            "restore the original dataset/settings or use an epoch-boundary checkpoint")
+    if balance_bucket_mode:
+        logger.info("[balance buckets] requested epochs are logical exposure-budget epochs; a run may end inside a padded cycle.")
     logger.info(f"{desc.display_name} training: {group.num_train_items} items, {max_train_epochs} epochs, "
                 f"{steps_per_epoch} steps/epoch")
     _launch = uuid.uuid4().hex[:12]      # this launch: a re-run of the same name is a new training share
@@ -3985,6 +3996,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                    **({"resolved_krea2_base": resolved_krea2_base} if resolved_krea2_base is not None else {}),
                                    **({"smart_bucket_layout": smart_bucket_layout, "smart_bucket_plans": smart_bucket_plans}
                                       if smart_bucket_layout else {}),
+                                   **({"balance_bucket_mode": True, "balance_bucket_layout": balance_bucket_layout}
+                                      if balance_bucket_mode else {}),
                                    "gradient_accumulation_steps": accum,
                                    "scheduler_steps": None if scheduler is None else int(scheduler.last_epoch),
                                    "scheduler_recipe": scheduler_recipe,
@@ -4837,7 +4850,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     def _share_ok():
         # gradient_checkpointing off (or partly): a big card planned this run without it, and a helper trains with it - the halves
         # would differ, so no share (set a helper to share before the run starts and it keeps checkpointing)
-        return (not (slider or ftr is not None or dop_cond) and watch.watch is None and optimizer is not None
+        return (not (slider or ftr is not None or dop_cond or balance_bucket_mode) and watch.watch is None and optimizer is not None
                 and gradient_checkpointing and not gc_off_blocks)
 
     def _worker_epochs():
@@ -5169,7 +5182,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     _fw = folder_loss_mult(batch.get("item_keys"), folder_weights)
                     _coeff = None
                     if _batched_krea:
-                        _weighted = watch.weigh(_info, batch.get("item_keys"), reg_keys, reg_lr_multiplier, coefficients=True)
+                        _weighted = watch.weigh(_info, batch.get("item_keys"), reg_keys, reg_lr_multiplier, coefficients=True,
+                                                  exposure_weights=batch.get("balance_weights"))
                         if _weighted is None:
                             if global_replay:
                                 driver.discard_training_loss()
@@ -5187,7 +5201,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                             progress.update(1)
                             continue
                     else:
-                        _wb = watch.weigh(_info, batch.get("item_keys"), reg_keys, reg_lr_multiplier) if _many else None
+                        _wb = watch.weigh(_info, batch.get("item_keys"), reg_keys, reg_lr_multiplier,
+                                          exposure_weights=batch.get("balance_weights")) if _many else None
+                        if batch.get("balance_weights") is not None and _wb is None:
+                            raise RuntimeError("Balance Buckets requires per-image losses for exposure compensation")
                     if _wb is not None:                # a batch: each picture at its own weight (loss_watch.Watch.weigh)
                         _scaled, loss, _kept = _wb
                         if _fw != 1.0:

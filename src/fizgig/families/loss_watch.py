@@ -806,7 +806,7 @@ class Watch:
 
     # ---- Batch Size above 1: each picture its own weight and record, as its own step would have them (the driver
     # hands back each picture's loss, info["per"] - the idea from @Murf-Code's Fizgig Advanced) ------------------
-    def weigh(self, info, keys, reg_keys=(), reg_mult=1.0, *, coefficients=False):
+    def weigh(self, info, keys, reg_keys=(), reg_mult=1.0, *, coefficients=False, exposure_weights=None):
         """(loss to backpropagate, the step's recorded loss, kept indices) for a batched step: each picture at its
         per-image LR / look warm-up (a regularisation picture at reg_mult), an excluded one at 0 and left out of the
         average and the records; None when the step has no per-picture losses."""
@@ -820,6 +820,10 @@ class Watch:
         kept = [i for i, o in enumerate(out) if not o]
         mult = [0.0 if out[i] else float(reg_mult) if reg_keys and k in reg_keys else
                 (self.watch.multiplier([k]) if self.watch is not None else 1.0) for i, k in enumerate(keys)]
+        if exposure_weights is not None:
+            if len(exposure_weights) != len(keys) or any(not 0 < float(w) < float("inf") for w in exposure_weights):
+                raise ValueError("Invalid Balance Buckets exposure weights")
+            mult = [m * float(w) for m, w in zip(mult, exposure_weights)]
         if all(m == 1.0 for m in mult):
             scaled = per.mean()
         else:

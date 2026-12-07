@@ -1,5 +1,7 @@
 """Pure scheduling primitives for Balance Buckets (no cache or torch dependency)."""
 from collections import Counter
+import random
+import hashlib
 from dataclasses import dataclass
 from fractions import Fraction
 
@@ -35,6 +37,51 @@ class ExposureBudget:
     @property
     def effective_epochs(self):
         return Fraction(self.total_batches, self.batches_per_epoch)
+
+
+def logical_batches(counts, batch_size):
+    """Logical epochs track the unpadded image budget, rounded to a batch."""
+    if batch_size < 1:
+        raise ValueError("Positive batch size required")
+    return (sum(counts) + batch_size - 1) // batch_size
+
+
+def balanced_window(buckets, batch_size, epoch, seed, *, key):
+    """A deterministic window into successive full padded cycles.
+
+    Every cycle visits every original occurrence before it ends. Logical
+    epochs consume ceil(original / batch_size) full batches, without restarting
+    the physical cycle at an epoch boundary. A short run can finish partway
+    through a cycle. Cached originals are never mutated.
+    """
+    if batch_size < 1 or epoch < 0:
+        raise ValueError("Invalid batch size or epoch")
+    resos = sorted((r for r, b in buckets.items() if b), key=lambda r: tuple(map(str, r)))
+    counts = [len(buckets[r]) for r in resos]
+    n = sum(counts)
+    if not n:
+        return []
+    steps = logical_batches(counts, batch_size)
+    physical = sum((c + batch_size - 1) // batch_size for c in counts)
+    padded = physical * batch_size
+    start = epoch * steps
+    result = []
+    while len(result) < steps:
+        cycle, offset = divmod(start + len(result), physical)
+        rng = random.Random(int.from_bytes(hashlib.sha256(
+            f"fizgig-balance-v1:{seed}:{cycle}".encode()).digest()[:8], "little"))
+        rows = []
+        for reso in resos:
+            original = buckets[reso]
+            items = padded_epoch(original, batch_size, cycle, key=key)
+            rng.shuffle(items)
+            weights = exposure_weights(original, items, key=key,
+                                       global_original=n, global_padded=padded)
+            for i in range(0, len(items), batch_size):
+                rows.append((reso, items, i, [float(w) for w in weights[i:i + batch_size]]))
+        rng.shuffle(rows)
+        result.extend(rows[offset:offset + steps - len(result)])
+    return result
 
 
 def exposure_budget(counts, batch_size, epochs):

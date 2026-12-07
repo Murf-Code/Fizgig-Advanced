@@ -2123,11 +2123,17 @@ def dataset_toml(desc, inputs, cache_suffix=""):
     batch = batch_size(desc, inputs)      # 1 unless Other Options' Batch size is up and the family trains batches
     folder = _s(inputs.get("image_folder"))
     extra = [_s(f) for f in (inputs.get("extra_folders") or []) if _s(f)] if desc.multi_concept else []
+    from fizgig.dataset.balance_buckets import selected_mode
+    mode = selected_mode(inputs.get("enable_bucket", True),
+                         inputs.get("smart_bucketing") or inputs.get("SMART_BUCKETING"),
+                         inputs.get("balance_buckets") or inputs.get("BALANCE_BUCKETS"))
     lines = ["[general]", f"resolution = [{side}, {side}]",
              f'caption_extension = "{_s(inputs.get("caption_ext", ".txt"))}"',
              f"batch_size = {batch}", "num_repeats = 1",
-             f"enable_bucket = {'true' if inputs.get('enable_bucket', True) else 'false'}",
+             f"enable_bucket = {'true' if mode != 'off' else 'false'}",
              f"bucket_no_upscale = {'true' if inputs.get('no_upscale', True) else 'false'}"]
+    if mode == "balance":
+        lines.append("balance_buckets = true")
     try:
         cmp_ = float(inputs.get("clip_megapixels") or 0)
     except (TypeError, ValueError):
@@ -2763,6 +2769,8 @@ def plan(desc, inputs):
     else:
         inputs["OPTIMIZER_ARGS"] = raw_oargs
     p = LaunchPlan(problems=start_problems(desc, inputs))
+    if (inputs.get("smart_bucketing") or inputs.get("SMART_BUCKETING")) and (inputs.get("balance_buckets") or inputs.get("BALANCE_BUCKETS")):
+        p.problems.append("Smart Bucketing and Balance Buckets are mutually exclusive.")
     _cp = detail_crops_problem(desc, inputs) if not p.problems else ""
     if _cp:
         p.problems.append(_cp)
@@ -2804,7 +2812,8 @@ def plan(desc, inputs):
     from fizgig.dataset import smart_bucketing as _sb
     import toml as _toml
     smart_requested = bool(inputs.get("smart_bucketing") or inputs.get("SMART_BUCKETING"))
-    smart_active = (smart_requested and batch_size(desc, inputs) > 1 and inputs.get("enable_bucket", True)
+    balance_requested = bool(inputs.get("balance_buckets") or inputs.get("BALANCE_BUCKETS"))
+    smart_active = (smart_requested and batch_size(desc, inputs) > 1
                     and set(desc.media or ()) == {"photo"} and not detail_crop_sizes(desc, inputs)
                     and not multi_person_on(desc, inputs) and not slider_on(desc, inputs) and not edit_on(desc, inputs)
                     and not stage_mp(desc, inputs))
@@ -2825,8 +2834,10 @@ def plan(desc, inputs):
         smart_signature = _sb.signature(_toml.loads(p.dataset_toml)) if smart_active else None
         if _s(inputs.get("RESUME_TRAINING")):
             _sb.require_resume(smart_state.get("smart_bucket_layout"), smart_signature)
+            if bool(smart_state.get("balance_bucket_mode")) != balance_requested:
+                raise ValueError("Balance Buckets checkpoint mode changed; restore the saved mode or start from LoRA weights.")
     except (OSError, ValueError, TypeError, KeyError) as e:
-        p.problems.append(f"Smart Bucketing: {e}")
+        p.problems.append(f"Bucketing: {e}")
         return p
     p.files.append((inputs["DATASET_CONFIG"], p.dataset_toml))
     smp = stage_mp(desc, inputs)

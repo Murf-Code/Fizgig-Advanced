@@ -56,7 +56,7 @@ ROW_GROUPS = (
     ("states", "Save state", ("SAVE_STATE", "SAVE_STATE_ON_TRAIN_END", "KEEP_LAST_N_STATES")),
     ("gradients", "Gradients", ("GRADIENT_ACCUMULATION", "MAX_GRAD_NORM")),
     ("schedule", "Learning-rate schedule", ("LR_SCHEDULER", "LR_WARMUP_STEPS")),
-    ("buckets", "Buckets", ("ENABLE_BUCKET", "BUCKET_NO_UPSCALE", "SMART_BUCKETING")),
+    ("buckets", "Buckets", ("ENABLE_BUCKET", "SMART_BUCKETING", "BALANCE_BUCKETS", "BUCKET_NO_UPSCALE")),
     ("metadata", "Metadata (saved in the LoRA)", ("METADATA_TITLE", "METADATA_AUTHOR", "METADATA_DESCRIPTION",
                                                   "METADATA_LICENSE", "METADATA_TAGS", "METADATA_TRIGGER_PHRASE",
                                                   "METADATA_THUMBNAIL")),
@@ -194,7 +194,7 @@ DEFAULTS = {
     "FAMILY_FT_FUSED": True, "FAMILY_FT_OPTIMIZER": "Adafactor (recommended)", "FAMILY_FT_REG_DIR": "",
     "FAMILY_FT_REG_MULT": "0.2",
     "FAMILY_REG_ON": False, "FAMILY_REG_DIR": "", "FAMILY_REG_MULT": "1.0", "FAMILY_REG_USE": REG_MATCH,
-    "DATASET_MEGAPIXELS": "0.25", "DATASET_CAPTION_EXT": ".txt", "ENABLE_BUCKET": True, "BUCKET_NO_UPSCALE": True, "SMART_BUCKETING": False,
+    "DATASET_MEGAPIXELS": "0.25", "DATASET_CAPTION_EXT": ".txt", "ENABLE_BUCKET": True, "BUCKET_NO_UPSCALE": True, "SMART_BUCKETING": False, "BALANCE_BUCKETS": False,
     "ENABLE_CACHE": True, "MASKED_TRAINING": False, "MASK_FLOOR": "0.1 (recommended)", "MASK_PRIOR": "Off", "FACE_BOOST": False, "FACE_BOOST_AREA": "Face and hair",
     "TAG_SHUFFLE": False, "TAG_KEEP_FIRST": "1", "TAG_DROPOUT": "0", "CAPTION_DROPOUT": "Off", "TAG_VARIANTS": "4",
     "TAG_VARIANT_CAP": "8",
@@ -889,9 +889,10 @@ def form(desc):
     ], collapsed=True)
     add("other", "Other Options", "training", [
         _row("DATASET_CAPTION_EXT", "Caption Extension"),
-        _row("ENABLE_BUCKET", "Enable Bucket", "check"),
-        _row("BUCKET_NO_UPSCALE", "No Upscale (keep small images at native size)", "check"),
+        _row("ENABLE_BUCKET", "Enable Buckets", "check", "Traditional resolution buckets; train every image, including incomplete final batches."),
         _row("SMART_BUCKETING", "Smart Bucketing", "check", "Fill incomplete batches by grouping similar resolutions. Preserves No Upscale; may reduce individual pixel area by up to 15% and add up to 5% relative cropping. Analyzed at Start.") if desc.batch_training and pictures else None,
+        _row("BALANCE_BUCKETS", "Balance Buckets", "check", "Preserve native resolutions, repeat images to fill batches, and rotate through padded cycles with compensated exposure and loss weights. Short runs may end inside a cycle.") if desc.batch_training and pictures else None,
+        _row("BUCKET_NO_UPSCALE", "No Upscale (keep small images at native size)", "check"),
         _row("BATCH_SIZE", "Batch size", "choice", BATCH_HINT, launch.batch_choices(desc))
         if desc.batch_training and pictures else None,
         *by_section("training", "other", "lora"),
@@ -1127,6 +1128,20 @@ def spread_aliases(desc) -> dict:
     return {n: TS.LABELS[k] for k in (desc.timestep_spread or ()) for n in (k, TS.LABELS[k].lower())}
 
 
+BUCKET_MODE_KEYS = ("ENABLE_BUCKET", "SMART_BUCKETING", "BALANCE_BUCKETS")
+
+
+def normalize_bucket_values(values):
+    """Migrate old Smart settings that also had Enable Buckets checked."""
+    if not any(k in values for k in BUCKET_MODE_KEYS):
+        return values
+    from fizgig.dataset.balance_buckets import selected_mode
+    mode = selected_mode(values.get("ENABLE_BUCKET", True), values.get("SMART_BUCKETING", False),
+                         values.get("BALANCE_BUCKETS", False))
+    values.update(zip(BUCKET_MODE_KEYS, (mode == "standard", mode == "smart", mode == "balance")))
+    return values
+
+
 def migrate_values(desc, values):
     """A saved form's values with an old Timestep focus name ("Default", "detail") as the dropdown's label; one that
     isn't a preset any more is dropped, so the box shows its default. Other values as they are. Changes values."""
@@ -1143,6 +1158,12 @@ def migrate_values(desc, values):
     if isinstance(values, dict) and values.get("CAPTION_DROPOUT") not in (None, "") \
             and values["CAPTION_DROPOUT"] not in CAPTION_DROPOUTS:
         values["CAPTION_DROPOUT"] = caption_dropout_label(values["CAPTION_DROPOUT"])   # Fizgig Advanced's old percent
+    if isinstance(values, dict):
+        # Corrupt conflicting settings are left visible for launch validation.
+        try:
+            normalize_bucket_values(values)
+        except ValueError:
+            pass
     return values
 LEGACY_AREAS = {"All Layers": "Full Model", "Identity Blocks": "Identity",
                 "Style+Composition Blocks": "Style+Composition", "Details Blocks": "Details"}
@@ -1242,6 +1263,12 @@ def apply_preset(desc, values, preset, whole=False):
             p.setdefault("MAX_TIMESTEP", ts[1])
     model_keys = {o.key for o in desc.options if o.tab == "model"}
     out = {**values, **{k: v for k, v in p.items() if k not in model_keys}}
+    if any(k in p for k in BUCKET_MODE_KEYS):
+        try:
+            normalize_bucket_values(p)
+            out.update({k: p[k] for k in BUCKET_MODE_KEYS})
+        except ValueError:
+            pass
     labels = dict(kinds(desc))
     if any(k in p for k in ("FAMILY_EDIT", "FAMILY_SLIDER", "FAMILY_FT")):
         kind = ("finetune" if p.get("FAMILY_FT") else "slider" if p.get("FAMILY_SLIDER") else
@@ -2228,7 +2255,9 @@ def inputs(desc, values, *, models, python, repo_dir, image_folder, cache_root, 
         megapixels=s("DATASET_MEGAPIXELS"),
         STAGE_MP=s("STAGE_MP") if desc.resolution_stages else "", STAGE_UNTIL=s("STAGE_UNTIL"),
         clip_megapixels=s("CLIP_MEGAPIXELS") if "clip" in desc.media else "",
-        enable_bucket=b("ENABLE_BUCKET"), no_upscale=b("BUCKET_NO_UPSCALE"), smart_bucketing=b("SMART_BUCKETING"), cache_root=cache_root,
+        enable_bucket=b("ENABLE_BUCKET") or b("SMART_BUCKETING") or b("BALANCE_BUCKETS"),
+        no_upscale=b("BUCKET_NO_UPSCALE"), smart_bucketing=b("SMART_BUCKETING"),
+        balance_buckets=b("BALANCE_BUCKETS"), cache_root=cache_root,
         blocks_swap=s("BLOCKS_SWAP"), enable_cache=b("ENABLE_CACHE"), resuming=bool(s("RESUME_TRAINING")),
         loss_watch={"detect": b("KREA2_LOSS_WATCH") and desc.loss_watch,
                     "per_image_lr": b("KREA2_PER_IMAGE_LR") and desc.loss_watch,

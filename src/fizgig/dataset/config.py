@@ -59,6 +59,7 @@ class BaseDatasetParams:
 
     resolution: Tuple[int, int] = (960, 544)
     enable_bucket: bool = False
+    balance_buckets: bool = False
     bucket_no_upscale: bool = False
     caption_extension: Optional[str] = None
     batch_size: int = 1
@@ -157,6 +158,7 @@ class ConfigSanitizer:
             __validate_and_convert_scalar_or_twodim.__func__, int
         ),
         "enable_bucket": bool,
+        "balance_buckets": bool,
         "bucket_no_upscale": bool,
         # MiniMax H3: clips are cached and trained at this size or smaller, photos at resolution
         "clip_megapixels": Any(int, float),

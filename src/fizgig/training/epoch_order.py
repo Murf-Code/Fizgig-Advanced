@@ -9,9 +9,12 @@ def layout(group):
     rows = []
     for ds in group.datasets:
         bm = ds.batch_manager
-        rows.append([bm.batch_size, [[list(r), [str(it.item_key) for it in bm.buckets[r]]]
-                                     for r in bm.bucket_resos],
-                     getattr(bm, "quota_mode", None), list(bm.bucket_batch_indices)])
+        row = [bm.batch_size, [[list(r), [str(it.item_key) for it in bm.buckets[r]]]
+                              for r in bm.bucket_resos],
+               getattr(bm, "quota_mode", None), list(bm.bucket_batch_indices)]
+        if getattr(bm, "balance_buckets", False):
+            row.append("balance-v1")
+        rows.append(row)
     return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest()
 
 def epoch_seed(seed, epoch):

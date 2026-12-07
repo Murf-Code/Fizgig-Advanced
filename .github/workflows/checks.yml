@@ -37,7 +37,7 @@ jobs:
           pip install -r checks/requirements.txt
           pip install bitsandbytes==0.50.2
       - name: Smart Bucketing CPU regressions
-        run: python -m pytest --durations=10 -q checks/test_smart_bucketing.py
+        run: python -m pytest --durations=10 -q checks/test_smart_bucketing.py checks/test_balance_buckets.py checks/test_balance_integration.py
       - name: Durable settings and recovery regressions
         run: python -m pytest -q checks/test_durable_user_data.py
       - name: Refined INT4 download and file discovery regressions

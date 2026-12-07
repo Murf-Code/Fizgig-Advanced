@@ -566,6 +566,7 @@ function prepareStartupViews() {
   schedule();
 }
 function renderAll(deferForms = false) {
+  normalizeBucketModes();
   $("familyNotes").textContent = S.fam.model_note || "";
   for (const st of document.querySelectorAll(".family-status")) {    // the model's status line (description status_note)
     st.textContent = S.fam.status_note || "";
@@ -1450,8 +1451,7 @@ function trainingUiSections(sections) {
       const bucket=sec.rows.find(r=>r?.key==="BUCKET_NO_UPSCALE");
       if(cache && bucket){
         const rows=sec.rows.filter(r=>r?.key!=="ENABLE_CACHE");
-        const smart=rows.find(r=>r?.key==="SMART_BUCKETING");
-        rows.splice(rows.indexOf(smart||bucket)+1,0,{...cache,group:"buckets",group_label:"Buckets"});
+        rows.splice(rows.indexOf(bucket)+1,0,{...cache,group:"buckets",group_label:"Buckets"});
         return [{...sec,rows}];
       }
     }
@@ -2799,11 +2799,25 @@ function selectiveCompensationDefault(values, changed, previous, fresh) {
     !enabled(values.KREA2_DIRECTION_EDIT) &&
     (!adjustment || /^adjust_lr_fn=(?:match_rms_adamw|"match_rms_adamw"|'match_rms_adamw')$/.test(adjustment));
 }
+const BUCKET_MODE_KEYS=["ENABLE_BUCKET","SMART_BUCKETING","BALANCE_BUCKETS"];
+function normalizeBucketModes(changed=null) {
+  if (changed && S.values[changed]) {
+    for (const k of BUCKET_MODE_KEYS) S.values[k]=k===changed;
+  } else if (!changed) {
+    // Older Smart presets stored both switches. Preserve the specialized mode.
+    const selected=S.values.BALANCE_BUCKETS?"BALANCE_BUCKETS":S.values.SMART_BUCKETING?"SMART_BUCKETING":S.values.ENABLE_BUCKET?"ENABLE_BUCKET":null;
+    for (const k of BUCKET_MODE_KEYS) S.values[k]=k===selected;
+  }
+}
 function onValue(r, val) {
   if (r.key === "OPTIMIZER_TYPE" && val === "vesper_me") { pickVesper(); return; }
   const wasVesper = r.key === "OPTIMIZER_TYPE" && isVesper(S.values);
   const prev = S.values[r.key];
   S.values[r.key] = val;
+  if (BUCKET_MODE_KEYS.includes(r.key)) {
+    normalizeBucketModes(r.key);
+    syncInputs(BUCKET_MODE_KEYS);
+  }
   if (r.key === "VALIDATION_HOLDOUT") S.values.VALIDATION_LOSS = false; // explicit switch change replaces legacy mode
   if (r.key === "FAMILY_PREVIEW_SMALL") S.values._chosen_FAMILY_PREVIEW_SMALL = true;   // the person's own choice: kept
   if (r.key in POLORA_BOXES) {           // a PoLoRA box: its word in Optimizer Args (an empty box: PoLoRA's default)
@@ -2972,6 +2986,10 @@ function fillCombo(sel, choices, v, labels) {
 }
 
 function syncInputs(keys) {
+  if (keys.some(k=>BUCKET_MODE_KEYS.includes(k))) {
+    normalizeBucketModes();
+    keys=[...new Set([...keys,...BUCKET_MODE_KEYS])];
+  }
   for (const k of keys) {
     const i = $("f_" + k);
     if (!i) {                                     // a choice of pills: its radio inputs share the name

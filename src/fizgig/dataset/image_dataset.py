@@ -519,8 +519,11 @@ class BucketBatchManager:
         bucketed_item_info: dict[Tuple[int, int], list[ItemInfo]],
         batch_size: int,
         num_timestep_buckets: Optional[int] = None,
+        balance_buckets: bool = False,
     ):
         self.batch_size = batch_size
+        self.balance_buckets = bool(balance_buckets and batch_size > 1)
+        self._balance_rows = []
         self.buckets = bucketed_item_info
         # Keys are (w, h) tuples — except the audio sentinel ("audio", w, h), which a plain
         # sort would crash on (str vs int). Stringify per element; the order is only cosmetic.
@@ -542,10 +545,25 @@ class BucketBatchManager:
             del self.buckets[reso]
         self.bucket_resos = sorted(self.buckets.keys(), key=lambda k: tuple(str(x) for x in k))
         self.bucket_batch_indices: list[Tuple[Tuple[int, int], int]] = []
+        if self.balance_buckets:
+            self._balance_schedule(0, 0)
+            return
         for reso in self.bucket_resos:
             num_batches = math.ceil(len(self.buckets[reso]) / self.bucket_batch(reso))
             for i in range(num_batches):
                 self.bucket_batch_indices.append((reso, i))
+
+    def _balance_schedule(self, epoch, seed):
+        from fizgig.dataset.balance_buckets import balanced_window
+        photos = {r: self.buckets[r] for r in self.bucket_resos if self.bucket_batch(r) > 1}
+        self._balance_rows = balanced_window(photos, self.batch_size, epoch, seed,
+                                             key=lambda it: str(it.item_key))
+        # Clip and audio items keep their established single-item batches.
+        for r in self.bucket_resos:
+            if self.bucket_batch(r) == 1:
+                self._balance_rows.extend((r, self.buckets[r], i, None)
+                                          for i in range(len(self.buckets[r])))
+        self.bucket_batch_indices = [(r, i // self.bucket_batch(r)) for r, _, i, _ in self._balance_rows]
 
     def limit(self, per_epoch: int, quota_mode="fractional-v2") -> int:
         """At most per_epoch items an epoch (a LoRA's regularisation set, --reg_per_epoch). Each bucket gives its
@@ -559,6 +577,12 @@ class BucketBatchManager:
             return total
         if quota_mode not in ("fixed-v1", "fractional-v1", "fractional-v2"):
             raise ValueError(f"Unknown regularisation quota mode: {quota_mode}")
+        # A capped regularisation quota uses its own sampler, not padding.
+        if self.balance_buckets:
+            self.balance_buckets = False
+            self._balance_rows = []
+            self.reindex()
+            logger.info("[balance buckets] capped regularisation keeps its native quota")
         self.quota_mode = quota_mode
         if quota_mode == "fractional-v2":
             # Stable starting order across processes and filesystem enumeration orders.
@@ -620,6 +644,15 @@ class BucketBatchManager:
         for reso in self.bucket_resos:
             logger.info(f"bucket: {reso}, count: {len(self.buckets[reso])}")
         logger.info(f"total batches: {len(self)}")
+        if self.balance_buckets:
+            counts = [len(self.buckets[r]) for r in self.bucket_resos if self.bucket_batch(r) > 1]
+            n = sum(counts)
+            p = sum(math.ceil(c / self.batch_size) * self.batch_size for c in counts)
+            if n:
+                logger.info(f"[balance buckets] {n} original exposures; {p} padded slots per cycle; "
+                            f"{100 * (p/n - 1):.1f}% padding; "
+                            f"{math.ceil(n/self.batch_size)} full photo batches per logical epoch; "
+                            f"{math.ceil(n/self.batch_size)*self.batch_size/p:.4f} padded cycles per logical epoch")
 
     def add_live_item(self, bucket_reso, item, repeats=1):
         """Add an encoded image to a fixed-size epoch sample pool.
@@ -637,17 +670,20 @@ class BucketBatchManager:
         self.live_pools[bucket_reso].extend([item] * max(1, int(repeats)))
         return True
 
-    def shuffle(self, rng=random):
+    def shuffle(self, rng=random, *, epoch=0, seed=0):
         """The epoch's order: each bucket, the batches, the timestep pool - drawn from ``rng`` (the global random by
         default)."""
         for reso, pool in self.live_pools.items():
             rng.shuffle(pool)
             self.buckets[reso][:] = pool[:self.live_capacity[reso]]
-        for bucket in self.buckets.values():
-            rng.shuffle(bucket)
-        if self.quota is not None and self.quota_mode != "fixed-v1":
-            self._draw_quota(rng)
-        rng.shuffle(self.bucket_batch_indices)
+        if self.balance_buckets:
+            self._balance_schedule(epoch, seed)
+        else:
+            for bucket in self.buckets.values():
+                rng.shuffle(bucket)
+            if self.quota is not None and self.quota_mode != "fixed-v1":
+                self._draw_quota(rng)
+            rng.shuffle(self.bucket_batch_indices)
 
         if self.num_timestep_buckets is not None and self.num_timestep_buckets > 1:
             num_batches = len(self.bucket_batch_indices)
@@ -669,11 +705,16 @@ class BucketBatchManager:
         return len(self.bucket_batch_indices)
 
     def __getitem__(self, idx: int) -> dict[str, Any]:
-        bucket_reso, batch_idx = self.bucket_batch_indices[idx]
-        bucket = self.buckets[bucket_reso]
-        start = batch_idx * self.bucket_batch(bucket_reso)
-        end = min(start + self.bucket_batch(bucket_reso), len(bucket) if self.quota is None
-                  else self.quota.get(bucket_reso, len(bucket)))
+        balance_weights = None
+        if self.balance_buckets:
+            bucket_reso, bucket, start, balance_weights = self._balance_rows[idx]
+            end = start + self.bucket_batch(bucket_reso)
+        else:
+            bucket_reso, batch_idx = self.bucket_batch_indices[idx]
+            bucket = self.buckets[bucket_reso]
+            start = batch_idx * self.bucket_batch(bucket_reso)
+            end = min(start + self.bucket_batch(bucket_reso), len(bucket) if self.quota is None
+                      else self.quota.get(bucket_reso, len(bucket)))
 
         batch_tensor_data: dict[str, list[torch.Tensor]] = {}
         picks = []
@@ -827,6 +868,8 @@ class BucketBatchManager:
         # (each folder caches in its own folder) - DOP's per-item caption and targets key on it
         stacked["item_te_paths"] = [str(getattr(item_info, "text_encoder_output_cache_path", "") or "")
                                     for item_info in bucket[start:end]]
+        if balance_weights is not None:
+            stacked["balance_weights"] = balance_weights
         if picks:
             # which caption each image trained on ("orig", "empty" or a variant's index): validation keeps the
             # originals (original_text_batch), the loss watch keys on item_keys as ever
@@ -1117,6 +1160,7 @@ class ImageDataset(torch.utils.data.Dataset):
         holdout_only: bool = False,
         loss_weight: float = 1.0,
         smart_bucket_plan: Optional[str] = None,
+        balance_buckets: bool = False,
         **kwargs,
     ):
         super().__init__()
@@ -1153,6 +1197,9 @@ class ImageDataset(torch.utils.data.Dataset):
             self.loss_weight = 1.0
         if not (self.loss_weight > 0):
             self.loss_weight = 1.0
+        self.balance_buckets = bool(balance_buckets and not self.holdout_only)
+        if self.balance_buckets and (not enable_bucket or smart_bucket_plan):
+            raise ValueError("Balance Buckets requires native bucket geometry and cannot use Smart Bucketing")
         self.enable_bucket = enable_bucket
         self.bucket_no_upscale = bucket_no_upscale if enable_bucket else False
         self.image_directory = image_directory
@@ -1548,7 +1595,7 @@ class ImageDataset(torch.utils.data.Dataset):
 
         latent_cache_files = glob.glob(os.path.join(glob.escape(self.cache_directory), f"*_{self.architecture}.safetensors"))
         smart = getattr(self, "smart_bucket_plan", None)
-        if smart is not None:
+        if smart is not None or self.balance_buckets:
             latent_cache_files.sort()  # exact initial order on every process and resume
         smart_seen = set()
 
@@ -1737,7 +1784,8 @@ class ImageDataset(torch.utils.data.Dataset):
         if smart is not None and smart_seen != set(smart['items']):
             missing = sorted(set(smart['items']) - smart_seen)
             raise ValueError(f"Smart Bucketing: {len(missing)} planned images lack compatible caches; prepare caches again ({', '.join(missing[:5])})")
-        self.batch_manager = BucketBatchManager(bucketed, self.batch_size, num_timestep_buckets=num_timestep_buckets)
+        self.batch_manager = BucketBatchManager(bucketed, self.batch_size, num_timestep_buckets=num_timestep_buckets,
+                                                balance_buckets=self.balance_buckets)
         if self.tag_settings.active and self.variant_seed is not None:
             from fizgig.dataset.tag_variants import VariantPicker
             self.batch_manager.variants = VariantPicker(self.tag_settings, self.variant_seed)
@@ -1787,7 +1835,7 @@ class ImageDataset(torch.utils.data.Dataset):
         # always has (a trainer's own global draws follow on from it). Read on background loading's helper thread
         # (training/prefetch.py), the global state is handed over with the batch instead, and set when it is taken.
         rng = random.Random(self.seed + self.current_epoch)
-        self.batch_manager.shuffle(rng)
+        self.batch_manager.shuffle(rng, epoch=max(0, self.current_epoch - 1), seed=self.seed)
         sink = getattr(_GLOBAL_RANDOM, "sink", None)
         if sink is None:
             random.setstate(rng.getstate())

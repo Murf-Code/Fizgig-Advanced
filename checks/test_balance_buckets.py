@@ -1,6 +1,7 @@
 import unittest
 from fractions import Fraction
-from fizgig.dataset.balance_buckets import exposure_budget, exposure_weights, padded_epoch, selected_mode
+from fizgig.dataset.balance_buckets import (exposure_budget, exposure_weights, padded_epoch, selected_mode,
+                                           balanced_window, logical_batches)
 
 
 class BalanceBucketsTests(unittest.TestCase):
@@ -41,6 +42,17 @@ class BalanceBucketsTests(unittest.TestCase):
         self.assertEqual(sum(sums.values()), p)
         self.assertEqual(sums['b'], 2 * Fraction(p, n))
         self.assertTrue(all(w == Fraction(p, n) for k, w in sums.items() if k != 'b'))
+
+    def test_continuous_windows(self):
+        buckets = {(1, 1): list('a'), (2, 2): list('bc'), (3, 3): list('defghi')}
+        self.assertEqual(logical_batches([1, 2, 6], 4), 3)
+        a = balanced_window(buckets, 4, 0, 42, key=str)
+        b = balanced_window(buckets, 4, 1, 42, key=str)
+        self.assertEqual(len(a), 3)
+        self.assertTrue(all(len(items[start:start+4]) == 4 for _, items, start, _ in a+b))
+        self.assertEqual(set(k for _, items, start, _ in a+b for k in items[start:start+4]), set('abcdefghi'))
+        self.assertEqual(b, balanced_window(dict(reversed(list(buckets.items()))), 4, 1, 42, key=str))
+        self.assertEqual(buckets[(1, 1)], ['a'])
 
     def test_no_padding_and_invalid(self):
         p = exposure_budget([4, 8], 4, 3)
