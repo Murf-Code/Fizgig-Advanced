@@ -43,7 +43,7 @@ class SlowStepWatch:
         if now <= SLOW_FACTOR * expected:
             return None
         self.told = True
-        more = min(self.swap + 3, self.max_swap) if self.max_swap else self.swap + 3
+        more = min(self.swap + 3, self.max_swap)
         suggestion = (f"consider Blocks Swap {more}" if more > self.swap
                       else "consider a smaller batch or resolution")
         return (f"[vram] Training speed: {now:.1f} s/step. "

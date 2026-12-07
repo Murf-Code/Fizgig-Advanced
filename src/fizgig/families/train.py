@@ -4672,7 +4672,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     last_val = [None]                 # the latest validation loss, not yet seen by adaptive LR
     from fizgig.training import slow_step as _slow_step
     slow_watch = _slow_step.SlowStepWatch(max(0, blocks_to_swap) if swapped else 0,
-                                          driver.max_blocks_to_swap() if swapped else 0)
+                                          driver.max_blocks_to_swap() if desc.streams_blocks(precision) else 0)
 
     def _val_run():
         """A validation check; its time per forward pass sets what a training step should take (slow_step)."""

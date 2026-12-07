@@ -115,7 +115,7 @@ SDXL = FamilyDescription(
     precisions=("bf16", "int8", "nf4"),   # 2.6B UNet: 5.1 GB in bf16
     # Measured 5 Oct 2026 on a 5090 (Juggernaut v9, rank 16, adamw8bit, gradient checkpointing, 1024 previews), peak
     # GB including the preview, which sets it (training alone: bf16 6.0 / 6.5, INT8 4.0 / 4.4, NF4 3.2 / 3.6 at
-    # 0.5 / 1 MP); s/step bf16 0.99 / 1.03, INT8 1.41 / 1.47, NF4 1.32 / 1.17. No block swap.
+    # 0.5 / 1 MP); s/step bf16 0.99 / 1.03, INT8 1.41 / 1.47, NF4 1.32 / 1.17. These timings used no block swap.
     # Speed (measured 5 Oct 2026, 5090, 1 MP, rank 16, checkpointing on): the step is launch-bound, not compute-bound.
     # 8-bit AdamW steps each of the LoRA's 1,444 tensors separately (~0.3 s/step): 1493 ms/step -> fused AdamW 1046
     # -> fused AdamW + compiled blocks 629 (6.2 GB either way; isolated loop, synced). Through the GUI (real run, 40
@@ -131,7 +131,9 @@ SDXL = FamilyDescription(
                   "first steps pause to compile (~25 s, then a few seconds for each new image shape). Auto waits for "
                   "runs over about 200 steps; the INT8 and NF4 bases are not compiled by Auto (On still compiles). "
                   "Requires Triton and, on Windows, a C++ compiler (VS Build Tools) - both located automatically."),
-    train_memory={"bf16": (((0.5, 10.3), (1.0, 10.3)), 0.0), "int8": (((0.5, 8.2), (1.0, 8.2)), 0.0),
+    swap_capacity=58, swap_auto_qualified=False,
+    # Conservative deep-transformer Linear storage estimates, not measured peak savings.
+    train_memory={"bf16": (((0.5, 10.3), (1.0, 10.3)), 0.05), "int8": (((0.5, 8.2), (1.0, 8.2)), 0.025),
                   "nf4": (((0.5, 7.4), (1.0, 7.4)), 0.0)},
     optimizers=("adamw", "adamw8bit"),
     network_types=("lora", "lokr"),

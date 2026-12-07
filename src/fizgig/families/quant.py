@@ -202,7 +202,8 @@ def load_base(driver, path, device, precision="bf16", blocks_to_swap=0, supports
                 logger.info(f"[block swap] {swap} blocks stream between CPU and GPU (classic: send-only declined)")
         else:
             driver.enable_block_swap(dit, swap, device, supports_backward)
-            logger.info(f"[block swap] {swap} blocks stream between CPU and GPU")
+            if not getattr(driver, "synchronous_frozen_swap", False):
+                logger.info(f"[block swap] {swap} blocks stream between CPU and GPU")
     elif precision != "bf16":
         move(dit, device)
     return dit, swap
@@ -346,6 +347,10 @@ def plan(desc, driver, precision="auto", blocks_to_swap=-1, free_gb=None, margin
     if precision == "auto" and dit_path:
         offered = [p for p in offered if not driver.precision_problem(p, dit_path)] or offered
     cap = driver.max_blocks_to_swap()
+    # Preserve the existing Auto placement until the new swap path has
+    # measured GPU peak/throughput qualification. Manual counts are available.
+    if blocks_to_swap < 0 and not getattr(desc, "swap_auto_qualified", True):
+        cap = 0
     budget = free_gb - margin_gb
 
     streams = getattr(desc, "streams_blocks", None) or (lambda p: p != "nf4")

@@ -841,8 +841,11 @@ def form(desc):
     precisions = ["auto"] + [p for p in ("bf16", "int8", "refined_int4", "nf4", "hqq") if p in desc.precisions]
     labels = {**launch.PRECISION_LABELS, **dict(desc.precision_labels or ())}
     add("memory", "Memory & Precision", "training", [
-        _row("BLOCKS_SWAP", "Blocks Swap", "combo", "Auto plans the fewest swapped blocks that fit your free VRAM.",
-             (("Auto (detect from GPU)",) + tuple(str(n) for n in range(27))) if desc.key == "krea2" else SWAP) if launch.swaps_blocks(desc) else None,       # SDXL, Anima, ACE-Step: no block swap to set
+        _row("BLOCKS_SWAP", "Blocks Swap", "combo",
+             ("H2D-only frozen Linear streaming. Choose an explicit count; Auto stays off until GPU memory estimates are validated."
+              if not desc.swap_auto_qualified else "Auto plans the fewest swapped blocks that fit your free VRAM."),
+             (("Auto (detect from GPU)",) + tuple(str(n) for n in range((desc.swap_capacity if desc.swap_capacity is not None else 26) + 1)))
+             if desc.key == "krea2" or desc.swap_capacity is not None else SWAP) if launch.swaps_blocks(desc) else None,
         _row("FAMILY_PRECISION", desc.precision_label or "Base precision", "choice", desc.precision_hint,
              [labels[p] for p in precisions], default=labels["auto"]) if len(desc.precisions) > 1 else None,
         _row("INT8_ROTATED_BACKWARD", "Rotated INT8 backward (experimental)", "check",

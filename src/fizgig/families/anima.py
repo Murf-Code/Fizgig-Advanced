@@ -104,7 +104,7 @@ ANIMA = FamilyDescription(
     slider_training=True,             # from photo pairs (training_loss diff weighting) or prompts (noise_latents)
     # Measured 5 Oct 2026 on a 5090 (rank 16, adamw8bit, gradient checkpointing, 1024 previews), peak GB including
     # the preview, which sets it (training alone: bf16 5.1 / 5.7, INT8 3.4 / 4.0, NF4 2.9 / 3.5 at 0.5 / 1 MP); s/step
-    # bf16 0.53 / 0.71, INT8 0.74 / 0.81, NF4 0.69 / 0.60. No block swap.
+    # bf16 0.53 / 0.71, INT8 0.74 / 0.81, NF4 0.69 / 0.60. These timings used no block swap.
     # Speed (measured 5 Oct 2026, 5090, 1 MP, rank 16, checkpointing on): 8-bit AdamW 741 ms/step -> fused AdamW 619
     # -> fused AdamW + compiled blocks 452 (isolated loop, synced). Through the GUI (real run, 40 photos): 0.71 -> 0.31
     # s/step from epoch 2, peak 5.7 -> 6.1 GB. Compile warm-up ~40 s plus a few s per new shape.
@@ -117,7 +117,9 @@ ANIMA = FamilyDescription(
                   "steps pause to compile (~40 s, then a few seconds for each new image shape). Auto waits for runs "
                   "over about 300 steps; the INT8 and NF4 bases are not compiled by Auto (On still compiles). "
                   "Requires Triton and, on Windows, a C++ compiler (VS Build Tools) - both located automatically."),
-    train_memory={"bf16": (((0.5, 8.9), (1.0, 8.9)), 0.0), "int8": (((0.5, 7.3), (1.0, 7.3)), 0.0),
+    swap_capacity=26, swap_auto_qualified=False,
+    # Conservative frozen Linear storage estimates, not measured peak savings.
+    train_memory={"bf16": (((0.5, 8.9), (1.0, 8.9)), 0.10), "int8": (((0.5, 7.3), (1.0, 7.3)), 0.05),
                   "nf4": (((0.5, 6.6), (1.0, 6.6)), 0.0)},
     optimizers=("adamw", "adamw8bit"),
     network_types=("lora", "lokr"),

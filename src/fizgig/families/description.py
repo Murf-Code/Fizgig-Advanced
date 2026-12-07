@@ -572,6 +572,8 @@ class FamilyDescription:
     # block)}; the peak may instead be ((megapixels, GB), ...) points, interpolated for the run's resolution.
     # {} = Auto just takes the first precision
     train_memory: dict = field(default_factory=dict)
+    swap_capacity: Optional[int] = None  # when swap units differ from LoRA block-map groups
+    swap_auto_qualified: bool = True  # new swap implementations require measured GPU qualification
     own_plan: bool = False            # no train_memory: the driver plans precision + swap itself (plan_run, plan_pictures)
     # the same figures for a card under 20 GB, where the trainer parks the model for each preview's decode and caps the
     # preview at 768 px (train._small_card_previews) - so train_memory's big-card preview peak doesn't apply there.
@@ -982,7 +984,7 @@ class FamilyDescription:
             "cache_latents_script": self.cache_script,
             "cache_text_script": self.cache_script,
             "use_fizgig_venv": True,
-            "blocks_swap_max": max(0, self.n_blocks - 2),
+            "blocks_swap_max": max(0, self.n_blocks - 2) if self.swap_capacity is None else self.swap_capacity,
             "fp8_text_encoder_flag": None,
             "uses_clip": False,
             "uses_t5": False,

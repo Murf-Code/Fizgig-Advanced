@@ -108,7 +108,10 @@ class _TextEncoder:
             torch.cuda.empty_cache()
 
 
-class AnimaDriver(FamilyDriver):
+from fizgig.training.frozen_block_stream import FrozenBlockStreamDriver
+
+
+class AnimaDriver(FrozenBlockStreamDriver, FamilyDriver):
 
     # ---- models ---------------------------------------------------------------------------------
     def load_dit(self, path, device):
@@ -124,6 +127,12 @@ class AnimaDriver(FamilyDriver):
         if missing or unexpected:
             raise RuntimeError(f"not an Anima DiT file: missing {missing[:5]}, unexpected {unexpected[:5]}")
         return dit.to(device).eval().requires_grad_(False)
+
+    def stream_blocks(self, dit):
+        return list(dit.blocks)
+
+    def max_blocks_to_swap(self, dit=None):
+        return (len(dit.blocks) if dit is not None else DIT_CONFIG["num_blocks"]) - 2
 
     def load_vae(self, path, device):
         from fizgig.krea2.vae_loader import load_vae
@@ -313,7 +322,7 @@ class AnimaDriver(FamilyDriver):
         trained (the model card: it degrades easily), nor are the modulation layers. The file names every DiT weight
         under "net."; checkpoints keep that layout, so ComfyUI loads them as it loads the base."""
         from fizgig.families.ft import FTSpec
-        return FTSpec(blocks="blocks", components=("self_attn", "cross_attn", "mlp.layer1", "mlp.layer2"),
+        return FTSpec(blocks="blocks", streams=False, components=("self_attn", "cross_attn", "mlp.layer1", "mlp.layer2"),
                       file_prefix="net.",
                       # measured 5 Oct on a 5090: window peaks 2.7-3.7 GB at 0.25 MP, 4.0-4.3 GB at 1 MP (1.92 GB
                       # allocated at planning, 0.93 GB NF4 trunk) -> resident base 2.4 GB at 1 MP (+0.1; the planner
