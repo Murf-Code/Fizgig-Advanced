@@ -159,3 +159,122 @@ def test_native_splash_ready_is_one_shot(tmp_path, monkeypatch):
     marker.unlink()
     ready()
     assert not marker.exists()
+
+
+def test_parent_probe_unknown_is_not_death():
+    from types import SimpleNamespace
+    from fizgig.web.server import _parent_status
+    class Gone(Exception):
+        pass
+    def denied(_pid):
+        raise PermissionError()
+    def gone(_pid):
+        raise Gone()
+    ps = SimpleNamespace(Process=denied, NoSuchProcess=Gone, STATUS_ZOMBIE="zombie")
+    assert _parent_status(ps, 12, 1) == (None, 1)
+    ps.Process = gone
+    assert _parent_status(ps, 12, 1) == (False, 1)
+    ps.Process = lambda _pid: SimpleNamespace(status=lambda: "running", create_time=lambda: 2)
+    assert _parent_status(ps, 12, None) == (True, 2)
+    assert _parent_status(ps, 12, 1)[0] is False
+    ps.Process = lambda _pid: SimpleNamespace(status=lambda: "zombie")
+    assert _parent_status(ps, 12, 1) == (False, 1)
+
+
+def test_orphan_waits_for_work_and_reconnection():
+    from fizgig.web.server import _orphan_idle
+    assert _orphan_idle(1000, 0, 0, True) == (None, False)
+    assert _orphan_idle(1000, 0, 999, False) == (None, False)
+    assert _orphan_idle(1000, None, 0, False) == (1000, False)
+    assert _orphan_idle(1179, 1000, 0, False) == (1000, False)
+    assert _orphan_idle(1180, 1000, 0, False) == (1000, True)
+    assert _orphan_idle(1180, 1000, 1179, False) == (None, False)
+
+
+def test_preparation_and_stage_gaps_count_as_active(monkeypatch):
+    from fizgig.web import server
+    for state in ("starting", "running"):
+        monkeypatch.setattr(server, "_run", {"proc": None, "state": state})
+        assert server._app_run_busy()
+    monkeypatch.setattr(server, "_run", {"proc": None, "state": "paused"})
+    assert not server._app_run_busy()
+
+
+def test_native_recovery_classifies_failures():
+    from fizgig.web.desktop_recovery import renderer_action
+    assert renderer_action("RenderProcessExited") == "reload"
+    assert renderer_action("CoreWebView2ProcessFailedKind.BrowserProcessExited") == "browser"
+    assert renderer_action("QtRenderProcessTerminated") == "reload"
+    assert renderer_action("GtkWebProcessTerminated") == "reload"
+    for kind in ("GpuProcessExited", "RenderProcessUnresponsive", "FrameRenderProcessExited", "unknown"):
+        assert renderer_action(kind) is None
+
+
+def test_native_recovery_preserves_session_and_limits_attempts(monkeypatch):
+    from fizgig.web import desktop_recovery as dr
+    import threading
+    # Deterministic execution of the actual request/reload/fallback logic,
+    # without a native browser, GPU or real training process.
+    class Immediate:
+        def __init__(self, target, args=(), daemon=False):
+            self.target, self.args = target, args
+        def start(self):
+            self.target(*self.args)
+    monkeypatch.setattr(dr.threading, "Thread", Immediate)
+    calls, logs, clock = [], [], [1000.0]
+    target = "http://127.0.0.1:8081/?app_key=test-secret"
+    def reload_page(url):
+        calls.append(("reload", url))
+        recovery.ack.set()
+    recovery = dr.DesktopRecovery(reload_page, lambda url: calls.append(("browser", url)),
+                                  lambda url: True, logs.append, clock=lambda: clock[0], timeout=0)
+    assert not recovery.set_target("file:///tmp/unsafe")
+    assert recovery.set_target(target)
+    assert not recovery.request("RenderProcessExited")  # no startup recovery before ready
+    recovery.enabled = True
+    assert not recovery.request("GpuProcessExited")
+    assert recovery.request("RenderProcessExited")
+    assert recovery.request("manual", manual=True)
+    assert recovery.request("RenderProcessExited")  # rate limit falls back to same server
+    assert not recovery.request("RenderProcessExited")
+    assert calls == [("reload", target), ("reload", target), ("browser", target)]
+    assert not any("test-secret" in line for line in logs)
+    recovery.close()
+    assert not recovery.request("RenderProcessExited")
+
+
+def test_native_recovery_unknown_server_and_failed_reload(monkeypatch):
+    from fizgig.web import desktop_recovery as dr
+    class Immediate:
+        def __init__(self, target, args=(), daemon=False):
+            self.target, self.args = target, args
+        def start(self):
+            self.target(*self.args)
+    monkeypatch.setattr(dr.threading, "Thread", Immediate)
+    calls = []
+    target = "https://example.invalid/pod/"
+    connected = [False]
+    recovery = dr.DesktopRecovery(lambda url: calls.append(("reload", url)),
+                                  lambda url: calls.append(("browser", url)),
+                                  lambda url: connected[0], lambda _: None, timeout=0)
+    recovery.set_target(target)
+    recovery.enabled = True
+    assert recovery.request("RenderProcessExited")
+    assert not calls
+    connected[0] = True
+    assert recovery.request("RenderProcessExited")
+    assert calls == [("reload", target), ("browser", target)]
+    assert not recovery.request("BrowserProcessExited")
+    recovery.close()
+
+
+def test_recovery_never_uses_training_shutdown_or_process_tree_kill():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    recovery = (root / "src/fizgig/web/desktop_recovery.py").read_text(encoding="utf-8")
+    window = (root / "src/fizgig/web/app_window.py").read_text(encoding="utf-8")
+    assert "/api/app/stop_run" not in recovery
+    assert "window.destroy()" not in recovery
+    one_window = window[window.index("def _one_window("):window.index("WEBVIEW2_URL =")]
+    assert "taskkill" not in one_window
+    assert "if shutdown_authorized[0]:" in window
