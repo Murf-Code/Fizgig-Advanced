@@ -1030,7 +1030,7 @@ def main():
             def startup_timings(self, timings, event="menu-ready"):
                 if not startup_profile.enabled() or not isinstance(timings, dict):
                     return
-                if event not in ("menu-ready", "login-visible", "login-complete", "error-visible", "handoff-ack"):
+                if event not in ("menu-ready", "login-visible", "login-complete", "error-visible", "handoff-ack", "render-samples", "render-training"):
                     return
                 startup_profile.mark("frontend." + event)
                 for phase in ("boot", "schema", "settings", "family", "wiring", "handoff",
@@ -1120,7 +1120,15 @@ def main():
         # the embedded splash document with the real app. Start the server in
         # parallel with native setup above, then open the actual page directly.
         # Keep the old immediate splash on other desktop engines.
-        direct_start = os.name == "nt"
+        # Overlap renderer startup only under an already mapped independent
+        # cover. Keep direct navigation for missing Tk, --no-splash and reuse.
+        marker = os.environ.get("FIZGIG_SPLASH_READY", "")
+        parallel = (os.name == "nt" and own is not None and marker
+                    and os.environ.get("FIZGIG_PARALLEL_WEBVIEW") == "1"
+                    and os.path.isfile(marker + ".mapped"))
+        direct_start = os.name == "nt" and not parallel
+        if parallel:
+            startup_profile.mark("desktop.parallel-webview")
         server_ready = wait_server(startup_cancel) if direct_start else False
         if direct_start and server_ready:
             first = _last_pod(port) or url
@@ -1132,6 +1140,8 @@ def main():
         elif direct_start:
             _log("[app] local server did not start; see the console with python fizgig.py --web")
             initial_page = {"html": desktop_splash_html(error=True)}
+        elif parallel:
+            initial_page = {"html": '<!doctype html><body style="background:#0d0c10">Starting Fizgig…</body>'}
         else:
             initial_page = {"html": desktop_splash_html()}
         startup_profile.mark("desktop.window-requested")
@@ -1197,12 +1207,14 @@ def main():
             GLib.idle_add(_install)
             zoom_keys_done[0] = True
 
+        startup_error = threading.Event()
+
         def loaded():
             startup_profile.mark("desktop.document-loaded")
             if os.name == "nt":
                 taskbar_identity()
             if not navigated.is_set():
-                if direct_start and not server_ready:
+                if (direct_start and not server_ready) or startup_error.is_set():
                     from fizgig.web.startup_ready import ready
                     ready()                       # reveal the startup error instead of covering it
                 return                            # local startup HTML is not a pod or the real app
@@ -1373,6 +1385,7 @@ def main():
                         return
                     _log("[app] local server did not start; see the console with python fizgig.py --web")
                     try:
+                        startup_error.set()
                         window.load_html(desktop_splash_html(error=True))
                     except Exception:
                         pass

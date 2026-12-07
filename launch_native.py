@@ -148,6 +148,14 @@ def splash(proc, ready, desktop=False, prefs=None):
         if ready.exists() or proc.poll() is not None:
             window.destroy(); return
         start = time.monotonic()
+        if desktop and os.environ.get("FIZGIG_PARALLEL_WEBVIEW") == "1":
+            def mapped(event):
+                if event.widget is window:
+                    try:
+                        Path(str(ready) + ".mapped").touch()
+                    except OSError:
+                        pass  # desktop falls back to direct navigation
+            window.bind("<Map>", mapped)
         window.deiconify()
         _profile_mark("launcher.splash-mapped")
         tick(); window.mainloop()

@@ -448,6 +448,7 @@ async function bootOnce() {
   startupTimings.boot = startupClock() - began;
   reportStartup("menu-ready", startupTimings);
   notifyStartupVisible();
+  requestAnimationFrame(() => requestAnimationFrame(prepareStartupViews));
 }
 
 // fresh (you picked another model at the top): the model's first preset goes over its saved values, so no setting
@@ -479,8 +480,8 @@ async function chooseFamily(key, fresh = false, startupState = null) {
   // on whenever a form loads: a change made here while a run trains goes to its next previews (only a change is
   // sent, so a run started from the queue keeps its own prompts until you change something)
   S.values.__SAMPLE_LIVE = true;
-  renderAll();
-  await startupTimed("form-request", refreshState);
+  renderAll(!!startupState);
+  await startupTimed("form-request", () => reconcileForm(!!startupState));
   saveState();
 }
 
@@ -533,14 +534,50 @@ function defaults() {
   return v;
 }
 
-function renderAll() {
+// Only the first Start view defers generated controls. Any ordinary rebuild
+// (preset, job context or family change) supersedes its pending work.
+const pendingForms = new Set();
+function ensureStartupForm(tab) {
+  if (!pendingForms.has(tab)) return;
+  const began = startupClock();
+  renderSections(tab, $(tab + "Form"));
+  applyFormDisplay();
+  reportStartup("render-" + tab, {["render-" + tab]: startupClock() - began});
+}
+function prepareStartupViews() {
+  const tasks = ["samples", "training"];
+  const step = () => {
+    if (document.hidden) return; // first access still builds synchronously
+    ensureStartupForm(tasks.shift());
+    if (tasks.length) schedule();
+    else if (S.state.preview_deferred) refreshState();
+  };
+  const schedule = () => window.requestIdleCallback ? window.requestIdleCallback(step) : setTimeout(step, 0);
+  schedule();
+}
+function renderAll(deferForms = false) {
   $("familyNotes").textContent = S.fam.model_note || "";
   for (const st of document.querySelectorAll(".family-status")) {    // the model's status line (description status_note)
     st.textContent = S.fam.status_note || "";
     st.style.display = S.fam.status_note ? "" : "none";
   }
-  startupRender("render-samples", () => renderSections("samples", $("samplesForm")));
-  startupRender("render-training", () => renderSections("training", $("trainingForm")));
+  if (deferForms) {
+    // Legacy choice names must be canonical before the first save even
+    // when the corresponding select has never been mounted.
+    for (const section of S.fam.form.sections) {
+      for (const row of section.rows) {
+        if (row?.kind !== "choice") continue;
+        const value = S.values[row.key];
+        const canonical = canonicalChoice(row, value);
+        if (canonical) S.values[row.key] = canonical;
+      }
+    }
+    pendingForms.add("samples");
+    pendingForms.add("training");
+  } else {
+    renderSections("samples", $("samplesForm"));
+    renderSections("training", $("trainingForm"));
+  }
   startupRender("render-start", () => { renderPlaced("start_folder", $("folderOptions")); renderPresets(); });
   startupRender("render-preferences", renderPrefs);
   watchFetch();
@@ -1715,6 +1752,7 @@ function renderSections(tab, host) {
       trainingMotionScan();
     }
   }
+  pendingForms.delete(tab);
 }
 
 // ---- Timestep Map: probability of a training draw, not loss/quality or an inference schedule ----
@@ -2136,7 +2174,7 @@ function renderRow(r, compactSection = false) {
       const cv = r.renamed && v != null && r.renamed[v] ? r.renamed[v] : v;
       // a saved value in another case is the same choice ("auto" saved before the box read "Auto")
       // an older name of a choice ("Default", saved before Timestep focus read "Model default") is that choice
-      const same = cv != null && (choiceAlias(r, cv) || r.choices.find((c) => c.toLowerCase() === String(cv).toLowerCase()));
+      const same = canonicalChoice(r, v);
       const val = same || cv;
       if (same && same !== v) S.values[r.key] = same;
       const opts = r.choices.includes(String(val)) || !val ? [...r.choices] : [String(val), ...r.choices];
@@ -2893,6 +2931,11 @@ function onValue(r, val) {
 }
 
 // a choice row's older name for a value (r.aliases: lower case -> the choice), else undefined
+function canonicalChoice(r, v) {
+  if (v == null) return;
+  const cv = r.renamed?.[v] || v;
+  return choiceAlias(r, cv) || r.choices.find(c => c.toLowerCase() === String(cv).toLowerCase());
+}
 function choiceAlias(r, v) {
   return r && r.aliases && v != null ? r.aliases[String(v).trim().toLowerCase()] : undefined;
 }
@@ -3958,12 +4001,20 @@ function markVramPending() {
 }
 
 async function refreshState() {
+  return reconcileForm(false);
+}
+async function reconcileForm(deferPreview) {
+  if (!deferPreview) delete S.state.preview_deferred;
   cancelFormRefresh();
   markVramPending();
   const requestId = S._formRequestId = (S._formRequestId || 0) + 1;
   const snapshot = JSON.stringify({family:S.family,values:S.values,image_folder:S.imageFolder});
   let next;
-  try { next = await api("/api/form/state", JSON.parse(snapshot)); }
+  try {
+    const body = JSON.parse(snapshot);
+    if (deferPreview === true) body.defer_preview = true;
+    next = await api("/api/form/state", body);
+  }
   catch (err) {
     if (requestId === S._formRequestId && snapshot === JSON.stringify({family:S.family,values:S.values,image_folder:S.imageFolder})) {
       const failure = {unavailable:true,reason:"Could not refresh training settings: "+err.message};
@@ -3979,6 +4030,18 @@ async function refreshState() {
   if (S.state.poll) scheduleFormRefresh(requestId, 2000);     // a download under way: its note moves on
   const force = Object.keys(S.state.force || {});      // what a setting turns off (automagic3: Adaptive LR...)
   if (force.length) { Object.assign(S.values, S.state.force); syncInputs(force); saveStateSoon(); }
+  applyFormDisplay();
+  turboFollow();
+  renderFolderTable();
+  const token = S.state.vram_plan?.preview_token;
+  if (token) pollMemoryEstimate(token,requestId,
+    JSON.stringify({family:S.family,values:S.values,image_folder:S.imageFolder}));
+  if (S.state.pending) scheduleFormRefresh(requestId, 2500);   // other notes (e.g. fine-tune)
+}
+
+// Replay only presentation when a hidden view materializes. Never persist
+// settings or schedule a second planner poll from this path.
+function applyFormDisplay() {
   const hidden = new Set(S.state.hidden), disabled = new Set(S.state.disabled);
   for (const [k, ph] of Object.entries(S.state.placeholders || {})) {   // what Fizgig found, greyed in the box
     const box = $("f_" + k);
@@ -4087,12 +4150,6 @@ async function refreshState() {
     const extras = [...d.parentNode.querySelectorAll(".section-card.sec-extra")];
     d.style.display = extras.some((c) => c.style.display !== "none") ? "" : "none";
   });
-  turboFollow();
-  renderFolderTable();
-  const token = S.state.vram_plan?.preview_token;
-  if (token) pollMemoryEstimate(token,requestId,
-    JSON.stringify({family:S.family,values:S.values,image_folder:S.imageFolder}));
-  if (S.state.pending) scheduleFormRefresh(requestId, 2500);   // other notes (e.g. fine-tune)
 }
 
 // Steps and CFG follow the Turbo LoRA, as the desktop's Samples tab: its own (Qwen: 8 steps, CFG 1) while it renders -
@@ -22565,6 +22622,8 @@ function showTab(name) {
   }
   if (name !== "prep" && S.me && S.me.dirty) meSave();      // leaving Image Prep saves the mask being edited
   if(name!=="training"){ $("trainingModelDialog")?.close(); $("trainingDataDialog")?.close(); }
+  ensureStartupForm(name === "prefs" ? "training" : name); // shared output directory field
+  if (name === "training" && S.state?.preview_deferred) refreshState();
   if (name !== activeTab()) ctxOnTab();                     // the job on show finished: the view moves on now
   // each tab keeps its own scroll place: back on Training, the loss chart is where you left it (the tabs share one
   // scrolling pane; a phone scrolls the page itself). Read before anything below scrolls (the tab button's
@@ -22589,8 +22648,14 @@ function showTab(name) {
     else if (was?.id !== "tab-prefs") S.firewallView?.refreshFirewall();
   }
   if (name === "captions") loadCaptions();
-  if (name === "prep") loadPrep();
-  if (name === "studio") studioOpen();
+  if (name === "prep") {
+    if (!S.prepWired) { wirePrep(); S.prepWired = true; }
+    loadPrep();
+  }
+  if (name === "studio") {
+    if (!S.studioWired) { wireStudio(); S.studioWired = true; }
+    studioOpen();
+  }
   if (name === "extract") extractOpen();
   if (name === "profiler") profilerOpen();
   if (name === "royale") royaleOpen();
@@ -23286,8 +23351,7 @@ function wire() {
     await api("/api/prefs", {changes:{blur_nsfw_samples: enabled ? "1" : "0"}});
     S.set.blur_nsfw_samples = enabled ? "1" : "0";
   });
-  wireStudio();
-  wirePrep();
+
   $("presetSave").addEventListener("click", presetSaveOpen);
   $("btnTrainMaps").addEventListener("click", async () => {      // the same view as Runs & outputs, for the run going now
     const box = $("runTrainMaps"), id = S.run && S.run.history_id;

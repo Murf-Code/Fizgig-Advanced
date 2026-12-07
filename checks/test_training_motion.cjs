@@ -144,8 +144,9 @@ assert.match(css,/\.fg-pigeon-frame\s*\{[^}]*object-fit:contain/);
   assert.ok(!fs.existsSync(path.join(root,"startup-pigeon.gif")));
   assert.ok(!html.includes("/startup-pigeon.gif"));
   assert.ok(html.includes('id="startupPigeon"'));
-  assert.ok(html.includes('class="boot-pigeon-fallback"'));
+  assert.ok(!html.includes('class="boot-pigeon-fallback"'));
+  assert.ok(html.includes('id="bootCoverText"'));
   assert.ok(html.includes('src="/startup-pigeon.js" async'));
   assert.ok(renderer.includes("ctx.fillText(ch,x*12+6,y*18+9)"));
-  assert.ok(startupCss.includes("prefers-reduced-motion:reduce"));
+  assert.ok(renderer.includes("prefers-reduced-motion") && startupCss.includes(".boot-pigeon-frame"));
 }

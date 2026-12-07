@@ -5197,6 +5197,12 @@ class Handler(BaseHTTPRequestHandler):
                                               bool(vals.get("FAMILY_MULTI_PERSON")))
                     st["placeholders"] = mpn.pop("__placeholders", {})
                     st["notes"].update(mpn)
+                # Start still needs authoritative forced values and visibility.
+                # Only the initial hidden view can omit the display estimates.
+                if b.get("defer_preview") is True:
+                    st["preview_deferred"] = True
+                    st["vram_plan"] = {"pending": True}
+                    return self.json(st)
                 from fizgig.web import batch_plan
                 with _lock:
                     busy = (_run["proc"] is not None and _run["proc"].poll() is None
@@ -6831,8 +6837,7 @@ def run_server(host, port=None, password=None, password_arg=False, open_browser=
         threading.Thread(target=_poll_stats_loop, daemon=True).start()
         if os.name == "nt":
             threading.Thread(target=_poll_shared_gpu_loop, daemon=True, name="fizgig-wddm-memory").start()
-        # the page's first ask is the schema, and its first build imports torch (block maps, the optimizer list): seconds,
-        # more on a slow disk. Built now, while the window or browser opens, the page has it sooner (#249)
+        # Prepare family descriptions while the window opens. Keep discovery free of tensor imports.
         def _warm():
             try:
                 warm_startup_schema(ref_dit_set=bool(pref_path(load_prefs(), "minimax_ref_dit")))

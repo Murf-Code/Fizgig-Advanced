@@ -514,11 +514,15 @@ def test_optimizer_metadata_and_family_discovery_do_not_import_torch(tmp_path):
     from pathlib import Path
     src = Path(__file__).resolve().parents[1] / "src"
     env = dict(os.environ, PYTHONPATH=str(src))
+    env.pop("FIZGIG_GPU_BACKEND", None)  # ROCm intentionally initializes its runtime
+    env["FIZGIG_USER_DATA"] = str(tmp_path)
     code = """
 import sys
 from fizgig.training import optimizer_metadata as m
 from fizgig.families import registry, form
-from fizgig.web import prep_jobs
+from fizgig.web import prep_jobs, server
+from fizgig.web.schema import get_schema
+assert get_schema()["families"]
 assert registry.get('klein') is not None
 assert 'muon' in form._optimizers()
 assert 'muon_me' in m.available_optimizers(probe=False)
