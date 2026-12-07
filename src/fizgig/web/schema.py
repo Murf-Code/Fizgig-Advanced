@@ -54,3 +54,40 @@ def get_schema(ref_dit_set=False) -> Dict[str, Any]:
             fams.append(describe_refmod(f, ref_dit_set))
     from fizgig.web.news import NEWS
     return {"families": fams, "order": [f["key"] for f in fams], "news": NEWS}
+
+
+# Share only the startup warm result, keyed by the actual reference-DiT
+# preference. A later ordinary schema request still builds a fresh schema.
+import copy
+import threading
+import time
+
+_startup_lock = threading.Lock()
+_startup_result = None
+_startup_until = 0.0
+
+
+def warm_startup_schema(ref_dit_set=False):
+    global _startup_result, _startup_until
+    key = bool(ref_dit_set)
+    with _startup_lock:
+        if _startup_result is not None and _startup_result[0] == key and time.monotonic() < _startup_until:
+            return
+        # Failure never publishes a partial result.
+        result = get_schema(ref_dit_set=key)
+        _startup_result = (key, result)
+        _startup_until = time.monotonic() + 60
+
+
+def initial_schema(ref_dit_set=False):
+    global _startup_result, _startup_until
+    key = bool(ref_dit_set)
+    with _startup_lock:
+        if _startup_result is not None and _startup_result[0] == key and time.monotonic() < _startup_until:
+            result = _startup_result[1]
+            # Permit concurrently arriving initial clients to share the result,
+            # but do not keep it indefinitely or extend the window on each hit.
+            _startup_until = min(_startup_until, time.monotonic() + 2)
+            return copy.deepcopy(result)
+        _startup_result = None
+        return get_schema(ref_dit_set=key)
