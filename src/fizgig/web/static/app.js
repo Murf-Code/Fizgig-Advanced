@@ -1450,7 +1450,8 @@ function trainingUiSections(sections) {
       const bucket=sec.rows.find(r=>r?.key==="BUCKET_NO_UPSCALE");
       if(cache && bucket){
         const rows=sec.rows.filter(r=>r?.key!=="ENABLE_CACHE");
-        rows.splice(rows.indexOf(bucket)+1,0,{...cache,group:"buckets",group_label:"Buckets"});
+        const smart=rows.find(r=>r?.key==="SMART_BUCKETING");
+        rows.splice(rows.indexOf(smart||bucket)+1,0,{...cache,group:"buckets",group_label:"Buckets"});
         return [{...sec,rows}];
       }
     }

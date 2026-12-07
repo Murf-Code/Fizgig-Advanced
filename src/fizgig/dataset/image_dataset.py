@@ -1116,6 +1116,7 @@ class ImageDataset(torch.utils.data.Dataset):
         holdout_file: Optional[str] = None,
         holdout_only: bool = False,
         loss_weight: float = 1.0,
+        smart_bucket_plan: Optional[str] = None,
         **kwargs,
     ):
         super().__init__()
@@ -1202,6 +1203,19 @@ class ImageDataset(torch.utils.data.Dataset):
         self.batch_manager: Optional[BucketBatchManager] = None
         self.num_train_items = 0
         self.has_control = self.datasource.has_control
+        from fizgig.dataset import smart_bucketing as _sb
+        self.smart_bucket_plan = _sb.decode(smart_bucket_plan if not self.holdout_only else None,
+            batch=self.batch_size, repeats=self.num_repeats,
+            selector=BucketSelector(self.resolution, self.enable_bucket, self.bucket_no_upscale, self.reso_steps)) if smart_bucket_plan and not self.holdout_only else None
+        if self.smart_bucket_plan is not None:
+            _sb.validate_inventory(self.smart_bucket_plan, self.datasource.image_paths)
+            logger.info(_sb.report_line(self.smart_bucket_plan))
+
+    def planned_bucket(self, selector, key, size):
+        if getattr(self, "smart_bucket_plan", None) is not None:
+            from fizgig.dataset.smart_bucketing import resolution
+            return resolution(self.smart_bucket_plan, key, size)
+        return selector.get_bucket_resolution(size)
 
     # -- metadata ----------------------------------------------------------
 
@@ -1213,6 +1227,7 @@ class ImageDataset(torch.utils.data.Dataset):
             "num_repeats": self.num_repeats,
             "enable_bucket": bool(self.enable_bucket),
             "bucket_no_upscale": bool(self.bucket_no_upscale),
+            **({"smart_bucketing": True} if self.smart_bucket_plan is not None else {}),
         }
         if self.image_directory is not None:
             metadata["image_directory"] = os.path.basename(self.image_directory)
@@ -1358,7 +1373,7 @@ class ImageDataset(torch.utils.data.Dataset):
                     # would re-encode them every launch). The placeholder is already at
                     # AUDIO_SENTINEL_RESO — no resize, just the ndarray the aggregator expects.
                     return image_size, image_key, [np.asarray(img) for img in images], caption, None
-                bucket_reso = bucket_selector.get_bucket_resolution(image_size)
+                bucket_reso = self.planned_bucket(bucket_selector, os.path.splitext(os.path.basename(image_key))[0], image_size)
                 # A clip costs far more to ENCODE than a still of the same size — a whole
                 # 17-frame group is live in the VAE at once — so a mixed dataset lets someone
                 # pick a megapixel target that is fine for their photographs and impossible for
@@ -1520,6 +1535,10 @@ class ImageDataset(torch.utils.data.Dataset):
                                         self.reso_steps)
 
         latent_cache_files = glob.glob(os.path.join(glob.escape(self.cache_directory), f"*_{self.architecture}.safetensors"))
+        smart = getattr(self, "smart_bucket_plan", None)
+        if smart is not None:
+            latent_cache_files.sort()  # exact initial order on every process and resume
+        smart_seen = set()
 
         # The training set is built from CACHE files, not from the image folder — so stale cache
         # entries get silently TRAINED ON: an image deleted from the dataset lingers as its cache,
@@ -1564,6 +1583,9 @@ class ImageDataset(torch.utils.data.Dataset):
             image_size = (image_width, image_height)
 
             item_key = "_".join(tokens[:-2])
+            if smart is not None and (item_key not in smart['items'] or tuple(smart['items'][item_key][0]) != image_size):
+                skipped_stale += 1
+                continue
             if valid_keys is not None and item_key not in valid_keys:
                 skipped_stale += 1
                 continue
@@ -1582,7 +1604,7 @@ class ImageDataset(torch.utils.data.Dataset):
                 bucket_reso = AUDIO_SENTINEL_RESO
                 bucket_key: Tuple = ("audio",) + AUDIO_SENTINEL_RESO
             else:
-                bucket_reso = bucket_selector.get_bucket_resolution(image_size)
+                bucket_reso = self.planned_bucket(bucket_selector, item_key, image_size)
                 if self.clip_megapixels and self.latent_cache_frames(cache_file) > 1:
                     bucket_reso = self._clip_target_bucket(image_size, bucket_reso)
                 # A cache written at a different Target Megapixels has the SAME filename (it
@@ -1635,6 +1657,10 @@ class ImageDataset(torch.utils.data.Dataset):
                     item_info.face_box = face_box(_pic) if _pic else None
                     face_items += item_info.face_box is not None
 
+            if smart is not None:
+                if item_key in smart_seen:
+                    raise ValueError(f"Smart Bucketing: duplicate latent cache for {item_key}")
+                smart_seen.add(item_key)
             bucket = bucketed.get(bucket_key, [])
             for _ in range(self.num_repeats):
                 bucket.append(item_info)
@@ -1695,6 +1721,9 @@ class ImageDataset(torch.utils.data.Dataset):
                 shown = ", ".join(misfit_masks[:8]) + (f", … {len(misfit_masks) - 8} more" if len(misfit_masks) > 8 else "")
                 logger.warning(f"[masks] {len(misfit_masks)} mask(s) can't be used - those pictures train WITHOUT a "
                                f"mask: {shown}")
+        if smart is not None and smart_seen != set(smart['items']):
+            missing = sorted(set(smart['items']) - smart_seen)
+            raise ValueError(f"Smart Bucketing: {len(missing)} planned images lack compatible caches; prepare caches again ({', '.join(missing[:5])})")
         self.batch_manager = BucketBatchManager(bucketed, self.batch_size, num_timestep_buckets=num_timestep_buckets)
         if self.tag_settings.active and self.variant_seed is not None:
             from fizgig.dataset.tag_variants import VariantPicker

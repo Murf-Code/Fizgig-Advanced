@@ -106,6 +106,7 @@ class ImageDatasetParams(BaseDatasetParams):
     keep_words: Optional[list] = None
     # Per-folder training weight (a loss scale on backward only; 1.0 = unchanged)
     loss_weight: float = 1.0
+    smart_bucket_plan: Optional[str] = None  # frozen, per-dataset geometry
 
 
 @dataclass
@@ -181,6 +182,7 @@ class ConfigSanitizer:
         "item_prefix": str,
         "keep_words": [str],
         "loss_weight": Any(int, float),
+        "smart_bucket_plan": str,
     }
 
     # Options that come from argparse only (not from user config)

@@ -2800,6 +2800,32 @@ def plan(desc, inputs):
         p.problems.append(f"Missing settings: {', '.join(missing)}")
     if p.problems:
         return p                        # nothing to write or run
+    # Freeze the geometry after hold-out selection, before preflight or any cache writes.
+    from fizgig.dataset import smart_bucketing as _sb
+    import toml as _toml
+    smart_requested = bool(inputs.get("smart_bucketing") or inputs.get("SMART_BUCKETING"))
+    smart_active = (smart_requested and batch_size(desc, inputs) > 1 and inputs.get("enable_bucket", True)
+                    and set(desc.media or ()) == {"photo"} and not detail_crop_sizes(desc, inputs)
+                    and not multi_person_on(desc, inputs) and not slider_on(desc, inputs) and not edit_on(desc, inputs)
+                    and not stage_mp(desc, inputs))
+    try:
+        if smart_active:
+            p.dataset_toml, messages = _sb.prepare_toml(p.dataset_toml, desc, holdout_paths)
+            p.console.extend(line + "\n" for line in messages)
+        elif smart_requested:
+            p.console.append("[smart buckets] Native buckets retained for this run: fixed batch above 1 and ordinary still-image buckets are needed.\n")
+        smart_signature = _sb.signature(_toml.loads(p.dataset_toml))
+        if _s(inputs.get("RESUME_TRAINING")):
+            state_file = os.path.join(_s(inputs["RESUME_TRAINING"]), "training_state.json")
+            saved = None
+            if os.path.isfile(state_file):
+                import json as _json
+                with open(state_file, encoding="utf-8") as f:
+                    saved = _json.load(f).get("smart_bucket_layout")
+            _sb.require_resume(saved, smart_signature)
+    except (OSError, ValueError, TypeError, KeyError) as e:
+        p.problems.append(f"Smart Bucketing: {e}")
+        return p
     p.files.append((inputs["DATASET_CONFIG"], p.dataset_toml))
     smp = stage_mp(desc, inputs)
     stage_cfg = ""
@@ -2855,6 +2881,8 @@ def plan(desc, inputs):
         # The first-stage cache has an unknown layout: don't omit its incremental
         # verification just because the main-resolution cache is complete.
         inputs["recache"] = True
+    if smart_signature and resuming and cache_checked is None and inputs.get("enable_cache", True):
+        inputs["recache"] = True  # unknown provenance must check the frozen bucket geometry
     if cache_checked is None and resuming and not inputs.get("recache") and inputs.get("enable_cache", True):
         # Legacy/complex layouts keep their established resume behavior: only
         # recheck when something is missing, instead of scanning every video/paired

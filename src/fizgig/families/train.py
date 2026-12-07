@@ -1988,6 +1988,15 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         from fizgig.dataset.tag_variants import summary as _tag_summary
         for _line in _tag_summary(group.datasets):
             logger.info(_line)
+    from fizgig.dataset import smart_bucketing as _sb
+    smart_bucket_layout = _sb.signature(user_config)
+    if resume_state_dir and not finetune:
+        state_file = os.path.join(resume_state_dir, "training_state.json")
+        saved_layout = None
+        if os.path.isfile(state_file):
+            with open(state_file, encoding="utf-8") as f:
+                saved_layout = json.load(f).get("smart_bucket_layout")
+        _sb.require_resume(saved_layout, smart_bucket_layout)
     def _validate_krea2_cache(group):
         if desc.key != "krea2":
             return
@@ -3973,6 +3982,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                                        "seg": _meta_best_seg},
                                    **({"refined_int4_base": refined_base} if refined_base is not None else {}),
                                    **({"resolved_krea2_base": resolved_krea2_base} if resolved_krea2_base is not None else {}),
+                                   **({"smart_bucket_layout": smart_bucket_layout} if smart_bucket_layout else {}),
                                    "gradient_accumulation_steps": accum,
                                    "scheduler_steps": None if scheduler is None else int(scheduler.last_epoch),
                                    "scheduler_recipe": scheduler_recipe,
