@@ -21,14 +21,20 @@ os.environ.setdefault("KMP_BLOCKTIME", "0")
 os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")
 
 from fizgig import user_data  # noqa: E402
+from fizgig import startup_profile  # noqa: E402
+startup_profile.mark("python.package-imported")
 user_data.migrate()                       # Fizgig 7's loose files into user_data (once; nothing to do after)
 
 
 def main():
     if "--web" in sys.argv[1:]:
+        startup_profile.mark("server.import-start")
         from fizgig.web.server import main as web
+        startup_profile.mark("server.import-complete")
         return web()
+    startup_profile.mark("desktop.import-start")
     from fizgig.web.app_window import main as app
+    startup_profile.mark("desktop.import-complete")
     return app()
 
 
