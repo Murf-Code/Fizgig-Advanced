@@ -3930,6 +3930,8 @@ class Handler(BaseHTTPRequestHandler):
             began = time.monotonic()
             gpus = list_gpus()
             startup_profile.mark("server.preferences-gpu-probe", duration_ms=(time.monotonic()-began)*1000)
+            if startup_profile.enabled():
+                threading.Thread(target=startup_profile.flush, daemon=True).start()
             return self.json({"models": {k: str(p.get(k) or "") for d in training_families()
                                          for k in form.model_keys(d)},
                               "cache_dir": str(p.get("cache_dir") or ""),
