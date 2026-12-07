@@ -193,6 +193,8 @@ assert.ok(app.includes('text: name || label, title: name || label'));
   const keys=cards.find(c=>c.id==="learning").keys;
   assert.equal(keys.slice(-5).join(","),"FAMILY_EMA,KREA2_TRAINING_METHOD,KREA2_SELECTIVE_BLOCK_CHECK,KREA2_DIRECTION_EDIT,KREA2_DIRECTION_TARGET_TAGS");
   assert.ok(!keys.includes("KREA2_SELECTIVE_COMPENSATION"));
+  assert.equal(keys[keys.indexOf("POLORA_MAGNITUDE")+1],"PURESOAP_BOUND");
+  assert.equal(cards.flatMap(c=>c.keys).filter(k=>k==="PURESOAP_BOUND").length,1);
   for(const k of ["KREA2_SELECTIVE_BLOCK_CHECK","KREA2_DIRECTION_EDIT","KREA2_DIRECTION_TARGET_TAGS"])
     assert.equal(cards.flatMap(c=>c.keys).filter(x=>x===k).length,1);
   assert.ok(app.includes('TRAINING_CORE_CARDS.filter(card => card.id !== "memory").flatMap(card => card.keys)'));

@@ -376,3 +376,15 @@ def test_puresoap_bf16_factor_fp32_covariance_and_resume():
             stream.seek(0)
             resumed.load_state_dict(torch.load(stream, weights_only=True))
             a, opt = c, resumed
+
+
+def test_bound_visible_for_puresoap_across_families():
+    from fizgig.families import form
+    from fizgig.families.registry import training_families
+    for desc in training_families():
+        vals = {**form.DEFAULTS, "OPTIMIZER_TYPE":"puresoap",
+                "OPTIMIZER_ARGS":"max_precond_dim=1024", "PURESOAP_BOUND":"512"}
+        state = form.state(desc, vals)
+        assert "PURESOAP_BOUND" not in state["hidden"], desc.key
+        assert state["force"]["PURESOAP_BOUND"] == "1024", desc.key
+        assert "PURESOAP_BOUND" in form.state(desc, {**vals,"OPTIMIZER_TYPE":"adamw"})["hidden"], desc.key
