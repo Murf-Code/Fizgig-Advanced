@@ -4,12 +4,14 @@ from pathlib import Path
 
 
 def ready(*_args):
-    name = os.environ.pop("FIZGIG_SPLASH_READY", "")
+    name = os.environ.get("FIZGIG_SPLASH_READY", "")
     if name:
         try:
             Path(name).touch()
         except OSError:
-            pass
+            return False  # preserve marker path for the next bridge attempt
+        os.environ.pop("FIZGIG_SPLASH_READY", None)
+    return True
 
 
 def desktop_splash_html(error=False):
