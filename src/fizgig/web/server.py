@@ -4933,7 +4933,7 @@ class Handler(BaseHTTPRequestHandler):
             if not self._app_window():
                 return self.json({"error": "no"}, 403)
             with _lock:
-                busy = _run["proc"] is not None and _run["proc"].poll() is None
+                busy = _app_run_busy()
                 lora = _run.get("lora") or ""
             if path == "/api/app/busy":
                 # for the window's question on quitting: where the run is saved, and what waits behind it
@@ -4956,16 +4956,7 @@ class Handler(BaseHTTPRequestHandler):
                         of = 0
                 # page_age: seconds since a page last asked for anything (None: none yet), for a window that gave
                 # way to the browser - it stops the server once the browser is closed and nothing trains (#406)
-                try:
-                    st = studio.status()
-                    background_busy = bool(_side_extras()["jobs"] or st.get("rendering") or st.get("primary_busy")
-                                           or st.get("frank_saving") or st.get("state") == "loading"
-                                           or studio.royale_status().get("state") == "rendering"
-                                           or studio.refmod_status().get("state") == "rendering"
-                                           or any(t.get("state") == "rendering" for t in studio.travel_status().values())
-                                           or studio.map_status().get("state") == "rendering")
-                except Exception:
-                    background_busy = True  # fail closed: do not stop if work status cannot be determined
+                background_busy = _app_background_busy()
                 return self.json({"background_busy": background_busy, "training": busy, "lora": lora, "saved": saved, "of": of, "queued": queued,
                                   "page_age": round(time.time() - _page_seen[0], 1) if _page_seen[0] else None})
             if busy:                              # cut off by quitting: offered again at the next start
@@ -6676,29 +6667,74 @@ def _bind(host, start, walk):
     sys.exit(f"Port {start} is in use{f' ({last})' if last else ''}; pick another with --port.")
 
 
+def _parent_status(psutil, pid, identity=None):
+    """Only confirmed death (or PID reuse), never a transient probe error."""
+    try:
+        proc = psutil.Process(pid)
+        if proc.status() == psutil.STATUS_ZOMBIE:
+            return False, identity
+        created = proc.create_time()
+        return identity is None or identity == created, created
+    except psutil.NoSuchProcess:
+        return False, identity
+    except Exception:
+        return None, identity
+
+
+def _app_run_busy():
+    return (_run["proc"] is not None and _run["proc"].poll() is None
+            or _run["state"] in ("starting", "running"))
+
+
+def _app_background_busy():
+    try:
+        st = studio.status()
+        return bool(_side_extras()["jobs"] or st.get("rendering") or st.get("primary_busy")
+                    or st.get("frank_saving") or st.get("state") == "loading"
+                    or studio.royale_status().get("state") == "rendering"
+                    or studio.refmod_status().get("state") == "rendering"
+                    or any(t.get("state") == "rendering" for t in studio.travel_status().values())
+                    or studio.map_status().get("state") == "rendering")
+    except Exception:
+        return True
+
+
+def _orphan_idle(now, idle_since, page_seen, work_busy, grace=180):
+    if work_busy or (page_seen and now - page_seen < grace):
+        return None, False
+    idle_since = now if idle_since is None else idle_since
+    return idle_since, now - idle_since >= grace
+
+
 def _follow_parent(pid):
-    """Started for the Fizgig app window: stop when that window's process is gone (closed, crashed or killed), so no
-    web UI is left running with nobody's window on it. Studio's worker goes too."""
+    """A desktop crash detaches the interface, not the original session."""
     try:
         import psutil
     except ImportError:
         return
+    identity, dead, idle_since = None, False, None
     while True:
+        if not dead:
+            alive, identity = _parent_status(psutil, pid, identity)
+            dead = alive is False
+            if dead:
+                print("[app] Desktop host disappeared; preserving the existing session.", flush=True)
+        if dead:
+            try:
+                with _lock:
+                    busy = _app_run_busy()
+                busy = busy or bool(webqueue.status()["items"]) or _app_background_busy()
+            except Exception:
+                busy = True
+            idle_since, finished = _orphan_idle(time.time(), idle_since, _page_seen[0], busy)
+            if finished:
+                try:
+                    studio.stop_worker()
+                except Exception:
+                    pass
+                # Recovery must never call the run-stop endpoint.
+                os._exit(0)
         time.sleep(5)
-        try:
-            alive = psutil.pid_exists(pid) and psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
-        except Exception:
-            alive = False
-        if not alive:
-            try:
-                _stop_and_wait()                  # a run doesn't train on, orphaned, with no server to stop it
-            except Exception:
-                pass
-            try:
-                studio.stop_worker()
-            except Exception:
-                pass
-            os._exit(0)
 
 
 _LAN_PORT = [0]          # the port other computers are told, when this Fizgig can be found at all (a password, not local)
