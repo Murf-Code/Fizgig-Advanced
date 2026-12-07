@@ -41,7 +41,8 @@ from fizgig.web import prep_jobs
 from fizgig.families import refmod
 from fizgig.web import studio
 from fizgig.web.port import PORT_DEFAULT, PORT_WALK, listening, on_pod, on_runpod, on_vast, saved_port
-from fizgig.web.schema import get_schema, initial_schema, warm_startup_schema
+from fizgig.web.schema import get_schema, initial_schema, warm_startup_schema, arm_startup_schema
+from fizgig import startup_profile
 from fizgig.krea2.generation_attention import preference_available as sageattention_option
 
 logger = logging.getLogger("fizgig.web")
@@ -3911,8 +3912,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/notifications":
             return self.json(push_notifications.status())
         if path == "/api/schema":
-            return self.json({**initial_schema(ref_dit_set=bool(pref_path(load_prefs(), "minimax_ref_dit"))),
-                              "logged_in": True, "outdated": _code_stamp() > _STARTED_CODE + 1})
+            response = self.json({**initial_schema(ref_dit_set=bool(pref_path(load_prefs(), "minimax_ref_dit"))),
+                                  "logged_in": True, "outdated": _code_stamp() > _STARTED_CODE + 1})
+            if startup_profile.enabled():
+                threading.Thread(target=startup_profile.flush, daemon=True).start()
+            return response
         if path == "/api/pod/files_login":          # the sidebar pill: the file manager's login, for whoever is in
             from fizgig.web import pod_stop
             fm, pw = pod_stop.file_manager(), self.password or ""
@@ -3923,7 +3927,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/prefs":
             from fizgig.web import pod_stop
             p = load_prefs()
+            began = time.monotonic()
             gpus = list_gpus()
+            startup_profile.mark("server.preferences-gpu-probe", duration_ms=(time.monotonic()-began)*1000)
             return self.json({"models": {k: str(p.get(k) or "") for d in training_families()
                                          for k in form.model_keys(d)},
                               "cache_dir": str(p.get("cache_dir") or ""),
@@ -6787,6 +6793,8 @@ def run_server(host, port=None, password=None, password_arg=False, open_browser=
         if str(load_prefs().get("web_port") or "") != str(port):
             update_prefs({"web_port": str(port)})
     _SRV[0] = srv
+    startup_profile.mark("server.socket-bound")
+    arm_startup_schema()
     # Early static serving is limited to Windows launches by the desktop app.
     early = os.name == "nt" and parent.isdigit() and bool(os.environ.get("FIZGIG_APP_KEY"))
     serving = None
@@ -6807,8 +6815,10 @@ def run_server(host, port=None, password=None, password_arg=False, open_browser=
             if history.last_orphan[0]:
                 save_state({"interrupted": history.last_orphan[0]})
         webqueue.load()                                    # held if it holds anything: a restart never launches a run
+        startup_profile.mark("server.queue-restored")
         _startup["offer"] = _startup_offer()               # the run that was cut off: the page asks what to do
         _restore_pause()                                   # a run paused before the restart can still be resumed
+        startup_profile.mark("server.pause-restored")
         __import__("fizgig.web.helpers", fromlist=["x"]).ensure_home()   # pods' checkpoints still coming home
         __import__("fizgig.web.helpers", fromlist=["x"]).local_restore()  # this computer's other GPU, as a helper
         __import__("fizgig.web.helpers", fromlist=["x"]).ensure_auto()    # your RunPod pods, as helpers by themselves
@@ -6842,9 +6852,12 @@ def run_server(host, port=None, password=None, password_arg=False, open_browser=
                 finally:
                     ready()
             threading.Timer(0.5, open_when_ready).start()
+        startup_profile.mark("server.backend-ready")
         if early:
             srv.startup_ok = True
             srv.startup_done.set()
+        if startup_profile.enabled():
+            threading.Thread(target=startup_profile.flush, daemon=True).start()
     except BaseException:
         if early:
             # Release waiters without exposing a partially restored backend.
