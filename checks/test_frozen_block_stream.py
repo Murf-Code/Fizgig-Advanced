@@ -122,3 +122,46 @@ def test_failure_restores_master_and_native_checkpoint_flag():
         model(torch.ones(1,8))
     assert block.gradient_checkpointing is True
     assert all(m.weight is w for m,w in masters)
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_actual_int8_linear_with_multiple_caption_groups(nested):
+    from fizgig.modules.int8_train import int8_train_forward
+    torch.manual_seed(42)
+    a = Model()
+    b = copy.deepcopy(a)
+    # Use the real INT8 forward and saved-tensor backward, not a mock.
+    for model in (a,b):
+        for block in model.blocks:
+            m = block.linear
+            w = m.weight.detach()
+            scale = w.abs().amax(dim=-1,keepdim=True).clamp_min(1e-8)/127.
+            m.weight.data = (w/scale).round().clamp(-127,127).to(torch.int8)
+            m.register_buffer("_int8_wscale",scale.reshape(1,-1),persistent=False)
+            m.forward = int8_train_forward.__get__(m, type(m))
+    stream = FrozenBlockStream(b,b.blocks,3,"cpu")
+    torch.manual_seed(6)
+    attach(a)
+    torch.manual_seed(6)
+    attach(b)
+    def run(model):
+        x = torch.randn(4,8,generator=torch.Generator().manual_seed(12)).requires_grad_()
+        y = torch.randn(19,8,generator=torch.Generator().manual_seed(16)).requires_grad_()
+        fn = (lambda z: checkpoint(model,z,use_reentrant=False)) if nested else model
+        out = (fn(x), fn(y))
+        sum(z.square().mean() for z in out).backward()
+        return list(out)+[x.grad,y.grad]+[p.grad for p in model.parameters() if p.requires_grad]
+    for x,y in zip(run(a),run(b)):
+        torch.testing.assert_close(x,y,rtol=1e-5,atol=1e-6)
+    assert all(m.weight.dtype == torch.int8 and m.weight.device.type == "cpu" for m in stream.modules)
+
+
+def test_auto_does_not_enable_unqualified_streaming():
+    from fizgig.families import quant
+    from fizgig.families.registry import get
+    for key in ("anima","sdxl"):
+        d = get(key)
+        driver = d.load_driver()
+        assert quant.plan(d,driver,"int8",-1,free_gb=6.,margin_gb=.3)[1] == 0
+        assert quant.plan(d,driver,"auto",3,free_gb=20.,margin_gb=.3)[1] == 3
+        assert quant.predicted_gb(d,"int8",3) < quant.predicted_gb(d,"int8",0)

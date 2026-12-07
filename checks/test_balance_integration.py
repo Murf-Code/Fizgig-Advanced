@@ -86,7 +86,9 @@ def test_native_cache_to_full_batches_and_epoch_replay(tmp_path):
     for res, items in native.retrieve_latent_cache_batches(1):
         w, h = res
         for it in items:
-            geometry[it.item_key] = res
+            from pathlib import Path
+            # Cache creation uses source paths; training uses cache filename stems.
+            geometry[Path(it.item_key).stem] = res
             save_file({f"latent_{h//8}x{w//8}": torch.zeros(16,h//8,w//8)}, it.latent_cache_path)
             save_file({"cond__mock": torch.zeros(1,4)}, it.text_encoder_output_cache_path)
     native.prepare_for_training()
