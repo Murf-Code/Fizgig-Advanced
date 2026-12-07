@@ -278,3 +278,28 @@ def test_recovery_never_uses_training_shutdown_or_process_tree_kill():
     one_window = window[window.index("def _one_window("):window.index("WEBVIEW2_URL =")]
     assert "taskkill" not in one_window
     assert "if shutdown_authorized[0]:" in window
+
+
+def test_stop_timeout_does_not_authorize_exit(monkeypatch):
+    from fizgig.web import server
+    monkeypatch.setattr(server, "_stop", lambda: True)
+    monkeypatch.setattr(server, "_run", {"proc": object()})
+    assert server._stop_and_wait(timeout=0) is False
+    monkeypatch.setattr(server, "_run", {"proc": None})
+    assert server._stop_and_wait(timeout=0) is True
+
+
+def test_runtime_diagnostics_accept_only_bounded_metrics():
+    from fizgig.web.desktop_recovery import DesktopRecovery
+    logs = []
+    r = DesktopRecovery(lambda _: None, lambda _: None, lambda _: True, logs.append)
+    r.heartbeat(True, "training", {"stage": "Training", "vram_used_mib": 11900,
+                                   "graph_mean_ms": 17.123, "graph_max_ms": float("inf"),
+                                   "graph_count": 10**500, "secret": "test-secret"})
+    assert r.visible and r.tab == "training"
+    assert r.metrics == {"stage": "Training", "vram_used_mib": 11900, "graph_mean_ms": 17.12}
+    r.frontend_error("error", 10)
+    r.frontend_error("unhandledrejection", 12)
+    assert len(logs) == 1 and "line=10" in logs[0]
+    assert "test-secret" not in logs[0]
+    r.close()
