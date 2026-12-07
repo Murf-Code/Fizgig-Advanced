@@ -72,8 +72,8 @@ class DesktopRecovery:
                 self.metrics = {key: round(value, 2) for key in
                                 ("vram_used_mib", "vram_total_mib", "graph_count", "graph_mean_ms", "graph_max_ms")
                                 if isinstance((value := metrics.get(key)), (int, float))
-                                and not isinstance(value, bool) and math.isfinite(value)
-                                and 0 <= value <= 1e12}
+                                and not isinstance(value, bool) and 0 <= value <= 1e12
+                                and math.isfinite(value)}
                 stage = metrics.get("stage")
                 if stage in ("Training", "Caching", "Validation", "Sampling", "Saving",
                              "starting", "running", "paused", "stopped", "idle"):
