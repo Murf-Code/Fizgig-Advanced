@@ -821,9 +821,8 @@ function trainingMotionScan() {
 function trainingValue(node,value) {
   const next = String(value);
   if (node.textContent===next) return false;
-  const previous = node.textContent;
+  // Keep live readouts stable: only changed text is written, never animated.
   node.textContent = next;
-  if (previous) trainingAnimate(node,[{opacity:.58,transform:"translateY(2px)"},{opacity:1,transform:"translateY(0)"}],{duration:260});
   return true;
 }
 function trainingKeyedTiles(host, rows) {

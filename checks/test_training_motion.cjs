@@ -71,15 +71,25 @@ fill.style.width="73%";progress.dataset.percent="73";progress.querySelector=()=>
 assert.equal(api.trainingMotionEntrance(progress,"progress"),true);
 assert.equal(calls.at(-1).frames[1].transform,"scaleX(1)");
 assert.equal(fill.style.width,"73%");
-const value=node("loss");value.textContent="0.1234";
-assert.equal(api.trainingValue(value,"0.1234"),false);
-assert.equal(api.trainingValue(value,"0.0939"),true);
-assert.equal(value.textContent,"0.0939");
+// Live values remain fully opaque and stationary even during simultaneous updates.
 const before=calls.length;
+for (const label of ["Epoch","Step","Steps left","Speed","Loss","Time left"]) {
+  const metric=node(label);let text="1", writes=0;
+  Object.defineProperty(metric,"textContent",{get:()=>text,set:v=>{text=v;writes++;}});
+  assert.equal(api.trainingValue(metric,"1"),false);
+  assert.equal(writes,0);
+  assert.equal(api.trainingValue(metric,"2"),true);
+  assert.equal(metric.textContent,"2");
+  assert.equal(writes,1);
+  assert.equal(api.trainingValue(metric,"2"),false);
+  assert.equal(writes,1);
+}
+assert.equal(calls.length,before);
+const value=node("loss");value.textContent="0.0939";
 reduced=true;
 api.trainingValue(value,"0.0888"); assert.equal(value.textContent,"0.0888"); assert.equal(calls.length,before);
 assert.equal(api.trainingMotionEntrance(node("reduced"),"card"),false);
-console.log("Training motion: visible-only entrances, stagger, per-visit replay guard, real values, progress and reduced-motion checks passed.");
+console.log("Training motion: visible-only entrances, stagger, per-visit replay guard, stable live values, progress and reduced-motion checks passed.");
 
 assert.ok(css.includes(".tab-panel.active { animation:fg-page-enter 150ms ease-out; }"));
 assert.ok(css.includes("--leaf-motion: 220ms"));
