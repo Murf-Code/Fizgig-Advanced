@@ -914,7 +914,8 @@ def main():
     if not _one_window():
         return
     user_data.migrate()                       # Fizgig 7's loose files into user_data, before the prefs are read
-    port = saved_port(_prefs())
+    initial_prefs = _prefs()
+    port = saved_port(initial_prefs)
     own, key = None, ""
     if not is_fizgig(port):
         if listening(port):                      # another program has it: the next free one
@@ -934,20 +935,25 @@ def main():
 
     def wait_server(cancel=None):
         # Start the server as before, but wait off the GUI thread so the real window can paint.
-        for _ in range(240):
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
             if cancel is not None and cancel.is_set():
                 return False
             if is_fizgig(port):
                 return True
             if own is None or own.poll() is not None:
                 break
-            time.sleep(0.25)
+            # Keep the identity probe and elapsed timeout, not an open-port shortcut.
+            if cancel is not None:
+                cancel.wait(0.05)
+            else:
+                time.sleep(0.05)
         return False
 
     try:
         # Qt WebEngine only reads QTWEBENGINE_CHROMIUM_FLAGS at init (Preferences → App window)
         from fizgig.web.webview2_performance import gpu_disabled
-        if sys.platform.startswith("linux") and gpu_disabled(_prefs()):
+        if sys.platform.startswith("linux") and gpu_disabled(initial_prefs):
             flag = "--disable-gpu"
             cur = os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "").strip()
             if flag not in cur.split():
@@ -980,7 +986,7 @@ def main():
         from fizgig.web.webview2_performance import browser_arguments, acceleration_warning
         inherited = os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "")
         video_fallback = os.environ.get("FIZGIG_WEBVIEW2_SOFTWARE_VIDEO", "") == "1"
-        webview_args = browser_arguments(_prefs(), inherited, software_video=video_fallback)
+        webview_args = browser_arguments(initial_prefs, inherited, software_video=video_fallback)
         if webview_args:
             os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = webview_args
         else:
@@ -988,7 +994,7 @@ def main():
         _log("[app] WebView2 rendering: " + acceleration_warning(webview_args))
         if os.environ.get("FIZGIG_WEBVIEW2_NO_BLUR") == "1":
             _log("[app] DIAGNOSTIC: backdrop blur disabled in desktop WebView2 only")
-        disable_gpu = gpu_disabled(_prefs())
+        disable_gpu = gpu_disabled(initial_prefs)
         _log(f"[app] App window GPU disable requested={disable_gpu}; actual support depends on renderer.")
         if own is not None:
             _log(f"[app] owned server pid={own.pid}; port={port}")
@@ -1077,7 +1083,7 @@ def main():
                 from fizgig.web import local_bridge
                 return local_bridge.read_local(folder, name, offset, n)
 
-        geom = _sane_geom(_prefs().get("app_window"))
+        geom = _sane_geom(initial_prefs.get("app_window"))
         first = url
         navigated = threading.Event()
         from fizgig.web.startup_ready import desktop_splash_html
