@@ -44,14 +44,10 @@ class SlowStepWatch:
             return None
         self.told = True
         more = min(self.swap + 3, self.max_swap) if self.max_swap else self.swap + 3
-        swap = (f"raise Blocks Swap (this run swaps {self.swap}; try {more})" if more > self.swap
-                else "lower the resolution or turn off EMA or a context LoRA (Blocks Swap is already at its most)")
-        return (f"[vram] Training steps take {now:.1f} s, about {now / expected:.0f}x longer than this card's "
-                f"validation passes ({self.pass_s:.2f} s each) say a step should take (about {expected:.1f} s). That "
-                f"can indicate VRAM paging, but optimizer refresh, transfer waits and runtime stalls can also cause it. "
-                f"Check dedicated and shared GPU memory against their idle baseline; shared allocations alone are not "
-                f"proof of paging. If memory pressure is sustained, stop and {swap}. "
-                f"For Krea 2 phase diagnostics, use FIZGIG_PHASE_TIMING=1 and MUSUBI_TUNER_OFFLOADER_DEBUG=1.")
+        suggestion = (f"consider Blocks Swap {more}" if more > self.swap
+                      else "consider a smaller batch or resolution")
+        return (f"[vram] Training speed: {now:.1f} s/step. "
+                f"If VRAM stays tight, {suggestion}.")
 
 
 def warmup_line(now_s, start_s):
