@@ -344,6 +344,16 @@ document.addEventListener("error", (e) => {
 // ---- start-up ----------------------------------------------------------------------------------------------
 let startupTimings = {}, startupBoot = null;
 function startupClock() { return typeof performance !== "undefined" ? performance.now() : 0; }
+async function startupTimed(name, action) {
+  const began = startupClock();
+  try { return await action(); }
+  finally { if (startupBoot) startupTimings[name] = startupClock() - began; }
+}
+function startupRender(name, action) {
+  const began = startupClock();
+  try { return action(); }
+  finally { if (startupBoot) startupTimings[name] = startupClock() - began; }
+}
 function boot() {
   if (startupBoot) return startupBoot;
   startupBoot = bootOnce().finally(() => { startupBoot = null; });
@@ -362,14 +372,14 @@ async function bootOnce() {
   // can overlap (prefs can include hardware discovery). Keep all required data
   // available before rendering any controls.
   const [st, uploadRoot, pr] = await Promise.all([
-    api("/api/state").then(async st => {
+    startupTimed("state-request", () => api("/api/state")).then(async st => {
       // Folder is known before hardware discovery/preferences finish.
       S.imageFolder = st.image_folder || "";
-      await loadTrigger();
+      await startupTimed("trigger-request", loadTrigger);
       return st;
     }),
-    api("/api/upload/root").catch(() => null),
-    api("/api/prefs"),
+    startupTimed("upload-root", () => api("/api/upload/root")).catch(() => null),
+    startupTimed("prefs-request", () => api("/api/prefs")),
   ]);
   startupTimings.settings = startupClock() - phase;
   phase = startupClock();
@@ -470,7 +480,7 @@ async function chooseFamily(key, fresh = false, startupState = null) {
   // sent, so a run started from the queue keeps its own prompts until you change something)
   S.values.__SAMPLE_LIVE = true;
   renderAll();
-  await refreshState();
+  await startupTimed("form-request", refreshState);
   saveState();
 }
 
@@ -529,11 +539,10 @@ function renderAll() {
     st.textContent = S.fam.status_note || "";
     st.style.display = S.fam.status_note ? "" : "none";
   }
-  renderSections("samples", $("samplesForm"));
-  renderSections("training", $("trainingForm"));
-  renderPlaced("start_folder", $("folderOptions"));
-  renderPresets();
-  renderPrefs();
+  startupRender("render-samples", () => renderSections("samples", $("samplesForm")));
+  startupRender("render-training", () => renderSections("training", $("trainingForm")));
+  startupRender("render-start", () => { renderPlaced("start_folder", $("folderOptions")); renderPresets(); });
+  startupRender("render-preferences", renderPrefs);
   watchFetch();
   checkModels();
   if (activeTab() === "samples" && !document.hidden) loadGallery();
