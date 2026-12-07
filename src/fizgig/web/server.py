@@ -3915,7 +3915,7 @@ class Handler(BaseHTTPRequestHandler):
             response = self.json({**initial_schema(ref_dit_set=bool(pref_path(load_prefs(), "minimax_ref_dit"))),
                                   "logged_in": True, "outdated": _code_stamp() > _STARTED_CODE + 1})
             if startup_profile.enabled():
-                threading.Thread(target=startup_profile.flush, daemon=True).start()
+                startup_profile.flush_async()
             return response
         if path == "/api/pod/files_login":          # the sidebar pill: the file manager's login, for whoever is in
             from fizgig.web import pod_stop
@@ -3931,7 +3931,7 @@ class Handler(BaseHTTPRequestHandler):
             gpus = list_gpus()
             startup_profile.mark("server.preferences-gpu-probe", duration_ms=(time.monotonic()-began)*1000)
             if startup_profile.enabled():
-                threading.Thread(target=startup_profile.flush, daemon=True).start()
+                startup_profile.flush_async()
             return self.json({"models": {k: str(p.get(k) or "") for d in training_families()
                                          for k in form.model_keys(d)},
                               "cache_dir": str(p.get("cache_dir") or ""),
@@ -6859,8 +6859,10 @@ def run_server(host, port=None, password=None, password_arg=False, open_browser=
             srv.startup_ok = True
             srv.startup_done.set()
         if startup_profile.enabled():
-            threading.Thread(target=startup_profile.flush, daemon=True).start()
+            startup_profile.flush_async()
     except BaseException:
+        startup_profile.mark("server.restore-failed")
+        startup_profile.flush()
         if early:
             # Release waiters without exposing a partially restored backend.
             srv.startup_done.set()
