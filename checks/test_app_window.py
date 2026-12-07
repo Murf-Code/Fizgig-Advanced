@@ -417,3 +417,91 @@ def test_opt_in_startup_profile_is_local_and_bounded(tmp_path, monkeypatch):
     assert len(rows) == 1 and rows[0]["phase"] == "desktop.import-complete"
     assert rows[0]["duration_ms"] == 2.5
     assert "private" not in files[0].read_text()
+
+
+def test_splash_and_runtime_independent_under_bridge_failures():
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+    import pytest
+    if not shutil.which("node"):
+        pytest.skip("node unavailable")
+    source = (Path(__file__).resolve().parents[1] / "src/fizgig/web/static/app.js").read_text(encoding="utf-8")
+    start = source.index("let startupVisible =")
+    end = source.index("// the app window and a pod", start)
+    harness = r"""
+const mode=process.argv[1];let calls=0,heartbeats=0,ready=0,intervals=0,keys=0,reported=[];
+let clock=0,seq=0;const timers=new Map();
+const setTimeout=(fn,ms=0)=>{const id=++seq;timers.set(id,{fn,at:clock+ms});return id};
+const clearTimeout=id=>timers.delete(id);
+const requestAnimationFrame=fn=>setTimeout(fn,16);
+const setInterval=()=>{intervals++},startupClock=()=>clock;
+const S={},activeTab=()=>"start";
+const document={hidden:false,addEventListener(){}};
+const window={addEventListener(name){if(name==="keydown")keys++},pywebview:{api:{
+ runtime_heartbeat(){heartbeats++},runtime_ready(){ready++},startup_profile_enabled(){return true},
+ startup_timings(t,phase){reported.push(phase)},
+ startup_visible(){calls++;if(mode==="reject")return Promise.reject(Error("no"));
+ if(mode==="pending")return new Promise(()=>{});
+ if(mode==="false")return false;
+ if(mode==="late"&&calls===1)return new Promise(r=>setTimeout(()=>r(true),1250));
+ if(mode==="late")return new Promise(()=>{});
+ return true;
+}}}};
+"""
+    checks = r"""
+(async()=>{
+reportStartup("login-visible");notifyStartupVisible();
+for(let i=0;i<200&&timers.size;i++){
+ await Promise.resolve();await Promise.resolve();
+ const [id,t]=[...timers.entries()].sort((a,b)=>a[1].at-b[1].at)[0]||[];
+ if(!t)break;timers.delete(id);clock=t.at;t.fn();
+}
+await Promise.resolve();await Promise.resolve();
+reportStartup("menu-ready",{boot:50});notifyStartupVisible();
+await Promise.resolve();await Promise.resolve();
+console.log(JSON.stringify({calls,ready,heartbeats,intervals,keys,reported,ack:startupHandoffSent}));
+})();
+"""
+    for mode, count, ack in [("success", 1, True), ("reject", 5, False), ("pending", 5, False),
+                              ("false", 5, False), ("late", 2, True)]:
+        out = subprocess.run(["node", "-e", harness + source[start:end] + checks, mode],
+                             capture_output=True, text=True, check=True, timeout=10)
+        result = json.loads(out.stdout)
+        assert result["calls"] == count and result["ack"] == ack
+        assert result["ready"] == result["heartbeats"] == result["intervals"] == result["keys"] == 1
+        assert "menu-ready" in result["reported"] and "login-visible" in result["reported"]
+
+
+def test_hidden_preferences_and_firewall_requests():
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+    import pytest
+    if not shutil.which("node"):
+        pytest.skip("node unavailable")
+    js = (Path(__file__).resolve().parents[1] / "src/fizgig/web/static/app.js").read_text(encoding="utf-8")
+    prefs = js[js.index("function renderPrefs() {"):js.index('  host.innerHTML = "";', js.index("function renderPrefs() {"))]
+    firewall = js[js.index("let firewallPending ="):js.index("function firewallRow() {")]
+    harness = r"""
+let tab="start", builds=0, gets=0, posts=0, getResolve, postResolve;
+const S={},activeTab=()=>tab,$=()=>{builds++;return {}};
+const api=(path,body)=>body===undefined?
+ (++gets,new Promise(r=>{getResolve=r})):
+ (++posts,new Promise(r=>{postResolve=r}));
+"""
+    checks = r"""
+(async()=>{
+renderPrefs();if(builds!==0||!S.prefsDirty)throw Error("hidden view constructed");
+tab="prefs";renderPrefs();if(builds!==1||S.prefsDirty)throw Error("visible view missing");
+const a=firewallStatus(),b=firewallStatus();if(a!==b||gets!==1)throw Error("duplicate GET");
+const c=allowFirewall();getResolve({allowed:false});postResolve({allowed:true});
+const rows=await Promise.all([a,b,c]);if(rows.some(x=>!x.allowed)||posts!==1)throw Error("stale GET");
+console.log(JSON.stringify({gets,posts,builds}));
+})();
+"""
+    out = subprocess.run(["node", "-e", harness + prefs + "}\n" + firewall + checks],
+                         capture_output=True, text=True, check=True, timeout=10)
+    assert json.loads(out.stdout) == {"gets": 1, "posts": 1, "builds": 1}
