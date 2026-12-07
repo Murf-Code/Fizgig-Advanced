@@ -101,18 +101,19 @@ def warm_startup_schema(ref_dit_set=False):
 def initial_schema(ref_dit_set=False):
     global _startup_result, _startup_until
     key = bool(ref_dit_set)
+    result = None
     with _startup_lock:
         if _startup_result is not None and _startup_result[0] == key and time.monotonic() < _startup_until:
             result = _startup_result[1]
-            # Permit concurrently arriving initial clients to share the result,
-            # but do not keep it indefinitely or extend the window on each hit.
             _startup_until = min(_startup_until, time.monotonic() + 2)
             startup_profile.mark("server.schema-reused")
-            return copy.deepcopy(result)
-        _startup_result = None
-        if time.monotonic() < _startup_armed_until:
-            result = _build_startup_schema(key)
-            _startup_result = (key, result)
-            _startup_until = min(_startup_armed_until, time.monotonic() + 2)
-            return copy.deepcopy(result)
-        return get_schema(ref_dit_set=key)
+        else:
+            _startup_result = None
+            if time.monotonic() < _startup_armed_until:
+                result = _build_startup_schema(key)
+                _startup_result = (key, result)
+                _startup_until = min(_startup_armed_until, time.monotonic() + 2)
+    # Published schema objects are immutable; ordinary requests need no startup lock.
+    if result is not None:
+        return copy.deepcopy(result)
+    return get_schema(ref_dit_set=key)
