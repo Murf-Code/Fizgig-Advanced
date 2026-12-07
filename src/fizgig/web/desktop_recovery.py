@@ -31,6 +31,7 @@ class DesktopRecovery:
         self.last_heartbeat = None
         self.visible = False
         self.tab = ""
+        self.metrics = {}
         self.last_error = float("-inf")
 
     def set_target(self, target):
@@ -57,13 +58,26 @@ class DesktopRecovery:
         if first:
             threading.Thread(target=self._monitor, daemon=True).start()
 
-    def heartbeat(self, visible, tab=""):
+    def heartbeat(self, visible, tab="", metrics=None):
         with self.lock:
             self.last_heartbeat = self.clock()
             self.visible = visible is True
             self.tab = tab if tab in ("start", "training", "samples", "captions", "prep",
                                       "studio", "outputs", "prefs", "pods", "helpers",
                                       "extract", "profiler", "royale", "refmod", "metadata") else ""
+            # Reuse the existing page telemetry; never pass paths, model names,
+            # prompts, dataset names or authentication data to the log.
+            if isinstance(metrics, dict):
+                import math
+                self.metrics = {key: round(value, 2) for key in
+                                ("vram_used_mib", "vram_total_mib", "graph_count", "graph_mean_ms", "graph_max_ms")
+                                if isinstance((value := metrics.get(key)), (int, float))
+                                and not isinstance(value, bool) and math.isfinite(value)
+                                and 0 <= value <= 1e12}
+                stage = metrics.get("stage")
+                if stage in ("Training", "Caching", "Validation", "Sampling", "Saving",
+                             "starting", "running", "paused", "stopped", "idle"):
+                    self.metrics["stage"] = stage
 
     def frontend_error(self, kind, line=0):
         # No message, stack, URL, caption or authentication data enters the log.
@@ -74,16 +88,25 @@ class DesktopRecovery:
             if now - self.last_error < 5:
                 return
             self.last_error = now
-        self.log(f"[app] frontend {kind}; line={line if isinstance(line, int) else 0}")
+        self.log(f"[app] frontend {kind}; line={line if isinstance(line, int) and 0 <= line <= 10000000 else 0}")
 
     def _monitor(self):
         # Heartbeat is advisory: never reload based on timers/visibility alone.
         suspect = False
+        cycle = 0
         while not self.closed.wait(15):
+            cycle += 1
             with self.lock:
                 age = self.clock() - self.last_heartbeat if self.last_heartbeat is not None else 0
                 missing = self.visible and age >= 60
                 tab = self.tab
+                metrics = dict(self.metrics)
+                visible = self.visible
+                attempts = len(self.attempts)
+            if cycle % 8 == 0:
+                self.log(f"[app] runtime health: visible={visible} tab={tab or 'unknown'} "
+                         f"heartbeat_age_s={age:.1f} recovery_attempts={attempts} "
+                         f"telemetry={metrics} {memory_diagnostics()}")
             if missing and not suspect:
                 self.log(f"[app] frontend heartbeat delayed; tab={tab or 'unknown'}; no forced reload")
             elif suspect and not missing:
@@ -158,6 +181,28 @@ class DesktopRecovery:
         self.ack.set()
 
 
+def memory_diagnostics():
+    """Low-frequency native process memory, with no Torch or GPU subprocess."""
+    try:
+        import psutil
+        parent = psutil.Process()
+        own = parent.memory_info().rss
+        renderer = count = 0
+        for child in parent.children(recursive=True):
+            try:
+                name = child.name().lower()
+                if any(key in name for key in ("qtwebengine", "webkitwebprocess", "webkitnetworkprocess",
+                                               "webkitgpu", "msedgewebview2")):
+                    renderer += child.memory_info().rss
+                    count += 1
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                continue
+        return (f"desktop_rss_mib={own / 2**20:.0f} renderer_rss_mib={renderer / 2**20:.0f} "
+                f"renderer_processes={count} system_available_mib={psutil.virtual_memory().available / 2**20:.0f}")
+    except Exception:
+        return "process_memory=unavailable"
+
+
 def session_diagnostics(log):
     log(f"[app] OS={platform.system()} {platform.release()}; Python={platform.python_version()}; "
         f"session={os.environ.get('XDG_SESSION_TYPE', 'unknown')[:32]}; "
@@ -211,7 +256,11 @@ def install_linux_hooks(webview, recovery, disable_gpu, log):
                     instance._fizgig_recovery_shortcut = shortcut
                 except Exception as exc:
                     log(f"[app] Qt native shortcut unavailable: {type(exc).__name__}")
-                log("[app] Qt GPU flag requested; effective acceleration is engine-dependent")
+                try:
+                    from qtpy.QtCore import qVersion
+                    log(f"[app] Qt={qVersion()}; GPU disable requested={bool(disable_gpu)}; effective acceleration engine-dependent")
+                except Exception:
+                    log("[app] Qt effective acceleration is engine-dependent")
             else:
                 try:
                     from gi.repository import Gtk, Gdk, WebKit2
@@ -219,6 +268,8 @@ def install_linux_hooks(webview, recovery, disable_gpu, log):
                     if disable_gpu:
                         settings.set_hardware_acceleration_policy(WebKit2.HardwareAccelerationPolicy.NEVER)
                     log(f"[app] GTK acceleration policy={settings.get_hardware_acceleration_policy()}")
+                    if hasattr(WebKit2, "get_major_version"):
+                        log(f"[app] WebKitGTK={WebKit2.get_major_version()}.{WebKit2.get_minor_version()}.{WebKit2.get_micro_version()}")
                 except Exception as exc:
                     log(f"[app] GTK acceleration policy unavailable: {type(exc).__name__}")
                 try:
