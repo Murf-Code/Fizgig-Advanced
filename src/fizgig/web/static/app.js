@@ -547,7 +547,17 @@ function ensureStartupForm(tab) {
 function prepareStartupViews() {
   const tasks = ["samples", "training"];
   const step = () => {
-    if (document.hidden) return; // first access still builds synchronously
+    if (document.hidden) {
+      // A minimized/background window may consume its idle callback before
+      // becoming visible. Keep this queue alive without spinning in the background.
+      const resume = () => {
+        if (document.hidden) return;
+        document.removeEventListener("visibilitychange", resume);
+        schedule();
+      };
+      document.addEventListener("visibilitychange", resume);
+      return; // first access still builds synchronously
+    }
     ensureStartupForm(tasks.shift());
     if (tasks.length) schedule();
     else if (S.state.preview_deferred) refreshState();
