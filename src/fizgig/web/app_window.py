@@ -822,11 +822,11 @@ def browser_done(busy, waited, idle=180, never=300):
     return age >= idle and waited >= idle
 
 
-def _ask_busy(port, key):
+def _ask_busy(port, key, timeout=10):
     try:
         req = urllib.request.Request(f"http://127.0.0.1:{port}/api/app/busy", data=b"{}", method="POST",
                                      headers={"X-Fizgig-App-Key": key, "Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=10) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read() or b"{}")
     except Exception:
         return None
@@ -876,6 +876,7 @@ def main():
     home = f"http://127.0.0.1:{port}/"
     fallback = [""]                       # why the window gave way to the browser, when it did
     startup_cancel = threading.Event()
+    shutdown_authorized = [False]
 
     def wait_server(cancel=None):
         # Start the server as before, but wait off the GUI thread so the real window can paint.
@@ -1185,14 +1186,17 @@ def main():
 
         def closing():
             """Quitting while a run trains: it would train on with no server to stop it - so say so, and stop it."""
-            try:
-                req = urllib.request.Request(f"http://127.0.0.1:{port}/api/app/busy", data=b"{}", method="POST",
-                                             headers={"X-Fizgig-App-Key": key, "Content-Type": "application/json"})
-                with urllib.request.urlopen(req, timeout=3) as r:
-                    busy = json.loads(r.read() or b"{}")
-            except Exception:
-                return True                               # no answer: nothing of ours to stop
-            if not busy.get("training"):
+            if fallback[0]:
+                return True  # interface fallback is not a user-requested stop
+            if own is None or own.poll() is not None:
+                shutdown_authorized[0] = True
+                return True  # an attached window does not own the server
+            busy = _ask_busy(port, key, timeout=3)
+            if not isinstance(busy, dict) or not isinstance(busy.get("training"), bool):
+                _log("[app] Quit deferred: the owned server's training state is unknown.")
+                return False
+            if not busy["training"]:
+                shutdown_authorized[0] = True
                 return True
             name = busy.get("lora") or "A run"
             if not window.create_confirmation_dialog(f"Quit while {name} is training?", quit_text(busy)):
@@ -1200,9 +1204,15 @@ def main():
             try:
                 req = urllib.request.Request(f"http://127.0.0.1:{port}/api/app/stop_run", data=b"{}", method="POST",
                                              headers={"X-Fizgig-App-Key": key, "Content-Type": "application/json"})
-                urllib.request.urlopen(req, timeout=30).read()
+                with urllib.request.urlopen(req, timeout=30) as response:
+                    stopped = json.loads(response.read() or b"{}").get("stopped")
             except Exception:
-                pass
+                stopped = False
+            status = _ask_busy(port, key, timeout=3) if stopped else None
+            if not isinstance(status, dict) or status.get("training") is not False:
+                _log("[app] Quit deferred: training has not confirmed idle.")
+                return False
+            shutdown_authorized[0] = True
             return True
         window.events.closing += closing
         try:
@@ -1234,8 +1244,7 @@ def main():
                 if started.is_set():       # no window at all: the browser took over and the server must stay up
                     return
             else:
-                _stop(own)
-                os._exit(1)
+                return give_way("the native window did not appear")
             nonlocal first, home
             if direct_start:
                 if not server_ready:
@@ -1296,6 +1305,8 @@ def main():
             started.set()
         if fallback[0]:
             raise RuntimeError(fallback[0])
+        if not shutdown_authorized[0]:
+            raise RuntimeError("the native interface exited without an acknowledged Quit")
     except Exception as e:
         # no engine here (a Linux machine without GTK/WebKit or Qt, Windows without WebView2) or a window that never
         # showed the page: the browser, and how to get the window
@@ -1316,10 +1327,14 @@ def main():
         if own is not None:
             try:
                 _serve_for_browser(own, port, key)
+                shutdown_authorized[0] = True
             except KeyboardInterrupt:
                 pass
     finally:
-        _stop(own)
+        if shutdown_authorized[0]:
+            _stop(own)
+        elif own is not None and own.poll() is None:
+            _log("[app] UI ended without confirmed shutdown; preserving the server for reconnection.")
 
 
 if __name__ == "__main__":
