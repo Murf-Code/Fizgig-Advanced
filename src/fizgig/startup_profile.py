@@ -15,15 +15,16 @@ _enabled = os.environ.get("FIZGIG_STARTUP_PROFILE") == "1"
 _lock = threading.Lock()
 _events = []
 _run = ""
+_deadline = time.monotonic() + 180
 
 
 def enabled():
-    return _enabled
+    return _enabled and time.monotonic() < _deadline
 
 
 def begin():
     global _run
-    if not _enabled:
+    if not enabled():
         return False
     with _lock:
         if not _run:
