@@ -771,29 +771,48 @@ def _one_window() -> bool:
 WEBVIEW2_URL = "https://developer.microsoft.com/microsoft-edge/webview2/"
 
 
+_APP_LOG_HANDLER = None
+_APP_LOG_LOCK = threading.Lock()
+
+
+def _app_log_handler():
+    """One bounded handler shared by native and pywebview diagnostics."""
+    import logging
+    from logging.handlers import RotatingFileHandler
+    global _APP_LOG_HANDLER
+    with _APP_LOG_LOCK:
+        if _APP_LOG_HANDLER is None:
+            try:
+                handler = RotatingFileHandler(user_file("app_window.log"), maxBytes=2 * 1024 * 1024,
+                                              backupCount=3, encoding="utf-8")
+                handler.setFormatter(logging.Formatter("%(asctime)s %(name)s %(levelname)s: %(message)s"))
+                _APP_LOG_HANDLER = handler
+            except OSError:
+                return None
+        return _APP_LOG_HANDLER
+
+
 def _log(msg):
-    """The app window's problems, to user_data/app_window.log: the Windows launcher runs without a console, so a
-    window that fails would otherwise say nothing anywhere."""
+    """Desktop diagnostics remain available even when there is no console."""
+    import logging
     try:
-        with open(user_file("app_window.log"), "a", encoding="utf-8") as f:
-            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + str(msg).rstrip() + "\n")
-    except OSError:
+        handler = _app_log_handler()
+        if handler is not None:
+            handler.handle(logging.LogRecord("Fizgig", logging.INFO, "", 0, str(msg).rstrip(), (), None))
+    except Exception:
         pass
     try:
         print(msg, flush=True)
-    except (OSError, ValueError):     # the terminal that started it has closed (launch_fizgig.sh runs it in the background)
+    except (OSError, ValueError):
         pass
 
 
 def _log_pywebview():
-    """pywebview's own errors (a WebView2 that fails to start says why there) into the same log."""
     import logging
-    try:
-        h = logging.FileHandler(user_file("app_window.log"), encoding="utf-8")
-        h.setFormatter(logging.Formatter("%(asctime)s pywebview %(levelname)s: %(message)s"))
-        logging.getLogger("pywebview").addHandler(h)
-    except OSError:
-        pass
+    handler = _app_log_handler()
+    logger = logging.getLogger("pywebview")
+    if handler is not None and handler not in logger.handlers:
+        logger.addHandler(handler)
 
 
 class EngineFailed:
