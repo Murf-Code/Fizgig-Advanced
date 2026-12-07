@@ -117,11 +117,9 @@ def stem(path):
 
 def header(path):
     from PIL import Image
-    from fizgig.utils.upright import orientation
+    from fizgig.utils.upright import upright_size
     with Image.open(path) as image:
-        w, h = image.size
-        rotate = orientation(image)
-    return (h, w) if rotate in (5, 6, 7, 8) else (w, h)
+        return upright_size(image, path)
 
 
 def pack(obj):
@@ -221,13 +219,17 @@ def report_line(plan):
             f"mean area retained {after['mean_area_retained']:.2%}; batch sizes {hist}")
 
 
+def snapshot(config):
+    """The actual assignments, not just a hash, travel with the checkpoint."""
+    rows = [[d.get("item_prefix", ""), json.loads(d["smart_bucket_plan"]) if d.get("smart_bucket_plan") else None]
+            for d in config.get("datasets", [])]
+    return rows if any(p is not None for _, p in rows) else None
+
+
 def signature(config):
     """Path-independent identity of the frozen plans and dataset block order."""
-    rows = [(d.get("item_prefix", ""), json.loads(d["smart_bucket_plan"]) if d.get("smart_bucket_plan") else None)
-            for d in config.get("datasets", [])]
-    if not any(p is not None for _, p in rows):
-        return None
-    return hashlib.sha256(pack(rows).encode("utf-8")).hexdigest()
+    rows = snapshot(config)
+    return hashlib.sha256(pack(rows).encode("utf-8")).hexdigest() if rows is not None else None
 
 
 def require_resume(saved, current):
@@ -236,7 +238,7 @@ def require_resume(saved, current):
                          "Smart Bucketing setting, or start a new run from LoRA weights.")
 
 
-def prepare_toml(text, desc, held_paths):
+def prepare_toml(text, desc, held_paths, *, saved_plans=None):
     """Plan each independent still-image dataset after hold-out selection."""
     import toml
     from fizgig.dataset.image_dataset import BucketSelector, glob_images
@@ -244,7 +246,12 @@ def prepare_toml(text, desc, held_paths):
     config = toml.loads(text)
     general = config.get("general", {})
     messages = []
-    for ds in config.get("datasets", []):
+    datasets = config.get("datasets", [])
+    if saved_plans is not None:
+        if (not isinstance(saved_plans, list) or len(saved_plans) != len(datasets)
+                or [row[0] for row in saved_plans] != [d.get("item_prefix", "") for d in datasets]):
+            raise ValueError("Smart Bucketing checkpoint dataset blocks changed")
+    for index, ds in enumerate(datasets):
         opts = {**general, **ds}
         batch, repeats = int(opts.get("batch_size", 1)), int(opts.get("num_repeats", 1))
         if batch <= 1 or not opts.get("enable_bucket", False):
@@ -260,7 +267,14 @@ def prepare_toml(text, desc, held_paths):
         paths = [p for p in paths if stem(p) not in held]
         selector = BucketSelector(tuple(opts["resolution"]), True,
                                   opts.get("bucket_no_upscale", False), desc.bucket_step)
-        p = make_plan(paths, selector, batch, repeats)
+        if saved_plans is None:
+            p = make_plan(paths, selector, batch, repeats)
+        else:
+            # Keep the checkpoint's exact assignment even if future optimization
+            # heuristics would select another equally good layout.
+            saved = saved_plans[index][1]
+            p = decode(pack(saved), batch=batch, repeats=repeats, selector=selector) if saved is not None else None
+            validate_inventory(p, paths)
         if p is not None:
             ds["smart_bucket_plan"] = pack(p)
             messages.append(report_line(p))

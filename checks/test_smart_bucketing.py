@@ -58,7 +58,7 @@ def test_repeats_never_increase_steps(tmp_path):
             assert after["steps"] <= before["steps"]
 
 
-def test_actual_cache_geometry_and_holdout(tmp_path):
+def test_actual_cache_geometry(tmp_path):
     import torch
     from safetensors.torch import save_file
     paths = pictures(tmp_path)
@@ -92,3 +92,72 @@ def test_actual_cache_geometry_and_holdout(tmp_path):
     latent.unlink()
     with pytest.raises(ValueError, match="lack compatible caches"):
         ds.prepare_for_training()
+
+
+def test_preflight_and_holdout_use_one_saved_plan(tmp_path):
+    from types import SimpleNamespace
+    import os
+    import toml
+    import torch
+    from safetensors.torch import save_file
+    from fizgig.dataset.image_dataset import source_stamp
+    from fizgig.families.cache import vae_stamp, encoder_stamp
+    from fizgig.families.cache_preflight import scan
+    from fizgig.training.holdout import HOLDOUT_CACHE, content
+    folder = tmp_path / "photos"
+    folder.mkdir()
+    paths = pictures(folder)
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    held = [paths[0]]
+    hfile = tmp_path / "holdout.json"
+    hfile.write_text(content(held))
+    held_cache = cache / HOLDOUT_CACHE
+    held_cache.mkdir()
+    vae, te = tmp_path / "vae", tmp_path / "te"
+    vae.write_bytes(b"vae")
+    te.write_bytes(b"te")
+    desc = SimpleNamespace(arch_id="anima", bucket_step=16, media=("photo",))
+    native = toml.dumps({"general": {"resolution": [992,992], "batch_size": 4,
+        "num_repeats": 1, "enable_bucket": True, "bucket_no_upscale": True,
+        "caption_extension": ".txt", "holdout_file": str(hfile)},
+        "datasets": [{"image_directory": str(folder), "cache_directory": str(cache)}]})
+    text, log = sb.prepare_toml(native, desc, held)
+    config = toml.loads(text)
+    plans = sb.snapshot(config)
+    p = plans[0][1]
+    assert "p00" not in p["items"]
+    assert "utilization" in log[0]
+    restored, _ = sb.prepare_toml(native, desc, held, saved_plans=plans)
+    assert sb.signature(toml.loads(restored)) == sb.signature(config)
+    selector = BucketSelector((992,992), True, True, 16)
+    ds = ImageDataset((992,992), ".txt", 4, 1, True, True,
+        image_directory=str(folder), cache_directory=str(cache), architecture="anima",
+        holdout_file=str(hfile), holdout_only=True, smart_bucket_plan=sb.pack(p))
+    assert ds.smart_bucket_plan is None
+    assert ds.datasource.image_paths == held
+    changed = 0
+    def write_latent(path, dest):
+        source_w, source_h = sb.header(path)
+        w,h = dest
+        cd = held_cache if path in held else cache
+        save_file({f"latent_{h//8}x{w//8}": torch.zeros(16,h//8,w//8)},
+            str(cd / f"{sb.stem(path)}_{source_w:04}x{source_h:04}_anima.safetensors"),
+            metadata={"architecture": "anima", "source": source_stamp(path),
+                      "source_mtime_ns": str(os.stat(path).st_mtime_ns), "vae_encoder": vae_stamp(str(vae))})
+    for path in paths:
+        b = selector.get_bucket_resolution(sb.header(path))
+        d = tuple(p["items"][sb.stem(path)][2]) if path not in held else b
+        changed += b != d
+        write_latent(path, b)
+        cd = held_cache if path in held else cache
+        save_file({"cond__mock": torch.zeros(1,4)}, str(cd / f"{sb.stem(path)}_anima_te.safetensors"),
+            metadata={"architecture": "anima", "caption1": "concept", "text_encoder": encoder_stamp(str(te))})
+    assert changed > 0
+    assert scan(desc, text, held_paths=held, vae_model=str(vae), text_model=str(te)) == {
+        "checked": 12, "latents": changed, "text": 0}
+    for path in paths:
+        if path not in held:
+            write_latent(path, tuple(p["items"][sb.stem(path)][2]))
+    assert scan(desc, text, held_paths=held, vae_model=str(vae), text_model=str(te)) == {
+        "checked": 12, "latents": 0, "text": 0}

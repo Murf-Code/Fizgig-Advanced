@@ -2809,20 +2809,22 @@ def plan(desc, inputs):
                     and not multi_person_on(desc, inputs) and not slider_on(desc, inputs) and not edit_on(desc, inputs)
                     and not stage_mp(desc, inputs))
     try:
-        if smart_active:
-            p.dataset_toml, messages = _sb.prepare_toml(p.dataset_toml, desc, holdout_paths)
-            p.console.extend(line + "\n" for line in messages)
-        elif smart_requested:
-            p.console.append("[smart buckets] Native buckets retained for this run: fixed batch above 1 and ordinary still-image buckets are needed.\n")
-        smart_signature = _sb.signature(_toml.loads(p.dataset_toml))
+        smart_state = {}
         if _s(inputs.get("RESUME_TRAINING")):
             state_file = os.path.join(_s(inputs["RESUME_TRAINING"]), "training_state.json")
-            saved = None
             if os.path.isfile(state_file):
                 import json as _json
                 with open(state_file, encoding="utf-8") as f:
-                    saved = _json.load(f).get("smart_bucket_layout")
-            _sb.require_resume(saved, smart_signature)
+                    smart_state = _json.load(f)
+        if smart_active:
+            p.dataset_toml, messages = _sb.prepare_toml(p.dataset_toml, desc, holdout_paths,
+                                                       saved_plans=smart_state.get("smart_bucket_plans"))
+            p.console.extend(line + "\n" for line in messages)
+        elif smart_requested:
+            p.console.append("[smart buckets] Native buckets retained for this run: fixed batch above 1 and ordinary still-image buckets are needed.\n")
+        smart_signature = _sb.signature(_toml.loads(p.dataset_toml)) if smart_active else None
+        if _s(inputs.get("RESUME_TRAINING")):
+            _sb.require_resume(smart_state.get("smart_bucket_layout"), smart_signature)
     except (OSError, ValueError, TypeError, KeyError) as e:
         p.problems.append(f"Smart Bucketing: {e}")
         return p
