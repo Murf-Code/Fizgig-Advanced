@@ -70,6 +70,15 @@ send("WARNING:__main__:message\n"); tick();
 r.separate = out.textContent;
 send("INFO:example: literal ]INFO:example: not a progress bar\n"); tick();
 r.literal = out.textContent;
+picked = out.lastChild;
+const beforeHeld = out.textContent;
+for(let i=0;i<20000;i++){send("held "+i+" "+"x".repeat(90)+"\n");if(i %% 100===0)tick();}
+r.boundedPending = [S.logHeld.length,S.logHeldChars];
+r.selectionPreserved = picked===out.lastChild && out.textContent===beforeHeld;
+send("\u0000clear\n");send("new run\n");tick();
+r.clearHeld = out.textContent === beforeHeld;
+picked=null;listeners.selectionchange();tick();
+r.clearResumed = out.textContent;
 console.log(JSON.stringify(r));
 """
 
@@ -89,6 +98,10 @@ def test_console_keeps_selection():
                            "INFO:fizgig.lora_tsd:step 3000\n")
     assert r["separate"] == r["joined"] + "steps: 37%|###| 3000/8370 [3:23<17:17]\nWARNING:__main__:message\n"
     assert r["literal"] == r["separate"] + "INFO:example: literal ]INFO:example: not a progress bar\n"
+    assert r["boundedPending"][0] <= 5000
+    assert r["boundedPending"][1] <= 200000
+    assert r["selectionPreserved"] and r["clearHeld"]
+    assert r["clearResumed"] == "new run\n"
 
 
 def test_app_window_ignores_minimized_coordinates(tmp_path, monkeypatch):
@@ -100,3 +113,37 @@ def test_app_window_ignores_minimized_coordinates(tmp_path, monkeypatch):
     aw._remember({"width": 380, "height": 600, "x": -21332, "y": -21332})   # closed while minimized on Windows
     assert aw._prefs().get("app_window") == {"width": 1440, "height": 920, "x": 100, "y": 80}
     assert aw._sane_geom({"width": 380, "height": 600, "x": -21332, "y": -21332}) == {}
+
+
+CLIP_HARNESS = r"""
+const frames=Array.from({length:100},(_,i)=>({epoch:i+1,path:"f"+i}));
+const ping=process.argv[1]==="ping", failRecorder=process.argv[1]==="error";
+const bad=ping?[2,50,100]:[];
+const S={rv:{frames},gal:{run:"test"}}, nodes={rvClip:{},rvStatus:{},rvPing:{checked:ping},rvSpeed:{value:1}};
+const $=id=>nodes[id];const rvStop=()=>{};let decoded=0,maxDecoded=0,tracks=0,downloaded=0,drawn=[];
+const rvLoad=async fr=>{if(bad.includes(fr.epoch))return null;decoded++;maxDecoded=Math.max(maxDecoded,decoded);
+    let live=true;return {fr,im:{naturalWidth:1024,naturalHeight:1024,removeAttribute(){if(live){live=false;decoded--}}}}};
+const rvDraw=(g,im,fr)=>drawn.push(fr.epoch);
+const el=()=>({width:1024,height:1024,getContext:()=>({}),captureStream:()=>({getTracks:()=>[{stop(){tracks++}}]})});
+class MediaRecorder {constructor(){if(failRecorder)throw Error("injected");this.state="inactive"}
+    static isTypeSupported(){return true} start(){this.state="recording"}
+    stop(){this.state="inactive";this.onstop?.()}}
+const Blob=class {};const rvDownload=()=>{downloaded++};const setTimeout=(f)=>{f()};
+"""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node is not installed")
+@pytest.mark.parametrize("mode", ["forward", "ping", "error"])
+def test_clip_decode_memory_and_frame_order(mode):
+    js = CLIP_HARNESS + "\nasync " + _source("rvClip") + """
+rvClip().then(()=>console.log(JSON.stringify({decoded,maxDecoded,tracks,downloaded,drawn,enabled:!nodes.rvClip.disabled})));
+"""
+    r = json.loads(subprocess.run(["node", "-e", js, mode], capture_output=True, text=True, check=True).stdout)
+    assert r["maxDecoded"] <= 2
+    assert r["decoded"] == 0 and r["tracks"] == 1 and r["enabled"]
+    good = [i for i in range(1, 101) if mode != "ping" or i not in (2, 50, 100)]
+    if mode == "error":
+        assert r["downloaded"] == 0 and not r["drawn"]
+    else:
+        expected = good + good[1:-1][::-1] if mode == "ping" else good
+        assert r["downloaded"] == 1 and r["drawn"] == expected
