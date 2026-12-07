@@ -599,6 +599,20 @@ def _unhook_requests(recovery=None):
                     sender.KeyDown += key_down
                     self._fizgig_recovery_key = key_down
                     _log("[app] WebView2 host recovery shortcut installed")
+                    # Some control versions expose the native accelerator;
+                    # it receives keys even when page JavaScript is stalled.
+                    controller = getattr(sender, "CoreWebView2Controller", None)
+                    if controller is not None:
+                        import ctypes
+                        def accelerator(_source, e):
+                            if (int(e.VirtualKey) == 82 and str(e.KeyEventKind).split(".")[-1]
+                                    in ("KeyDown", "SystemKeyDown")
+                                    and ctypes.windll.user32.GetKeyState(0x11) < 0
+                                    and ctypes.windll.user32.GetKeyState(0x10) < 0):
+                                e.Handled = True
+                                recovery.request("manual", manual=True)
+                        controller.AcceleratorKeyPressed += accelerator
+                        self._fizgig_accelerator = accelerator
                 except Exception as exc:
                     _log(f"[app] WebView2 native shortcut unavailable: {type(exc).__name__}")
         except Exception as exc:
@@ -912,6 +926,7 @@ def main():
     fallback = [""]                       # why the window gave way to the browser, when it did
     startup_cancel = threading.Event()
     shutdown_authorized = [False]
+    detached = [False]
     from fizgig.web.desktop_recovery import DesktopRecovery, install_linux_hooks, session_diagnostics
     recovery = DesktopRecovery(lambda target: window.load_url(target), webbrowser.open,
                                lambda target: not _is_local(target, port) or is_fizgig(port), _log)
@@ -994,8 +1009,8 @@ def main():
                 ready()
                 recovery.ready()
 
-            def runtime_heartbeat(self, visible, tab=""):
-                recovery.heartbeat(visible, tab)
+            def runtime_heartbeat(self, visible, tab="", metrics=None):
+                recovery.heartbeat(visible, tab, metrics)
 
             def runtime_error(self, kind, line=0):
                 recovery.frontend_error(kind, line)
@@ -1244,7 +1259,12 @@ def main():
                 return True  # an attached window does not own the server
             busy = _ask_busy(port, key, timeout=3)
             if not isinstance(busy, dict) or not isinstance(busy.get("training"), bool):
-                _log("[app] Quit deferred: the owned server's training state is unknown.")
+                _log("[app] Owned server's training state is unknown; offering interface-only detach.")
+                if window.create_confirmation_dialog("Close the interface only?",
+                        "Fizgig cannot confirm whether training is active. OK closes only this interface "
+                        "and leaves the existing server and work running. Cancel keeps the interface open."):
+                    detached[0] = True
+                    return True
                 return False
             if not busy["training"]:
                 shutdown_authorized[0] = True
@@ -1363,6 +1383,8 @@ def main():
             started.set()
         if fallback[0]:
             raise RuntimeError(fallback[0])
+        if detached[0]:
+            return
         if not shutdown_authorized[0]:
             raise RuntimeError("the native interface exited without an acknowledged Quit")
     except Exception as e:
