@@ -5941,7 +5941,30 @@ function followLog() {
   // live node changes and finished lines are appended, so a selection survives step updates; drawing is batched
   // at most every 50 ms, so a new tab replaying the backlog (up to 5000 lines) doesn't freeze the page
   const held = S.logHeld = S.logHeld || [];
+  const budget = 200000, maxPendingLines = 5000;
   let queued = false;
+  // Selection can hold a display indefinitely. Keep a bounded recent window
+  // without touching the authoritative on-disk training log.
+  S.logHeldChars = held.reduce((n, line) => n + line.length, 0);
+  const hold = (line) => {
+    if (line === "\u0000clear\n") {
+      held.length = 0;
+      S.logHeldChars = 0;
+      S.logHeldDropped = false;
+      S.logHeldNeedsClear = true;
+      return;
+    }
+    if (line.length > budget) {
+      line = line.slice(-budget);
+      S.logHeldDropped = true;
+    }
+    held.push(line);
+    S.logHeldChars += line.length;
+    while (held.length > maxPendingLines || S.logHeldChars > budget) {
+      S.logHeldChars -= held.shift().length;
+      S.logHeldDropped = true;
+    }
+  };
   const live = () => {
     if (!out.lastChild || out.lastChild.nodeType !== 3) out.append(document.createTextNode(""));
     return out.lastChild;
@@ -5959,11 +5982,21 @@ function followLog() {
   };
   const write = () => {
     queued = false;
-    if (!held.length) { trim(); return; }   // a trim that waited on a selection
+    if (!held.length && !S.logHeldNeedsClear) { trim(); return; }
     const atEnd = S.logFollowing!==false;
     let cur = live();
-    if (selTouches(cur)) return;   // resumes on selectionchange
+    if (selTouches(cur) || (S.logHeldNeedsClear && selTouches(out)) || !trim()) return;
     let tail = cur.nodeValue, done = "";
+    if (S.logHeldNeedsClear) {
+      out.textContent = ""; cur = live(); tail = "";
+      S.logHeldNeedsClear = false;
+      S.logFollowing = true; S.logUnread = false;
+    }
+    if (S.logHeldDropped) {
+      done = tail + "\n[Display caught up to recent lines. The full training log is saved on disk.]\n";
+      tail = "";
+      S.logHeldDropped = false;
+    }
     const put = () => {
       if(done){
         const fragment=document.createDocumentFragment();
@@ -5983,11 +6016,11 @@ function followLog() {
         }
         flush();out.insertBefore(fragment,cur);done="";
       }
-      cur.nodeValue=tail;
+      cur.nodeValue=tail.length > budget ? tail.slice(-budget) : tail;
     };
     while (held.length) {
       const line = held.shift();
-      if (line === "\u0000clear\n") { out.textContent = ""; cur = live(); tail = done = ""; S.logFollowing=true; S.logUnread=false; continue; }   // a new run: its own log from here
+      S.logHeldChars -= line.length;
       const piece = line.split("\r").pop();
       if (line.includes("\r") && !line.endsWith("\n")) tail = piece;   // keep only the bar's latest state
       else {
@@ -6013,7 +6046,7 @@ function followLog() {
     S.logSince = Number(e.lastEventId) || S.logSince;
     const line = JSON.parse(e.data);
     if (polFactorHidden(line)) return;    // the loss graph's "PoLoRA factor size" switch hides it in the log too
-    held.push(line);
+    hold(line);
     queue();
   };
   src.onerror = () => { src.close(); if (S.logSrc === src) setTimeout(followLog, 3000); };
@@ -7584,32 +7617,82 @@ function rvDownload(blob, name) {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 async function rvClip() {
+  if (S.rv.recording) return;
   if (S.rv.frames.length < 2) { $("rvStatus").textContent = "A clip needs at least two epochs."; return; }
   rvStop();
-  $("rvStatus").textContent = "Preparing frames…";
-  const loaded = (await Promise.all(S.rv.frames.map(rvLoad))).filter(Boolean);
-  if (loaded.length < 2) { $("rvStatus").textContent = "Couldn't load the frames."; return; }
-  const seq = $("rvPing").checked ? loaded.concat([...loaded].reverse().slice(1, -1)) : loaded;
-  const first = loaded[0].im, W = Math.min(1024, first.naturalWidth), H = Math.round(W * first.naturalHeight / first.naturalWidth);
-  const cv = el("canvas", {width: W, height: H}), g = cv.getContext("2d");
-  let mime = "video/webm;codecs=vp9";
-  if (!MediaRecorder.isTypeSupported(mime)) mime = "video/webm";
-  const rec = new MediaRecorder(cv.captureStream(30), {mimeType: mime, videoBitsPerSecond: 8000000});
-  const chunks = [];
-  rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
-  const done = new Promise((r) => { rec.onstop = r; });
-  const step = Number($("rvSpeed").value);
-  rec.start();
-  for (let i = 0; i < seq.length; i++) {
-    rvDraw(g, seq[i].im, seq[i].fr, W, H);
-    $("rvStatus").textContent = `Recording… ${i + 1}/${seq.length}`;
-    await new Promise((r) => setTimeout(r, step));
-  }
-  await new Promise((r) => setTimeout(r, 200));   // so the last frame lands
-  rec.stop(); await done;
+  const frames = [...S.rv.frames], ping = $("rvPing").checked, step = Number($("rvSpeed").value);
   const name = `${S.gal.run || "run"}_training_run.webm`;
-  rvDownload(new Blob(chunks, {type: "video/webm"}), name);
-  $("rvStatus").textContent = `Saved ${name} (${seq.length} frames). LoRA Royale saves MP4 and GIF.`;
+  S.rv.recording = true;
+  $("rvClip").disabled = true;
+  $("rvStatus").textContent = "Preparing frames…";
+  let rec, stream, pending, frame, second, cv;
+  const release = (item) => { if (item) item.im.removeAttribute("src"); };
+  try {
+    // Retain frame references, not decoded images. Decode the next frame
+    // during the current frame's dwell; even ping-pong needs only two images.
+    const good = [];
+    let forward = true, i = 0;
+    const nextFrame = async () => {
+      while (forward ? i < frames.length : i > 0) {
+        const fr = forward ? frames[i++] : good[i--];
+        const item = await rvLoad(fr);
+        if (item) {
+          if (forward) good.push(fr);
+          return item;
+        }
+      }
+      if (forward && ping) {
+        forward = false; i = good.length - 2;
+        return nextFrame();
+      }
+      return null;
+    };
+    frame = await nextFrame();
+    second = await nextFrame();
+    if (!frame || !second) { $("rvStatus").textContent = "Couldn't load the frames."; return; }
+    const first = frame.im, W = Math.min(1024, first.naturalWidth), H = Math.round(W * first.naturalHeight / first.naturalWidth);
+    cv = el("canvas", {width: W, height: H});
+    const g = cv.getContext("2d");
+    let mime = "video/webm;codecs=vp9";
+    if (!MediaRecorder.isTypeSupported(mime)) mime = "video/webm";
+    stream = cv.captureStream(30);
+    rec = new MediaRecorder(stream, {mimeType: mime, videoBitsPerSecond: 8000000});
+    const chunks = [];
+    let recordingError = false;
+    rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+    const done = new Promise((resolve) => {
+      rec.onstop = resolve;
+      rec.onerror = () => { recordingError = true; resolve(); };
+    });
+    rec.start();
+    let recorded = 0;
+    pending = Promise.resolve(second); second = null;
+    while (frame) {
+      if (recordingError) throw new Error("Recorder failed");
+      rvDraw(g, frame.im, frame.fr, W, H);
+      release(frame); frame = null;
+      $("rvStatus").textContent = `Recording… ${++recorded} / ${ping ? Math.max(2, frames.length * 2 - 2) : frames.length}`;
+      // A slow load can extend this dwell rather than omit a valid frame.
+      const [, loaded] = await Promise.all([new Promise((resolve) => setTimeout(resolve, step)), pending]);
+      frame = loaded; pending = frame ? nextFrame() : null;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    if (rec.state !== "inactive") rec.stop();
+    await done;
+    if (recordingError) throw new Error("Recorder failed");
+    rvDownload(new Blob(chunks, {type: "video/webm"}), name);
+    $("rvStatus").textContent = `Saved ${name} (${recorded} frames). LoRA Royale saves MP4 and GIF.`;
+  } catch (err) {
+    $("rvStatus").textContent = "Couldn't record the clip: " + (err.message || err);
+  } finally {
+    release(frame); release(second);
+    if (pending) pending.then(release).catch(() => {});
+    if (rec && rec.state !== "inactive") rec.stop();
+    if (stream) stream.getTracks().forEach((track) => track.stop());
+    if (cv) { cv.width = 0; cv.height = 0; }
+    S.rv.recording = false;
+    $("rvClip").disabled = false;
+  }
 }
 async function rvFrame() {
   const fr = S.rv.frames[S.rv.i];
@@ -22627,7 +22710,33 @@ notifyAppWindowReady();
 
 // The optional external splash is independent of bridge-health readiness.
 // Release it once the UI (or actionable login/error) has been painted.
-let startupVisible = false, startupHandoffSent = false;
+let startupVisible = false, startupHandoffSent = false, runtimeWatchStarted = false;
+function startRuntimeWatch() {
+  const a = window.pywebview?.api;
+  if (!a?.runtime_heartbeat || runtimeWatchStarted) return;
+  runtimeWatchStarted = true;
+  const heartbeat = () => {
+    try { Promise.resolve(a.runtime_heartbeat(!document.hidden, activeTab() || "")).catch(() => {}); }
+    catch (e) { /* renderer may be unavailable */ }
+  };
+  heartbeat();
+  setInterval(heartbeat, 15000);
+  document.addEventListener("visibilitychange", heartbeat);
+  const report = (kind, line) => {
+    try { Promise.resolve(a.runtime_error?.(kind, line || 0)).catch(() => {}); }
+    catch (e) { /* do not recursively log bridge failures */ }
+  };
+  window.addEventListener("error", (event) => report("error", event.lineno));
+  window.addEventListener("unhandledrejection", () => report("unhandledrejection", 0));
+  // Fallback for backends where the native accelerator is unavailable.
+  // Ordinary browsers retain their own Ctrl+Shift+R.
+  window.addEventListener("keydown", (e) => {
+    if (e.ctrlKey && e.shiftKey && !e.altKey && e.key.toLowerCase() === "r" && a.runtime_recover) {
+      e.preventDefault(); e.stopImmediatePropagation();
+      Promise.resolve(a.runtime_recover()).catch(() => {});
+    }
+  }, true);
+}
 function notifyStartupVisible() {
   startupVisible = true;
   const a = window.pywebview && window.pywebview.api;
@@ -22636,6 +22745,7 @@ function notifyStartupVisible() {
     if (startupHandoffSent) return;
     startupHandoffSent = true;
     Promise.resolve(a.startup_visible()).catch(() => { startupHandoffSent = false; });
+    startRuntimeWatch();
   };
   requestAnimationFrame(() => requestAnimationFrame(release));
   // Occluded WebView engines can throttle animation callbacks.
