@@ -4256,7 +4256,11 @@ async function renderPresets() {
 
 // ---- Preferences: every family's model files, from its description -----------------------------------------
 function renderPrefs() {
+  // Keep underlying settings/download tracking live; build only the visible view.
+  S.prefsDirty = true;
+  if (activeTab() !== "prefs") return;
   const host = $("prefsForm");
+  S.prefsDirty = false;
   host.innerHTML = "";
   if (S.pod) host.append(podCard());
   const qt = qtGpuCard();
@@ -4626,8 +4630,8 @@ const refStart = () => S.set.input_ref_dir || S.imageFolder;
 function openRefinedInt4Preferences() {
   S.prefsOpen = S.prefsOpen || new Set();
   S.prefsOpen.add("krea2");
+  S.prefsDirty = true;
   showTab("prefs");
-  renderPrefs();
   $("refinedInt4File")?.scrollIntoView({block:"center",behavior:"smooth"});
 }
 function refinedInt4DownloadButton(f) {
@@ -4811,7 +4815,7 @@ async function watchFetch() {
   }
   if (was === "running" && S.fetch.state !== "running") {
     S.prefs = (await api("/api/prefs")).models || {};    // the fetcher wrote the new paths
-    if (S.prefsOpen && S.fetch.family) S.prefsOpen.add(S.fetch.family);   // its card open, showing how it ended
+    if (S.fetch.family) (S.prefsOpen ||= new Set()).add(S.fetch.family);   // its card open, showing how it ended
     renderPrefs();
     checkModels();
     refreshState();                    // a Turbo LoRA that just landed: Samples' steps and CFG follow it now
@@ -5103,6 +5107,19 @@ function webPasswordRows() {
 
 // Windows Firewall, on the computer Fizgig runs on: is Fizgig let through on this network, and a button that lets it
 // (our two rules, private networks only; Windows asks for an administrator's OK). A page from elsewhere gets nothing.
+let firewallPending = null;
+function firewallStatus() {
+  if (firewallPending) return firewallPending;
+  const pending = api("/api/lan/firewall");
+  firewallPending = pending;
+  const clear = () => { if (firewallPending === pending) firewallPending = null; };
+  pending.then(clear, clear);
+  return pending;
+}
+function allowFirewall() {
+  firewallPending = null;
+  return api("/api/lan/firewall", {});
+}
 function firewallRow() {
   const row = el("div", {class: "field-row", style: "display:none"});
   const say = el("div", {class: "field-hint", style: "display:none"});
@@ -5132,10 +5149,15 @@ function firewallRow() {
   };
   btn.onclick = async () => {
     btn.disabled = true; say.textContent = "Waiting for Windows (it asks for an administrator's OK)..."; say.className = "field-hint";
-    try { show(await api("/api/lan/firewall", {})); } catch (e) { say.textContent = e.message; say.className = "field-hint warn"; }
+    try { show(await allowFirewall()); } catch (e) { say.textContent = e.message; say.className = "field-hint warn"; }
     btn.disabled = false;
   };
-  api("/api/lan/firewall").then(show).catch(() => {});
+  box.refreshFirewall = () => {
+    if (S.pw.saved && !S.onPod && activeTab() === "prefs")
+      firewallStatus().then(show).catch(() => {});
+    else show(null);
+  };
+  box.refreshFirewall();
   return box;
 }
 
@@ -21746,12 +21768,12 @@ function phoneCard() {
   }
   ready();
   if (S.onPod || !navigator.platform.startsWith("Win")) return;
-  api("/api/lan/firewall").then((d) => {     // at home on Windows: a phone can't reach a Fizgig the firewall keeps out
+  firewallStatus().then((d) => {     // at home on Windows: a phone can't reach a Fizgig the firewall keeps out
     if (d && d.windows !== false && !d.error && !(d.allowed && !d.blocked))
       message("Windows Firewall doesn't let your phone in yet. Allow Fizgig on your network (private networks only), " +
         "then the QR code appears here.", "Allow on my network", async () => {
           note.textContent = "Waiting for Windows (it asks for an administrator's OK)...";
-          try { const r = await api("/api/lan/firewall", {}); if (r.allowed && !r.blocked) ready(); else note.textContent = "Still not allowed."; }
+          try { const r = await allowFirewall(); if (r.allowed && !r.blocked) ready(); else note.textContent = "Still not allowed."; }
           catch (e) { note.textContent = e.message; }
         });
   }).catch(() => {});
@@ -22539,6 +22561,7 @@ function showTab(name) {
     const [py, wy] = name === "prefs" ? [0, 0] : S.tabScroll["tab-" + name] || [0, 0];   // Preferences: always its top
     restoreTabScroll(name,pane,py,wy);
   }
+  if (name === "prefs" && S.prefsDirty) renderPrefs();
   if (name === "captions") loadCaptions();
   if (name === "prep") loadPrep();
   if (name === "studio") studioOpen();
