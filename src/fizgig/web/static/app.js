@@ -342,9 +342,15 @@ document.addEventListener("error", (e) => {
 }, true);
 
 // ---- start-up ----------------------------------------------------------------------------------------------
-let startupTimings = {};
+let startupTimings = {}, startupBoot = null;
 function startupClock() { return typeof performance !== "undefined" ? performance.now() : 0; }
-async function boot() {
+function boot() {
+  if (startupBoot) return startupBoot;
+  startupBoot = bootOnce().finally(() => { startupBoot = null; });
+  return startupBoot;
+}
+async function bootOnce() {
+  startupTimings = {};
   const began = startupClock();
   let phase = began;
   try { S.schema = await api("/api/schema"); } catch (e) { if (e.message === "login") return; throw e; }
@@ -387,7 +393,6 @@ async function boot() {
   S.set = pr.settings || {}; S.setAbs = pr.abs || {}; S.sageAttentionOption = !!pr.sageattention_option; SampleBlur.setEnabled(S.set.blur_nsfw_samples === "1");
   S.gpu = {chosen: pr.cuda_device || "", list: pr.gpus || [], envLocked: pr.gpu_env_locked};
   S.all = st.values || {};
-  S.imageFolder = st.image_folder || "";
   S.capSaved = st.captions || {};
   S.prepSaved = st.prep || {};
   $("imageFolder").value = S.imageFolder;
@@ -431,6 +436,7 @@ async function boot() {
   setInterval(() => { if (activeTab() === "training" && !document.hidden) loadCheckpoints(); }, 15000);
   startupTimings.wiring = startupClock() - phase;
   startupTimings.boot = startupClock() - began;
+  reportStartup("menu-ready", startupTimings);
   notifyStartupVisible();
 }
 
@@ -22455,11 +22461,11 @@ function showAbout(a) {
 }
 
 // ---- login -------------------------------------------------------------------------------------------------
-function showLogin() { $("loginModal").classList.add("active"); $("loginPassword").focus(); notifyStartupVisible(); }
+function showLogin() { $("loginModal").classList.add("active"); $("loginPassword").focus(); reportStartup("login-visible"); notifyStartupVisible(); }
 async function login() {
   const r = await fetch("/api/login", {method: "POST", headers: {"X-Fizgig-Token": TOKEN, "Content-Type": "application/json"},
     body: JSON.stringify({password: $("loginPassword").value, remember: $("loginRemember").checked})});
-  if (r.ok) { $("loginModal").classList.remove("active"); boot(); }
+  if (r.ok) { $("loginModal").classList.remove("active"); reportStartup("login-complete"); boot(); }
   else $("loginError").textContent = (await r.json().catch(() => ({}))).error || "Wrong password.";
 }
 
@@ -22735,11 +22741,38 @@ notifyAppWindowReady();
 // The optional external splash is independent of bridge-health readiness.
 // Release it once the UI (or actionable login/error) has been painted.
 let startupVisible = false, startupHandoffSent = false, runtimeWatchStarted = false;
-let startupHandoffAttempts = 0, startupPaintBegan = null;
+let startupHandoffAttempts = 0, startupPaintBegan = null, startupHandoffPending = false;
+let startupProfileAllowed = null, startupProfileQuery = false;
+const startupReports = new Map();
+function reportStartup(phase, timings = {}) {
+  startupReports.set(phase, {...timings});
+  sendStartupReports();
+}
+function sendStartupReports() {
+  const a = window.pywebview?.api;
+  if (!a?.startup_profile_enabled || !a.startup_timings) return;
+  if (startupProfileAllowed === false) { startupReports.clear(); return; }
+  if (startupProfileAllowed === null) {
+    if (startupProfileQuery) return;
+    startupProfileQuery = true;
+    try {
+      Promise.resolve(a.startup_profile_enabled()).then(on => {
+        startupProfileAllowed = !!on;
+        sendStartupReports();
+      }, () => { startupProfileQuery = false; });
+    } catch (e) { startupProfileQuery = false; }
+    return;
+  }
+  for (const [phase, timings] of startupReports) {
+    startupReports.delete(phase);
+    try { Promise.resolve(a.startup_timings(timings, phase)).catch(() => {}); } catch (e) {}
+  }
+}
 function startRuntimeWatch() {
   const a = window.pywebview?.api;
   if (!a?.runtime_heartbeat || runtimeWatchStarted) return;
   runtimeWatchStarted = true;
+  try { Promise.resolve(a.runtime_ready?.()).catch(() => {}); } catch (e) {}
   const heartbeat = () => {
     try {
       const graph = S.runtimeGraphPerf, vram = S.stats?.vram;
@@ -22774,30 +22807,37 @@ function startRuntimeWatch() {
 function notifyStartupVisible() {
   startupVisible = true;
   if (startupPaintBegan === null) startupPaintBegan = startupClock();
-  const a = window.pywebview && window.pywebview.api;
-  if (!a || !a.startup_visible || startupHandoffSent || startupHandoffAttempts >= 5) return;
+  // Runtime readiness and diagnostic reports do not depend on the splash bridge.
+  startRuntimeWatch();
+  sendStartupReports();
+  const a = window.pywebview?.api;
+  if (!a?.startup_visible || startupHandoffSent || startupHandoffPending || startupHandoffAttempts >= 5) return;
   const release = () => {
-    if (startupHandoffSent || startupHandoffAttempts >= 5) return;
-    startupHandoffSent = true;
-    startupHandoffAttempts++;
-    // Retry a transient bridge/marker error, but never add a minimum splash time.
-    const retry = () => {
-      startupHandoffSent = false;
+    if (startupHandoffSent || startupHandoffPending || startupHandoffAttempts >= 5) return;
+    startupHandoffPending = true;
+    const attempt = ++startupHandoffAttempts;
+    let timer;
+    const failed = () => {
+      if (startupHandoffSent || attempt !== startupHandoffAttempts || !startupHandoffPending) return;
+      clearTimeout(timer);
+      startupHandoffPending = false;
       if (startupHandoffAttempts < 5) setTimeout(notifyStartupVisible, 100);
     };
-    try {
-      Promise.resolve(a.startup_visible()).then(ok => {
-        if (ok === false) retry();
-        else if (typeof a.startup_timings === "function") {
-          startupTimings.paint = startupClock() - startupPaintBegan;
-          Promise.resolve(a.startup_timings({...startupTimings})).catch(() => {});
-        }
-        startRuntimeWatch();
-      }, retry);
-    } catch (e) { retry(); }
+    const acknowledged = ok => {
+      if (ok === false) { failed(); return; }
+      if (startupHandoffSent) return;
+      // A late success is valid: the native marker operation is idempotent.
+      startupHandoffSent = true;
+      startupHandoffPending = false;
+      clearTimeout(timer);
+      reportStartup("handoff-ack", {handoff: startupClock() - startupPaintBegan});
+    };
+    timer = setTimeout(failed, 1000);
+    try { Promise.resolve(a.startup_visible()).then(acknowledged, failed); }
+    catch (e) { failed(); }
   };
   requestAnimationFrame(() => requestAnimationFrame(release));
-  // Occluded WebView engines can throttle animation callbacks.
+  // A covered WebView may throttle animation callbacks.
   setTimeout(release, 100);
 }
 window.addEventListener("pywebviewready", () => { if (startupVisible) notifyStartupVisible(); });
@@ -23584,5 +23624,6 @@ boot().catch((e) => {             // a start that fails says so, rather than sit
     ". Reload the page; if it happens again, the console window says why.";
   const pigeon = document.querySelector("#bootCover .boot-pigeon");
   if (pigeon) pigeon.hidden = true;
+  reportStartup("error-visible");
   notifyStartupVisible();
 });
