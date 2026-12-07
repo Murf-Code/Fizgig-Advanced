@@ -19,13 +19,18 @@ def _profile_mark(phase):
         _profile.mark(phase)
 
 
-def default_mode():
+def launcher_prefs():
     try:
         data = Path(os.environ.get('FIZGIG_USER_DATA') or ROOT / 'user_data')
-        mode = json.loads((data / 'prefs.json').read_text(encoding='utf-8')).get('launch_mode')
-        return mode if mode in MODES else 'desktop'
-    except (OSError, ValueError, AttributeError):
-        return 'desktop'
+        prefs = json.loads((data / 'prefs.json').read_text(encoding='utf-8'))
+        return prefs if isinstance(prefs, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def default_mode(prefs=None):
+    mode = (launcher_prefs() if prefs is None else prefs).get('launch_mode')
+    return mode if mode in MODES else 'desktop'
 
 
 def command(mode, extra):
@@ -62,7 +67,7 @@ def desktop_splash_enabled(mode, no_splash, platform=None):
     return (platform or os.name) == 'nt' and mode == 'desktop' and not no_splash
 
 
-def splash(proc, ready, desktop=False):
+def splash(proc, ready, desktop=False, prefs=None):
     """Best effort. The child keeps running if Tk/display is unavailable or the splash is dismissed."""
     try:
         import tkinter as tk
@@ -83,8 +88,7 @@ def splash(proc, ready, desktop=False):
             # Match the normal application's footprint rather than opening a second
             # small window. Keep the real WebView visible underneath for its watchdog.
             try:
-                prefs = Path(os.environ.get('FIZGIG_USER_DATA') or ROOT / 'user_data') / 'prefs.json'
-                geom = json.loads(prefs.read_text(encoding='utf-8')).get('app_window') or {}
+                geom = (launcher_prefs() if prefs is None else prefs).get('app_window') or {}
                 w = min(sw, max(380, int(geom.get('width') or 1440)))
                 h = min(sh, max(600, int(geom.get('height') or 920)))
                 x, y = geom.get('x'), geom.get('y')
@@ -171,7 +175,8 @@ def main():
         group.add_argument('--'+mode, dest='mode', action='store_const', const=mode)
     parser.add_argument('--no-splash', action='store_true')
     args, extra = parser.parse_known_args()
-    mode = args.mode or default_mode()
+    prefs = launcher_prefs()
+    mode = args.mode or default_mode(prefs)
     _profile_mark("launcher.preferences-read")
     if mode == 'desktop' and extra:
         parser.error('Server options require --browser or --headless')
@@ -206,7 +211,7 @@ def main():
             proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=output, stderr=output, **flags)
         _profile_mark("launcher.child-launched")
         if external_splash:
-            splash(proc, ready, desktop=desktop_splash)
+            splash(proc, ready, desktop=desktop_splash, prefs=prefs)
         if _profile is not None:
             _profile.flush()
         if proc.poll() not in (None, 0):
