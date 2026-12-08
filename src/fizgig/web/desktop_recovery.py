@@ -243,24 +243,63 @@ class DesktopRecovery:
         self.ack.set()
 
 
+def renderer_process_kind(name, arguments=()):
+    """Classify engine children without logging their command lines or URLs."""
+    name = name.lower()
+    if "webkitwebprocess" in name:
+        return "content"
+    if "webkitgpu" in name:
+        return "gpu"
+    if "webkitnetworkprocess" in name:
+        return "other"
+    if any(key in name for key in ("qtwebengine", "msedgewebview2")):
+        kind = next((arg.partition("=")[2] for arg in arguments if arg.startswith("--type=")), "")
+        return {"renderer": "content", "gpu-process": "gpu"}.get(kind, "other")
+    return None
+
+
 def memory_diagnostics():
-    """Low-frequency native process memory, with no Torch or GPU subprocess."""
+    """Low-frequency process RSS and Linux PSS; no Torch, GPU subprocess or extra polling."""
     try:
         import psutil
         parent = psutil.Process()
         own = parent.memory_info().rss
-        renderer = count = 0
+        groups = {key: [0, 0, 0, 0] for key in ("content", "gpu", "other")}  # RSS, count, PSS, PSS count
+        linux = platform.system() == "Linux"
         for child in parent.children(recursive=True):
             try:
-                name = child.name().lower()
-                if any(key in name for key in ("qtwebengine", "webkitwebprocess", "webkitnetworkprocess",
-                                               "webkitgpu", "msedgewebview2")):
-                    renderer += child.memory_info().rss
-                    count += 1
+                name = child.name()
+                kind = renderer_process_kind(name)
+                if kind is None:
+                    continue
+                if "qtwebengine" in name.lower() or "msedgewebview2" in name.lower():
+                    try:
+                        kind = renderer_process_kind(name, child.cmdline())
+                    except (psutil.NoSuchProcess, psutil.AccessDenied):
+                        pass
+                group = groups[kind]
+                group[0] += child.memory_info().rss
+                group[1] += 1
+                if linux:
+                    try:
+                        pss = getattr(child.memory_full_info(), "pss", None)
+                        if isinstance(pss, (int, float)) and pss >= 0:
+                            group[2] += pss
+                            group[3] += 1
+                    except (psutil.NoSuchProcess, psutil.AccessDenied, OSError, AttributeError):
+                        pass
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 continue
+        renderer = sum(v[0] for v in groups.values())
+        count = sum(v[1] for v in groups.values())
+        details = []
+        for key, (rss, n, pss, known) in groups.items():
+            pss_text = f"{pss / 2**20:.0f}" if n == known else "unavailable"
+            details.append(f"engine_{key}_rss_mib={rss / 2**20:.0f} engine_{key}_count={n} "
+                           f"engine_{key}_pss_mib={pss_text}")
         return (f"desktop_rss_mib={own / 2**20:.0f} renderer_rss_mib={renderer / 2**20:.0f} "
-                f"renderer_processes={count} system_available_mib={psutil.virtual_memory().available / 2**20:.0f}")
+                f"renderer_processes={count} system_available_mib={psutil.virtual_memory().available / 2**20:.0f} "
+                + " ".join(details))
     except Exception:
         return "process_memory=unavailable"
 
@@ -321,6 +360,15 @@ def install_linux_hooks(webview, recovery, disable_gpu, log):
                 try:
                     from qtpy.QtCore import qVersion
                     log(f"[app] Qt={qVersion()}; GPU disable requested={bool(disable_gpu)}; effective acceleration engine-dependent")
+                    try:
+                        from qtpy import QtWebEngineCore
+                        version = getattr(QtWebEngineCore, "qWebEngineVersion", lambda: "unavailable")()
+                        chromium = getattr(QtWebEngineCore, "qWebEngineChromiumVersion", lambda: "unavailable")()
+                        flag = "--disable-gpu" in os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "").split()
+                        log(f"[app] QtWebEngine={version}; Chromium={chromium}; disable-gpu flag present={flag}; "
+                            "presentation acceleration not measured")
+                    except Exception as exc:
+                        log(f"[app] QtWebEngine version unavailable: {type(exc).__name__}")
                 except Exception:
                     log("[app] Qt effective acceleration is engine-dependent")
             else:
