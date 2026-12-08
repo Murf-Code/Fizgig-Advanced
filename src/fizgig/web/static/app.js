@@ -365,6 +365,7 @@ async function bootOnce() {
   let phase = began;
   try { S.schema = await api("/api/schema"); } catch (e) { if (e.message === "login") return; throw e; }
   startupTimings.schema = startupClock() - phase;
+  const recovery = readDesktopRecoveryState(S.schema.order);
   phase = startupClock();
   // Fizgig was updated while this web UI kept running the old server: some new parts won't work until it restarts
   $("outdatedBanner").style.display = S.schema.outdated ? "" : "none";
@@ -374,6 +375,12 @@ async function bootOnce() {
   const [st, uploadRoot, pr] = await Promise.all([
     startupTimed("state-request", () => api("/api/state")).then(async st => {
       // Folder is known before hardware discovery/preferences finish.
+      if (recovery.draft) {
+        const d = recovery.draft;
+        st.family = d.family;
+        st.image_folder = d.image_folder;
+        st.values = {...(st.values || {}), [d.family]: {...(st.values?.[d.family] || {}), ...d.values}};
+      }
       S.imageFolder = st.image_folder || "";
       await startupTimed("trigger-request", loadTrigger);
       return st;
@@ -413,10 +420,11 @@ async function bootOnce() {
   await chooseFamily(st.family && S.schema.order.includes(st.family) ? st.family : S.schema.order[0], false, st);
   startupTimings.family = startupClock() - phase;
   phase = startupClock();
-  showTab("start");                // Fizgig always opens on Start (its News card), never the last tab used
+  showTab("start");                // Normal launches always open on Start; recovery may restore the previous view.
   window.name = "fizgig-window";
   newsCard();
   wire();
+  if (recovery.view) restoreDesktopRecoveryView(recovery.view);
   $("podsTabBtn").style.display = S.onPod ? "none" : "";      // on a pod there's nothing to connect to
   $("sideDeploy").style.display = S.onPod ? "none" : "";      // ...nor a pod to deploy
   $("sideDeploy").addEventListener("click", (e) => {          // to Rent a pod: its disk steps come before Deploy
@@ -872,6 +880,7 @@ function trainingLeaf(page, {focus = false, restore = true} = {}) {
     if (typeof trainingMotionScan === "function") requestAnimationFrame(trainingMotionScan);
     if (!settings && typeof trainingOpenLog === "function" && $("trainingMonitorSecondary")?.dataset.openDetail==="trainingLogDetail") trainingOpenLog(false);
   }
+  if (typeof captureDesktopRecoveryView === "function") captureDesktopRecoveryView();
 }
 function trainingReveal(node, target = null) {
   if (!node?.isConnected || node.closest("#trainingForm[inert]")) return;
@@ -1264,8 +1273,9 @@ function trainingStartupRun(r) {
     S.logFollowing=true;S.logUnread=false;
     const imageLoss=$("runImageLoss");
     if(imageLoss){imageLoss._imageLossRequest=null;imageLoss.style.display="none";imageLoss.replaceChildren();}
-    // New run only; don't force the panel open again after the user closes it.
-    trainingOpenLog(false);
+    // New run only; a recovered view for this same run already chose its detail.
+    if (S.recoveredViewRunKey !== key) trainingOpenLog(false);
+    S.recoveredViewRunKey = null;
   }
   trainingLogStatus();
 }
@@ -1401,6 +1411,7 @@ function wireTrainingWorkspace() {
       if(next==="trainingLogDetail")trainingOpenLog(false);
       if(next==="trainingPreviewsDetail")loadTrainingLatestPreviews();
       trainingLogStatus();
+      captureDesktopRecoveryView();
     });
     tab.addEventListener("keydown",e=>{
       const next=e.key==="ArrowRight"?(i+1)%tabs.length:e.key==="ArrowLeft"?(i+tabs.length-1)%tabs.length:e.key==="Home"?0:e.key==="End"?tabs.length-1:null;
@@ -5374,15 +5385,85 @@ function checkModels() {
 }
 
 // ---- saved state -------------------------------------------------------------------------------------------
+// Recovery snapshots are local to this WebView session and origin. They never
+// start a run, edit a queued job, store credentials, or cross to browser fallback.
+const RECOVERY_DRAFT_KEY = "fizgig.recovery.draft.v1", RECOVERY_VIEW_KEY = "fizgig.recovery.view.v1";
+const RECOVERY_VIEW_TABS = ["start", "training", "samples", "outputs", "prefs"];
+const RECOVERY_LIMIT = 512 * 1024;
+function recoveryStorageRead(key) {
+  try {
+    const raw = window.sessionStorage.getItem(key);
+    return raw && raw.length <= RECOVERY_LIMIT ? JSON.parse(raw) : null;
+  } catch (_) { return null; }
+}
+function recoveryStorageWrite(key, value) {
+  try {
+    const raw = JSON.stringify(value);
+    if (raw.length > RECOVERY_LIMIT) { window.sessionStorage.removeItem(key); return null; }
+    if (window.sessionStorage.getItem(key) !== raw) window.sessionStorage.setItem(key,raw);
+    return raw;
+  } catch (_) { return null; }
+}
+function recoveryStorageClear(key, raw) {
+  try { if (raw && window.sessionStorage.getItem(key) === raw) window.sessionStorage.removeItem(key); }
+  catch (_) {}
+}
+function captureDesktopRecoveryDraft() {
+  if (!window.pywebview?.api || ctxKind() !== "draft" || !S.family) return null;
+  const values = Object.fromEntries(Object.entries(S.values || {}).filter(([k]) =>
+    !/(password|api[_-]?key|access[_-]?token|secret|auth[_-]?token|hf[_-]?token)/i.test(k)));
+  return recoveryStorageWrite(RECOVERY_DRAFT_KEY,{family:S.family,image_folder:S.imageFolder || "",values});
+}
+function readDesktopRecoveryState(families) {
+  if (!new URLSearchParams(window.location?.search || "").has("_fizgig_recovery")) return {};
+  const d = recoveryStorageRead(RECOVERY_DRAFT_KEY), v = recoveryStorageRead(RECOVERY_VIEW_KEY);
+  const draft = d && families.includes(d.family) && typeof d.image_folder === "string" &&
+    d.values && typeof d.values === "object" && !Array.isArray(d.values) ? d : null;
+  const view = v && RECOVERY_VIEW_TABS.includes(v.tab) ? v : null;
+  return {draft,view};
+}
+function captureDesktopRecoveryView() {
+  if (!window.pywebview?.api || !S.schema) return;
+  const tab = activeTab();
+  if (!RECOVERY_VIEW_TABS.includes(tab)) return;
+  const pane = document.querySelector(".notebook-pane");
+  recoveryStorageWrite(RECOVERY_VIEW_KEY,{tab,leaf:$("trainingLeaves")?.dataset.leaf,
+    detail:$("trainingMonitorSecondary")?.dataset.openDetail || "",
+    pane:Math.max(0,pane?.scrollTop || 0),window:Math.max(0,window.scrollY || 0),
+    runKey:trainingGraphKey(S.run),galleryView:S.galleryView || "",
+    galleryRun:S.galleryRun || "",galleryFor:S.galleryFor || ""});
+}
+function restoreDesktopRecoveryView(view) {
+  if (!view || !RECOVERY_VIEW_TABS.includes(view.tab)) return;
+  S.recoveredViewRunKey = typeof view.runKey === "string" ? view.runKey : null;
+  if (["list","grid"].includes(view.galleryView)) S.galleryView = view.galleryView;
+  if (typeof view.galleryRun === "string" && typeof view.galleryFor === "string") {
+    S.galleryRun=view.galleryRun; S.galleryFor=view.galleryFor;
+  }
+  showTab(view.tab);
+  if (view.tab === "training") {
+    if (["settings","training"].includes(view.leaf)) trainingLeaf(view.leaf,{restore:false});
+    const host=$("trainingMonitorSecondary"), current=host?.dataset.openDetail || "";
+    const wanted = ["trainingLogDetail","trainingPreviewsDetail",""].includes(view.detail) ? view.detail : "";
+    if (host && current !== wanted) {
+      const next = trainingMonitorSelect(host,wanted || current);
+      if (next === "trainingLogDetail") trainingOpenLog(false);
+      if (next === "trainingPreviewsDetail") loadTrainingLatestPreviews();
+    }
+  }
+  const scroll = n => Number.isFinite(n) ? Math.min(1e7,Math.max(0,n)) : 0;
+  restoreTabScroll(view.tab,document.querySelector(".notebook-pane"),scroll(view.pane),scroll(view.window));
+}
 function saveState() {
   if (ctxKind() !== "draft") return;                // another job is on show: your own setup is kept as it was
   S.all[S.family] = S.values;
+  const recoveryDraft = captureDesktopRecoveryDraft();
   // only the model on show: another open page (a phone, another tab) keeps the models it changed
   api("/api/state", {family: S.family, image_folder: S.imageFolder,
-    model_values: {family: S.family, values: S.values}}).catch(() => {});
+    model_values: {family: S.family, values: S.values}}).then(() => recoveryStorageClear(RECOVERY_DRAFT_KEY,recoveryDraft), () => {});
 }
 const saveStateSoonInner = debounce(() => { S.saveWaiting = false; saveState(); }, 600);
-const saveStateSoon = () => { S.saveWaiting = true; saveStateSoonInner(); };
+const saveStateSoon = () => { S.saveWaiting = true; captureDesktopRecoveryDraft(); saveStateSoonInner(); };
 
 // ---- the run -----------------------------------------------------------------------------------------------
 const runBody = () => ({family: S.family, values: S.values, image_folder: S.imageFolder});
@@ -22773,6 +22854,7 @@ function showTab(name) {
   // the workbench's render choice follows the Samples tab, which may have changed since the tab last drew it
   if (["studio", "royale", "profiler"].includes(name)) renderChoiceRefresh();
   api("/api/state", {tab: name}).catch(() => {});
+  if (typeof captureDesktopRecoveryView === "function") captureDesktopRecoveryView();
 }
 
 // a dropped / chosen folder: every file inside it, subfolders included (each still goes up on its own)
@@ -22991,6 +23073,7 @@ function startRuntimeWatch() {
   // while the native endpoint is stalled. A new document has a fresh watch.
   let heartbeatPending = false, errorPending = false, lastErrorAt = -Infinity;
   const heartbeat = () => {
+    if (typeof captureDesktopRecoveryView === "function" && !document.hidden) captureDesktopRecoveryView();
     if (heartbeatPending) return;
     heartbeatPending = true;
     const done = () => { heartbeatPending = false; };
@@ -23044,7 +23127,13 @@ function notifyStartupVisible(usable = startupUsable) {
     if (token) {
       runtimeNavigationAckSent = true;
       const failed = () => { runtimeNavigationAckSent = false; };
-      try { Promise.resolve(a.runtime_ready(token, true)).catch(failed); }
+      const acknowledged = () => {
+        // Only this recovery navigation gets the restoration path; ordinary F5/launch retains normal behavior.
+        try { const u = new URL(window.location.href); if (u.searchParams.get("_fizgig_recovery") === token) {
+          u.searchParams.delete("_fizgig_recovery"); window.history.replaceState(null,"",u.pathname+u.search+u.hash);
+        }} catch (_) {}
+      };
+      try { Promise.resolve(a.runtime_ready(token, true)).then(acknowledged,failed); }
       catch (e) { failed(); }
     }
   }
