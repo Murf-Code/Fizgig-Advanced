@@ -7,6 +7,7 @@ klein/model_utils.py, networks/lora_klein.py), cited per value.
 from fizgig.training.optimizer_metadata import MUON_DEFAULT_ARGS
 from fizgig.families.description import GENERAL_NEGATIVE, FamilyDescription, LoRAFormat, ModelFile, SamplingSettings
 from fizgig.training import timestep_spread
+from fizgig.klein.block_layout import picker_groups
 
 _BFL = "black-forest-labs"
 _DOUBLE = ("img_attn.qkv", "img_attn.proj", "img_mlp.0", "img_mlp.2",
@@ -121,6 +122,7 @@ KLEIN = FamilyDescription(
 
     # Model Area to Train, the old Training tab's areas and their block patterns (lora_trainer_gui.py, Klein's
     # include_patterns): Style trains the style+composition blocks at the late (clean) timesteps 0-400
+    train_block_groups=picker_groups(),
     train_areas=(
         ("Full Model", (), None),
         ("Identity", tuple(f"single_{i}" for i in range(1, 17)), None),
