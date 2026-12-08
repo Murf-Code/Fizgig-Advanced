@@ -4,7 +4,27 @@ import os
 import platform
 import threading
 import time
-from urllib.parse import urlsplit
+import uuid
+from urllib.parse import urlsplit, urlunsplit
+
+_RECOVERY_PARAM = "_fizgig_recovery"
+
+
+def recovery_url(target, token=None):
+    """Remove any previous generation; preserve the original query and fragment."""
+    parts = urlsplit(target)
+    query = [p for p in parts.query.split("&") if p and p.split("=", 1)[0] != _RECOVERY_PARAM]
+    if token is not None:
+        query.append(f"{_RECOVERY_PARAM}={token}")
+    return urlunsplit(parts._replace(query="&".join(query)))
+
+
+def recovery_token(target):
+    for field in urlsplit(target).query.split("&"):
+        key, _, value = field.partition("=")
+        if key == _RECOVERY_PARAM:
+            return value
+    return None
 
 
 def renderer_action(kind):
@@ -27,7 +47,8 @@ class DesktopRecovery:
         self.closed = threading.Event()
         self.target = ""
         self.enabled = self.active = self.browser_opened = False
-        self.attempts = collections.deque()
+        self.attempts = collections.deque(maxlen=2)
+        self.navigation = None  # retained until native call returns AND document load is observed
         self.last_heartbeat = None
         self.visible = False
         self.tab = ""
@@ -39,6 +60,7 @@ class DesktopRecovery:
             parsed = urlsplit(target)
             if parsed.scheme not in ("http", "https") or not parsed.hostname:
                 return False
+            target = recovery_url(target)
         except (ValueError, TypeError):
             return False
         with self.lock:
@@ -47,14 +69,36 @@ class DesktopRecovery:
                 self.browser_opened = False
         return True
 
-    def ready(self):
+    def _release_navigation_locked(self):
+        nav = self.navigation
+        if nav and not self.active and nav["returned"] and nav["loaded"]:
+            self.navigation = None
+
+    def navigation_loaded(self, url):
+        """Native document-load observation is not proof of a usable or painted UI."""
+        try:
+            token = recovery_token(url)
+        except (ValueError, TypeError):
+            return
+        with self.lock:
+            nav = self.navigation
+            if nav and token == nav["token"]:
+                nav["loaded"] = True
+                self._release_navigation_locked()
+
+    def ready(self, token=None, usable=False):
         with self.lock:
             if self.closed.is_set():
                 return
             first = not self.enabled
             self.enabled = True
             self.last_heartbeat = self.clock()
-            self.ack.set()
+            nav = self.navigation
+            if nav and token == nav["token"] and nav["target"] == self.target:
+                nav["loaded"] = True
+                if usable is True and self.active:
+                    self.ack.set()
+                self._release_navigation_locked()
         if first:
             threading.Thread(target=self._monitor, daemon=True).start()
 
@@ -123,40 +167,55 @@ class DesktopRecovery:
             now = self.clock()
             while self.attempts and now - self.attempts[0] >= 600:
                 self.attempts.popleft()
-            if len(self.attempts) >= 2:
+            # A native call may have returned before its asynchronous navigation
+            # completes, or may still be blocked after the fallback deadline.
+            if self.navigation is not None or (not manual and len(self.attempts) >= 2):
                 action = "browser"
-            if action == "browser" and self.browser_opened:
+            if action == "browser" and self.browser_opened and not manual:
                 return False
             self.active = True
             self.attempts.append(now)
             target = self.target
             self.ack.clear()
-        threading.Thread(target=self._recover, args=(target, action), daemon=True).start()
+        threading.Thread(target=self._recover, args=(target, action, manual), daemon=True).start()
         return True
 
-    def _recover(self, target, action):
+    def _recover(self, target, action, manual):
         try:
             if self.closed.is_set() or not self.can_reconnect(target):
                 self.log("[app] recovery deferred: existing server unavailable; no shutdown requested")
                 return
             if action == "reload":
+                with self.lock:
+                    if self.closed.is_set() or target != self.target:
+                        return
+                    nav = {"token": uuid.uuid4().hex, "target": target, "returned": False, "loaded": False}
+                    self.navigation = nav
                 self.log("[app] recovering existing interface in place")
                 def navigate():
                     try:
-                        if not self.closed.is_set():
-                            self.reload_page(target)
+                        with self.lock:
+                            proceed = not self.closed.is_set() and target == self.target
+                            if not proceed:
+                                nav["loaded"] = True  # never dispatched
+                        if proceed:
+                            self.reload_page(recovery_url(target, nav["token"]))
                     except Exception as exc:
                         self.log(f"[app] reload unavailable: {type(exc).__name__}")
+                    finally:
+                        with self.lock:
+                            nav["returned"] = True
+                            self._release_navigation_locked()
                 # Native calls may block if the GUI loop is wedged. The
                 # fallback monitor must remain independent of that loop.
                 threading.Thread(target=navigate, daemon=True).start()
                 if self.ack.wait(self.timeout) and not self.closed.is_set():
-                    self.log("[app] interface reconnected")
+                    self.log("[app] interface document ready; presentation not verified")
                     return
             if self.closed.is_set():
                 return
             with self.lock:
-                if self.browser_opened or target != self.target:
+                if target != self.target or (self.browser_opened and not manual):
                     return
                 self.browser_opened = True
             self.log("[app] opening existing session in browser; desktop and trainer remain alive")
@@ -164,17 +223,20 @@ class DesktopRecovery:
                 opened = self.open_browser(target)
                 if opened is False:
                     with self.lock:
-                        self.browser_opened = False
+                        if target == self.target:
+                            self.browser_opened = False
                     self.log("[app] browser could not open; use the existing server URL manually")
             except Exception:
                 with self.lock:
-                    self.browser_opened = False
+                    if target == self.target:
+                        self.browser_opened = False
                 self.log("[app] browser could not open; use the existing server URL manually")
         except Exception as exc:
             self.log(f"[app] recovery unavailable: {type(exc).__name__}")
         finally:
             with self.lock:
                 self.active = False
+                self._release_navigation_locked()
 
     def close(self):
         self.closed.set()
