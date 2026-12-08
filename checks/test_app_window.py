@@ -225,7 +225,7 @@ def test_native_recovery_preserves_session_and_limits_attempts(monkeypatch):
     target = "http://127.0.0.1:8081/?app_key=test-secret"
     def reload_page(url):
         calls.append(("reload", url))
-        recovery.ack.set()
+        recovery.ready(dr.recovery_token(url), True)
     recovery = dr.DesktopRecovery(reload_page, lambda url: calls.append(("browser", url)),
                                   lambda url: True, logs.append, clock=lambda: clock[0], timeout=0)
     assert not recovery.set_target("file:///tmp/unsafe")
@@ -237,7 +237,8 @@ def test_native_recovery_preserves_session_and_limits_attempts(monkeypatch):
     assert recovery.request("manual", manual=True)
     assert recovery.request("RenderProcessExited")  # rate limit falls back to same server
     assert not recovery.request("RenderProcessExited")
-    assert calls == [("reload", target), ("reload", target), ("browser", target)]
+    assert [(kind, dr.recovery_url(url)) for kind, url in calls] == [("reload", target), ("reload", target), ("browser", target)]
+    assert dr.recovery_token(calls[0][1]) and dr.recovery_token(calls[0][1]) != dr.recovery_token(calls[1][1])
     assert not any("test-secret" in line for line in logs)
     recovery.close()
     assert not recovery.request("RenderProcessExited")
@@ -263,7 +264,8 @@ def test_native_recovery_unknown_server_and_failed_reload(monkeypatch):
     assert not calls
     connected[0] = True
     assert recovery.request("RenderProcessExited")
-    assert calls == [("reload", target), ("browser", target)]
+    assert [(kind, dr.recovery_url(url)) for kind, url in calls] == [("reload", target), ("browser", target)]
+    assert dr.recovery_token(calls[0][1]) and dr.recovery_token(calls[1][1]) is None
     assert not recovery.request("BrowserProcessExited")
     recovery.close()
 
@@ -534,3 +536,138 @@ assert 'fizgig.training.optimizers' not in sys.modules
     result = subprocess.run([sys.executable, "-c", code], cwd=tmp_path,
                             env=env, capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def _wait_recovery(predicate, timeout=2):
+    import time
+    until = time.monotonic() + timeout
+    while time.monotonic() < until:
+        if predicate():
+            return
+        time.sleep(.001)
+    assert predicate()
+
+
+def test_recovery_rejects_stale_ready_and_manual_bypasses_auto_limit():
+    from fizgig.web.desktop_recovery import DesktopRecovery, recovery_token, recovery_url
+    target = 'http://127.0.0.1:8081/?app_key=test-secret#section'
+    urls, browsers, logs = [], [], []
+    r = DesktopRecovery(urls.append, browsers.append, lambda _: True, logs.append, timeout=.5)
+    r.set_target(target)
+    r.enabled = True
+    try:
+        assert r.request('RenderProcessExited')
+        _wait_recovery(lambda: len(urls) == 1)
+        token = recovery_token(urls[0])
+        assert token and recovery_url(urls[0]) == target
+        r.ready()
+        r.ready('incorrect', True)
+        r.ready(token, False)
+        assert not r.ack.is_set()
+        r.navigation_loaded(urls[0])
+        assert not r.ack.is_set()
+        r.ready(token, True)
+        _wait_recovery(lambda: not r.active and r.navigation is None)
+        assert not browsers
+        assert r.request('RenderProcessExited')
+        _wait_recovery(lambda: len(urls) == 2)
+        r.ready(token, True)
+        assert not r.ack.is_set()
+        r.ready(recovery_token(urls[1]), True)
+        _wait_recovery(lambda: not r.active and r.navigation is None)
+        assert r.request('RenderProcessExited')
+        _wait_recovery(lambda: not r.active)
+        assert browsers == [target] and len(urls) == 2
+        assert not r.request('RenderProcessExited')
+        assert r.request('manual', manual=True)
+        _wait_recovery(lambda: len(urls) == 3)
+        r.ready(recovery_token(urls[2]), True)
+        _wait_recovery(lambda: not r.active and r.navigation is None)
+        assert browsers == [target]
+        assert all('test-secret' not in line for line in logs)
+    finally:
+        r.close()
+
+
+def test_recovery_blocked_native_call_remains_outstanding():
+    import threading
+    from fizgig.web.desktop_recovery import DesktopRecovery, recovery_token
+    target = 'http://127.0.0.1:8081/'
+    urls, browsers = [], []
+    release = threading.Event()
+    def reload(url):
+        urls.append(url)
+        release.wait(5)
+    r = DesktopRecovery(reload, browsers.append, lambda _: True, lambda _: None, timeout=.05)
+    r.set_target(target)
+    r.enabled = True
+    try:
+        assert r.request('RenderProcessExited')
+        _wait_recovery(lambda: not r.active)
+        assert len(urls) == 1 and browsers == [target]
+        assert r.request('manual', manual=True)
+        _wait_recovery(lambda: not r.active)
+        assert len(urls) == 1 and browsers == [target, target]
+        r.ready(recovery_token(urls[0]), True)
+        assert r.navigation is not None
+        release.set()
+        _wait_recovery(lambda: r.navigation is None)
+        assert r.request('manual', manual=True)
+        _wait_recovery(lambda: len(urls) == 2)
+        r.ready(recovery_token(urls[1]), True)
+        _wait_recovery(lambda: not r.active)
+    finally:
+        release.set()
+        r.close()
+
+
+def test_recovery_async_dispatch_requires_document_completion():
+    from fizgig.web.desktop_recovery import DesktopRecovery, recovery_token
+    target = 'http://127.0.0.1:8081/'
+    urls, browsers = [], []
+    r = DesktopRecovery(urls.append, browsers.append, lambda _: True, lambda _: None, timeout=.05)
+    r.set_target(target)
+    r.enabled = True
+    try:
+        assert r.request('RenderProcessExited')
+        _wait_recovery(lambda: not r.active)
+        assert len(urls) == 1 and r.navigation['returned'] and not r.navigation['loaded']
+        assert r.request('manual', manual=True)
+        _wait_recovery(lambda: not r.active)
+        assert len(urls) == 1 and browsers == [target, target]
+        r.navigation_loaded(target)
+        assert r.navigation is not None
+        r.navigation_loaded(urls[0])
+        assert r.navigation is None
+        assert r.request('manual', manual=True)
+        _wait_recovery(lambda: len(urls) == 2)
+        r.ready(recovery_token(urls[1]), True)
+        _wait_recovery(lambda: not r.active)
+    finally:
+        r.close()
+
+
+def test_runtime_recovery_ack_only_after_completed_menu():
+    import shutil
+    import subprocess
+    from pathlib import Path
+    import pytest
+    if not shutil.which("node"):
+        pytest.skip("node unavailable")
+    source = (Path(__file__).resolve().parents[1] / "src/fizgig/web/static/app.js").read_text(encoding="utf-8")
+    watch = source[source.index("let startupVisible ="):source.index("// the app window and a pod", source.index("let startupVisible ="))]
+    harness = r"""
+const assert=require('node:assert/strict');
+const calls=[],S={},activeTab=()=>'start',startupClock=()=>0;
+const document={hidden:false,addEventListener(){}};
+const window={location:{search:'?app_key=secret&_fizgig_recovery=generation'},addEventListener(){},
+pywebview:{api:{runtime_ready(...args){calls.push(args)},runtime_heartbeat(){}}}};
+const setInterval=()=>{},requestAnimationFrame=()=>{},setTimeout=()=>{},clearTimeout=()=>{};
+"""
+    checks = r"""
+notifyStartupVisible(false);
+assert.deepEqual(calls,[[]]);
+notifyStartupVisible(true);notifyStartupVisible(true);
+assert.deepEqual(calls,[[],['generation',true]]);
+"""
+    subprocess.run(["node", "-e", harness + watch + checks], check=True, timeout=10)
