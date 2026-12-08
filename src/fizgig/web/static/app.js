@@ -447,7 +447,7 @@ async function bootOnce() {
   startupTimings.wiring = startupClock() - phase;
   startupTimings.boot = startupClock() - began;
   reportStartup("menu-ready", startupTimings);
-  notifyStartupVisible();
+  notifyStartupVisible(true);
   requestAnimationFrame(() => requestAnimationFrame(prepareStartupViews));
 }
 
@@ -22615,7 +22615,7 @@ function showAbout(a) {
 }
 
 // ---- login -------------------------------------------------------------------------------------------------
-function showLogin() { $("loginModal").classList.add("active"); $("loginPassword").focus(); reportStartup("login-visible"); notifyStartupVisible(); }
+function showLogin() { $("loginModal").classList.add("active"); $("loginPassword").focus(); reportStartup("login-visible"); notifyStartupVisible(false); }
 async function login() {
   const r = await fetch("/api/login", {method: "POST", headers: {"X-Fizgig-Token": TOKEN, "Content-Type": "application/json"},
     body: JSON.stringify({password: $("loginPassword").value, remember: $("loginRemember").checked})});
@@ -22907,6 +22907,7 @@ notifyAppWindowReady();
 // The optional external splash is independent of bridge-health readiness.
 // Release it once the UI (or actionable login/error) has been painted.
 let startupVisible = false, startupHandoffSent = false, runtimeWatchStarted = false;
+let startupUsable = false, runtimeNavigationAckSent = false;
 let startupHandoffAttempts = 0, startupPaintBegan = null, startupHandoffPending = false;
 let startupProfileAllowed = null, startupProfileQuery = false;
 const startupReports = new Map();
@@ -22982,13 +22983,25 @@ function startRuntimeWatch() {
     }
   }, true);
 }
-function notifyStartupVisible() {
+function notifyStartupVisible(usable = startupUsable) {
+  startupUsable = usable === true;
   startupVisible = true;
   if (startupPaintBegan === null) startupPaintBegan = startupClock();
   // Runtime readiness and diagnostic reports do not depend on the splash bridge.
   startRuntimeWatch();
   sendStartupReports();
   const a = window.pywebview?.api;
+  // Only a completed main UI can acknowledge this specific recovery URL.
+  // Login/error visibility still releases the splash, but is not recovery success.
+  if (startupUsable && a?.runtime_ready && !runtimeNavigationAckSent) {
+    const token = new URLSearchParams(window.location?.search || "").get("_fizgig_recovery");
+    if (token) {
+      runtimeNavigationAckSent = true;
+      const failed = () => { runtimeNavigationAckSent = false; };
+      try { Promise.resolve(a.runtime_ready(token, true)).catch(failed); }
+      catch (e) { failed(); }
+    }
+  }
   if (!a?.startup_visible || startupHandoffSent || startupHandoffPending || startupHandoffAttempts >= 5) return;
   const release = () => {
     if (startupHandoffSent || startupHandoffPending || startupHandoffAttempts >= 5) return;
@@ -23802,5 +23815,5 @@ boot().catch((e) => {             // a start that fails says so, rather than sit
   const pigeon = document.querySelector("#bootCover .boot-pigeon");
   if (pigeon) pigeon.hidden = true;
   reportStartup("error-visible");
-  notifyStartupVisible();
+  notifyStartupVisible(false);
 });
