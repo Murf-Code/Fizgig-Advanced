@@ -22939,7 +22939,14 @@ function startRuntimeWatch() {
   if (!a?.runtime_heartbeat || runtimeWatchStarted) return;
   runtimeWatchStarted = true;
   try { Promise.resolve(a.runtime_ready?.()).catch(() => {}); } catch (e) {}
+  // A pywebview bridge call owns a callback until the native side replies.
+  // Do not reset pending on a JS timeout: that would accumulate callbacks
+  // while the native endpoint is stalled. A new document has a fresh watch.
+  let heartbeatPending = false, errorPending = false, lastErrorAt = -Infinity;
   const heartbeat = () => {
+    if (heartbeatPending) return;
+    heartbeatPending = true;
+    const done = () => { heartbeatPending = false; };
     try {
       const graph = S.runtimeGraphPerf, vram = S.stats?.vram;
       const metrics = {
@@ -22948,16 +22955,21 @@ function startRuntimeWatch() {
         graph_count: graph?.count || 0, graph_mean_ms: graph?.count ? graph.total / graph.count : 0,
         graph_max_ms: graph?.max || 0
       };
-      Promise.resolve(a.runtime_heartbeat(!document.hidden, activeTab() || "", metrics)).catch(() => {});
+      Promise.resolve(a.runtime_heartbeat(!document.hidden, activeTab() || "", metrics)).then(done, done);
     }
-    catch (e) { /* renderer may be unavailable */ }
+    catch (e) { done(); /* renderer may be unavailable */ }
   };
   heartbeat();
   setInterval(heartbeat, 15000);
   document.addEventListener("visibilitychange", heartbeat);
   const report = (kind, line) => {
-    try { Promise.resolve(a.runtime_error?.(kind, line || 0)).catch(() => {}); }
-    catch (e) { /* do not recursively log bridge failures */ }
+    const now = Date.now();
+    if (errorPending || now - lastErrorAt < 5000) return;
+    errorPending = true;
+    lastErrorAt = now;
+    const done = () => { errorPending = false; };
+    try { Promise.resolve(a.runtime_error?.(kind, line || 0)).then(done, done); }
+    catch (e) { done(); /* do not recursively log bridge failures */ }
   };
   window.addEventListener("error", (event) => report("error", event.lineno));
   window.addEventListener("unhandledrejection", () => report("unhandledrejection", 0));
