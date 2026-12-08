@@ -10,13 +10,25 @@ import os
 import re
 import stat
 import threading
+from collections import OrderedDict
 
 LOG = os.path.join("loss_log", "per_image_loss.jsonl")
 REPORT = os.path.join("loss_log", "problem_images.json")
 N_BUCKETS = 40              # = training/loss_logger._N_BUCKETS
 _IMAGES = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".avif", ".gif")
 
-_cache = {}                 # log path -> ((mtime, size), result)
+_CACHE_MAX_RUNS = 4
+_CACHE_MAX_POINTS = 100_000  # do not retain exceptionally large histories
+_cache = OrderedDict()      # log path -> (stamp, result)
+_cache_lock = threading.Lock()
+
+
+def _file_stamp(path):
+    try:
+        st = os.stat(path)
+        return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
 
 
 def log_path(output_dir):
@@ -30,10 +42,14 @@ def residuals(output_dir):
     p = log_path(output_dir)
     if not p:
         return None
-    stamp = (os.path.getmtime(p), os.path.getsize(p))
-    hit = _cache.get(p)
-    if hit and hit[0] == stamp:
-        return hit[1]
+    report_path = os.path.join(output_dir, REPORT)
+    stamp = (_file_stamp(p), _file_stamp(report_path))
+    with _cache_lock:
+        hit = _cache.get(p)
+        if hit and hit[0] == stamp:
+            _cache.move_to_end(p)
+            return hit[1]
+        _cache.pop(p, None)
     recs, bsum, bcnt = [], [0.0] * N_BUCKETS, [0] * N_BUCKETS
     with open(p, encoding="utf-8") as f:
         for line in f:
@@ -73,7 +89,14 @@ def residuals(output_dir):
     out = {"epochs": epochs, "images": images,
            "report": {k: report.get(k) for k in ("epoch", "plateaued", "best_epoch_estimate", "improving_count",
                                                  "apply_lr", "batched")}}
-    _cache[p] = (stamp, out)
+    points = len(epochs) + sum(len(im["series"]) for im in images)
+    if points <= _CACHE_MAX_POINTS:
+        with _cache_lock:
+            if stamp == (_file_stamp(p), _file_stamp(report_path)):
+                _cache[p] = (stamp, out)
+                _cache.move_to_end(p)
+                while len(_cache) > _CACHE_MAX_RUNS:
+                    _cache.popitem(last=False)
     return out
 
 
