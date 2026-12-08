@@ -838,6 +838,29 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
     assert without["total_gb"] == with_archive["total_gb"]
     assert without["display_peak_gb"] == with_archive["display_peak_gb"]
     assert without["swap"] == with_archive["swap"]
+    monkeypatch.setattr(archive, "auto_device_supported", lambda: True)
+    # With a fixed placement, a budget between the packed and native peaks
+    # must select the same locked packed candidate before and after download.
+    native_zero = vram_plan.shared_plan(desc, driver, "int8", 0,
+        run={**run, "refined_auto_resolved": True}, megapixels=1., free_gb=48.,
+        card_gb=48., margin_gb=1., use_history=False)
+    packed_zero = vram_plan.shared_plan(desc, driver, "refined_int4", 0,
+        run=run, megapixels=1., free_gb=48., card_gb=48., margin_gb=1., use_history=False)
+    assert packed_zero["total_gb"] < native_zero["total_gb"]
+    budget = (native_zero["total_gb"] + packed_zero["total_gb"]) / 2
+    def auto_before_after(archive_path, budget):
+        return vram_plan.shared_plan(desc, driver, "auto", 0,
+            run={**run, "refined_auto": True, "refined_archive": archive_path,
+                 "estimate_without_archive": True, "retire_krea_nf4": True},
+            megapixels=1., free_gb=budget, card_gb=48., margin_gb=1., use_history=False)
+    before, after = auto_before_after("", budget), auto_before_after(str(packed), budget)
+    assert before["precision"] == after["precision"] == "refined_int4"
+    assert before["fits"] and after["fits"]
+    assert before["archive_download_required"] and not after["archive_download_required"]
+    assert before["total_gb"] == after["total_gb"]
+    # A native fit must not require the optional archive.
+    roomy = auto_before_after("", 48.)
+    assert roomy["precision"] == "int8" and not roomy["archive_download_required"]
     # The fixture has only main-block headers; select that actual Standard target subset.
     packed_standard = {**standard, "train_blocks": [b.id for b in driver.block_map(None)[0].blocks]}
     for n in range(27):

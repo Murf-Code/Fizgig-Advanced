@@ -92,7 +92,10 @@ def test_first_use_refined_pin_and_launch_without_archive(setup):
     auto = {**st, "FAMILY_PRECISION": launch.PRECISION_LABELS["auto"]}
     old = pin_launch(auto, auto["models"])
     assert not old[PIN_KEY].get("allow_download")
-    assert pin_launch(old, old["models"], allow_download=True)[PIN_KEY] == old[PIN_KEY]
+    assert pin_launch(old, pinned_models(desc.key, old), allow_download=True)[PIN_KEY] == old[PIN_KEY]
+    cmd = launch.train_command(desc, st, launch.LaunchPlan())
+    assert "--refined_int4_on_demand" in cmd
+    assert "--refined_int4_on_demand" not in launch.train_command(desc, inputs(), launch.LaunchPlan())
 
 
 def test_explicit_refined_on_unsupported_family():

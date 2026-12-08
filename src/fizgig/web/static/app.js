@@ -3847,7 +3847,7 @@ function memoryEstimateIdentity(kind) {
 function renderKreaBatchMemoryNote(plan) {
   if (S.family !== "krea2") return;
   const note = $("note_BATCH_SIZE");
-  if (!note) return;
+  if (!note || S.state?.disabled?.includes("BATCH_SIZE")) return;
   // Keep the ordinary Auto-batch explanation, not a second precision planner.
   if (String(S.values?.BATCH_SIZE || "").toLowerCase() === "auto") return;
   let message = "";
