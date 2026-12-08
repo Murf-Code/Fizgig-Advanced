@@ -671,3 +671,79 @@ notifyStartupVisible(true);notifyStartupVisible(true);
 assert.deepEqual(calls,[[],['generation',true]]);
 """
     subprocess.run(["node", "-e", harness + watch + checks], check=True, timeout=10)
+
+
+def test_torch_free_picker_matches_real_driver():
+    from fizgig.families import form
+    from fizgig.families.registry import get
+    desc = get("klein")
+    expected = [{"label": g.label.split()[0], "blocks": [
+        {"id": b.id, "label": b.label.split()[-1]} for b in g.blocks]}
+        for g in desc.load_driver().block_map()]
+    assert [len(group["blocks"]) for group in expected] == [8, 24]
+    assert form._block_groups(desc) == expected
+
+
+def test_recovery_memory_separates_engine_processes(monkeypatch):
+    import sys
+    from types import SimpleNamespace as NS
+    from fizgig.web import desktop_recovery as dr
+    class Denied(Exception):
+        pass
+    def fail():
+        raise Denied()
+    def child(name, kind, rss, pss):
+        return NS(name=lambda: name, cmdline=lambda: [f"--type={kind}", "secret-url"],
+                  memory_info=lambda: NS(rss=rss * 2**20),
+                  memory_full_info=(lambda: NS(pss=pss * 2**20)) if pss is not None else fail)
+    children = [child("QtWebEngineProcess", "renderer", 100, 50),
+                child("QtWebEngineProcess", "gpu-process", 40, 20),
+                child("WebKitNetworkProcess", "", 10, None),
+                child("python", "renderer", 900, 900)]
+    monkeypatch.setattr(dr.platform, "system", lambda: "Linux")
+    monkeypatch.setitem(sys.modules, "psutil", NS(
+        Process=lambda: NS(memory_info=lambda: NS(rss=30 * 2**20), children=lambda recursive: children),
+        virtual_memory=lambda: NS(available=2000 * 2**20), NoSuchProcess=Denied, AccessDenied=Denied))
+    result = dr.memory_diagnostics()
+    for field in ("renderer_rss_mib=150", "renderer_processes=3", "engine_content_rss_mib=100",
+                  "engine_content_pss_mib=50", "engine_gpu_rss_mib=40", "engine_gpu_pss_mib=20",
+                  "engine_other_pss_mib=unavailable"):
+        assert field in result
+    assert "secret-url" not in result
+
+
+def test_recovery_draft_and_view_snapshot_isolated_from_queue_and_ordinary_startup():
+    import shutil
+    import subprocess
+    from pathlib import Path
+    import pytest
+    if not shutil.which("node"):
+        pytest.skip("node unavailable")
+    source = (Path(__file__).resolve().parents[1] / "src/fizgig/web/static/app.js").read_text(encoding="utf-8")
+    start = source.index("const RECOVERY_DRAFT_KEY")
+    end = source.index("function saveState()", start)
+    harness = r"""
+const assert=require('node:assert/strict');
+const storage=new Map(), window={pywebview:{api:{}},location:{search:'?_fizgig_recovery=t'},
+  sessionStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)}};
+const S={family:'krea2',imageFolder:'data',values:{LORA_NAME:'draft',API_KEY:'secret'},schema:{},run:{}};
+let kind='draft',tab='training',calls=[];
+const ctxKind=()=>kind,activeTab=()=>tab,trainingGraphKey=()=>'[run]';
+const host={dataset:{openDetail:'trainingLogDetail',leaf:'training'}};
+const $=()=>host,document={querySelector:()=>({scrollTop:123})};
+const showTab=t=>calls.push(t),trainingLeaf=l=>calls.push(l),trainingMonitorSelect=(h,d)=>d;
+const trainingOpenLog=()=>{},loadTrainingLatestPreviews=()=>{},restoreTabScroll=(t,p,y)=>calls.push(y);
+"""
+    checks = r"""
+const raw=captureDesktopRecoveryDraft();assert.ok(raw);assert.ok(!raw.includes('secret'));
+S.values.LORA_NAME='new';const newer=captureDesktopRecoveryDraft();recoveryStorageClear(RECOVERY_DRAFT_KEY,raw);
+assert.equal(readDesktopRecoveryState(['krea2']).draft.values.LORA_NAME,'new');
+kind='queue';S.values.LORA_NAME='queue';assert.equal(captureDesktopRecoveryDraft(),null);
+captureDesktopRecoveryView();const state=readDesktopRecoveryState(['krea2']);
+assert.equal(state.view.tab,'training');assert.equal(state.view.pane,123);
+restoreDesktopRecoveryView(state.view);assert.ok(calls.includes('training'));assert.ok(calls.includes(123));
+assert.equal(readDesktopRecoveryState(['other']).draft,null);
+window.location.search='';assert.equal(readDesktopRecoveryState(['krea2']).draft,undefined);
+recoveryStorageClear(RECOVERY_DRAFT_KEY,newer);assert.ok(!storage.has(RECOVERY_DRAFT_KEY));
+"""
+    subprocess.run(["node", "-e", harness + source[start:end] + checks], check=True, timeout=10)
