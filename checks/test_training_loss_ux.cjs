@@ -133,7 +133,7 @@ console.log("Startup placeholder, real run stages, run identity and log-follow r
   const pending=[],rendered=[],sparks=[];
   const begin=app.indexOf("function trainingGraphKey("),end=app.indexOf("function trainingHasLoss(",begin);
   const from=app.indexOf("async function runLossTick("),to=app.indexOf("// a form value",from);
-  const tick=new Function("S","api","drawTrainingLoss","sideSpark",app.slice(begin,end)+app.slice(from,to)+"\nreturn runLossTick;")(S,()=>new Promise(resolve=>pending.push(resolve)),d=>rendered.push(d),d=>sparks.push(d));
+  const tick=new Function("S","api","drawTrainingLoss","sideSpark","document","activeTab","sideSparkVisible",app.slice(begin,end)+app.slice(from,to)+"\nreturn runLossTick;")(S,()=>new Promise(resolve=>pending.push(resolve)),d=>rendered.push(d),d=>sparks.push(d),{hidden:false},()=>"training",()=>true);
   const old=tick(true);
   S.run={history_id:"new",lora:"new",started_at:2};
   const fresh=tick(true);
