@@ -519,7 +519,14 @@ def test_optimizer_metadata_and_family_discovery_do_not_import_torch(tmp_path):
     env.pop("FIZGIG_GPU_BACKEND", None)  # ROCm intentionally initializes its runtime
     env["FIZGIG_USER_DATA"] = str(tmp_path)
     code = """
-import sys
+import sys, traceback
+torch_import = []
+class TraceTorch:
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "torch" and not torch_import:
+            torch_import.extend(traceback.format_stack())
+        return None
+sys.meta_path.insert(0, TraceTorch())
 from fizgig.training import optimizer_metadata as m
 from fizgig.families import registry, form
 from fizgig.web import prep_jobs, server
@@ -530,7 +537,7 @@ assert 'muon' in form._optimizers()
 assert 'muon_me' in m.available_optimizers(probe=False)
 assert m.parse_optimizer_args(m.MUON_DEFAULT_ARGS)['ns_steps'] == 5
 assert m.puresoap_kwargs()['max_precond_dim'] == 512
-assert 'torch' not in sys.modules
+assert 'torch' not in sys.modules, ''.join(torch_import)
 assert 'fizgig.training.optimizers' not in sys.modules
 """
     result = subprocess.run([sys.executable, "-c", code], cwd=tmp_path,
