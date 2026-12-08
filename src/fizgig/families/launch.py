@@ -180,18 +180,11 @@ def _dash_values(cmd):
     return out
 
 
-_SWAPS = {}
-
-
 def swaps_blocks(desc):
-    """The driver's block streaming capability controls whether the form offers Blocks Swap.
-    Kept per family (loading the driver takes a second)."""
-    if desc.key not in _SWAPS:
-        try:
-            _SWAPS[desc.key] = desc.load_driver().max_blocks_to_swap() > 0
-        except Exception:
-            _SWAPS[desc.key] = True                  # can't tell: the row stays, as before
-    return _SWAPS[desc.key]
+    """The description supplies the UI capability without importing a model driver.
+    The actual driver still validates the requested swap count at launch; the
+    registry parity regression checks that each description agrees with it."""
+    return bool(desc.swap_supported)
 
 
 def ft_on(desc, inputs):
