@@ -26,7 +26,7 @@ DTYPE = torch.bfloat16
 _DOUBLE_MODULES = ("img_attn.qkv", "img_attn.proj", "img_mlp.0", "img_mlp.2",
                    "txt_attn.qkv", "txt_attn.proj", "txt_mlp.0", "txt_mlp.2")
 _SINGLE_MODULES = ("linear1", "linear2")
-N_DOUBLE, N_SINGLE = 8, 24
+from fizgig.klein.block_layout import N_DOUBLE, N_SINGLE
 
 
 def _mu(n_tokens):
