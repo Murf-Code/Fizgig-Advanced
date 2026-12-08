@@ -1,0 +1,236 @@
+// Reconstructed, deterministic renderer resource workload. It uses the real UI
+// and HTTP server but a simulated trainer, no CUDA, and no native compositor.
+// Run against identical baseline/candidate servers in fresh browser processes.
+// Never interpret RSS alone as a leak, or call this the original audit harness.
+"use strict";
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const { chromium } = require("playwright");
+
+const url = process.env.FIZGIG_STRESS_URL || "http://127.0.0.1:18947/";
+const output = process.env.FIZGIG_STRESS_OUTPUT || "renderer-profile.json";
+const variant = process.env.FIZGIG_STRESS_VARIANT || "rotating";
+const ticks = Number(process.env.FIZGIG_STRESS_TICKS || 721);
+const quietSeconds = Number(process.env.FIZGIG_STRESS_QUIET || 60);
+assert.ok(["rotating","fixed","graph-only","preview-only"].includes(variant));
+assert.ok(Number.isInteger(ticks) && ticks >= 10 && ticks <= 10000);
+assert.ok(Number.isFinite(quietSeconds) && quietSeconds >= 0 && quietSeconds <= 600);
+const runName = "renderer-profile-fixture";
+const folder = "/tmp/fizgig-renderer-profile";
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l1sAAAAASUVORK5CYII=", "base64");
+const MiB = n => Math.round(n / 1048576 * 100) / 100;
+let tick = 0;
+const counts = {loss:0,samples:0,checkpoints:0,media:0,logLines:0};
+const errors = [];
+const samples = [];
+const measurements = {variant,ticks,quietSeconds,counts,errors,samples,
+  scope:"reconstructed synthetic browser workload; not original Chromium 158 test, not native Linux or CUDA"};
+
+function lossPayload(i) {
+  const n = 2400 + Math.floor(1600 * Math.min(i,ticks-1) / (ticks-1));
+  const step0 = i * 5;
+  const points = Array.from({length:n}, (_,j) => {
+    const s = step0+j+1, e = Math.ceil(s/100);
+    return [s,e,.25+.1*Math.exp(-s/2000)+.015*Math.sin(s/23),j%20===0?.00045*(1-j/(n*2)):null];
+  });
+  const epochs = [], epoch_mean = [], val = [], val_groups = [];
+  let e = -1;
+  for (let j=0; j<points.length; j++) {
+    const p=points[j];
+    if(p[1]!==e){e=p[1];epochs.push([e,p[0]]);}
+    if(j===points.length-1 || points[j+1][1]!==e) {
+      const v=.22+.08*Math.exp(-p[0]/2000)+.006*Math.cos(e/7);
+      epoch_mean.push([p[0],e,p[2]]);
+      val.push([p[0],e,v,[v-.01,v+.01,v,v]]);
+      val_groups.push([p[0],e,[v-.01,v+.01],0]);
+    }
+  }
+  return {points,epochs,steps:step0+n,stride:1,epoch_mean,
+    running_avg:points.map(p=>[p[0],.25+.1*Math.exp(-p[0]/2000)]),
+    val,val_groups,stop:null,polora:[]};
+}
+function previews(i) {
+  const newest = variant==="fixed" ? 24 : 24+Math.floor(i/3);
+  const items=[];
+  for(let e=newest;e>newest-12;e--) for(let j=0;j<3;j++) {
+    const name=runName+"-e"+e+"-"+j+".png";
+    items.push({run:runName,name,path:folder+"/sample/"+name,time:100000+e,
+      epoch:e,idx:j,starred:false,size:[1,1]});
+  }
+  return {items,runs:[runName],prompts:["Fixture A","Fixture B","Fixture C"],
+    epoch_prompts:{},loras:{},preview_labels:{}};
+}
+function linuxMemory(pid) {
+  const fields={rss:null,pss:null,private:null};
+  try {
+    const txt=fs.readFileSync("/proc/"+pid+"/smaps_rollup","utf8");
+    const get=k=>{const match=txt.match(new RegExp("^"+k+":\\s+(\\d+)\\s+kB","m"));return match?Number(match[1])*1024:null;};
+    fields.rss=get("Rss");fields.pss=get("Pss");
+    const a=get("Private_Clean"),b=get("Private_Dirty");
+    if(a!==null&&b!==null)fields.private=a+b;
+  } catch (_) {}
+  if(fields.rss===null)try {
+    const m=fs.readFileSync("/proc/"+pid+"/status","utf8").match(/^VmRSS:\s+(\d+)\s+kB/m);
+    if(m)fields.rss=Number(m[1])*1024;
+  }catch(_){}
+  return fields;
+}
+function summarizeProcesses(info) {
+  const groups={};
+  for(const p of info) {
+    const group=String(p.type).toLowerCase(), mem=linuxMemory(p.id);
+    (groups[group] ||= []).push({pid:p.id,...mem});
+  }
+  return Object.fromEntries(Object.entries(groups).map(([type,ps])=>[type,{
+    count:ps.length,pids:ps.map(p=>p.pid),
+    ...Object.fromEntries(["rss","pss","private"].map(k=>[k+"MiB",
+      ps.every(p=>p[k]!==null)?MiB(ps.reduce((a,p)=>a+p[k],0)):null]))
+  }]));
+}
+
+async function main(){
+  const browser=await chromium.launch({headless:true,args:["--disable-gpu"]});
+  measurements.browser=browser.version();
+  const page=await browser.newPage({viewport:{width:1440,height:1000},reducedMotion:"reduce"});
+  page.on("pageerror",e=>errors.push(e.message));
+  const cdp=await page.context().newCDPSession(page), browserCDP=await browser.newBrowserCDPSession();
+  let nativeSampling=false;
+  try {
+    // No wall-clock polling: the driver below supplies deterministic work.
+    // Keep animation and other timers; suppress only the boot's run/stats and
+    // scheduled preview/checkpoint intervals. This is a test-only injection.
+    await page.addInitScript(()=>{
+      const set=window.setInterval.bind(window);
+      window.setInterval=(fn,ms,...args)=>[2000,15000].includes(ms)?0:set(fn,ms,...args);
+      const real=window.EventSource;
+      window.EventSource=class extends EventTarget{
+        constructor(url,options){
+          super();if(!String(url).startsWith("/api/log?"))return new real(url,options);
+          window.profileLogSource=this;
+        }
+        close(){}
+      };
+    });
+    await page.route("**/api/run",async route=>{
+      const response=await route.fetch();
+      const run=await response.json();
+      await route.fulfill({response,json:{...run,state:"running",running:true,stage:"Training",
+        lora:runName,family:"klein",history_id:null,started_at:1,output_dir:folder,values:{LORA_NAME:runName},
+        progress:{step:2400+tick,total_steps:100000,epoch:Math.floor(tick/100)+1,total_epochs:100}}});
+    });
+    await page.route("**/api/runs/loss?*",r=>{counts.loss++;return r.fulfill({json:lossPayload(tick)});});
+    await page.route("**/api/samples?*",r=>{
+      counts.samples++;
+      return r.fulfill({json:variant==="graph-only"?{items:[],runs:[runName],prompts:[]}:previews(tick)});
+    });
+    await page.route("**/api/checkpoints?*",r=>{counts.checkpoints++;return r.fulfill({json:{items:[]}});});
+    await page.route("**/api/media?*",r=>{counts.media++;return r.fulfill({body:png,contentType:"image/png",
+      headers:{"Cache-Control":"public,max-age=3600"}});});
+    await page.route("**/api/stats",r=>r.fulfill({json:{device_name:"Fixture GPU",util:85,temp:71,
+      vram:[22*2**30,24*2**30],ram:[24*2**30,64*2**30],jobs:[]}}));
+    await page.goto(url);
+    await page.waitForSelector("#bootCover.done",{state:"attached",timeout:30000});
+    await page.waitForFunction(name=>S.run?.lora===name,runName,{timeout:15000});
+    await page.evaluate(()=>{
+      showTab("training");trainingLeaf("training",{restore:false});
+      document.getElementById("trainingLeafEdge").blur();
+      window.profileLogIndex=0;
+      window.profileHidden=false;
+      Object.defineProperty(document,"hidden",{configurable:true,get:()=>window.profileHidden});
+      Object.defineProperty(document,"visibilityState",{configurable:true,get:()=>window.profileHidden?"hidden":"visible"});
+      // Stop UI focus/hover from pinning an old graph.
+      document.activeElement?.blur();
+    });
+    await page.mouse.move(1,1);
+    await page.waitForFunction(()=>!S.lossRequest && !!S.trainingLossData,{timeout:15000});
+    try {await cdp.send("Memory.startSampling",{samplingInterval:65536});nativeSampling=true;}
+    catch(e){measurements.nativeSamplingUnavailable=e.message;}
+    const snapshot=async phase=>{
+      await cdp.send("HeapProfiler.collectGarbage");
+      const [dom,heap,procs,ui]=await Promise.all([
+        cdp.send("Memory.getDOMCounters"),cdp.send("Runtime.getHeapUsage"),
+        browserCDP.send("SystemInfo.getProcessInfo"),page.evaluate(()=>({
+          graphCount:S.runtimeGraphPerf?.count||0,graphMeanMs:S.runtimeGraphPerf?.count?S.runtimeGraphPerf.total/S.runtimeGraphPerf.count:0,
+          graphMaxMs:S.runtimeGraphPerf?.max||0,logChars:document.getElementById("console")?.textContent.length||0,
+          images:document.images.length,loadedImages:[...document.images].filter(x=>x.complete&&x.naturalWidth).length,
+          decodedPixelEstimate:[...document.images].reduce((n,x)=>n+x.naturalWidth*x.naturalHeight*4,0)
+        }))
+      ]);
+      let native=null;
+      if(nativeSampling)try{
+        const {profile}=await cdp.send("Memory.getSamplingProfile");
+        native={samples:profile.samples.length,totalMiB:MiB(profile.samples.reduce((n,x)=>n+x.total,0))};
+      }catch(e){native={unavailable:e.message};}
+      const row={phase,tick,heapMiB:MiB(heap.usedSize),heapCapacityMiB:MiB(heap.totalSize),dom,ui,
+        processes:summarizeProcesses(procs.processInfo),native,counts:{...counts}};
+      samples.push(row);console.log(JSON.stringify(row));
+    };
+    await snapshot("initial");
+    const started=Date.now();
+    // 721 ticks and 40 log records each correspond to the audit's 28,840
+    // records. We measure actual requests and renders rather than forcing a
+    // particular count; tab transitions and the candidate's skip logic differ.
+    for(tick=0;tick<ticks;tick++){
+      const galleryVisit=variant!=="graph-only" && tick%12===6;
+      const hidden=tick%60===59;
+      await page.evaluate(async ({i,galleryVisit,hidden,variant})=>{
+        window.profileHidden=hidden;
+        if(galleryVisit){
+          showTab("samples");
+          S.galleryView=(Math.floor(i/12)%2)?"grid":"list";
+          await loadGallery();
+          showTab("training");
+          trainingLeaf("training",{restore:false});
+        }
+        if(i%6===0 && variant!=="graph-only"){
+          const host=document.getElementById("trainingMonitorSecondary");
+          if(host.dataset.openDetail!=="trainingPreviewsDetail")trainingMonitorSelect(host,"trainingPreviewsDetail");
+          await loadTrainingLatestPreviews();
+        }
+        // Explicit refresh, including hidden calls to exercise skip behavior.
+        if(variant!=="preview-only"){
+          S.lossAt=0;await runLossTick(true);
+        }
+        const source=window.profileLogSource;
+        if(source?.onmessage)for(let j=0;j<40;j++){
+          source.onmessage({lastEventId:String(++window.profileLogIndex),
+            data:JSON.stringify("step "+window.profileLogIndex+" loss="+(.2+.01*Math.sin(j)).toFixed(6)+" fixture training update\n")});
+        }
+        window.profileHidden=false;
+      },{i:tick,galleryVisit,hidden,variant});
+      counts.logLines+=40;
+      if(tick%6===0)await page.waitForTimeout(55);
+      if([30,90,180,360].includes(tick+1) || tick+1===ticks)await snapshot("workload");
+    }
+    measurements.workloadWallSeconds=(Date.now()-started)/1000;
+    await page.waitForTimeout(150);
+    await snapshot("quiet-start");
+    if(quietSeconds>0){await wait(quietSeconds*1000);await snapshot("quiet-end");}
+    // Test-only teardown: isolate retained page objects from allocations
+    // that remain after view DOM and observer disposal. No production change.
+    await page.evaluate(()=>{
+      const host=document.getElementById("runLoss");
+      host?.firstElementChild?._disposeLoss?.();host?.replaceChildren();
+      const gallery=document.getElementById("gallery");
+      if(gallery)clearPreviewGallery(gallery);
+      document.getElementById("trainingLatestPreviews")?.replaceChildren();
+      S.trainingLossData=null;S.gal=null;
+      if(host){host._lossData=null;host._lossSignature=null;}
+      showTab("start");
+    });
+    await wait(2000);await snapshot("disposed");
+    assert.ok(counts.logLines===40*ticks);
+    if(variant!=="preview-only"){
+      assert.ok(counts.loss>0,"no real loss polling exercised");
+      assert.ok(samples.some(s=>s.ui.graphCount>0),"no real graphs rendered");
+    }
+    if(variant!=="graph-only")assert.ok(counts.samples>0,"no previews exercised");
+    assert.deepEqual(errors,[],"page exceptions during workload");
+  } finally {
+    if(nativeSampling)await cdp.send("Memory.stopSampling").catch(()=>{});
+    fs.writeFileSync(output,JSON.stringify(measurements,null,2)+"\n");
+    await browser.close();
+  }
+}
+main().catch(e=>{console.error(e);process.exitCode=1;});
