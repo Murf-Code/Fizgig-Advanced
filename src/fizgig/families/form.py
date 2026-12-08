@@ -269,6 +269,9 @@ _BLOCK_GROUPS = {}
 def _block_groups(desc):
     """The family's block map as the Custom picker shows it: [{label, blocks: [{id, label}]}] (kept per family -
     loading the driver to read it takes a second)."""
+    if desc.train_block_groups:
+        return [{"label": label, "blocks": [{"id": key, "label": text} for key, text in blocks]}
+                for label, blocks in desc.train_block_groups]
     if desc.key not in _BLOCK_GROUPS:
         try:
             _BLOCK_GROUPS[desc.key] = [{"label": g.label.split()[0], "blocks": [
