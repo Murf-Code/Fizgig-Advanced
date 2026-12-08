@@ -930,7 +930,7 @@ def main():
     startup_cancel = threading.Event()
     shutdown_authorized = [False]
     detached = [False]
-    from fizgig.web.desktop_recovery import DesktopRecovery, install_linux_hooks, session_diagnostics
+    from fizgig.web.desktop_recovery import DesktopRecovery, install_linux_hooks, session_diagnostics, recovery_url
     recovery = DesktopRecovery(lambda target: window.load_url(target), webbrowser.open,
                                lambda target: not _is_local(target, port) or is_fizgig(port), _log)
     recovery.set_target(url)
@@ -1041,8 +1041,8 @@ def main():
                         startup_profile.mark("frontend." + phase, duration_ms=value)
                 startup_profile.flush_async()
 
-            def runtime_ready(self):
-                recovery.ready()
+            def runtime_ready(self, token=None, usable=False):
+                recovery.ready(token, usable)
 
             def runtime_heartbeat(self, visible, tab="", metrics=None):
                 recovery.heartbeat(visible, tab, metrics)
@@ -1231,6 +1231,8 @@ def main():
                         "e.textContent='*,*::before,*::after{backdrop-filter:none!important;"
                         "-webkit-backdrop-filter:none!important}';document.head.append(e)})()")
                 cur = window.get_current_url() or ""
+                recovery.navigation_loaded(cur)
+                cur = recovery_url(cur)
                 recovery.set_target(url if _is_local(cur, port) else cur)
                 if _is_local(cur, port):
                     window.set_title("Fizgig")
