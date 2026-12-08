@@ -8,6 +8,7 @@ function extract(start,end) {
   return source.slice(a,b);
 }
 const helpers=extract("function nonOverlappingPoll(fn)","const runResponse = responseOrder()");
+const viewHelpers=extract("function beginViewRead(","function nonOverlappingPoll(fn)");
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};};
 function node() {
   return {style:{},classList:{toggle(){}},children:[],writes:0,
@@ -19,9 +20,9 @@ function fixture() {
   const nodes=new Map(), calls=[];
   const S={run:{output_dir:"A",lora:"same"},values:{},fam:{key:"krea2"},schema:{families:[]},galleryRun:"",galleryFor:""};
   const $=id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);};
-  const api=url=>{const d=deferred();calls.push({...d,url});return d.promise;};
+  const api=(url,body,signal)=>{const d=deferred();calls.push({...d,url,signal});return d.promise;};
   const el=(tag,props,...kids)=>({tag,props,kids});
-  const doc={createTextNode:s=>s,querySelectorAll:()=>[]};
+  const doc={hidden:false,createTextNode:s=>s,querySelectorAll:()=>[]};
   return {S,$,api,el,doc,calls};
 }
 
@@ -53,10 +54,11 @@ async function main(){
   assert.notEqual(f.$("outSummary").textContent,"stale error");
 
   const k=fixture();
-  const checkpoints=new Function("S","$","api","el","document","TOKEN","currentRunName","training","ckptName","studioButton",
-    extract("async function loadCheckpoints()","// the Previews so far card")+"\nreturn loadCheckpoints;")(
-      k.S,k.$,k.api,k.el,k.doc,"test",()=>k.S.run.lora,()=>!!k.S.run.running,it=>it.name,()=>null);
-  const old=checkpoints();k.S.run.output_dir="B";const current=checkpoints();
+  const checkpoints=new Function("S","$","api","el","document","TOKEN","currentRunName","training","ckptName","studioButton","activeTab",
+    viewHelpers+extract("async function loadCheckpoints(","// the Previews so far card")+"\nreturn loadCheckpoints;")(
+      k.S,k.$,k.api,k.el,k.doc,"test",()=>k.S.run.lora,()=>!!k.S.run.running,it=>it.name,()=>null,()=>"training");
+  const old=checkpoints();await checkpoints(true);assert.equal(k.calls.length,1);
+  k.S.run.output_dir="B";const current=checkpoints();assert.equal(k.calls[0].signal.aborted,true);
   const items=[{name:"same.safetensors",run:"same",path:"B/same.safetensors",time:1,size:1,kind:"lora"}];
   k.calls[1].resolve({items});await current;
   const host=k.$("checkpoints"), before=host.writes;
@@ -66,11 +68,15 @@ async function main(){
   k.S.run.output_dir="";const empty=checkpoints();await empty;
   k.S.run.output_dir="B";const back=checkpoints();k.calls[4].resolve({items});await back;assert.equal(host.children.length,1);
 
+  const hidden=checkpoints(true);k.doc.hidden=true;k.calls[5].resolve({items:[]});await hidden;
+  assert.equal(host.children.length,1);k.doc.hidden=false;
+
   const g=fixture();
-  const gallery=new Function("S","$","api","el","document","training","currentRunName","previewMode","likenessShow","styleShow","jobPillShow",
-    extract("function clearPreviewGallery(host)","// the 15 s refresh")+extract("async function loadGallery()","// ---- the job the tabs show")+"\nreturn loadGallery;")(
-      g.S,g.$,g.api,g.el,g.doc,()=>false,()=>g.S.run.lora,()=>{},()=>{},()=>{},()=>{});
-  const g1=gallery();g.S.run.output_dir="B";const g2=gallery();
+  const gallery=new Function("S","$","api","el","document","training","currentRunName","previewMode","likenessShow","styleShow","jobPillShow","activeTab",
+    viewHelpers+extract("function clearPreviewGallery(host)","// the 15 s refresh")+extract("async function loadGallery(","// ---- the job the tabs show")+"\nreturn loadGallery;")(
+      g.S,g.$,g.api,g.el,g.doc,()=>false,()=>g.S.run.lora,()=>{},()=>{},()=>{},()=>{},()=>"samples");
+  const g1=gallery();assert.equal(await gallery(true),false);assert.equal(g.calls.length,1);
+  g.S.run.output_dir="B";const g2=gallery();assert.equal(g.calls[0].signal.aborted,true);
   const data={items:[],runs:["same"],prompts:[]};
   g.calls[1].resolve(data);await g2;assert.equal(g.S.gal.dir,"B/sample");
   g.calls[0].resolve(data);await g1;assert.equal(g.S.gal.dir,"B/sample");
@@ -79,6 +85,24 @@ async function main(){
   const g3=gallery();g.calls[2].resolve(data);await g3;assert.equal(g.S.gal.dir,"C/sample");assert.equal(disposed,1);
   g.$("gallery").children.push({_disposePreviewGrid:()=>disposed++});g.S.run.output_dir="";await gallery();
   assert.equal(disposed,2);assert.equal(g.S.gal,null);assert.equal(g.$("gallery").children.length,0);
-  console.log("Poll cancellation/recovery, response ordering, output filters, checkpoint identity and gallery folder identity passed.");
+  const v=fixture();let clock=[],clears=0,tab="samples";
+  const view=new Function("S","$","document","activeTab","AbortController","setTimeout","clearTimeout",
+    viewHelpers+"\nreturn {beginViewRead,currentViewRead,finishViewRead};")(v.S,v.$,v.doc,()=>tab,Controller,fn=>{clock.push(fn);return clock.length},()=>clears++);
+  const read1=view.beginViewRead("gallery",true);assert.equal(view.beginViewRead("gallery",true),null);
+  const read2=view.beginViewRead("gallery",false);assert.equal(read1.signal.aborted,true);
+  view.finishViewRead("gallery",read1);assert.equal(view.currentViewRead("gallery",read2,"samples"),true);
+  clock[1]();assert.equal(read2.signal.aborted,true);assert.equal(read2.timedOut,true);
+  assert.equal(view.currentViewRead("gallery",read2,"samples"),false);view.finishViewRead("gallery",read2);
+  const read3=view.beginViewRead("gallery",true);tab="start";assert.equal(view.currentViewRead("gallery",read3,"samples"),false);
+  tab="samples";assert.equal(view.currentViewRead("gallery",read3,"samples"),true);view.finishViewRead("gallery",read3);assert.equal(clears,3);
+
+  const box=node(),card={visible:false,getClientRects(){return this.visible?[{}]:[]}},doc={hidden:false,createElementNS:()=>({setAttribute(){},append(){}})};
+  let draws=0;box.replaceChildren=(...xs)=>{draws++;box.children=xs;};
+  const spark=new Function("$","document",extract("function sideSparkVisible()","// Prefer the trainer's actual completed steps")+"\nreturn sideSpark;")(id=>id==="sideRun"?card:box,doc);
+  const graph={points:[[1,1,3],[2,1,2],[3,1,1]]};
+  spark(graph);assert.equal(draws,0);card.visible=true;spark(graph);assert.equal(draws,1);
+  spark(graph);assert.equal(draws,1);doc.hidden=true;spark(null);assert.equal(draws,1);
+  doc.hidden=false;spark(null);assert.equal(draws,2);
+  console.log("Poll cancellation/recovery, stale ordering, view deadlines, checkpoint and gallery identity, and hidden sparkline passed.");
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});
