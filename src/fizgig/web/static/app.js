@@ -435,7 +435,7 @@ async function bootOnce() {
   runTick(); statsTick(); followLog();
   setInterval(runTick, 2000); setInterval(statsTick, 2000);
   // Sample thumbnails are expensive to fetch and rebuild; refresh only while their view is open.
-  setInterval(() => { if (!document.hidden && activeTab() === "training" && !$("trainingPreviewsDetail").hidden) loadTrainingLatestPreviews(); }, 15000);
+  setInterval(() => { if (!document.hidden && activeTab() === "training" && !$("trainingPreviewsDetail").hidden) loadTrainingLatestPreviews(true); }, 15000);
   setInterval(() => { if (activeTab() === "samples" && !document.hidden) galleryRefresh(); }, 15000);
   // F5 / Ctrl+R reload the page in the app window as in a browser (the window has no reload of its own)
   document.addEventListener("keydown", (e) => {
@@ -443,7 +443,7 @@ async function bootOnce() {
       e.preventDefault(); location.reload(); }
   });
   // Checkpoint directory scans and DOM rebuilds are only needed on the visible Training view.
-  setInterval(() => { if (activeTab() === "training" && !document.hidden) loadCheckpoints(); }, 15000);
+  setInterval(() => { if (activeTab() === "training" && !document.hidden) loadCheckpoints(true); }, 15000);
   startupTimings.wiring = startupClock() - phase;
   startupTimings.boot = startupClock() - began;
   reportStartup("menu-ready", startupTimings);
@@ -5647,6 +5647,31 @@ function trainingLiveIndicator() {
 }
 // Scheduled ticks may be skipped while the previous tick is pending.
 // Explicit refreshes after user actions still request fresh data immediately.
+// Scheduled view reads never overlap a pending request. An explicit change
+// supersedes the old read immediately; its abort signal and identity also
+// prevent late replies from touching the new view.
+function beginViewRead(key, scheduled) {
+  const reads = S._viewReads ||= {};
+  const previous = reads[key];
+  if (previous && !previous.signal.aborted) {
+    if (scheduled) return null;
+    previous.controller.abort();
+  }
+  const controller = new AbortController();
+  const request = {controller, signal: controller.signal, scheduled, timedOut: false};
+  request.timer = setTimeout(() => { request.timedOut = true; controller.abort(); }, 30000);
+  reads[key] = request;
+  return request;
+}
+function currentViewRead(key, request, tab, detail = null) {
+  return S._viewReads?.[key] === request && !request.signal.aborted &&
+    (!request.scheduled || (!document.hidden && activeTab() === tab && (!detail || !$(detail)?.hidden)));
+}
+function finishViewRead(key, request) {
+  clearTimeout(request.timer);
+  if (S._viewReads?.[key] === request) delete S._viewReads[key];
+}
+
 function nonOverlappingPoll(fn) {
   let pending = false;
   return async () => {
@@ -6457,9 +6482,14 @@ function runSummary() {
 }
 
 // the sidebar run card's loss line: the run card's own loss, smoothed, about 60 points
+function sideSparkVisible() {
+  const card = $("sideRun");
+  return !document.hidden && !!card?.getClientRects().length;
+}
 function sideSpark(d) {
   const box = $("sideRunSpark");
-  if (!box) return;
+  if (!box || !sideSparkVisible() || box._sparkData === d) return;
+  box._sparkData = d;
   const pts = (d && d.points || []).map((p) => p[2]).filter((v) => isFinite(v));
   if (pts.length < 3) { box.replaceChildren(); box.style.display = "none"; return; }
   const sm = [];
@@ -6701,7 +6731,7 @@ function clearPreviewGallery(host) {
 
 // the 15 s refresh: a refresh that fails says so under the previews (and in the console) instead of leaving the
 // gallery silently frozen at its last good draw - an app-window gallery once stopped at epoch 36 with no clue why
-async function loadTrainingLatestPreviews() {
+async function loadTrainingLatestPreviews(scheduled = false) {
   const host=$("trainingLatestPreviews"), info=$("trainingLatestPreviewInfo");
   if(!host || !info || $("trainingPreviewsDetail").hidden)return;
   const r=S.run||{}, run=r.lora, out=r.output_dir;
@@ -6709,11 +6739,13 @@ async function loadTrainingLatestPreviews() {
   if(host._runKey!==key){host._runKey=key;host._previewSig=null;host.replaceChildren();}
   if(!run||!out){info.textContent="No previews yet. They appear here as the run makes them.";return;}
   if(host._loadingKey===key)return;
-  const token={};host._loadingKey=key;host._request=token;
+  const token=beginViewRead("trainingPreviews", scheduled);
+  if(!token)return;
+  host._loadingKey=key;host._request=token;
   const dir=out+(out.includes("\\")?"\\":"/")+"sample";
   try {
-    const g=await api(`/api/samples?dir=${encodeURIComponent(dir)}&run=${encodeURIComponent(run)}`);
-    if(host._request!==token||JSON.stringify([S.run.output_dir,S.run.lora,S.run.history_id])!==key)return;
+    const g=await api(`/api/samples?dir=${encodeURIComponent(dir)}&run=${encodeURIComponent(run)}`, undefined, token.signal);
+    if(!currentViewRead("trainingPreviews",token,"training","trainingPreviewsDetail")||host._request!==token||JSON.stringify([S.run.output_dir,S.run.lora,S.run.history_id])!==key)return;
     const items=(g.items||[]).filter(it=>it.run===run);
     // The API returns newest files first; show the newest available epoch.
     const epoch=items[0]?.epoch;
@@ -6724,16 +6756,15 @@ async function loadTrainingLatestPreviews() {
     host.replaceChildren(...latest.map(it=>previewFigure(withLora(it,g.loras,r.family),g.prompts,new Set(latest.slice(0,8)),g.epoch_prompts)));
     host._previewSig=sig;
   }catch(e){
-    if(host._request===token)info.textContent="Couldn't refresh previews: "+e.message;
-  }finally{if(host._request===token)host._loadingKey=null;}
+    if(host._request===token&&(!token.signal.aborted||token.timedOut)&&(!scheduled||(!document.hidden&&activeTab()==="training"&&!$("trainingPreviewsDetail").hidden)))info.textContent="Couldn't refresh previews: "+(token.timedOut?"request timed out":e.message);
+  }finally{finishViewRead("trainingPreviews",token);if(host._request===token)host._loadingKey=null;}
 }
 
 async function galleryRefresh() {
-  const request = loadGallery();
+  const request = loadGallery(true);
   const requestId = S._galleryRequestId;
   try {
-    await request;
-    if (requestId !== S._galleryRequestId) return;
+    if (await request === false || requestId !== S._galleryRequestId || document.hidden || activeTab() !== "samples") return;
     $("galleryError").textContent = "";
   } catch (e) {
     if (requestId !== S._galleryRequestId) return;
@@ -6742,8 +6773,11 @@ async function galleryRefresh() {
   }
 }
 
-async function loadGallery() {
+async function loadGallery(scheduled = false) {
+  const request = beginViewRead("gallery", scheduled);
+  if (!request) return false;
   const requestId = S._galleryRequestId = (S._galleryRequestId || 0) + 1;
+  try {
   // a job loaded into the form (Edit on a queued run, Start again) is the one shown, until Back to the run training
   // now or a run starts; otherwise the run training now (or the last one)
   // a loaded job that is the run training now (Continue loads it too) is simply the run now
@@ -6758,14 +6792,14 @@ async function loadGallery() {
   const cur = vj ? vj.lora : currentRunName();
   if (S.galleryFor !== cur) { S.galleryRun = ""; S.galleryFor = cur; }
   const want = S.galleryRun || cur;
-  const get = (run) => api(`/api/samples?dir=${encodeURIComponent(dir)}&run=${encodeURIComponent(run)}`)
-    .catch(() => ({items: [], runs: [], prompts: []}));
+  const get = (run) => api(`/api/samples?dir=${encodeURIComponent(dir)}&run=${encodeURIComponent(run)}`, undefined, request.signal)
+    .catch(e => { if (request.signal.aborted) throw e; return {items: [], runs: [], prompts: []}; });
   let g = await get(want);
-  if (requestId !== S._galleryRequestId) return;
+  if (requestId !== S._galleryRequestId || !currentViewRead("gallery",request,"samples")) return false;
   let run = want;
   // a loaded job with no previews yet shows none, not another run's
   if (!vj && !g.items.length && g.runs.length && !g.runs.includes(want)) { run = g.runs[0]; g = await get(run); }
-  if (requestId !== S._galleryRequestId) return;
+  if (requestId !== S._galleryRequestId || !currentViewRead("gallery",request,"samples")) return false;
   // the shown run's own training folder (its record), for its likeness photos and Style score; a run Fizgig has no
   // record of falls back to the training folder set now, as before
   S.galDataset = g.dataset || (run === currentRunName() ? S.imageFolder || "" : "");
@@ -6809,6 +6843,12 @@ async function loadGallery() {
     vj ? `No previews of ${run} yet.` : "No previews yet. They appear here as the run makes them.";
   $("galleryInfo").replaceChildren(info, ...(vj ? [" · ", el("b", {text: "Showing the job you loaded."}), " ",
     el("a", {href: "#", text: "Back to the run training now", onclick: (e) => { e.preventDefault(); viewJob(null); }})] : []));
+  } catch(e) {
+    if (!request.signal.aborted) throw e;
+    if (request.timedOut && S._viewReads?.gallery === request && !document.hidden && activeTab() === "samples")
+      $("galleryError").textContent = "Previews couldn't refresh: request timed out.";
+    return false;
+  } finally { finishViewRead("gallery",request); }
 }
 
 // ---- the job the tabs show, and the pill that switches it --------------------------------------------------------
@@ -7884,13 +7924,16 @@ async function rvFrame() {
 const ckptName = (it) => el("span", {class: "checkpoint-name" + (it.starred ? " starred" : ""), text: it.name,
   title: it.starred ? "You starred this epoch's preview" : ""}, it.starred ? el("span", {class: "ckpt-star", text: " ★",
   "aria-label": "starred"}) : null);
-async function loadCheckpoints() {
+async function loadCheckpoints(scheduled = false) {
+  const request = beginViewRead("checkpoints", scheduled);
+  if (!request) return;
   const requestId = S._checkpointRequestId = (S._checkpointRequestId || 0) + 1;
+  try {
   const out = S.run.output_dir || S.values.LORA_OUTPUT_DIR;
   const host = $("checkpoints");
   if (!out) { host.innerHTML = ""; delete host._checkpointSignature; return; }
-  const r = await api("/api/checkpoints?dir=" + encodeURIComponent(out)).catch(() => ({items: []}));
-  if (requestId !== S._checkpointRequestId || out !== (S.run.output_dir || S.values.LORA_OUTPUT_DIR)) return;
+  const r = await api("/api/checkpoints?dir=" + encodeURIComponent(out), undefined, request.signal).catch(() => null);
+  if (!r || !currentViewRead("checkpoints",request,"training") || requestId !== S._checkpointRequestId || out !== (S.run.output_dir || S.values.LORA_OUTPUT_DIR)) return;
   const run = currentRunName();
   const signature = JSON.stringify([out, run, !!S.ckptAll, S.fam && S.fam.key, training(), r.items]);
   if (host._checkpointSignature === signature) return;
@@ -7916,6 +7959,7 @@ async function loadCheckpoints() {
       `Show the ${others} from other runs in this folder`,
       onclick: (e) => { e.preventDefault(); S.ckptAll = !S.ckptAll; loadCheckpoints(); }}) : document.createTextNode(""));
   host._checkpointSignature = signature;
+  } finally { finishViewRead("checkpoints",request); }
 }
 
 // the Previews so far card: what this run's previews render with (recorded by the trainer when the run started)
@@ -10737,10 +10781,12 @@ async function runLossTick(training) {
   const now = Date.now(), key=trainingGraphKey(S.run);
   if(S.trainingLossKey!==key) {
     S.trainingLossKey=key;S.trainingLossData=null;S.lossAt=0;S.lossDone=false;S.lossRequest=null;
-    sideSpark(null);
   }
+  // Restore the latest cached sparkline when its sidebar becomes visible.
+  sideSpark(S.trainingLossData);
   // Show the actual current stage without waiting on the throttled data fetch.
   drawTrainingLoss(S.trainingLossData);
+  if (document.hidden || (activeTab() !== "training" && !sideSparkVisible())) return;
   if(S.lossRequest || (!training&&S.lossDone) || (training&&now-(S.lossAt||0)<10000))return;
   const request={key};S.lossRequest=request;S.lossAt=now;
   const d=await api("/api/runs/loss?live=1").catch(()=>null);
@@ -10748,8 +10794,8 @@ async function runLossTick(training) {
   S.lossRequest=null;
   if(!d)return; // retry a failed fetch; keep the last valid chart
   S.lossDone=!training;
-  sideSpark(d);
   S.trainingLossData=d;
+  sideSpark(d);
   drawTrainingLoss(d);
 }
 
