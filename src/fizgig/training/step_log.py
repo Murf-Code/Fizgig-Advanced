@@ -9,6 +9,9 @@ dropped for Pause; the trainer takes each once, after an optimizer step.
 """
 import json
 import os
+from collections import OrderedDict
+from copy import deepcopy
+import threading
 
 FLUSH_EVERY = 20
 
@@ -151,7 +154,7 @@ def _thin(seq, max_points):
     return out
 
 
-def read(path, max_points=4000):
+def _read_uncached(path, max_points=4000):
     """The graph's data: {"points": [[step, epoch, loss, lr], ...] (every k-th when longer than max_points, the
     last always kept), "epochs": [[epoch, first step], ...], "steps": total, and the trend views, worked out from
     every step: "epoch_mean", "running_avg" and "val"
@@ -199,3 +202,47 @@ def read(path, max_points=4000):
     return {"points": pts, "epochs": epochs, "steps": len(rows), "stride": k, "epoch_mean": epoch_means(rows),
             "running_avg": _thin(running_avg(rows), max_points), "val": val, "val_groups": vgroups, "stop": stop,
             "polora": _thin(pf, max_points)}
+
+_READ_CACHE_MAX = 4
+_READ_CACHE_MAX_BYTES = 16 * 2**20
+_READ_CACHE_MAX_POINTS = 100_000
+_read_cache = OrderedDict()
+_read_cache_lock = threading.Lock()
+
+
+def _read_stamp(path):
+    try:
+        st = os.stat(path)
+        return st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size
+    except OSError:
+        return None
+
+
+def read(path, max_points=4000):
+    """Read exact graph history; reuse the complete calculation only for an unchanged file.
+
+    Callers can add run-specific metadata or mutate results without touching the cache.
+    Changed logs are fully recomputed, including append, rotation, truncate and resume.
+    """
+    stamp = _read_stamp(path)
+    key = (os.path.normcase(os.path.abspath(path)), max_points)
+    with _read_cache_lock:
+        cached = _read_cache.get(key)
+        if stamp is not None and cached and cached[0] == stamp:
+            _read_cache.move_to_end(key)
+        else:
+            _read_cache.pop(key, None)
+            cached = None
+    if cached is not None:
+        return deepcopy(cached[1])
+    result = _read_uncached(path, max_points)
+    if result is not None and stamp is not None and stamp[-1] <= _READ_CACHE_MAX_BYTES:
+        n = sum(len(result[k]) for k in ("points", "epochs", "epoch_mean", "running_avg", "val", "val_groups", "polora"))
+        if n <= _READ_CACHE_MAX_POINTS and stamp == _read_stamp(path):
+            entry = (stamp, deepcopy(result))
+            with _read_cache_lock:
+                _read_cache[key] = entry
+                _read_cache.move_to_end(key)
+                while len(_read_cache) > _READ_CACHE_MAX:
+                    _read_cache.popitem(last=False)
+    return result
