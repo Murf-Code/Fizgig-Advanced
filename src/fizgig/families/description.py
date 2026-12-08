@@ -572,6 +572,7 @@ class FamilyDescription:
     # block)}; the peak may instead be ((megapixels, GB), ...) points, interpolated for the run's resolution.
     # {} = Auto just takes the first precision
     train_memory: dict = field(default_factory=dict)
+    swap_supported: bool = True  # Torch-free UI capability; checked against each registered driver in tests
     swap_capacity: Optional[int] = None  # when swap units differ from LoRA block-map groups
     swap_auto_qualified: bool = True  # new swap implementations require measured GPU qualification
     own_plan: bool = False            # no train_memory: the driver plans precision + swap itself (plan_run, plan_pictures)
