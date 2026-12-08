@@ -581,8 +581,8 @@ def refined_preview_issue(desc, values, req, run):
                      {"label":"Use batch 1", "values":{"BATCH_SIZE":"1"}})
     if not -1 <= swap <= 26:
         return issue("block swap must be Auto or 0–26.")
-    if not available_archive(run.get("refined_archive")):
-        return issue("download or locate the verified archive in Krea 2 Preferences (missing or wrong size).")
+    # The RAW tensor header and locked archive format determine the estimate.
+    # Archive availability is a separate launch prerequisite, not a memory input.
     return None
 
 
@@ -609,6 +609,8 @@ def preview(desc, values, env, busy=False, files=None, margin_gb=None, cache_epo
                   "Enter a valid positive network rank and adapter factor.")
         return {"unavailable": True, "reason": reason}, False
     issue = None if run.get("finetune") else refined_preview_issue(desc, values, req, run)
+    if desc.key == "krea2" and req[0] == "refined_int4":
+        run = {**run, "estimate_without_archive": True}
     conditional = None
     if issue and not conditional:
         # A base-compatibility problem must not hide the independent LoRA

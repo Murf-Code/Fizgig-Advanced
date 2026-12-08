@@ -61,8 +61,8 @@ def packed_optimizer_supported(optimizer):
 
 def qualification_recipe(*, family, precision, archive_path, global_replay,
                          selective, optimizer, swap, auto_batch, auto_reclaim,
-                         allow_auto_swap=False):
-    """Guard the supported workload; only form validation may accept unresolved Auto."""
+                         allow_auto_swap=False, estimate_without_archive=False):
+    """Guard the supported workload; only estimates may omit archive presence."""
     if precision != "refined_int4":
         if archive_path:
             raise ValueError("Refined INT4 archive supplied without Refined INT4 precision")
@@ -81,7 +81,7 @@ def qualification_recipe(*, family, precision, archive_path, global_replay,
     # Reclaim relocates frozen packed storage between optimizer steps.
     if problems:
         raise ValueError("Refined INT4: " + "; ".join(problems))
-    if not archive_path:
+    if not archive_path and not estimate_without_archive:
         raise ValueError("Refined INT4 qualification requires the locked local archive")
     return {"precision": "refined_int4", "archive_sha256": ARCHIVE_SHA256,
             "protocol": ARCHIVE_PROTOCOL}

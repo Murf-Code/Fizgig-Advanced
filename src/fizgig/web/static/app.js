@@ -3563,6 +3563,11 @@ function renderTotalVram(host, plan) {
   notice.hidden = !(plan.reference_only || plan.conditional_batch_preview || plan.conditional_preview || plan.optimizer_unqualified || plan.eligibility_reason ||
     plan.host_fit === false || plan.gpu_storage_fit === false || (plan.fits === false && !plannerSummary.warnings.length));
   notice.replaceChildren();
+  if (plan.archive_download_required) {
+    notice.hidden = false;
+    notice.append(el("div",{text:"Refined INT4 memory estimate — archive download required before training."}),
+      el("button",{type:"button",class:"btn btn-sm",text:"Set up Refined INT4",onclick:openRefinedInt4Preferences}));
+  }
   if (plan.reference_only) notice.append(el("div",{text:plan.reference_reason || "Reference estimate only; training fit is not verified."}));
   if (plan.conditional_batch_preview) notice.append(el("div",{text:"Batch-one reference — final Auto batch resolves at Start."}));
   if (plan.conditional_preview) {
@@ -3839,7 +3844,25 @@ function memoryEstimateIdentity(kind) {
     settings.cuda_device,settings.helper_local_gpu,settings.vram_margin_gb,settings.cache_dir,
     Object.entries(settings).filter(([key])=>key.startsWith("reclaim_")).sort(([a],[b])=>a.localeCompare(b))]);
 }
+function renderKreaBatchMemoryNote(plan) {
+  if (S.family !== "krea2") return;
+  const note = $("note_BATCH_SIZE");
+  if (!note) return;
+  // Keep the ordinary Auto-batch explanation, not a second precision planner.
+  if (String(S.values?.BATCH_SIZE || "").toLowerCase() === "auto") return;
+  let message = "";
+  if (plan && !plan.pending && !plan.busy && !plan.unavailable &&
+      Number(S.values?.BATCH_SIZE) > 1 && !plan.reference_only && !plan.conditional_preview) {
+    if (plan.auto_no_fit || (plan.fits === false && !plan.eligibility_reason)) {
+      message = "Memory estimate does not fit. Reduce batch size, rank or resolution, or inspect the memory details.";
+    } else if (plan.precision_auto && plan.precision === "refined_int4" && plan.fits) {
+      message = "Auto selected Refined INT4 to fit available memory.";
+    }
+  }
+  note.textContent = message;
+}
 function renderOptimizerVram(plan, kind) {
+  renderKreaBatchMemoryNote(plan);
   const identity = memoryEstimateIdentity(kind);
   if (S._lastMemoryEstimate?.identity !== identity) S._lastMemoryEstimate = null;
   if (plan && !plan.pending && !plan.busy &&
@@ -4142,7 +4165,7 @@ function applyFormDisplay() {
       }
       if (k === "BLOCKS_SWAP") showVramPlan(n, S.state.vram_plan);
       if (k === "FAMILY_PRECISION" && refinedInt4NeedsSetup(S.family,S.values,S.prefs,S.state.vram_plan)) {
-        n.append(el("div",{class:"field-hint",text:"First use: Refined INT4 needs its verified 6.46 GB archive, in addition to the RAW model."}),
+        n.append(el("div",{class:"field-hint",text:"Memory can be estimated before downloading. Training needs the verified 6.46 GB Refined INT4 archive."}),
           el("button",{type:"button",class:"btn btn-sm",text:"Set up Refined INT4",onclick:openRefinedInt4Preferences}));
       }
       const act = (S.state.actions || {})[k];      // a hint's one-click change (the desktop's: Use 1e-4)

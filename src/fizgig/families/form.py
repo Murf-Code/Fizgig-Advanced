@@ -838,7 +838,7 @@ def form(desc):
             _row("_ft_to_lora", "To share a fine-tune as ordinary LoRAs (several ranks at once), use Extract > From a "
                  "fine-tune with the checkpoint it saves.", "note"),
         ])
-    precisions = ["auto"] + [p for p in ("bf16", "int8", "refined_int4", "nf4", "hqq") if p in desc.precisions]
+    precisions = ["auto"] + [p for p in ("bf16", "int8", "refined_int4", "nf4", "hqq") if p in desc.precisions and not (desc.key == "krea2" and p == "nf4")]
     labels = {**launch.PRECISION_LABELS, **dict(desc.precision_labels or ())}
     add("memory", "Memory & Precision", "training", [
         _row("BLOCKS_SWAP", "Blocks Swap", "combo",

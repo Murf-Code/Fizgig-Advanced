@@ -5217,7 +5217,7 @@ class Handler(BaseHTTPRequestHandler):
                     margin_gb=prefs.get("vram_margin_gb"), cache_epoch=cache_epoch)
                 # The memory panel has a dedicated, fast result channel.
                 st["vram_pending"] = vpending
-                if desc.batch_training and "BATCH_SIZE" not in st["disabled"]:   # what the batch needs on this card
+                if desc.batch_training and desc.key != "krea2" and "BATCH_SIZE" not in st["disabled"]:   # Krea 2 uses the resolved memory graph instead
                     from fizgig.web import batch_plan
                     with _lock:
                         busy = (_run["proc"] is not None and _run["proc"].poll() is None

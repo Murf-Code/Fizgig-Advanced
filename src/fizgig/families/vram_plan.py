@@ -681,16 +681,20 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         selector_anchor = sum(per_block.values())
         selector_block = max(per_block.values(), default=0.)
     packed_problem = ""
+    estimate_without_archive = bool(run.get("estimate_without_archive"))
+    archive_missing = False
     if desc.key == "krea2" and precision in ("auto", "refined_int4"):
         from fizgig.krea2.refined_int4_archive import qualification_recipe, available_archive
         try:
             qualification_recipe(family=desc.key, precision="refined_int4",
                 archive_path=run.get("refined_archive"), global_replay=bool(run.get("global_replay")),
                 selective=selective, optimizer=str(opt), swap=swap, allow_auto_swap=True,
-                auto_batch=bool(run.get("auto_batch")), auto_reclaim=bool(run.get("auto_reclaim")))
+                auto_batch=bool(run.get("auto_batch")), auto_reclaim=bool(run.get("auto_reclaim")),
+                estimate_without_archive=estimate_without_archive)
             if type(pictures) is not int or pictures < 1 or str(network).lower() != "lora":
                 raise ValueError("Refined INT4 requires ordinary fixed-batch LoRA")
-            if not available_archive(run.get("refined_archive")):
+            archive_missing = not available_archive(run.get("refined_archive"))
+            if archive_missing and not estimate_without_archive:
                 raise ValueError("Refined INT4 archive is missing or has the wrong size")
         except ValueError as exc:
             packed_problem = str(exc)
@@ -1025,6 +1029,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 auto_no_fit=bool(auto_requested and over_budget), **host, host_peak_gib=(estimated.host_peak_gib + REPLAY_HOST_MARGIN_GIB
                 if estimated is not None else None), host_fit=host_fit, gpu_storage_fit=gpu_storage_fit,
                 provisional=estimated is not None, eligibility_reason=eligibility_reason,
+                archive_download_required=(p == "refined_int4" and archive_missing),
                 phase_peaks=phase_peaks, host_components=host_components, training_method=method, preview_enabled=bool(previews),
                 host_margin_gib=REPLAY_HOST_MARGIN_GIB if estimated is not None else None,
                 host_allowance_gib=REPLAY_HOST_ALLOWANCE_GIB if estimated is not None else None,

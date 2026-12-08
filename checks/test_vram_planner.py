@@ -827,6 +827,17 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
     standard = batch_plan.run_for(desc,{**values,"KREA2_TRAINING_METHOD":"Standard"},files)
     issue = batch_plan.refined_preview_issue(desc,values,("refined_int4",15,1.,1),standard)
     assert issue is None
+    # Archive-free planning must match installed-archive memory, not grant launch permission.
+    missing = {**run, "refined_archive": "", "estimate_without_archive": True}
+    assert batch_plan.refined_preview_issue(desc, values, ("refined_int4", 26, 1., 1), missing) is None
+    without = vram_plan.shared_plan(desc, driver, "refined_int4", 26,
+        run=missing, megapixels=1., free_gb=48., card_gb=48., margin_gb=1., use_history=False)
+    with_archive = vram_plan.shared_plan(desc, driver, "refined_int4", 26,
+        run=run, megapixels=1., free_gb=48., card_gb=48., margin_gb=1., use_history=False)
+    assert without["archive_download_required"] and not without["eligibility_reason"]
+    assert without["total_gb"] == with_archive["total_gb"]
+    assert without["display_peak_gb"] == with_archive["display_peak_gb"]
+    assert without["swap"] == with_archive["swap"]
     # The fixture has only main-block headers; select that actual Standard target subset.
     packed_standard = {**standard, "train_blocks": [b.id for b in driver.block_map(None)[0].blocks]}
     for n in range(27):
