@@ -106,7 +106,7 @@ def requested_swap(text):
     return int(m.group()) if m else 0
 
 
-def pin_launch(values, models):
+def pin_launch(values, models, *, allow_download=False):
     """Freeze the explicit selected base for web queue/history.
 
     File bytes are still checked by the loader at launch. This is a
@@ -120,6 +120,11 @@ def pin_launch(values, models):
     if not manual and not automatic:
         values.pop(PIN_KEY, None)
         return values
+    # Existing pins keep their original policy; newly created web jobs can
+    # pin the locked archive identity even before its bytes are downloaded.
+    existing = values.get(PIN_KEY)
+    allow_download = (existing.get("allow_download") is True if existing is not None
+                      else bool(allow_download))
     # Auto pins the available candidate sources before deferred selection.
     # A job queued while another run is busy resolves against live budgets
     # at its own trainer startup, not the other run's free memory.
@@ -131,6 +136,9 @@ def pin_launch(values, models):
                 path = ""  # pin absence, too: later Preferences must not add a candidate
             paths[key] = str(Path(path).expanduser().resolve()) if path else ""
             continue
+        if key == MODEL_KEYS[1] and allow_download and not available_archive(path):
+            paths[key] = ""
+            continue
         if not path:
             if automatic:
                 return values  # existing missing-model validation will refuse the launch
@@ -140,6 +148,8 @@ def pin_launch(values, models):
     values[PIN_KEY] = {"precision": "refined_int4" if manual else "auto", "swap": swap,
                        "archive_sha256": ARCHIVE_SHA256, "protocol": ARCHIVE_PROTOCOL,
                        "models": paths}
+    if allow_download:
+        values[PIN_KEY]["allow_download"] = True
     return values
 
 
@@ -161,7 +171,8 @@ def pinned_models(family, values):
     paths = pin.get("models")
     if (not isinstance(paths, dict) or set(paths) != set(MODEL_KEYS)
             or any(not isinstance(v, str) or
-                   (not Path(v).is_absolute() and not (p == "auto" and k == MODEL_KEYS[1] and v == ""))
+                   (not Path(v).is_absolute() and not ((p == "auto" or pin.get("allow_download") is True)
+                    and k == MODEL_KEYS[1] and v == ""))
                    for k, v in paths.items())):
         raise ValueError("Queued Refined INT4 model paths are invalid")
     return dict(paths)
@@ -230,6 +241,27 @@ def available_archive(path):
         return bool(path and os.path.isfile(path) and os.path.getsize(path) == ARCHIVE_BYTES)
     except OSError:
         return False
+
+
+def ensure_local_archive(path):
+    """Training-only first-use download of the exact locked release.
+
+    The existing fetcher verifies SHA256 before linking Preferences; the
+    training loader independently re-verifies the archive before loading.
+    """
+    if available_archive(path):
+        return str(Path(path).expanduser().resolve())
+    from fizgig import user_data
+    from fizgig.scripts.fetch_models import fetch_refined_int4, _load_prefs
+    import os
+    print("[Refined INT4] Downloading or locating the verified archive before training.", flush=True)
+    if not fetch_refined_int4(user_data.MODELS_DIR, user_data.PREFS_FILE):
+        raise RuntimeError("Refined INT4 archive download failed; retry or set the verified archive in Preferences.")
+    linked = str(_load_prefs(user_data.PREFS_FILE).get("krea2_refined_int4") or "").strip()
+    resolved = os.path.abspath(os.path.join(user_data.BASE_DIR, linked)) if linked else ""
+    if not available_archive(resolved):
+        raise RuntimeError("Refined INT4 archive was not linked; check Preferences and retry.")
+    return resolved
 
 
 def auto_recipe(*, global_replay, selective, optimizer, rank, alpha,

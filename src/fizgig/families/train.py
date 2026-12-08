@@ -904,7 +904,7 @@ def _apply_auto_batch(desc, driver, user_config, precision, blocks_to_swap, run)
         n, why = 1, f"this run reads one picture a step ({', '.join(blockers)})"
     elif not desc.own_plan:
         p, swap, _w = quant.plan(desc, driver, precision, blocks_to_swap, megapixels=mp, pictures=n,
-                                 dit_path=run.get("dit"))
+                                 dit_path=run.get("dit"), retire_krea_nf4=bool(run.get("retire_krea_nf4")))
         if swap > 0:
             n, why = 1, f"{n} pictures a step would need block swap on this card"
     if n > 1:
@@ -1623,7 +1623,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                  learning_rate=1e-4, max_train_epochs=16, save_every_n_epochs=1, save_until_epoch=0,
                  save_every_n_epochs_after=0, save_state=False,
                  save_state_on_train_end=False, keep_last_n_states=2, seed=42, precision="bf16",
-                 refined_int4_archive=None,
+                 refined_int4_archive=None, refined_int4_on_demand=False,
                  training_adapter=None, training_adapter_strength=1.0,
                  context_lora_path=None, context_lora_strength=1.0, min_timestep=0.0, max_timestep=1.0,
                  speed_lora=None, speed_lora_strength=None, preview_lora=None, preview_lora_strength=1.0,
@@ -1744,13 +1744,23 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 from fizgig.krea2.refined_int4_archive import resolve_saved_base
                 precision, blocks_to_swap = resolve_saved_base(precision, blocks_to_swap, saved_plan)
                 auto_joint_resolved = saved_plan.get("joint_memory_plan") is True
+    if desc.key == "krea2" and precision == "refined_int4" and refined_int4_on_demand:
+        from fizgig.krea2.refined_int4_archive import ensure_local_archive
+        from fizgig.krea2.refined_int4_loader import check_device
+        check_device(torch.device("cuda"))
+        qualification_recipe(family=desc.key, precision=precision, archive_path=refined_int4_archive,
+            global_replay=global_replay, selective=selective_global_replay, optimizer=str(optimizer_type),
+            swap=blocks_to_swap, auto_batch=batch_size_auto, auto_reclaim=auto_reclaim_vram,
+            allow_auto_swap=True, estimate_without_archive=True)
+        qualify_workload(network_dim, network_alpha, 1.0)
+        refined_int4_archive = ensure_local_archive(refined_int4_archive)
     # Fresh joint Auto must use real cached buckets and effective preview dimensions.
     # Only resumes have a sealed architecture before cache construction.
     explicit_packed_auto_swap = precision == "refined_int4" and blocks_to_swap == -1
     deferred_joint = False
     if desc.key == "krea2" and (requested_precision == "auto" or explicit_packed_auto_swap):
         from fizgig.krea2.refined_int4_archive import auto_recipe, available_archive, auto_device_supported
-        deferred_joint = bool(not resume_state_dir and available_archive(refined_int4_archive) and auto_recipe(
+        deferred_joint = bool(not resume_state_dir and (available_archive(refined_int4_archive) or refined_int4_on_demand) and auto_recipe(
                 global_replay=global_replay, selective=selective_global_replay,
                 optimizer=optimizer_type, rank=network_dim, alpha=network_alpha,
                 auto_batch=batch_size_auto, auto_reclaim=auto_reclaim_vram,
@@ -1961,7 +1971,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         user_config = load_user_config(dataset_config)
         if batch_size_auto:
             _apply_auto_batch(desc, driver, user_config, precision, blocks_to_swap, dict(
-                dit=dit_path, slider=slider, finetune=finetune, dop=bool(dop), share=share_worker is not None,
+                dit=dit_path, retire_krea_nf4=refined_int4_on_demand,
+                slider=slider, finetune=finetune, dop=bool(dop), share=share_worker is not None,
                 stage=bool(stage_dataset_config), mask_prior=bool(masked_training and mask_prior),
                 lora=str(network_type).lower() == "lora", accumulation=int(gradient_accumulation_steps or 1) > 1,
                 paired=any(d.get("control_directory") for d in user_config.get("datasets", []))))
@@ -2426,6 +2437,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         gradient_checkpointing=gradient_checkpointing, compile_blocks=compile_blocks,
         auto_reclaim=auto_reclaim_vram, refined_archive=refined_int4_archive,
         refined_auto=deferred_joint, preview_mp=sample_width*sample_height/1e6,
+        estimate_without_archive=bool(deferred_joint and refined_int4_on_demand),
+        retire_krea_nf4=bool(refined_int4_on_demand),
         ema_decay=0.98 if str(ema_decay).lower().startswith("short") else ema_decay)
     # Reassess the resolved joint plan against current free memory after caches.
     if auto_joint_resolved:
@@ -2456,6 +2469,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 auto_joint_resolved = True
                 if precision != "refined_int4":
                     refined_int4_archive = None
+                elif refined_int4_on_demand:
+                    from fizgig.krea2.refined_int4_archive import ensure_local_archive
+                    refined_int4_archive = ensure_local_archive(refined_int4_archive)
                 refined_base = qualification_recipe(
                     family=desc.key, precision=precision, archive_path=refined_int4_archive,
                     global_replay=global_replay, selective=selective_global_replay,
@@ -5545,6 +5561,7 @@ def setup_parser():
     p.add_argument("--precision", default="bf16", choices=("auto",) + quant.PRECISIONS + ("refined_int4",),
                    help="base precision: bf16, int8 (8-bit, int8 matmuls), nf4 (4-bit) or auto (fits free VRAM)")
     p.add_argument("--refined_int4_archive", default=None, help="Locked local archive for fixed-recipe qualification")
+    p.add_argument("--refined_int4_on_demand", action="store_true", help="Fetch the locked archive only if selected for training")
     p.add_argument("--blocks_to_swap", type=int, default=0,
                    help="blocks streamed between CPU and GPU (not with nf4); -1 = as few as fit free VRAM")
     p.add_argument("--network_dim", type=int, default=32)
@@ -5814,7 +5831,7 @@ def main():
         prompts = [""]          # a reference alone: 'generate from this picture'
     train_family(
         a.family, a.dit, a.dataset_config, a.output_dir, a.output_name, precision=a.precision,
-        refined_int4_archive=a.refined_int4_archive,
+        refined_int4_archive=a.refined_int4_archive, refined_int4_on_demand=a.refined_int4_on_demand,
         blocks_to_swap=a.blocks_to_swap, speed_lora_strength=a.speed_lora_strength, network_type=a.network_type, lokr_factor=a.lokr_factor,
         log_per_image_loss=a.log_per_image_loss, per_image_lr=a.per_image_lr, auto_recaption=a.auto_recaption,
         validation_loss=a.validation_loss, validation_images=a.validation_images,

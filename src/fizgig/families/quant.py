@@ -315,7 +315,7 @@ def small_card_figures(desc) -> bool:
 
 
 def plan(desc, driver, precision="auto", blocks_to_swap=-1, free_gb=None, margin_gb=1.5, megapixels=1.0, pictures=1,
-         extra_gb=0.0, adapter_gb=0.0, dit_path=None):
+         extra_gb=0.0, adapter_gb=0.0, dit_path=None, retire_krea_nf4=False):
     """Resolve 'auto' precision and/or block swap (-1) from free VRAM and the description's measured training
     memory (desc.train_memory: {precision: (peak GB at no swap, GB saved per swapped block)}).
 
@@ -344,6 +344,8 @@ def plan(desc, driver, precision="auto", blocks_to_swap=-1, free_gb=None, margin
     order = (getattr(desc, "auto_precisions_small", ()) if small else ()) or getattr(desc, "auto_precisions", ())
     if precision == "auto" and order:
         offered = [p for p in order if p in desc.precisions]
+    if precision == "auto" and retire_krea_nf4 and getattr(desc, "key", "") == "krea2":
+        offered = [p for p in offered if p != "nf4"]
     if precision == "auto" and dit_path:
         offered = [p for p in offered if not driver.precision_problem(p, dit_path)] or offered
     cap = driver.max_blocks_to_swap()

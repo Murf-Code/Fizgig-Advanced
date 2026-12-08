@@ -80,6 +80,21 @@ def test_refined_missing_archive_is_rejected(setup):
     assert any("missing" in p.lower() for p in launch.precision_problems(desc, inputs()))
 
 
+def test_first_use_refined_pin_and_launch_without_archive(setup):
+    from fizgig.krea2.refined_int4_archive import PIN_KEY, pin_launch, pinned_models
+    desc, packed, inputs = setup
+    packed.unlink()
+    st = inputs(refined_on_demand=True)
+    assert not launch.precision_problems(desc, st)
+    pinned = pin_launch(st, st["models"], allow_download=True)
+    assert pinned[PIN_KEY]["allow_download"] is True
+    assert pinned_models(desc.key, pinned)["krea2_refined_int4"] == ""
+    auto = {**st, "FAMILY_PRECISION": launch.PRECISION_LABELS["auto"]}
+    old = pin_launch(auto, auto["models"])
+    assert not old[PIN_KEY].get("allow_download")
+    assert pin_launch(old, old["models"], allow_download=True)[PIN_KEY] == old[PIN_KEY]
+
+
 def test_explicit_refined_on_unsupported_family():
     from types import SimpleNamespace
     desc = SimpleNamespace(precisions=("bf16","int8"), precision_labels={}, display_name="Other")

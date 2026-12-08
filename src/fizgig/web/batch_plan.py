@@ -609,8 +609,13 @@ def preview(desc, values, env, busy=False, files=None, margin_gb=None, cache_epo
                   "Enter a valid positive network rank and adapter factor.")
         return {"unavailable": True, "reason": reason}, False
     issue = None if run.get("finetune") else refined_preview_issue(desc, values, req, run)
-    if desc.key == "krea2" and req[0] == "refined_int4":
-        run = {**run, "estimate_without_archive": True}
+    if desc.key == "krea2":
+        from fizgig.krea2.refined_int4_archive import PIN_KEY
+        pin = values.get(PIN_KEY)
+        on_demand = (pin.get("allow_download") is True if isinstance(pin, dict) else
+                     not bool(values.get("RESUME_TRAINING") or values.get("__continue")))
+        run = {**run, "estimate_without_archive": req[0] == "refined_int4" or on_demand,
+               "retire_krea_nf4": on_demand}
     conditional = None
     if issue and not conditional:
         # A base-compatibility problem must not hide the independent LoRA

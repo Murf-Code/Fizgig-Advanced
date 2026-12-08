@@ -3565,7 +3565,7 @@ function renderTotalVram(host, plan) {
   notice.replaceChildren();
   if (plan.archive_download_required) {
     notice.hidden = false;
-    notice.append(el("div",{text:"Refined INT4 memory estimate — archive download required before training."}),
+    notice.append(el("div",{text:"Refined INT4 memory estimate — archive downloads on first use."}),
       el("button",{type:"button",class:"btn btn-sm",text:"Set up Refined INT4",onclick:openRefinedInt4Preferences}));
   }
   if (plan.reference_only) notice.append(el("div",{text:plan.reference_reason || "Reference estimate only; training fit is not verified."}));
@@ -4783,8 +4783,9 @@ function fetchStatusKey(st) {
   return st.refined ? "krea2_refined_int4" : st.family;
 }
 function refinedInt4NeedsSetup(family, values, prefs, plan) {
-  return family === "krea2" && /^refined int4$/i.test(String(values?.FAMILY_PRECISION || "").trim()) &&
-    (!String(prefs?.krea2_refined_int4 || "").trim() || plan?.archive_download_required === true);
+  return family === "krea2" && (plan?.archive_download_required === true ||
+    (/^refined int4$/i.test(String(values?.FAMILY_PRECISION || "").trim()) &&
+    !String(prefs?.krea2_refined_int4 || "").trim()));
 }
 
 // "Download models for me": the family's files + the helper models, paths filled in when they land

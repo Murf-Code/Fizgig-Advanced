@@ -713,7 +713,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         except OSError:
             raw_gib = 0.
         refined_ok = (precision in ("int8", "refined_int4") or
-                      (not packed_problem and available_archive(run.get("refined_archive")) and auto_device_supported()))
+                      (not packed_problem and (estimate_without_archive or available_archive(run.get("refined_archive"))) and auto_device_supported()))
         if (refined_ok or batched_native) and raw_gib > 0:
             # The empirical anchor already includes rank32 Muon-ME and EMA.
             # Only charge additional workspace/residency above that recipe.
@@ -816,7 +816,8 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         p, n, reason = quant.plan(desc, driver, precision, swap, free_gb=free_gb,
                                   margin_gb=safety, megapixels=megapixels, pictures=pictures,
                                   extra_gb={p: extra + 2*selector_block + c for p, (c, _) in corr.items()}
-                                  or (extra + 2*selector_block), dit_path=dit)
+                                  or (extra + 2*selector_block), dit_path=dit,
+                                  retire_krea_nf4=bool(run.get("retire_krea_nf4")))
     correction_value = corr.get(p, (0.0, ""))[0]
     # The trainer preserves explicit swap; Auto NF4 on non-streaming families uses zero.
     base = quant.predicted_gb(desc, p, n, megapixels, pictures)

@@ -1546,7 +1546,9 @@ def train_command(desc, inputs, plan):
         chosen_precision = precision_key(desc, st.get("FAMILY_PRECISION"))
         cmd += ["--precision", chosen_precision]
         if chosen_precision == "refined_int4":
-            cmd += ["--refined_int4_archive", os.path.abspath(_model(st, desc, "refined_int4_archive"))]
+            archive = _model(st, desc, "refined_int4_archive")
+            if archive:
+                cmd += ["--refined_int4_archive", os.path.abspath(archive)]
         elif chosen_precision == "auto" and desc.key == "krea2":
             # Candidate is optional; the trainer resolves Auto on its actual
             # GPU and host when this queued job starts.
@@ -1554,6 +1556,8 @@ def train_command(desc, inputs, plan):
             archive = _model(st, desc, "refined_int4_archive")
             if available_archive(archive):
                 cmd += ["--refined_int4_archive", os.path.abspath(archive)]
+        if desc.key == "krea2" and chosen_precision in ("auto", "refined_int4") and st.get("refined_on_demand"):
+            cmd.append("--refined_int4_on_demand")
     if ("int8" in desc.precisions and str(st.get("INT8_ROTATED_BACKWARD", False)).lower() in ("true", "1", "on")
             and precision_key(desc, st.get("FAMILY_PRECISION")) in ("int8", "auto")):
         cmd.append("--int8_rotated_backward")     # experimental, opt-in: the trainer uses it only on an INT8 base
@@ -2616,11 +2620,12 @@ def precision_problems(desc, inputs):
                                  swap=swap_blocks(inputs.get("blocks_swap", inputs.get("BLOCKS_SWAP"))),
                                  allow_auto_swap=True,
                                  auto_batch=batch_auto(desc, inputs),
-                                 auto_reclaim=reclaim_on(inputs.get("vram_reclaim")))
+                                 auto_reclaim=reclaim_on(inputs.get("vram_reclaim")),
+                                 estimate_without_archive=bool(inputs.get("refined_on_demand")))
             qualify_workload(inputs.get("NETWORK_DIM"), inputs.get("NETWORK_ALPHA"), inputs.get("megapixels"))
         except ValueError as exc:
             errors.append(str(exc))
-        if archive and (not os.path.isfile(archive) or os.path.getsize(archive) != ARCHIVE_BYTES):
+        if archive and not inputs.get("refined_on_demand") and (not os.path.isfile(archive) or os.path.getsize(archive) != ARCHIVE_BYTES):
             errors.append("Refined INT4 archive is missing or has the wrong size. Set the locked local file in Preferences.")
         if (ft_on(desc, inputs) or slider_on(desc, inputs) or edit_on(desc, inputs)
                 or str(inputs.get("NETWORK_TYPE") or "").startswith("LoKR")):

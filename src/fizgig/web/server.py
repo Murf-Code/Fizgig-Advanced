@@ -1278,7 +1278,7 @@ def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=
         raise ValueError(f"Unknown family: {family_key}")
     prefs = load_prefs()
     values = dict(values or {})
-    from fizgig.krea2.refined_int4_archive import pinned_models
+    from fizgig.krea2.refined_int4_archive import pinned_models, PIN_KEY
     models = {**(models or {}), **pinned_models(family_key, values)}
     if resume:
         values["RESUME_TRAINING"] = resume
@@ -1314,6 +1314,10 @@ def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=
         trig.update({f"s{i}:": str(values.get(f"DOP_FOLDER_TRIGGER{i}") or "")
                      for i, f in enumerate(inputs.get("extra_folders") or [], start=2) if f})
     inputs["recaption_triggers"] = trig
+    if family_key == "krea2":
+        pin = values.get(PIN_KEY)
+        inputs["refined_on_demand"] = (pin.get("allow_download") is True if pin is not None else
+            not (resume or ft_continue or values.get("__continue") or values.get("RESUME_TRAINING")))
     # a helper set to train a share: both halves keep gradient checkpointing, so they train with the same options
     inputs["keep_checkpointing"] = any(h.get("share") for h in (prefs.get("helpers") or []))
     if ft_continue:          # a paused fine-tune: from its checkpoint, for the rotations left (the cache is built)
@@ -2241,7 +2245,7 @@ def _start_one(family_key, values, image_folder, resume, ft_continue, note, mode
         return {"problems": plan.problems}
     from fizgig.krea2.refined_int4_archive import pin_launch
     if family_key == "krea2":
-        values = pin_launch(values, inputs.get("models") or {})
+        values = pin_launch(values, inputs.get("models") or {}, allow_download=bool(inputs.get("refined_on_demand")))
     lk = desc.preview_look() if desc is not None else None
     if lk is not None and lk.fetch_on_use and (values or {}).get("FAMILY_PREVIEW_LOOK"):
         # a run started with the SFT look ticked (from the queue, a script or a helper's lead) fetches it as the
@@ -5235,6 +5239,9 @@ class Handler(BaseHTTPRequestHandler):
                     if str(vals.get("BATCH_SIZE") or "").strip().lower() == "auto":   # Auto: what it does on this card
                         st["notes"]["BATCH_SIZE"] = launch.batch_auto_note(
                             desc, vals.get("DATASET_MEGAPIXELS") or 1.0, _card_total_gb(prefs))
+                if desc.key == "krea2" and desc.batch_training and "BATCH_SIZE" not in st["disabled"] and str(vals.get("BATCH_SIZE") or "").strip().lower() == "auto":
+                    st["notes"]["BATCH_SIZE"] = launch.batch_auto_note(
+                        desc, vals.get("DATASET_MEGAPIXELS") or 1.0, _card_total_gb(prefs))
                 if st["kind"] == "finetune" and desc.finetune:      # the fine-tune card's plan line (the desktop's)
                     from fizgig.web import ft_plan
                     st["notes"]["FAMILY_FT_ROTATIONS"], ft_pending = ft_plan.line(
@@ -5331,7 +5338,7 @@ class Handler(BaseHTTPRequestHandler):
                 if plan.problems:
                     return self.json({"problems": plan.problems})
                 if fam == "krea2":
-                    vals = pin_launch(vals, inputs.get("models") or {})
+                    vals = pin_launch(vals, inputs.get("models") or {}, allow_download=bool(inputs.get("refined_on_demand")))
                 out_dir, lora = inputs["LORA_OUTPUT_DIR"], inputs["LORA_NAME"]
                 was_cont = bool(editing and ((webqueue.get(editing) or {}).get("values") or {}).get("__continue"))
                 taken = "" if was_cont else name_taken(vals, inputs)
