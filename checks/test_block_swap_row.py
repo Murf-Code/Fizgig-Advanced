@@ -29,6 +29,17 @@ def test_the_row_follows_the_driver():
         assert ("BLOCKS_SWAP" in keys) == swaps, desc.key
 
 
+def test_swap_availability_does_not_load_drivers(monkeypatch):
+    from fizgig.families.description import FamilyDescription
+    def forbid(*args, **kwargs):
+        raise AssertionError("driver must not be loaded to build UI capability")
+    monkeypatch.setattr(FamilyDescription, "load_driver", forbid)
+    for desc in training_families():
+        assert launch.swaps_blocks(desc) == (desc.key not in NO_SWAP)
+        keys = {r["key"] for s in form.form(desc)["sections"] for r in s["rows"]}
+        assert ("BLOCKS_SWAP" in keys) == (desc.key not in NO_SWAP)
+
+
 def test_start_never_refuses_a_block_swap_the_model_ignores(tmp_path):
     for key in NO_SWAP:
         for swap in ("4  (Light — 14GB fp8 / 20GB bf16)", "12 (Aggressive — 10GB fp8 / 12GB bf16)",
