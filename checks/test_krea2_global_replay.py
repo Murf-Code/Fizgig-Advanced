@@ -889,7 +889,8 @@ def test_packed_q4_lora_with_real_global_replay_and_muon_me(reclaim, selective, 
 @pytest.mark.parametrize("accum,inputs", [
     (1, (2.,)), (4, (2., 6., 3., 5.)), (4, (2., 6.)), (4, (2., None, 6., None)),
 ])
-def test_batch1_partial_accumulation_real_update(method, suspended, accum, inputs):
+@pytest.mark.parametrize("shared", [False, True], ids=["solo-clock", "shared-clock"])
+def test_batch1_partial_accumulation_real_update(method, suspended, accum, inputs, shared):
     """Execute the real shared trainer update with real Standard/replay gradients.
 
     The tiny model supplies the backward paths; the extracted update closure
@@ -978,14 +979,16 @@ def test_batch1_partial_accumulation_real_update(method, suspended, accum, input
               owns_its_rate=owns_its_rate, optimizer=opt, _polora=False, driver=driver,
               selective_global_replay=selective, vesper_candidate=False, selective_compensation=False,
               logger=logging.getLogger(__name__), require_finite_tensors=lambda *a: None,
-              scheduler=scheduler, catching=[False], ema=SimpleNamespace(update=lambda: events.append("ema")))
+              scheduler=scheduler, catching=[False], share_now=[{"epoch": 1} if shared else None],
+              ema=SimpleNamespace(update=lambda: events.append("ema")))
     exec(compile(factory, str(trainer), "exec"), ns)
     flush, remaining = ns["factory"](actual_count)
     last_epoch = scheduler.last_epoch
     flush()
     assert remaining() == 0
     assert events == (["clip", "probe", "step", "ema"] if selective and not suspended else ["clip", "step", "ema"])
-    assert scheduler.last_epoch == last_epoch + 1
+    # Shared updates use the external full-dataset clock, not the local flush.
+    assert scheduler.last_epoch == last_epoch + (0 if shared else 1)
     assert absent.grad is None and torch.equal(absent, before)
     if selective:
         assert driver.selective_state_dict()["optimizer_steps"] == 1 + int(suspended)
