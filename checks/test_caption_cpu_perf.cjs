@@ -100,3 +100,29 @@ for(const rows of [[],[{tags:[]}],[{tags:["ONE","one"," one "]}],items,dense]){
   assert.deepEqual(model.linkCounts,links);
 }
 console.log("Caption pair counting: exact reference parity including dense captions and vocabulary cutoff");
+
+
+// The hot label-placement path must choose the exact same candidate as
+// exhaustive scoring, including tied scores, clipping and touching bounds.
+const viewport={left:0,right:100,top:0,bottom:100};
+const rect=()=>{const x=(random()%140)-20,y=(random()%140)-20;
+  return {left:x,right:x+random()%40,top:y,bottom:y+random()%40};};
+const oldScore=(box,boxes,discs,tag)=>
+  (box.left<viewport.left||box.right>viewport.right||box.top<viewport.top||box.bottom>viewport.bottom?20:0)+
+  boxes.filter(b=>b.left<box.right&&box.left<b.right&&b.top<box.bottom&&box.top<b.bottom).length*4+
+  discs.filter(d=>d.tag!==tag&&d.x+d.r>box.left&&d.x-d.r<box.right&&d.y+d.r>box.top&&d.y-d.r<box.bottom).length;
+for(let trial=0;trial<300;trial++){
+  const boxes=Array.from({length:trial%120},rect);
+  const discs=Array.from({length:trial%121},(_,i)=>({tag:String(i),x:random()%100,y:random()%100,r:random()%20}));
+  const candidates=Array.from({length:4},rect),tag=String(trial%120);
+  let oldBest=Infinity,newBest=Infinity,oldIndex=-1,newIndex=-1;
+  for(const [i,box] of candidates.entries()){
+    const score=oldScore(box,boxes,discs,tag);
+    assert.equal(viz.labelCollisionScore(box,boxes,discs,tag,viewport),score);
+    const fast=viz.labelCollisionScore(box,boxes,discs,tag,viewport,newBest);
+    if(score<oldBest){oldBest=score;oldIndex=i;}
+    if(fast<newBest){newBest=fast;newIndex=i;}
+  }
+  assert.equal(newIndex,oldIndex);assert.equal(newBest,oldBest);
+}
+console.log("Caption label placement: exact candidate parity with bounded collision scoring");

@@ -1423,6 +1423,25 @@ const CaptionStudioViz = (() => {
     return min+(largest-min)*t;
   }
   let constellationSerial=0;
+  // Collision penalties are nonnegative. Once a candidate cannot beat the
+  // current best, stop scoring it; ties retain the earlier placement.
+  function labelCollisionScore(box,boxes,discs,tag,viewport,limit=Infinity){
+    let score=box.left<viewport.left||box.right>viewport.right||
+      box.top<viewport.top||box.bottom>viewport.bottom?20:0;
+    if(score>=limit)return score;
+    for(const b of boxes){
+      if(b.left<box.right&&box.left<b.right&&b.top<box.bottom&&box.top<b.bottom){
+        score+=4;if(score>=limit)return score;
+      }
+    }
+    for(const d of discs){
+      if(d.tag!==tag&&d.x+d.r>box.left&&d.x-d.r<box.right&&
+        d.y+d.r>box.top&&d.y-d.r<box.bottom){
+        score++;if(score>=limit)return score;
+      }
+    }
+    return score;
+  }
   function tagbenchConstellation(model,onPick,pickedTag=null,options={}){
     const stage=document.createElement("div");stage.className="studio-tb-constellation";stage.tabIndex=0;
     if(!model.nodes.length&&!options.resume){stage.textContent="No tagged images in this dataset.";return stage;}
@@ -2121,15 +2140,16 @@ const CaptionStudioViz = (() => {
       const left=500+pan.x-500/zoom,right=500+pan.x+500/zoom;
       const top=350+pan.y-350/zoom,bottom=350+pan.y+350/zoom;
       const discs=labelOrder.map(n=>({...position(n),r:radius(n),tag:n.tag}));
-      for(const n of labelOrder){
-        const v=visual.get(n.tag),p=position(n),sz=labelSize(n);
-        const gap=radius(n)+3/zoom;
+      const viewport={left,right,top,bottom};
+      for(let i=0;i<labelOrder.length;i++){
+        const n=labelOrder[i],v=visual.get(n.tag),p=discs[i],sz=labelSize(n);
+        const gap=p.r+3/zoom;
         if(p.x+gap<left||p.x-gap>right||p.y+gap<top||p.y-gap>bottom){
           v.label.setAttribute("visibility","hidden");continue;
         }
         // Covers are not contingent on winning the label collision test.
         // Every on-screen node with an image gets the same fade amount.
-        const requested=coverOpacity>0?coverResolution(2*radius(n)*pixels,dpr):0;
+        const requested=coverOpacity>0?coverResolution(2*p.r*pixels,dpr):0;
         // Retain a higher tier until the node leaves view to avoid
         // repeated requests when the user scrolls around a tier boundary.
         const size=Math.max(requested,v.coverSize||0);
@@ -2149,10 +2169,7 @@ const CaptionStudioViz = (() => {
         let best=null,bestScore=Infinity;
         for(const [x,y] of candidates){
           const box={left:x,right:x+width,top:y-sz*.6,bottom:y+sz*.6};
-          const overlaps=b=>b.left<box.right&&box.left<b.right&&b.top<box.bottom&&box.top<b.bottom;
-          const clipped=box.left<left||box.right>right||box.top<top||box.bottom>bottom;
-          const score=(clipped?20:0)+boxes.filter(overlaps).length*4+discs.filter(d=>d.tag!==n.tag&&
-            d.x+d.r>box.left&&d.x-d.r<box.right&&d.y+d.r>box.top&&d.y-d.r<box.bottom).length;
+          const score=labelCollisionScore(box,boxes,discs,n.tag,viewport,bestScore);
           if(score<bestScore){best={box,x,y};bestScore=score;}
           if(!score)break;
         }
@@ -2893,7 +2910,7 @@ const CaptionStudioViz = (() => {
     return stage;
   }
 
-  return Object.freeze({buildGraph,waterfall,constellation,colorForTag,setTagbenchPalette,tagbenchModel,tagbenchWaterfall,tagbenchConstellation,waterfallScale,waterfallColumns,constellationPrefs,elasticOffset,constellationAtlas,summarizeAtlasLoss,lossTone,captionWarnings,tagDirection,tagArrow,tagHueKey,bundledEdgeRoute,orbOutsideFraction,cursorCaptionPosition,edgeCaptionPosition,routeArrow,focusedLineStyle,auraDensity,auraCache,auraPaintAlpha,mergeAuraFields,coverZoomLevels,coverZoomOpacity,nebulaStyle,nebulaFocusPoint,countRadius,communityEnvelope,overviewBlend,coverResolution,coverLabelLines,coverSlideClock,scopedCoverSamples,focusSpacingFactor,focusSpreadOffset,separateFocusPeers,focusLayoutOffsets,scaleFocusLayout,focusSpreadSpring});
+  return Object.freeze({buildGraph,waterfall,constellation,colorForTag,setTagbenchPalette,tagbenchModel,tagbenchWaterfall,tagbenchConstellation,labelCollisionScore,waterfallScale,waterfallColumns,constellationPrefs,elasticOffset,constellationAtlas,summarizeAtlasLoss,lossTone,captionWarnings,tagDirection,tagArrow,tagHueKey,bundledEdgeRoute,orbOutsideFraction,cursorCaptionPosition,edgeCaptionPosition,routeArrow,focusedLineStyle,auraDensity,auraCache,auraPaintAlpha,mergeAuraFields,coverZoomLevels,coverZoomOpacity,nebulaStyle,nebulaFocusPoint,countRadius,communityEnvelope,overviewBlend,coverResolution,coverLabelLines,coverSlideClock,scopedCoverSamples,focusSpacingFactor,focusSpreadOffset,separateFocusPeers,focusLayoutOffsets,scaleFocusLayout,focusSpreadSpring});
 })();
 // A classic WebWorker can import this existing pure graph implementation
 // without maintaining a second constellation algorithm.
