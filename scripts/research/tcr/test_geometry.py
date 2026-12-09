@@ -45,6 +45,34 @@ def run():
         same=geometric(source,again,0,42,approval,mask,againm)
         assert outputs[0]==(file_hash(again),file_hash(againm),same)
         assert len({x[0] for x in outputs})==20
+        assert outputs[0][2]["maskProtectedRegion"] == [64/192,48/160,126/192,113/160]
+        # A second foreground component near an edge must not be cropped
+        # away even when the reviewed rectangle only covers the center.
+        edge_mask=p/"edge-mask.png"
+        edge=m.copy()
+        ImageDraw.Draw(edge).rectangle((0,60,7,76),fill=255)
+        edge.save(edge_mask)
+        reject(lambda: geometric(source,p/"edge-out.png",0,42,
+                                 {**approval,"maskSha256":file_hash(edge_mask)},edge_mask,p/"edge-out-mask.png"))
+        assert not (p/"edge-out.png").exists()
+        # Extreme portrait: rotation remains inside the source, even when
+        # the aspect ratio restricts feasible angles and jitter.
+        portrait=p/"portrait.png"
+        Image.new("RGB",(96,384),(80,100,120)).save(portrait)
+        # Add a distinct interior feature so the transform is nonidentity.
+        with Image.open(portrait) as f:
+            image=f.copy()
+        ImageDraw.Draw(image).rectangle((42,170,55,213),fill=(180,90,40))
+        image.save(portrait)
+        pa={"imageSha256":file_hash(portrait),"maskSha256":None,
+            "regions":[[.43,.44,.58,.56]],"operations":["crop","rotation","jitter"]}
+        for i in range(8):
+            out=p/f"portrait-{i}.png"
+            meta=geometric(portrait,out,i,42,pa)
+            with Image.open(out) as o:
+                assert o.size==(96,384)
+                assert all(o.getpixel(pt)==(80,100,120) for pt in [(0,0),(95,0),(0,383),(95,383)])
+            assert abs(meta["rotationDegrees"]) <= 5 and meta["scale"] <= 1.12
         for i,ops in enumerate((["crop"],["crop","rotation"],["crop","jitter"])):
             out=p/f"ablation-{i}.png";outm=p/f"ablation-mask-{i}.png"
             meta=geometric(source,out,i,42,{**approval,"operations":ops},mask,outm)

@@ -89,17 +89,41 @@ def geometric(source, target, index, seed, approval, mask_source=None, mask_targ
             mask = m.convert("L")
     elif approval.get("maskSha256") is not None:
         raise ValueError("Reviewed mask is missing")
+    # A meaningful loss mask supplies an additional protected region, not
+    # a substitute for the caption/target review. A uniform mask is not
+    # a localization signal. Preserve the entire high-weight foreground.
+    protected = list(regions)
+    mask_region = None
+    if mask is not None and mask.getextrema()[0] < 128 <= mask.getextrema()[1]:
+        bbox = mask.point(lambda v: 255 if v >= 128 else 0).getbbox()
+        if bbox:
+            x0, y0, x1, y1 = bbox
+            mask_region = [x0/w, y0/h, x1/w, y1/h]
+            protected.append(mask_region)
     rng = random.Random((int(seed) << 32) ^ int(index) ^ 0x13C5)
     cx, cy = w / 2, h / 2
     # output -> source coordinates. Pixel-edge rectangle check keeps the
     # bicubic footprint away from any padding (2px conservative margin).
     for _ in range(64):
-        scale = rng.uniform(1.045, 1.12)
         angle = rng.choice((-1, 1)) * rng.uniform(0.7, 5) if "rotation" in operations else 0.
-        dx = rng.uniform(-0.025, 0.025) * w if "jitter" in operations else 0.
-        dy = rng.uniform(-0.025, 0.025) * h if "jitter" in operations else 0.
         theta = math.radians(angle)
-        a, b = math.cos(theta) / scale, -math.sin(theta) / scale
+        ct, st = math.cos(theta), math.sin(theta)
+        # Compute the least zoom that fits the rotated sampling rectangle
+        # inside the source, with a two-pixel interpolation margin. Never
+        # increase the user-facing research crop limit to accommodate rotation.
+        rw = abs(ct)*w + abs(st)*h
+        rh = abs(st)*w + abs(ct)*h
+        minimum = max(1.045, rw/(w-4), rh/(h-4))
+        if minimum > 1.12:
+            continue
+        scale = rng.uniform(minimum, 1.12)
+        # OneTrainer-style crop jitter: draw from the actually available
+        # in-bounds offset range instead of drawing a translation that may pad.
+        slack_x = max(0., (w-4-rw/scale)/2)
+        slack_y = max(0., (h-4-rh/scale)/2)
+        dx = rng.uniform(-min(slack_x,.025*w), min(slack_x,.025*w)) if "jitter" in operations else 0.
+        dy = rng.uniform(-min(slack_y,.025*h), min(slack_y,.025*h)) if "jitter" in operations else 0.
+        a, b = ct / scale, -st / scale
         d, e = -b, a
         c, f = cx + dx - a * cx - b * cy, cy + dy - d * cx - e * cy
         matrix = (a, b, c, d, e, f)
@@ -112,7 +136,7 @@ def geometric(source, target, index, seed, approval, mask_source=None, mask_targ
         def forward(x, y):
             return (e*(x-c)-b*(y-f))/determinant, (-d*(x-c)+a*(y-f))/determinant
         if any(not (1 <= ox <= w-1 and 1 <= oy <= h-1)
-               for x0,y0,x1,y1 in regions
+               for x0,y0,x1,y1 in protected
                for x in (x0*w,x1*w) for y in (y0*h,y1*h)
                for ox,oy in [forward(x,y)]):
             continue
@@ -133,7 +157,7 @@ def geometric(source, target, index, seed, approval, mask_source=None, mask_targ
                 outmask.save(fobj, format="PNG")
         return {"mode":"geometric", "flip":False, "scale":scale, "rotationDegrees":angle,
                 "jitterPixels":[dx,dy], "inverseAffine":list(matrix),
-                "reviewedRegions":regions, "maskTransformed":mask is not None}
+                "reviewedRegions":regions, "maskProtectedRegion":mask_region, "maskTransformed":mask is not None}
     raise ValueError("No valid-content geometry preserving every reviewed region")
 
 
