@@ -1239,7 +1239,7 @@ def option_tokens(desc, inputs, missing=None):
     for opt in desc.options:
         if not option_applies(opt, media, vals, desc.options, finetune=ft_on(desc, inputs)):
             continue
-        if opt.key == "KREA2_BACKGROUND_KEPT" and (not masked_on(desc, inputs) or slider_on(desc, inputs)
+        if opt.key in ("KREA2_BACKGROUND_KEPT", "MOSS_BACKGROUND_KEPT") and (not masked_on(desc, inputs) or slider_on(desc, inputs)
                                                    or edit_on(desc, inputs) or ft_on(desc, inputs)):
             continue
         if opt.key == "KREA2_NATIVE_GQA" and (slider_on(desc, inputs) or edit_on(desc, inputs) or ft_on(desc, inputs)):
@@ -2314,17 +2314,19 @@ def masked_on(desc, st):
 
 def background_thinning_problem(desc, inputs):
     """Fail before data preparation when explicit thinning cannot run; All keeps every prior workflow."""
-    if (desc.key != "krea2" or not masked_on(desc, inputs) or slider_on(desc, inputs)
+    key = {"krea2": "KREA2_BACKGROUND_KEPT", "moss_image": "MOSS_BACKGROUND_KEPT"}.get(desc.key)
+    if (key is None or not masked_on(desc, inputs) or slider_on(desc, inputs)
             or edit_on(desc, inputs) or ft_on(desc, inputs)):
         return ""
     vals = inputs.get("FAMILY_OPTIONS") or {}
-    if str(vals.get("KREA2_BACKGROUND_KEPT") or "").lower() not in ("half", "quarter"):
+    if str(vals.get(key) or "").lower() not in ("half", "quarter"):
         return ""
-    method = next(o for o in desc.options if o.key == "KREA2_TRAINING_METHOD")
-    if (method.pick(vals.get(method.key, method.default)) != "Standard" or _s(inputs.get("BATCH_SIZE")).lower() == "auto"
+    method = next((o for o in desc.options if o.key == "KREA2_TRAINING_METHOD"), None)
+    if ((method is not None and method.pick(vals.get(method.key, method.default)) != "Standard")
+            or _s(inputs.get("BATCH_SIZE")).lower() == "auto"
             or batch_size(desc, inputs) != 1 or str(inputs.get("NETWORK_TYPE") or "lora").lower().startswith("lokr")
             or dop_on(desc, inputs) or multi_person_on(desc, inputs) or face_weight(desc, inputs) is not None):
-        return ("Background thinning needs Krea 2 Standard LoRA and fixed Batch Size 1, without Face Boost, "
+        return (f"Background thinning needs {desc.display_name} Standard LoRA and fixed Batch Size 1, without Face Boost, "
                 "DOP or Isolation. Choose All for this run or adjust those settings.")
     return ""
 
