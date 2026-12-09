@@ -976,7 +976,7 @@ def test_batch1_partial_accumulation_real_update(method, suspended, accum, input
     ns = dict(desc=SimpleNamespace(key="krea2"), bsz=1, ftr=None, slider=False, _batched_krea=False, _image_accum=False,
               network_type="lora", accum=accum, params=params, lr_acc=[1.] * actual_count,
               checked_clip_grad_norm=check_mean, max_grad_norm=0., global_step=actual_count,
-              owns_its_rate=owns_its_rate, optimizer=opt, _polora=False, driver=driver,
+              owns_its_rate=owns_its_rate, optimizer=opt, sf_weights=None, _polora=False, driver=driver,
               selective_global_replay=selective, vesper_candidate=False, selective_compensation=False,
               logger=logging.getLogger(__name__), require_finite_tensors=lambda *a: None,
               scheduler=scheduler, catching=[False], share_now=[{"epoch": 1} if shared else None],

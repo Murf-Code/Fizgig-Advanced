@@ -83,7 +83,7 @@ def test_runtime_discovery_still_probes_native_imports(monkeypatch):
 
 # presets that pick a new optimizer by decision (Peter, 6 Nov 2026 - Muon's source-matching detail)
 CHOSEN = {k: "muon" for k in ("qwen_image21", "krea2", "moss_image", "vimoo", "zimage", "zimage_base",
-                                    "klein", "sdxl", "flux3", "anima", "fibo2")}
+                                    "klein", "sdxl", "flux3", "anima", "anima_29b", "fibo2")}
 from fizgig.training.step_log import StepLog, read as read_steplog  # noqa: E402
 
 # single presets chosen on a new optimizer (Peter, 12 Nov 2026: H3 Image Standard on Automagic v4 at its 2.5e-4 ceiling)
@@ -222,7 +222,10 @@ def test_muon_creation_step_and_fallback():
 
     # Custom Muon args override defaults, and Prodigy keys are stripped cleanly
     p2 = [nn.Parameter(torch.randn(8, 16))]
-    opt2, _ = create_optimizer("muon", p2, 2e-4, f"{PRODIGY_DEFAULT_ARGS} momentum=0.9 ns_steps=4 weight_decay=0.02")
+    with pytest.raises(ValueError, match="duplicate optimizer arg 'weight_decay'"):
+        create_optimizer("muon", p2, 2e-4, f"{PRODIGY_DEFAULT_ARGS} weight_decay=0.02")
+    legacy = " ".join(t for t in PRODIGY_DEFAULT_ARGS.split() if not t.startswith("weight_decay="))
+    opt2, _ = create_optimizer("muon", p2, 2e-4, f"{legacy} momentum=0.9 ns_steps=4 weight_decay=0.02")
     g2 = opt2.param_groups[0]
     assert g2["momentum"] == pytest.approx(0.9)
     assert g2["ns_steps"] == 4
@@ -297,7 +300,13 @@ def test_unknown_optimizer_at_high_lr_fails_closed(monkeypatch):
 
 def test_non_prodigy_and_non_muon_strip_foreign_kwargs():
     p = [nn.Parameter(torch.randn(4, 4))]
-    opt, label = create_optimizer("adamw", p, 1e-4, f"{PRODIGY_DEFAULT_ARGS} {MUON_DEFAULT_ARGS}")
+    with pytest.raises(ValueError, match="duplicate optimizer arg 'weight_decay'"):
+        create_optimizer("adamw", p, 1e-4, f"{PRODIGY_DEFAULT_ARGS} {MUON_DEFAULT_ARGS}")
+    foreign = " ".join(t for t in f"{PRODIGY_DEFAULT_ARGS} {MUON_DEFAULT_ARGS}".split()
+                       if not t.startswith("weight_decay="))
+    opt, label = create_optimizer("adamw", p, 1e-4, f"{foreign} weight_decay=.02 betas=.8,.98")
+    assert opt.param_groups[0]["weight_decay"] == pytest.approx(.02)
+    assert opt.param_groups[0]["betas"] == (.8, .98)
     assert label.startswith("adamw")
     assert opt.param_groups[0]["lr"] == pytest.approx(1e-4)
     assert not owns_its_rate(opt)

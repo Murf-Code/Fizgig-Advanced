@@ -35,12 +35,26 @@ def test_controls_live_in_correct_cards_and_never_change_defaults(tmp_path):
     assert "background_kept=0.5" not in _tokens({**selected, "MASKED_TRAINING": False}, tmp_path)
 
 
-@pytest.mark.parametrize("settings", [{"BATCH_SIZE": "2"}, {"BATCH_SIZE": "Auto"},
-    {"KREA2_TRAINING_METHOD": "Global replay"}, {"NETWORK_TYPE": "LoKR"}])
+@pytest.mark.parametrize("settings", [{"BATCH_SIZE": "Auto"}, {"NETWORK_TYPE": "LoKR"}])
 def test_explicit_thinning_conflicts_rejected_at_start(settings, tmp_path):
     values = {"MASKED_TRAINING": True, MASK: "Half", **settings}
     assert launch.background_thinning_problem(K2, _inputs(values, tmp_path))
     assert not launch.background_thinning_problem(K2, _inputs({**values, MASK: "All"}, tmp_path))
+
+
+@pytest.mark.parametrize("batch", ["1", "2", "4"])
+@pytest.mark.parametrize(("method", "selective"),
+                         [("Standard", False), ("Global replay", False), ("Global replay", True)])
+def test_fixed_masked_batches_reach_start_in_standard_and_replay_modes(batch, method, selective, tmp_path):
+    values = {"MASKED_TRAINING": True, MASK: "Half", "BATCH_SIZE": batch,
+              "KREA2_TRAINING_METHOD": method, "KREA2_SELECTIVE_BLOCK_CHECK": selective}
+    inputs = _inputs(values, tmp_path)
+    assert not launch.background_thinning_problem(K2, inputs)
+    tokens = _tokens(values, tmp_path)
+    assert "background_kept=0.5" in tokens
+    assert ("training_method=global_replay" in tokens) == (method == "Global replay")
+    assert ("selective_block_check=1" in tokens) == selective
+    assert launch.batch_size(K2, inputs) == int(batch)
 
 
 def test_web_plan_uses_same_options_as_start(tmp_path):
@@ -68,11 +82,16 @@ def test_fit_budget_accounts_for_both_options_and_separates_history():
         "krea2", "bf16", {"family_options": {"krea2_native_gqa": "1"}},
         None, megapixels=.5, pictures=1)
 
-def test_web_plan_reports_incompatible_selection_before_any_gpu_probe():
-    report, stale = batch_plan.preview(K2, {"MASKED_TRAINING": True, MASK: "Half",
-        "KREA2_TRAINING_METHOD": "Global replay"}, {})
+@pytest.mark.parametrize("blocker", [{"BATCH_SIZE": "Auto"}, {"NETWORK_TYPE": "LoKR"}])
+def test_web_plan_reports_incompatible_selection_before_any_gpu_probe(blocker, monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("rejected settings must not reach the planner")
+    monkeypatch.setattr(batch_plan, "request", unexpected)
+    values = {"MASKED_TRAINING": True, MASK: "Half", "KREA2_TRAINING_METHOD": "Global replay", **blocker}
+    report, stale = batch_plan.preview(K2, values, {})
     assert not stale
-    assert report["unavailable"] and "Standard LoRA" in report["reason"]
+    assert report["unavailable"] and "Background thinning" in report["reason"]
+    assert "fixed batch size" in report["reason"]
 
 
 def test_explicit_replay_compile_has_uncalibrated_peak_warning():
