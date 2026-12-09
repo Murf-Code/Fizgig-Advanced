@@ -155,6 +155,21 @@ def gpu_kron(w1: torch.Tensor, w2: torch.Tensor) -> torch.Tensor:
     return torch.kron(w1, w2)
 
 
+def pin_host_tensor(tensor, device):
+    """Pin host storage for the target accelerator, including HIP builds.
+
+    Select the HIP device in a scoped context instead of passing the
+    deprecated accelerator argument to pin_memory on ROCm. Preserve the
+    existing explicit device behavior on CUDA.
+    """
+    from fizgig.utils.gpu_backend import is_rocm_build
+    target = torch.device(device)
+    if target.type == "cuda" and is_rocm_build(torch):
+        with torch.cuda.device(target):
+            return tensor.pin_memory()
+    return tensor.pin_memory(device=target)
+
+
 def synchronize_device(device: Optional[Union[str, torch.device]]):
     """Block until all pending operations on the device are complete."""
     if device is None:

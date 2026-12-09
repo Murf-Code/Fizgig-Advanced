@@ -52,3 +52,25 @@ def test_amd_does_not_use_nvml(monkeypatch):
     monkeypatch.setattr(gpu_backend,"is_rocm_build",lambda _:True)
     monkeypatch.setattr(torch.cuda,"get_device_properties",lambda _:pytest.fail("NVML device lookup on AMD"))
     assert device.card_free_vram_gb() is None
+
+
+@pytest.mark.parametrize("rocm", [False, True])
+def test_host_pinning_uses_selected_device_and_backend_signature(monkeypatch, rocm):
+    from contextlib import contextmanager
+    calls = []
+    @contextmanager
+    def select(target):
+        calls.append(("enter", target))
+        yield
+        calls.append(("exit", target))
+    class Host:
+        def pin_memory(self, **kw):
+            calls.append(("pin", kw))
+            return self
+    monkeypatch.setattr(gpu_backend, "is_rocm_build", lambda _: rocm)
+    monkeypatch.setattr(torch.cuda, "device", select)
+    host = Host()
+    assert device.pin_host_tensor(host, "cuda:1") is host
+    target = torch.device("cuda:1")
+    assert calls == ([("enter", target), ("pin", {}), ("exit", target)] if rocm
+                     else [("pin", {"device": target})])

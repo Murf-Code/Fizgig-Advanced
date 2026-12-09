@@ -12,6 +12,8 @@ from typing import Optional
 import torch
 import torch.nn as nn
 
+from fizgig.utils.device import pin_host_tensor
+
 logger = logging.getLogger(__name__)
 
 
@@ -334,7 +336,7 @@ class Offloader:
                             module_to_cuda.weight.data = module_to_cuda.weight.data.to(device)
 
         with T.section("synchronize before swap"):
-            torch.cuda.current_stream().synchronize()  # this prevents the illegal loss value by ensuring offloading layer's calculation is done
+            torch.cuda.current_stream(device).synchronize()  # this prevents the illegal loss value by ensuring offloading layer's calculation is done
 
         if not self.use_pinned_memory:
             # Minimize using pinned memory for lower shared GPU RAM usage
@@ -343,11 +345,11 @@ class Offloader:
                 if self.staging_buffer_a is None:
                     # Create staging buffer as pinned memory (as shared GPU ram). We specify device for correct pinning on multi-GPU systems
                     self.staging_buffer_a = [
-                        torch.empty_like(cuda_data_view, device="cpu").pin_memory(device=device)
+                        pin_host_tensor(torch.empty_like(cuda_data_view, device="cpu"), device)
                         for _, _, cuda_data_view, _ in weight_swap_jobs
                     ]
                     self.staging_buffer_b = [
-                        torch.empty_like(cuda_data_view, device="cpu").pin_memory(device=device)
+                        pin_host_tensor(torch.empty_like(cuda_data_view, device="cpu"), device)
                         for _, _, cuda_data_view, _ in weight_swap_jobs
                     ]
 
@@ -401,7 +403,7 @@ class Offloader:
                 with torch.cuda.stream(self.stream):
                     # Create pinned buffer as pinned memory (as shared GPU ram). We specify device for correct pinning on multi-GPU systems
                     self.pinned_buffer = [
-                        torch.empty_like(cuda_data_view, device="cpu").pin_memory(device=device)
+                        pin_host_tensor(torch.empty_like(cuda_data_view, device="cpu"), device)
                         for _, _, cuda_data_view, _ in weight_swap_jobs
                     ]
                 self.stream.synchronize()
@@ -439,11 +441,11 @@ class Offloader:
                 released_pinned_buffer.append(cpu_data_view)  # CPU data view can be reused as pinned buffer
 
             # Reuse released pinned buffers
-            if not released_pinned_buffer[0].is_pinned():
+            if released_pinned_buffer and not released_pinned_buffer[0].is_pinned():
                 # In first time, we need to create pinned buffers because offloaded weights are not pinned yet
                 with torch.cuda.stream(self.stream):
                     released_pinned_buffer = [
-                        torch.empty_like(cuda_data_view, device="cpu").pin_memory(device=device)
+                        pin_host_tensor(torch.empty_like(cuda_data_view, device="cpu"), device)
                         for _, _, cuda_data_view, _ in weight_swap_jobs
                     ]
             self.pinned_buffer = released_pinned_buffer
@@ -725,7 +727,7 @@ def _stream_host_memory():
 
 
 def _allocate_pinned_flat(nbytes, device):
-    return torch.empty(nbytes, dtype=torch.uint8, device="cpu").pin_memory(device=device)
+    return pin_host_tensor(torch.empty(nbytes, dtype=torch.uint8, device="cpu"), device)
 
 
 class _DirectCopier:
