@@ -295,7 +295,8 @@ def enforce_launch_assessment(plan, *, qualification=False, require_auto_budget=
 # packed main-block bytes, legacy native family estimates, and explicit
 # engineering allowances. Not measured full-phase or dedicated-GPU peaks.
 # The Phase 15 26-swap rank32/1 MP reserved observation was 7916 MiB native
-# and 7826 MiB refined (Phase 15); allow 2 GiB beyond the allocator.
+# and 7826 MiB refined (Phase 15). These are allocator observations, not
+# guaranteed device peaks; the configured GPU margin is the safety budget.
 REPLAY_RESERVED_ANCHOR_GIB = {"int8": 7916/1024, "refined_int4": 7826/1024}
 # Phase 15 completed rank64/1024 and rank32/1248 observations (reserved MiB).
 REPLAY_R64_RESERVED_MIB = {"int8": 9174, "refined_int4": 9022}
@@ -343,9 +344,10 @@ def replay_precision_delta(inventory, swap, megapixels, rank):
             + rank_fraction*(rank_delta-anchor_delta) + area_fraction*(area_delta-anchor_delta))
 
 
-# Engineering reserve, not a separately measured allocation. Retained in
-# conservative launch/Auto candidates, not the matched physical display.
-REPLAY_DEVICE_ALLOWANCE_GIB = 2.0
+# No hidden fixed GPU reserve: all modeled phase costs are included in the
+# shared estimate, and Budget.gpu_margin_gib is the single configurable
+# safety margin. Retain the field for compatibility with planner diagnostics.
+REPLAY_DEVICE_ALLOWANCE_GIB = 0.0
 REPLAY_HOST_ALLOWANCE_GIB = 8.0
 REPLAY_HOST_MARGIN_GIB = 2.0
 
@@ -395,11 +397,9 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
             c = krea2_replay_storage(inventory, p, n, megapixels, pictures)
             if c is None:
                 continue
-            # Trial: use the measured replay anchor instead of stacking a legacy
-            # Standard/native floor and the full engineering allowance on it.
-            # Only the caller's explicitly qualified workload opts in.
-            allowance = 1.0 if calibrated_replay and global_replay and pictures == 1 else REPLAY_DEVICE_ALLOWANCE_GIB
-            gpu = (REPLAY_RESERVED_ANCHOR_GIB[p] + allowance
+            # The calibrated recipe can bypass the legacy floor, but no
+            # recipe stacks an arbitrary GPU reserve on the configured margin.
+            gpu = (REPLAY_RESERVED_ANCHOR_GIB[p] + REPLAY_DEVICE_ALLOWANCE_GIB
                    + c["gpu_main_weights_gib"] - anchor["gpu_main_weights_gib"]
                    + adjustment + resolution_growth + batch_extra_gib)
             if not global_replay:

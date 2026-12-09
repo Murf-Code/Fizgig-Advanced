@@ -484,3 +484,25 @@ def test_full_size_krea2_weight_storage_allocator_trace(monkeypatch, expandable,
     assert card.peak_allocated == round(storage["gpu_main_weights_gib"] * GB) + GB
     card.release("synthetic_workspace")
     assert card.allocated == round(storage["gpu_main_weights_gib"] * GB)
+
+
+def test_krea2_no_hidden_device_allowance_and_single_configured_margin():
+    from fizgig.families.hardware_plan import (krea2_estimated_candidates, assess, Budget,
+        REPLAY_RESERVED_ANCHOR_GIB, REPLAY_DEVICE_ALLOWANCE_GIB, REPLAY_HOST_MARGIN_GIB)
+    shapes = {"attn.wq": (6144,6144), "attn.wk": (1536,6144),
+              "attn.wv": (1536,6144), "attn.gate": (6144,6144),
+              "attn.wo": (6144,6144), "mlp.up": (16384,6144),
+              "mlp.gate": (16384,6144), "mlp.down": (6144,16384)}
+    inventory = [(f"blocks.{i}.{name}", shape) for i in range(28) for name,shape in shapes.items()]
+    assert REPLAY_DEVICE_ALLOWANCE_GIB == 0.
+    for trial in (False, True):
+        candidates = krea2_estimated_candidates(inventory, 24.48, 1.,
+            native_peak=lambda n: None, refined_available=True, swaps=(26,),
+            host_available_gib=48., host_total_gib=64., calibrated_replay=trial, previews=True)
+        for c in candidates:
+            assert c.peaks[1].gpu_gib == pytest.approx(REPLAY_RESERVED_ANCHOR_GIB[c.precision])
+            assert c.peaks[2].gpu_gib == pytest.approx(c.peaks[1].gpu_gib+1.)
+            required = c.peaks[2].gpu_gib + .3
+            assert assess(c, Budget(required+.01,48.,.3,REPLAY_HOST_MARGIN_GIB)).status == "fits"
+            assert assess(c, Budget(required-.01,48.,.3,REPLAY_HOST_MARGIN_GIB)).status == "no_fit"
+            assert assess(c, Budget(required+.01,1.,.3,REPLAY_HOST_MARGIN_GIB)).status == "no_fit"

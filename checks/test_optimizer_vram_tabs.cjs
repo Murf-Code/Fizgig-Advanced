@@ -329,3 +329,20 @@ assert.ok(source.includes("Could not refresh training settings:"),"Expose form r
   console.log("Fine-tune window graph and LoRA transition passed.");
 }
 
+
+{
+  const capacity = vm.runInNewContext(extract("// VRAM_CAPACITY_MATH_BEGIN","// VRAM_CAPACITY_MATH_END")+"\nvramCapacityBreakdown");
+  const status = vm.runInNewContext(extract("// VRAM_LABEL_MATH_BEGIN","// VRAM_LABEL_MATH_END")+"\nvramSpillStatus");
+  for(const free of [10.8,10.3,10.1]){
+    const plan={shared_launch_display:true,card_gb:11.99,free_gb:free,peak_gb:10.26,total_gb:10.56,margin_gb:.3,
+      breakdown:[["Provisional estimated peak (including runtime allowances)",10.26],["Safety margin",.3]],
+      display_peak_gb:9.5,display_breakdown:[["Training reference",9.5]],fits:free>=10.56,auto_no_fit:free<10.56};
+    const c=capacity(plan);
+    assert.ok(Math.abs(c.total-plan.total_gb)<1e-8);
+    assert.ok(Math.abs(c.combined-(11.99-free+10.56))<1e-8);
+    assert.ok(Math.abs(c.rows.reduce((n,r)=>n+(r.color==="headroom"?0:r.value),0)-c.combined)<1e-8);
+    assert.equal(c.launchOver>0,c.over>0);
+    assert.equal(status(plan,c).tone==="good"||status(plan,c).text.startsWith("Tight VRAM fit"),plan.fits);
+  }
+  console.log("Krea 2 shared launch graph, configured margin and admission parity passed.");
+}

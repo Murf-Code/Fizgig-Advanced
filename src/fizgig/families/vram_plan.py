@@ -793,8 +793,8 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
             estimated, assessed = choose_replay_estimate(candidates,
                 Budget(free_gb, host["host_available_gib"], safety, REPLAY_HOST_MARGIN_GIB),
                 # Capacity policy applies to all eligible replay workloads,
-                # including higher ranks/MP. The reduced device allowance and
-                # legacy-floor exception remain restricted to calibrated_replay.
+                # including higher ranks/MP. The legacy-floor exception
+                # remains restricted to calibrated_replay.
                 precision=precision, swap=swap,
                 pressure_trial=bool(run.get("global_replay")))
     # If all comparable candidates have known shortfalls, report the least
@@ -813,7 +813,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
             estimated = candidate
     if estimated is not None:
         p, n = estimated.candidate.precision, estimated.candidate.swap
-        reason = ("Trial measured-anchor replay estimate with 1 GiB device allowance" if calibrated_replay else "Provisional joint RAM/VRAM estimate from Phase 13–16 and exact block storage"
+        reason = ("Trial measured-anchor replay estimate" if calibrated_replay else "Provisional joint RAM/VRAM estimate from Phase 13–16 and exact block storage"
                   if run.get("global_replay") else
                   "Provisional Standard estimate: full checkpoint boundaries, replay anchor and native training floor; not a measured Standard peak")
         if pictures > 1:
@@ -1108,10 +1108,9 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 ema_storage_gib=ema_storage, ema_on_cpu=cpu_ema,
                 ema_cpu_host_gib=ema_host_gib if cpu_ema and ema_host_gib else None,
                 manual_vram_advisory=manual_vram_advisory,
-                runtime_allowance_gib=(1.0 if calibrated_replay else REPLAY_DEVICE_ALLOWANCE_GIB) if estimated is not None else None,
-                display_runtime_allowance_gib=(0. if display_calibration else
-                    (1.0 if calibrated_replay else REPLAY_DEVICE_ALLOWANCE_GIB)
-                    if estimated is not None else None),
+                runtime_allowance_gib=REPLAY_DEVICE_ALLOWANCE_GIB if estimated is not None else None,
+                shared_launch_display=estimated is not None and desc.key == "krea2",
+                display_runtime_allowance_gib=REPLAY_DEVICE_ALLOWANCE_GIB if estimated is not None else None,
                 display_calibration=display_calibration,
                 auto_no_fit=bool(auto_requested and over_budget), **host, host_peak_gib=(estimated.host_peak_gib + REPLAY_HOST_MARGIN_GIB
                 if estimated is not None else None), host_fit=host_fit, gpu_storage_fit=gpu_storage_fit,

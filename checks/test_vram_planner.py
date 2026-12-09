@@ -718,7 +718,8 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
                 auto = cold(-1)
                 manual = [cold(n) for n in range(27)]
                 fitting = [p for p in manual if p["fits"]]
-                assert auto["runtime_allowance_gib"] == 1.
+                assert auto["runtime_allowance_gib"] == 0.
+                assert auto["shared_launch_display"] is True
                 assert not any(auto["corrections"].values())
                 if fitting:
                     assert auto["fits"] and auto["swap"] == min(p["swap"] for p in fitting)
