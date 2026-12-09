@@ -18,14 +18,14 @@ assert.ok(Number.isFinite(quietSeconds) && quietSeconds >= 0 && quietSeconds <= 
 const runName = "renderer-profile-fixture";
 const folder = "/tmp/fizgig-renderer-profile";
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
-const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l1sAAAAASUVORK5CYII=", "base64");
+const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAY0lEQVR4nO3PQQ3AIADAQEANElGHtongcVnSU9DOs+/4s6UDXjWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgfTlQAd69vSEoAAAAAElFTkSuQmCC", "base64");
 const MiB = n => Math.round(n / 1048576 * 100) / 100;
 let tick = 0;
 const counts = {loss:0,samples:0,checkpoints:0,media:0,logLines:0};
 const errors = [];
 const samples = [];
 const measurements = {variant,ticks,quietSeconds,counts,errors,samples,
-  scope:"reconstructed synthetic browser workload; not original Chromium 158 test, not native Linux or CUDA"};
+  scope:"reconstructed synthetic browser workload; not original Chromium 158 test, not native Linux or CUDA; Playwright routing disables HTTP cache"};
 
 function lossPayload(i) {
   const n = 2400 + Math.floor(1600 * Math.min(i,ticks-1) / (ticks-1));
@@ -56,7 +56,7 @@ function previews(i) {
   for(let e=newest;e>newest-12;e--) for(let j=0;j<3;j++) {
     const name=runName+"-e"+e+"-"+j+".png";
     items.push({run:runName,name,path:folder+"/sample/"+name,time:100000+e,
-      epoch:e,idx:j,starred:false,size:[1,1]});
+      epoch:e,idx:j,starred:false,size:[64,64]});
   }
   return {items,runs:[runName],prompts:["Fixture A","Fixture B","Fixture C"],
     epoch_prompts:{},loras:{},preview_labels:{}};
@@ -154,6 +154,7 @@ async function main(){
           graphCount:S.runtimeGraphPerf?.count||0,graphMeanMs:S.runtimeGraphPerf?.count?S.runtimeGraphPerf.total/S.runtimeGraphPerf.count:0,
           graphMaxMs:S.runtimeGraphPerf?.max||0,logChars:document.getElementById("console")?.textContent.length||0,
           images:document.images.length,loadedImages:[...document.images].filter(x=>x.complete&&x.naturalWidth).length,
+          loadedPreviews:[...document.querySelectorAll("#gallery img,#trainingLatestPreviews img")].filter(x=>x.complete&&x.naturalWidth===64&&x.naturalHeight===64).length,
           decodedPixelEstimate:[...document.images].reduce((n,x)=>n+x.naturalWidth*x.naturalHeight*4,0)
         }))
       ]);
@@ -225,7 +226,10 @@ async function main(){
       assert.ok(counts.loss>0,"no real loss polling exercised");
       assert.ok(samples.some(s=>s.ui.graphCount>0),"no real graphs rendered");
     }
-    if(variant!=="graph-only")assert.ok(counts.samples>0,"no previews exercised");
+    if(variant!=="graph-only"){
+      assert.ok(counts.samples>0,"no previews exercised");
+      assert.ok(samples.some(s=>s.ui.loadedPreviews>0),"fixture previews were not decoded");
+    }
     assert.deepEqual(errors,[],"page exceptions during workload");
   } finally {
     if(nativeSampling)await cdp.send("Memory.stopSampling").catch(()=>{});
