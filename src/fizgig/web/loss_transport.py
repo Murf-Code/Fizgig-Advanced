@@ -62,16 +62,23 @@ class LossTransport:
             prefix = 0
             if isinstance(a, list):
                 for x, y in zip(a, b):
-                    # Equality of JSON encodings avoids true/1, -0/0, etc.
-                    if x != y or _encode(x) != _encode(y):
+                    if x != y:
                         break
                     prefix += 1
+                # Compare the candidate prefix once, not two serializations
+                # per point. Numeric equality alone conflates true/1 and -0/0.
+                if prefix and _encode(a[:prefix]) != _encode(b[:prefix]):
+                    prefix = 0
             tails[name] = [prefix, b[prefix:]]
         patch = {"loss_protocol": 1, "revision": revision, "base": previous,
                  "tails": tails, "meta": {k:v for k,v in data.items() if k not in tails}}
         # A stride change can invalidate most of the previous graph. Never
         # send a larger delta than the ordinary full response.
         return patch if len(_encode(patch)) < len(_encode(full)) else full
+
+
+def encode_response(response):
+    return _encode(response)
 
 
 live_loss_transport = LossTransport()
