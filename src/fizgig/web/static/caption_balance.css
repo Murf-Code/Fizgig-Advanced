@@ -89,3 +89,8 @@
 .dataset-balance-popup .balance-caption-label{font-size:12px;color:var(--muted,#aaa6bc);padding-top:5px}
 .dataset-balance-popup .balance-caption-exposure{display:grid;grid-template-columns:minmax(65px,1fr) minmax(0,3fr) auto;gap:8px;align-items:center;margin:9px 0;font-size:12px}
 .dataset-balance-popup .balance-caption-panel select,.dataset-balance-popup .balance-exposure-panel select{max-width:100%;min-width:0;margin-bottom:8px;background:var(--panel,#171520);color:var(--text,#e7e5f1)}
+
+.dataset-balance-popup .balance-config-panel .balance-slider{margin-top:14px}
+.dataset-balance-popup .balance-config-panel .balance-stack-track{height:13px}
+.dataset-balance-popup .balance-live-graph.balance-graph-pending{opacity:.5}
+.dataset-balance-popup .balance-config-panel .balance-chart-divider{margin:14px 0}

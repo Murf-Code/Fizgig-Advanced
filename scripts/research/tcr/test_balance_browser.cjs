@@ -6,9 +6,9 @@ const read=f=>fs.readFileSync(f,"utf8");
 const fixture=`<!doctype html><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/caption_balance.css">
 <main id="fixture" style="position:fixed;top:10px;left:10px;width:200px;height:100px"><button id="launch">Dataset Balance</button></main>
 <script src="/caption_balance.js"></script><script>
-const items=Array.from({length:300},(_,i)=>({name:"img"+i+".png",path:"/fixture/img"+i+".png",caption:["trigger",i%5===0?"fox":"wolf",i<30?"feral":"anthro",i%7===0?"blue eyes":"brown eyes",i%11===0?"red fur":"gray fur",i%17===0?"snow":"forest"].join(", ")}));
+const items=Array.from({length:300},(_,i)=>({name:"img"+i+".png",path:"/fixture/img"+i+".png",caption:(i<30?["trigger","feral","context"]:["trigger","anthro"]).join(", ")}));
 const key="/fixture|.txt";
-CaptionBalance.set(key,"feral","boost");CaptionBalance.set(key,"anthro","suppress");
+CaptionBalance.set(key,"feral","boost");CaptionBalance.set(key,"context","suppress");
 CaptionBalance.state(key).rep=100;CaptionBalance.state(key).epochs=3;
 document.getElementById("launch").onclick=()=>CaptionBalance.open({key,folder:"/fixture",ext:".txt",launcher:document.getElementById("launch"),items:()=>items,tags:i=>i.caption.split(", "),valid:()=>true,signature:()=>JSON.stringify(items)});
 </script>`;
@@ -25,19 +25,30 @@ const server=http.createServer((req,res)=>{if(req.url==="/"){res.setHeader("Cont
   await page.locator("#launch").click();
   assert.deepEqual(await page.locator("#fixture").boundingBox(),bounds);
   const dialog=page.locator(".dataset-balance-popup");
+  const live=dialog.locator(".balance-config-panel");
+  await live.locator(".balance-stack-row[data-tag=feral]").waitFor();
+  assert.ok(await live.locator(".balance-stack-row[data-tag=feral] .balance-stack-added").isVisible());
+  assert.match(await live.locator(".balance-exposure-totals").innerText(),/Additional image workload/);
+  await live.getByRole("slider",{name:"Repetition Strength",exact:true}).focus();
+  await page.keyboard.press("Home");
+  await page.waitForFunction(()=>document.querySelector(".balance-config-panel .balance-exposure-totals")?.textContent.includes("+0%")&&!document.querySelector(".balance-live-graph").classList.contains("balance-graph-pending"));
+  await live.getByRole("slider",{name:"Repetition Strength",exact:true}).focus();
+  await page.keyboard.press("End");
+  await page.waitForFunction(()=>{const graph=document.querySelector(".balance-live-graph");return !graph.classList.contains("balance-graph-pending")&&parseFloat(graph.querySelector('[data-tag=feral] .balance-stack-added').style.width)>0;});
   await dialog.getByRole("button",{name:"Preview Changes",exact:true}).click();
-  await dialog.locator(".balance-stack-row").first().waitFor();
+  const preview=dialog.locator(".balance-exposure-panel:not(.balance-config-panel)");
+  await preview.locator(".balance-stack-row").first().waitFor();
   await page.waitForFunction(()=>!Array.from(document.querySelectorAll(".balance-footer button")).find(b=>b.textContent==="Apply").disabled);
-  assert.equal(await dialog.locator(".balance-stack-row").count(),3);
-  assert.ok(await dialog.locator(".balance-stack-added").first().isVisible());
-  assert.match(await dialog.locator(".balance-exposure-totals").innerText(),/Training exposures per epoch/);
+  assert.equal(await preview.locator(".balance-stack-row").count(),3);
+  assert.ok(await preview.locator(".balance-stack-row[data-tag=feral] .balance-stack-added").isVisible());
+  assert.match(await preview.locator(".balance-exposure-totals").innerText(),/Training exposures per epoch/);
   assert.match(await dialog.locator(".balance-caption-panel").innerText(),/Traditional repetition[\s\S]*Targeted repetition[\s\S]*Resulting additional caption exposures/);
   await dialog.getByRole("combobox",{name:"Preview epoch"}).selectOption("2");
   assert.equal(await dialog.getByRole("combobox",{name:"Preview epoch"}).inputValue(),"2");
   await dialog.getByRole("slider",{name:"Repetition Strength preview"}).focus();
   await page.keyboard.press("Home");
-  await page.waitForFunction(()=>document.querySelector(".balance-preview-slider output")?.textContent==="0%"&&!Array.from(document.querySelectorAll(".balance-footer button")).find(b=>b.textContent==="Apply").disabled);
-  assert.match(await dialog.locator(".balance-exposure-totals").innerText(),/300[\s\S]*\+0%/);
+  await page.waitForFunction(()=>document.querySelector(".balance-exposure-panel:not(.balance-config-panel) .balance-preview-slider output")?.textContent==="0%"&&!Array.from(document.querySelectorAll(".balance-footer button")).find(b=>b.textContent==="Apply").disabled);
+  assert.match(await preview.locator(".balance-exposure-totals").innerText(),/300[\s\S]*\+0%/);
   assert.deepEqual(errors,[]);
   console.log("Real browser: stacked bars, caption comparison, epoch selector, strength replanning and non-reflowing overlay passed");
  }finally{await browser.close();server.close();}

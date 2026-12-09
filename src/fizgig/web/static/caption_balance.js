@@ -168,11 +168,13 @@ const CaptionBalance=(()=>{
       for(const [k,v] of Object.entries(views))v.hidden=k!==name;
       for(const b of tabs.children)b.setAttribute("aria-pressed",String(b.textContent===name));
       if(name==="Review"){try{ensureReview();reviewRows();}catch(err){status.textContent=err.message;}}
+      if(name==="Configure")queueLive();else cancelLive();
     }
     for(const name of Object.keys(views))tabs.append(btn(name,()=>show(name)));
     const status=e("p",{class:"balance-muted",role:"status",text:"Choose your tags and augmentations, then preview."});
     const out=e("div"),report=e("p",{class:"balance-muted"});
     let worker=null,result=null,serial=0,preparing=false,previewingImages=false;
+    let liveWorker=null,liveTimer=null,liveSerial=0;
     const recipe=r=>({schema:"tcr-workbench-recipe-v2",sourceFolder:c.folder,input:r.input,options:r.opts,plan:r.plan,schedule:r.schedule,legacy:r.legacy,previewDigest:r.previewDigest});
     const prepareBtn=btn("Apply",async()=>{
       if(preparing||previewingImages||!result||!c.valid()||result.signature!==c.signature()){invalidate();status.textContent="Dataset changed; preview again.";return;}
@@ -197,6 +199,7 @@ const CaptionBalance=(()=>{
     },"btn btn-accent");
     function invalidate(){
       persist(c.key);serial++;worker?.terminate();worker=null;result=null;prepareBtn.disabled=true;out.replaceChildren();report.textContent="Preview required.";
+      if(dialog.open&&!config.hidden&&!preparing)queueLive();
     }
     const boost=e("div",{class:"balance-chips"}),sup=e("div",{class:"balance-chips"});
     function chips(){
@@ -214,7 +217,7 @@ const CaptionBalance=(()=>{
       const val=e("output",{text:s[prop]+"%"});
       const r=e("input",{type:"range",min:"0",max:"100",value:String(s[prop]),"aria-label":label});
       r.addEventListener("input",()=>{s[prop]=Number(r.value);val.textContent=r.value+"%";invalidate();});
-      return e("div",{class:"balance-slider"},e("div",{class:"balance-line"},e("strong",{text:label}),val),r);
+      return e("div",{class:"balance-slider balance-preview-slider"},e("div",{class:"balance-line"},e("strong",{text:label}),val),r,e("div",{class:"balance-scale-axis"},e("span",{text:"Off"}),e("span",{text:"Moderate"}),e("span",{text:"Maximum"})));
     }
     function addTag(mode){
       const f=e("input",{type:"search",placeholder:"Enter a tag","aria-label":mode==="boost"?"Tag to boost":"Tag to suppress"});
@@ -222,8 +225,68 @@ const CaptionBalance=(()=>{
       f.addEventListener("keydown",ev=>{if(ev.key==="Enter"){ev.preventDefault();add();}});
       return e("div",{class:"balance-line"},f,btn("Add",add));
     }
-    config.append(e("div",{class:"balance-section"},slider("Repetition Strength","rep"),e("p",{class:"balance-muted",text:"Targeted repetitions within exposure limits."}),e("strong",{text:"Target concepts"}),boost,addTag("boost")));
-    config.append(e("div",{class:"balance-section"},slider("Suppression Strength","sup"),e("p",{class:"balance-muted",text:"Omit eligible tag occurrences across epochs."}),e("strong",{text:"Suppressed tags"}),sup,addTag("suppress")));
+    const liveGraph=e("div",{class:"balance-live-graph","aria-live":"polite"});
+    const liveTotals=e("div",{class:"balance-exposure-totals"});
+    const liveNote=e("p",{class:"balance-muted",text:"Calculating actual exposure counts…"});
+    const legend=()=>e("div",{class:"balance-chart-legend"},
+      e("span",{},e("i",{class:"original"}),"Original exposure"),e("span",{},e("i",{class:"added"}),"Targeted repeats"),
+      e("span",{},e("i",{class:"omitted"}),"Suppressed occurrences"));
+    const fmt=n=>n.toLocaleString();
+    function metric(label,value){return e("div",{},e("span",{class:"balance-muted",text:label}),e("strong",{text:value}));}
+    function drawExposure(host,view){
+      host.replaceChildren();
+      for(const row of view.rows){
+        const retained=e("span",{class:"balance-stack-original"}),added=e("span",{class:"balance-stack-added"}),omitted=e("span",{class:"balance-stack-omitted"});
+        retained.style.width=100*row.retained/view.max+"%";added.style.width=100*row.added/view.max+"%";
+        omitted.style.left=100*row.retained/view.max+"%";omitted.style.width=100*row.omitted/view.max+"%";
+        const track=e("div",{class:"balance-stack-track",role:"img","aria-label":row.tag+": "+row.retained+" original, "+row.added+" added, "+row.omitted+" omitted"},retained,added);
+        if(row.omitted)track.append(e("span",{class:"balance-stack-loss"},omitted));
+        const number=fmt(row.original)+(row.omitted?" − "+fmt(row.omitted):"")+(row.added?" + "+fmt(row.added):"");
+        host.append(e("div",{class:"balance-stack-row","data-tag":row.tag},e("div",{class:"balance-line"},e("span",{text:row.tag}),e("span",{class:"balance-stack-count",text:number})),track,
+          ...(row.mode==="suppress"?[e("div",{class:"balance-muted",text:fmt(row.retained+row.added)+" scheduled captions · "+fmt(row.visual)+" images with source tag (estimate)"})]:[])));
+      }
+      if(!view.rows.length)host.append(e("p",{class:"balance-muted",text:"No tags to display."}));
+    }
+    function drawTotals(host,plan){
+      const pct=plan.baseline?100*plan.allocated/plan.baseline:0;
+      host.replaceChildren(metric("Training exposures per epoch",fmt(plan.baseline+plan.allocated)),metric("Additional image workload","+"+pct.toFixed(1).replace(/\.0$/,"")+"%"));
+    }
+    function cancelLive(){
+      liveSerial++;clearTimeout(liveTimer);liveTimer=null;liveWorker?.terminate();liveWorker=null;
+    }
+    function queueLive(){
+      cancelLive();
+      liveGraph.classList.add("balance-graph-pending");liveNote.textContent="Updating exposure counts…";
+      const token=liveSerial;
+      liveTimer=setTimeout(()=>{
+        if(!dialog.open||config.hidden||token!==liveSerial)return;
+        try{
+          if(!c.valid())throw Error("Dataset changed. Reopen Dataset Balance.");
+          ensureReview();
+          const issues=s.manifest.images.filter(r=>r.issue&&r.split!=="excluded");
+          if(issues.length)throw Error(issues.length+" captions need attention in Review.");
+          const opts=options(s),input=reviewedInput(s.manifest,c.items(),c.folder,c.ext,s.exposure||s.contrast);
+          const signature=c.signature();
+          const current=new Worker("/caption_balance_worker.js",{type:"module"});liveWorker=current;
+          const fail=message=>{if(token!==liveSerial)return;current.terminate();liveWorker=null;liveGraph.replaceChildren();liveTotals.replaceChildren();liveGraph.classList.remove("balance-graph-pending");liveNote.textContent=message;};
+          current.onerror=()=>fail("Exposure planner could not load.");
+          current.onmessage=({data})=>{
+            if(token!==liveSerial)return;
+            current.terminate();liveWorker=null;
+            if(data.error)return fail(data.error);
+            if(!c.valid()||signature!==c.signature())return fail("Dataset changed. Reopen Dataset Balance.");
+            drawExposure(liveGraph,exposureView(data.plan,data.schedule,opts,1));drawTotals(liveTotals,data.plan);
+            liveGraph.classList.remove("balance-graph-pending");
+            liveNote.textContent="Epoch 1 · "+fmt(data.plan.allocated)+" added repeats · "+fmt(data.plan.unused)+" unused repeat budget. Preview Changes shows caption examples and actual augmentations.";
+          };
+          current.postMessage({input,options:opts});
+        }catch(err){liveGraph.replaceChildren();liveTotals.replaceChildren();liveGraph.classList.remove("balance-graph-pending");liveNote.textContent=err.message;}
+      },250);
+    }
+    config.append(e("div",{class:"balance-section balance-exposure-panel balance-config-panel"},
+      e("h3",{text:"Targeted Concept Repetition"}),slider("Repetition Strength","rep"),e("strong",{text:"Target concepts"}),boost,addTag("boost"),
+      e("div",{class:"balance-chart-divider"}),slider("Suppression Strength","sup"),e("strong",{text:"Suppressed tags"}),sup,addTag("suppress"),
+      e("div",{class:"balance-chart-divider"}),liveGraph,legend(),e("div",{class:"balance-chart-divider"}),liveTotals,liveNote));
     const photoBox=e("div",{class:"balance-augment-options"});
     for(const [prop,label] of [["exposure","Exposure"],["contrast","Contrast"],["crop","Crop / zoom"],["rotation","Rotation"],["jitter","Crop jitter"],["flip","Horizontal flip"]]){
       const check=e("input",{type:"checkbox","aria-label":label});check.checked=s[prop];
@@ -382,21 +445,7 @@ const CaptionBalance=(()=>{
           let sourceChoice="";
           function draw(){
             const view=exposureView(plan,schedule,opts,Number(epochSelect.value)||1);
-            graph.replaceChildren();
-            for(const row of view.rows){
-              const retained=e("span",{class:"balance-stack-original"}),added=e("span",{class:"balance-stack-added"}),omitted=e("span",{class:"balance-stack-omitted"});
-              retained.style.width=100*row.retained/view.max+"%";
-              added.style.width=100*row.added/view.max+"%";
-              omitted.style.left=100*row.retained/view.max+"%";
-              omitted.style.width=100*row.omitted/view.max+"%";
-              // A separate thin omission track avoids overlapping actual added counts.
-              const track=e("div",{class:"balance-stack-track",role:"img","aria-label":row.tag+": "+row.retained+" original, "+row.added+" added, "+row.omitted+" omitted"},retained,added);
-              if(row.omitted)track.append(e("span",{class:"balance-stack-loss"},omitted));
-              const number=fmt(row.original)+(row.omitted?" − "+fmt(row.omitted):"")+(row.added?" + "+fmt(row.added):"");
-              graph.append(e("div",{class:"balance-stack-row"},e("div",{class:"balance-line"},e("span",{text:row.tag}),e("span",{class:"balance-stack-count",text:number})),track,
-                ...(row.mode==="suppress"?[e("div",{class:"balance-muted",text:fmt(row.retained+row.added)+" scheduled captions · "+fmt(row.visual)+" images with source tag (estimate)"})]:[])));
-            }
-            if(!view.rows.length)graph.append(e("p",{class:"balance-muted",text:"No tags to display."}));
+            drawExposure(graph,view);
             comparison.replaceChildren();
             if(!view.examples.length){comparison.append(e("p",{class:"balance-muted",text:"No repeated or changed captions in this epoch. The current allocation has not produced a caption comparison."}));return;}
             const group=view.examples.find(g=>g.source===sourceChoice)||view.examples[0];sourceChoice=group.source;
@@ -462,9 +511,9 @@ const CaptionBalance=(()=>{
     dialog.append(e("header",{class:"balance-heading"},icon(),title,close),e("p",{class:"balance-muted",text:"Targeted repetition and randomized tag suppression."}),tabs,body,status,e("footer",{class:"balance-footer"},previewBtn,prepareBtn),e("p",{class:"balance-muted",text:"Original dataset is always preserved."}));
     d.body.append(dialog);active={key:c.key,dialog,invalidate,chips};
     dialog.addEventListener("cancel",ev=>{if(preparing)ev.preventDefault();});
-    dialog.addEventListener("close",()=>{invalidate();flush(c.key).catch(()=>{});dialog.remove();if(active?.dialog===dialog)active=null;c.launcher?.focus({preventScroll:true});});
+    dialog.addEventListener("close",()=>{cancelLive();invalidate();flush(c.key).catch(()=>{});dialog.remove();if(active?.dialog===dialog)active=null;c.launcher?.focus({preventScroll:true});});
     dialog.addEventListener("keydown",ev=>{if(ev.key!=="Escape")ev.stopPropagation();});
-    invalidate();chips();show("Configure");dialog.showModal();
+    invalidate();chips();show("Configure");dialog.showModal();queueLive();
   }
   return {state,restore,persist,flush,set,mark,options,captionTags,exposureView,draftReview,reviewedInput,icon,open,isOpen:()=>!!active?.dialog.open};
 })();
