@@ -623,6 +623,8 @@ def recipe_key(desc_key, precision, run, inventory, *, megapixels, pictures):
         archive=file_identity(run.get("refined_archive")) if precision == "refined_int4" else None,
         frozen=[file_identity(run.get(k)) for k in ("training_adapter", "context_lora_path")],
         mp=round(float(megapixels), 6), pictures=int(pictures))
+    if run.get("ema_on_cpu"):
+        payload["ema_on_cpu"] = True
     # Preserve the historic default fingerprint; explicit compile overrides
     # must not share corrections with Auto or with one another.
     compile_mode = str(run.get("compile_blocks") or "auto").lower()
@@ -657,6 +659,11 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                                   ema=ema, frozen_files=(run.get("context_lora_path"), run.get("training_adapter")),
                                   card_gb=card_gb, megapixels=megapixels, pictures=pictures, details=True, shapes=shapes)
                          if include_adapter else (0.0, "", []))
+    cpu_ema = bool(ema and run.get("ema_on_cpu") and include_adapter)
+    # FP32 shadow + at most one raw snapshot + one shadow-sized allowance
+    # for pinned allocator retention, checkpoint copies and CPU conversion.
+    # Do not claim a complete RAM peak when the factor census is not exact.
+    ema_host_gib = 3 * ema_shadow_gb(shapes, rank) if cpu_ema and inventory is not None and shapes else 0.
     # Published upstream peaks are not measured here; budget the observed
     # overhead conservatively rather than counting either experiment as a VRAM saving.
     perf_terms = []
@@ -773,7 +780,8 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 history_by_precision={p: perf_reserve + corr.get(p, (0., ""))[0] for p in desc.precisions},
                 previews=previews, host_available_gib=host["host_available_gib"],
                 host_total_gib=host["host_total_gib"], direct_pin=quant.pin_swap_requested(),
-                preview_mp=run.get("preview_mp", 1.), calibrated_replay=calibrated_replay)
+                preview_mp=run.get("preview_mp", 1.), calibrated_replay=calibrated_replay,
+                ema_host_gib=ema_host_gib)
             estimated, assessed = choose_replay_estimate(candidates,
                 Budget(free_gb, host["host_available_gib"], safety, REPLAY_HOST_MARGIN_GIB),
                 # Capacity policy applies to all eligible replay workloads,
@@ -1000,6 +1008,24 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         if host["host_available_gib"] is not None and minimum > host["host_available_gib"]:
             host_fit = False
             reason += f"; system RAM: master weights and Selective anchors need at least {minimum:.2f} GiB"
+    if cpu_ema:
+        reason += "; CPU EMA uses system RAM; GPU allowance retained pending qualification"
+        if ema_host_gib:
+            if host_components is None:
+                host_components = {}
+            host_components["ema_cpu_gib"] = ema_host_gib
+            # The EMA allocation must coexist with resident CPU masters.
+            # Joint candidates already account for this in their phase peaks.
+            if estimated is None:
+                masters = (components or {}).get("host_masters_gib")
+                if masters is None:
+                    masters = host_components.get("offloaded_weights_gib", 0.)
+                need = masters + ema_host_gib
+                if host["host_available_gib"] is not None and need > host["host_available_gib"]:
+                    host_fit = False
+                    reason += f"; modeled CPU EMA and offloaded weights need {need:.2f} GiB"
+        else:
+            reason += "; EMA host inventory unavailable"
     if (desc.key == "krea2" and str(run.get("compile_blocks") or "").lower() == "on"
             and (run.get("global_replay") or p == "refined_int4" or n > 0)):
         reason += "; experimental compilation peak is not calibrated"
@@ -1046,7 +1072,9 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         previews=previews, card_gb=card_gb, free_gb=free_gb, margin_gb=safety)
         if include_adapter and not auto_requested and p == precision and n == swap else None)
     return dict(portable_memory_reference=portable_reference,
-                ema_storage_gib=ema_storage, manual_vram_advisory=manual_vram_advisory,
+                ema_storage_gib=ema_storage, ema_on_cpu=cpu_ema,
+                ema_cpu_host_gib=ema_host_gib if cpu_ema and ema_host_gib else None,
+                manual_vram_advisory=manual_vram_advisory,
                 runtime_allowance_gib=(1.0 if calibrated_replay else REPLAY_DEVICE_ALLOWANCE_GIB) if estimated is not None else None,
                 display_runtime_allowance_gib=(0. if display_calibration else
                     (1.0 if calibrated_replay else REPLAY_DEVICE_ALLOWANCE_GIB)
