@@ -14,6 +14,7 @@ _CANON = "briaai/Fibo-2.0-dev"
 from fizgig.training.optimizer_metadata import MUON_DEFAULT_ARGS
 from fizgig.families.description import (
     FamilyDescription,
+    FamilyOption,
     LoRAFormat,
     ModelFile,
     SamplingSettings,
@@ -220,7 +221,17 @@ _FIBO2 = FamilyDescription(
     # LoRA only: a split-layout Kronecker adapter cannot be re-fused onto this checkpoint's packed qkv/w13/to_kv
     # tensors (each part trains its own w1), so LoKR has no layout that loads in the fused build and is not offered.
     network_types=("lora",),
-    masked_training=True,             # training_loss takes loss_mask (and the prior outside it)
+    masked_training=True,
+    options=(
+        FamilyOption(
+            key="FIBO2_BACKGROUND_KEPT", label="Background sent through the model (experimental)",
+            choices=(("All", ""), ("Half", "background_kept=0.5"), ("Quarter", "background_kept=0.25")),
+            default="All", section="masks", mode="lora",
+            hint="Keep the subject and its border every step, and sample the outside background. "
+                 "With masks, Standard LoRA and fixed batch 1.",
+            summary="Background: {}",
+        ),
+    ),
     batch_training=True,              # Batch size (Other Options): training_loss_batch, exact per picture
     batch_gb=(0.9, 1.7),            # GB each extra picture takes: fixed, per MP (batch 1 vs 3)
     # Batch x checkpointing sweep, 6 Nov 2026 (RTX PRO 6000, 8 pictures, 2 epochs, uncompiled, previews off - so the
