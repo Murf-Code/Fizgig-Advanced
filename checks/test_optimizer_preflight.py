@@ -98,3 +98,29 @@ def test_fine_tune_stops_instead_of_substituting_and_uses_explicit_choice(inputs
     assert cmd[cmd.index("--ft_optimizer") + 1] == "adafactor"
     opt, label = ft.make_optimizer([p], .001, "adamw")
     assert isinstance(opt, torch.optim.AdamW) and label == "adamw"
+
+
+@pytest.mark.parametrize("args,problem", [("eps=", "complete key=value"), ("=1", "complete key=value"),
+                                          ("eps=1e-8 eps=1e-6", "duplicate optimizer arg")])
+def test_malformed_and_duplicate_args_stop_launch(inputs, args, problem):
+    desc, build = inputs
+    values, st = build("adamw", args)
+    assert problem in form.state(desc, values)["notes"]["OPTIMIZER_ARGS"]
+    plan = launch.plan(desc, st)
+    assert any(problem in issue for issue in plan.problems)
+    assert not plan.stages
+
+
+def test_preset_optimizer_change_does_not_inherit_previous_args(inputs):
+    desc, build = inputs
+    values, _ = build("adamw8bit", "betas=0.9,0.99 min_8bit_size=4096")
+    changed = form.apply_preset(desc, values, {"OPTIMIZER_TYPE": "came"})
+    assert changed["OPTIMIZER_ARGS"] == ""
+    explicit = form.apply_preset(desc, values, {"OPTIMIZER_TYPE": "came", "OPTIMIZER_ARGS": "weight_decay=0.03"})
+    assert explicit["OPTIMIZER_ARGS"] == "weight_decay=0.03"
+    restored = form.apply_preset(desc, form.DEFAULTS, values, whole=True)
+    assert restored["OPTIMIZER_ARGS"] == values["OPTIMIZER_ARGS"]
+    values["__opt_args"] = {"came": "weight_decay=0.03"}
+    assert "__opt_args" not in form.to_preset(desc, values)
+    assert "__opt_args" not in form.inputs(desc, values, models={}, python="python", repo_dir=".",
+                                             image_folder="", cache_root="", samples_dir="")
