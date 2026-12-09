@@ -60,7 +60,7 @@ with tempfile.TemporaryDirectory() as d:
         for e,expected in ((1,[1.,2.]),(2,[2.,1.]),(3,[1.,2.])):
             bm.epoch=e;batch=bm[0];assert batch["cond__qwen"][:,0,0].tolist()==expected
             assert batch["caption_pick"]==["orig" if x==1 else 1 for x in expected]
-        resumed=PreparedPilot([ds],model,"anima");require_resume(resumed.contract,pilot.contract,True);resumed.install()
+        resumed=PreparedPilot([ds],model,"anima",prepared=str(root),ready_hash=identity);require_resume(resumed.contract,pilot.contract,True);resumed.install()
         bm.epoch=2;assert bm[0]["cond__qwen"][:,0,0].tolist()==[2.,1.]
         reject(lambda:require_resume(None,pilot.contract,True))
         reject(lambda:require_resume({**pilot.contract,"epochs":4},pilot.contract,True))
@@ -75,5 +75,6 @@ with tempfile.TemporaryDirectory() as d:
         reject(pilot.verify_files);(train/"extra.png").unlink()
         ds.num_repeats=2;reject(lambda:PreparedPilot([ds],model,"anima"));ds.num_repeats=1
         reject(lambda:PreparedPilot([ds],model,"sdxl"))
+        reject(lambda:PreparedPilot([ds],model,"anima",prepared=str(root),ready_hash="0"*64))
         assert pilot.contract==resumed.contract
 print("Prepared pilot: native batch caption selection, reuse, resume contract, inventory, and strict load rejection passed")

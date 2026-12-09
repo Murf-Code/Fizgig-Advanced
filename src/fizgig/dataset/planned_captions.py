@@ -171,25 +171,28 @@ def prepared_adapters(prepared, settings, encoder_stamp, *, architecture):
     return result
 
 
-# The only initial live pilot is ordinary, single-folder Anima still-image
-# training. No hidden changes to ordinary runs or automatic activation.
+# The experimental live path supports ordinary single-folder Anima and Krea 2 stills.
+# Explicit per-run parameters or the legacy headless environment opt in.
 ENV_ROOT = "FIZGIG_TCR_PREPARED"
 ENV_HASH = "FIZGIG_TCR_READY_SHA256"
 
 
-def requested():
+def requested(prepared=None, ready_hash=None):
     import os
-    return bool(os.environ.get(ENV_ROOT) or os.environ.get(ENV_HASH))
+    return bool(prepared is not None or ready_hash is not None or os.environ.get(ENV_ROOT) or os.environ.get(ENV_HASH))
 
 
 class PreparedPilot:
-    def __init__(self, datasets, model, architecture, *, layout_only=False):
+    def __init__(self, datasets, model, architecture, *, layout_only=False, prepared=None, ready_hash=None):
         import os
-        root, expected = os.environ.get(ENV_ROOT), os.environ.get(ENV_HASH)
+        if prepared is not None or ready_hash is not None:
+            root, expected = prepared, ready_hash
+        else:
+            root, expected = os.environ.get(ENV_ROOT), os.environ.get(ENV_HASH)
         if not root or not expected or len(expected)!=64:
             raise ValueError("TCR requires explicit prepared root and READY SHA-256")
-        if architecture!="anima" or len(datasets)!=1 or (not layout_only and not model):
-            raise ValueError("TCR research pilot requires one ordinary Anima image dataset and a text encoder")
+        if architecture not in ("anima", "krea2drv") or len(datasets)!=1 or (not layout_only and not model):
+            raise ValueError("Dataset Balance requires one ordinary Anima or Krea 2 image dataset and a text encoder")
         self.root=Path(root).resolve()
         self.ready_hash=expected.lower()
         self.ds=datasets[0]

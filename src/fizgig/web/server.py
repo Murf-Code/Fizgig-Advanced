@@ -2385,6 +2385,10 @@ def _popen(cmd, *, run_id=None):
     """As the desktop's run_subprocess: UTF-8, unbuffered, the chosen GPU, its own process group (and below-normal
     priority on Windows, so the desktop stays smooth)."""
     env = gpu_env(dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1"))
+    # Web jobs will carry their own explicit prepared identity in the command.
+    # Do not leak a headless research environment into an unrelated queued job.
+    env.pop("FIZGIG_TCR_PREPARED", None)
+    env.pop("FIZGIG_TCR_READY_SHA256", None)
     if run_id is not None:
         env["FIZGIG_RUN_ID"] = str(run_id)
     kw = {}
@@ -6897,8 +6901,9 @@ def _app_run_busy():
 
 def _app_background_busy():
     try:
+        from fizgig.web import dataset_balance
         st = studio.status()
-        return bool(_side_extras()["jobs"] or st.get("rendering") or st.get("primary_busy")
+        return bool(dataset_balance.busy() or _side_extras()["jobs"] or st.get("rendering") or st.get("primary_busy")
                     or st.get("frank_saving") or st.get("state") == "loading"
                     or studio.royale_status().get("state") == "rendering"
                     or studio.refmod_status().get("state") == "rendering"

@@ -250,6 +250,8 @@ def main():
     p.add_argument("--family", required=True, help="family key, e.g. qwen_image21")
     p.add_argument("--stage", required=True, choices=["latents", "text"])
     p.add_argument("--dataset_config", required=True)
+    p.add_argument("--tcr_prepared", default=None)
+    p.add_argument("--tcr_ready_sha256", default=None)
     p.add_argument("--model", required=True, help="the VAE (latents) or text encoder (text) file")
     p.add_argument("--device", default=None)
     p.add_argument("--batch_size", type=int, default=None)
@@ -313,15 +315,16 @@ def _stage(args, desc, driver, datasets, device, aux, pairs, variants=True):
     there (a resume that checks it) reads it and loads no model."""
     from fizgig.dataset import planned_captions as _tcr
     pilot=None
-    if _tcr.requested():
+    if _tcr.requested(getattr(args, "tcr_prepared", None), getattr(args, "tcr_ready_sha256", None)):
+        binding = dict(prepared=getattr(args, "tcr_prepared", None), ready_hash=getattr(args, "tcr_ready_sha256", None))
         if not variants or pairs or args.slider or args.holdout_cache or aux:
             raise ValueError("TCR pilot does not support paired/holdout-cache/custom-aux modes")
         # For the latent pass the model is the VAE; verify prepared identity
         # using the supplied text encoder only on the text pass.
         if args.stage=="text":
-            pilot=_tcr.PreparedPilot(datasets,args.model,desc.arch_id)
+            pilot=_tcr.PreparedPilot(datasets,args.model,desc.arch_id,**binding)
         else:
-            _tcr.PreparedPilot(datasets,None,desc.arch_id,layout_only=True)
+            _tcr.PreparedPilot(datasets,None,desc.arch_id,layout_only=True,**binding)
     skip = args.skip_existing
     if args.stage == "text":
         # a family's own text layout keeps the skip it had: --skip_existing is the shared text stage's, caption-checked

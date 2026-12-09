@@ -1655,7 +1655,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                  dop=False, dop_trigger=None, dop_class="", dop_weight=1.0, dop_every=1, dop_ft_samples=8,
                  lr_boost=None, vram_margin_gb=0.3, share_worker=None, masked_training=False, mask_floor=0.1, mask_prior=0.0, face_weight=1.0, face_area="face", face_cycle="1:0", face_until="0:0",
                  caption_dropout=0.0, stage_dataset_config=None, stage_until=0.3, stage_blend=0.1,
-                 batch_size_auto=False):
+                 batch_size_auto=False, tcr_prepared=None, tcr_ready_sha256=None):
     from fizgig.training.best_checkpoint import MODES as BEST_MODES
     best_checkpoint_mode = str(best_checkpoint_mode or "off").strip().lower()
     if best_checkpoint_mode not in BEST_MODES:
@@ -1961,7 +1961,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     # ---- data ------------------------------------------------------------------------------------
     from fizgig.dataset import planned_captions as _tcr
     tcr_pilot=None
-    if _tcr.requested() and (slider or slider_prompts or finetune or share_worker or stage_dataset_config
+    if _tcr.requested(tcr_prepared, tcr_ready_sha256) and (slider or slider_prompts or finetune or share_worker or stage_dataset_config
                              or auto_recaption or per_image_lr or warmup_look_outliers or dop
                              or float(caption_dropout or 0)>0 or validation_holdout or reg_per_epoch):
         raise ValueError("TCR research pilot requires fixed ordinary image training; incompatible dynamic options enabled")
@@ -2013,8 +2013,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             ImageDataset.face_area = face_area if face_area in FACE_AREAS else "face"
         group = generate_dataset_group_by_blueprint(blueprint.dataset_group, training=True,
                                                     num_timestep_buckets=None, shared_epoch=shared_epoch)
-        if _tcr.requested():
-            tcr_pilot=_tcr.PreparedPilot(group.datasets,te_path,desc.arch_id)
+        if _tcr.requested(tcr_prepared, tcr_ready_sha256):
+            tcr_pilot=_tcr.PreparedPilot(group.datasets,te_path,desc.arch_id,prepared=tcr_prepared,ready_hash=tcr_ready_sha256)
             if int(max_train_epochs)>tcr_pilot.epochs:
                 raise ValueError("Training exceeds prepared TCR schedule")
             tcr_pilot.install()
@@ -5793,6 +5793,8 @@ def setup_parser():
     p.add_argument("--family", required=True, help="family key, e.g. qwen_image21")
     p.add_argument("--dit", required=True)
     p.add_argument("--dataset_config", default=None, help="The dataset TOML (not used by a prompt-pair slider)")
+    p.add_argument("--tcr_prepared", default=None)
+    p.add_argument("--tcr_ready_sha256", default=None)
     p.add_argument("--output_dir", required=True)
     p.add_argument("--output_name", required=True)
     p.add_argument("--precision", default="bf16", choices=("auto",) + quant.PRECISIONS + ("refined_int4",),
@@ -6080,6 +6082,7 @@ def main():
         parser.error(str(exc))
     train_family(
         a.family, a.dit, a.dataset_config, a.output_dir, a.output_name, precision=a.precision,
+        tcr_prepared=a.tcr_prepared, tcr_ready_sha256=a.tcr_ready_sha256,
         refined_int4_archive=a.refined_int4_archive, refined_int4_on_demand=a.refined_int4_on_demand,
         legacy_krea2_auto_nf4=a.legacy_krea2_auto_nf4,
         blocks_to_swap=a.blocks_to_swap, speed_lora_strength=a.speed_lora_strength, network_type=a.network_type, lokr_factor=a.lokr_factor,
