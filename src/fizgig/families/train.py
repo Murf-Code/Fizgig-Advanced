@@ -1825,8 +1825,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if unsupported:
             raise RuntimeError("Krea 2 Global replay needs a plain LoRA run; unsupported: "
                                + ", ".join(unsupported) + ".")
-        if compile_blocks not in (None, "", "off", "Off"):
-            logger.info("[global-replay] torch.compile is off: this method replays individual blocks.")
+        if str(compile_blocks or "off").lower() in ("auto", "outside"):
+            logger.info("[global-replay] Compile Blocks stays off unless On is selected explicitly.")
         if gradient_checkpointing not in (False, "off", "Off", "0"):
             logger.info("[global-replay] gradient checkpointing is off: block replay already bounds live "
                         "activations.")
@@ -2562,6 +2562,12 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                            and driver.compile_send_only_swap and not (finetune or slider or global_replay or dop)
                            and share_worker is None and str(network_type).lower() == "lora"
                            and refined_base is None and not int8_rotated_backward and precision != "nf4")
+    replay_compile_requested = bool(desc.compiles and global_replay and cb == "on" and refined_base is None
+                                    and precision in ("int8", "bf16"))
+    if replay_compile_requested:
+        do_compile = "replay"
+    elif desc.compiles and global_replay and cb == "on" and refined_base is None:
+        logger.info("[compile] Global Replay block compilation requires Native INT8 or BF16; running eager.")
     if desc.compiles and cb != "off" and not global_replay and refined_base is None:
         try:
             mp_max = max(k[-2] * k[-1] / 1e6 for ds in group.datasets for k in ds.batch_manager.bucket_resos)
@@ -2639,7 +2645,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         gradient_checkpointing = True
         gc_off_blocks = 0
         do_compile = False
-        logger.info("[refined-int4] Standard training: full gradient checkpointing, compile off; H2D-only swap.")
+        logger.info("[refined-int4] Standard training: full gradient checkpointing; packed projections stay eager.")
 
     # Local evidence uses actual cache geometry, not the UI container-duration estimate.
     _memory_cal_run = None
@@ -3054,12 +3060,27 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
 
     if slider_prompts:
         render_bank()
-    if do_compile:                       # decided before the load (below the Auto plan), applied last
+    if do_compile == "replay":
+        if not driver.compile_blocks(dit, "outside", blocks_to_swap if swapped else 0, replay_precision=precision):
+            do_compile = False
+    elif do_compile:                     # decided before the load (below the Auto plan), applied last
         compiled = driver.compile_blocks(
             dit, "outside" if do_compile == "outside" else "inside", blocks_to_swap if swapped else 0,
             **({"stream_swap": True} if compile_stream_swap and send_only and swapped else {}))
         if compiled is False:          # None is the legacy contract of some custom drivers
             do_compile = False
+    if refined_base is not None and cb == "on":
+        from fizgig.krea2.refined_int4_compile import active as refined_math_active, enable as enable_refined_math_compile
+        if enable_refined_math_compile(dit):
+            do_compile = "refined_pointwise"
+
+    def active_block_compile():
+        if do_compile == "refined_pointwise" and not refined_math_active(dit):
+            return False
+        if do_compile == "replay" and not getattr(getattr(dit, "_replay_block_compile", None), "active", False):
+            return False
+        return do_compile
+
     from fizgig.training.optimizers import (automagic4_detail, create_optimizer, group_rates, optimizer_lr, owns_its_rate,
                                             shown_lr)
     if ftr is not None:
@@ -3518,7 +3539,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     "effective_batch_size": int(bsz * accum), "training_precision": "bf16",
                     "base_precision": precision, "gradient_checkpointing": bool(gradient_checkpointing),
                     "checkpointed_blocks_off": int(gc_off_blocks), "blocks_to_swap": int(blocks_to_swap),
-                    "torch_compile": bool(do_compile), "compiled_checkpoint_outside": do_compile == "outside",
+                    "torch_compile": bool(active_block_compile()),
+                    "compiled_checkpoint_outside": active_block_compile() == "outside",
+                    **({"compiled_replay_block_forward": True} if active_block_compile() == "replay" else {}),
+                    **({"compile_scope": "refined_pointwise"} if active_block_compile() == "refined_pointwise" else {}),
                     "max_grad_norm": float(max_grad_norm), "background_loading": bool(_bg),
                     "send_only_swap": bool(send_only_swap), "send_only_force": bool(send_only_force),
                     "caption_dropout": float(caption_dropout),
@@ -3608,6 +3632,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
 
     def _vram_record(completed_epoch=None):
         """What the plan said against what this run held - training's peak and its previews' (vram_plan.record)."""
+        if (replay_compile_requested and active_block_compile() != "replay"
+                or refined_base is not None and cb == "on" and active_block_compile() != "refined_pointwise"):
+            # Do not teach an explicit compile recipe from an eager run.
+            return
         if _memory_cal_run is not None and _train_peak[0] > 0:
             try:
                 from fizgig.families import memory_calibration as mc
@@ -3630,7 +3658,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 mc.record(recipe, f"{output_name}:{_meta_t0}", predicted=reference, measured=_train_peak[0],
                           preview=PREVIEW_PEAK_GB[0] or None, complete=complete,
                           runtime={"checkpointing": gradient_checkpointing, "partial_checkpoint_blocks": gc_off_blocks,
-                                   "compile": do_compile, "optimizer": ftr.opt_kind if ftr is not None else opt_label,
+                                   "compile": active_block_compile(), "optimizer": ftr.opt_kind if ftr is not None else opt_label,
                                    "streaming": ("rotation" if ftr is not None and ftr.streamer else
                                                  "h2d" if getattr(dit, "_h2d_offloader", None) is not None else
                                                  "synchronous_frozen" if getattr(dit, "_frozen_block_stream", None) is not None else
@@ -4504,7 +4532,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         # steady: the last 10 steps no faster than the 10 before (within 10%), once every picture size has been
         # met (the first epoch done) where a new size could still compile
         steady = (len(dts) >= 20 and med(dts[-10:]) >= 0.9 * med(dts[-20:-10])
-                  and (ep >= 1 or _sizes <= 1 or not do_compile))
+                  and (ep >= 1 or _sizes <= 1 or not active_block_compile()))
         if ep >= 2 or steady:
             warm["done"] = True
             if warm["said"]:
@@ -4518,7 +4546,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if first:
             logger.info("[warm-up] Speeding up: the first steps are slow while the GPU plans its kernels"
                         + (f", compiles the blocks once for each of the run's {_sizes} picture sizes"
-                           if do_compile and _sizes > 1 else ", compiles the blocks" if do_compile else "")
+                           if active_block_compile() and _sizes > 1 else
+                           ", compiles the blocks" if active_block_compile() else "")
                         + " and fills its caches. Each step is quicker than the last until it settles"
                         + (" within the first epoch or two" if steps_per_epoch > 1 else "")
                         + ". Nothing is stuck.")

@@ -302,6 +302,13 @@ class SingleStreamBlock(nn.Module):
 
     def forward(self, x: Tensor, vec: Tensor, freqs: Tensor, attn_params: AttentionParams | None = None) -> Tensor:
         prescale, preshift, pregate, postscale, postshift, postgate = self.mod(vec)
+        refined_math = getattr(self, "_refined_compiled_math", None)
+        if refined_math is not None:
+            modulate, residual = refined_math
+            u = modulate(x, self.prenorm.scale, self.prenorm.eps, prescale, preshift)
+            x = residual(x, pregate, self.attn(u, freqs, attn_params))
+            u = modulate(x, self.postnorm.scale, self.postnorm.eps, postscale, postshift)
+            return residual(x, postgate, self.mlp(u))
         x = x + pregate * self.attn((1 + prescale) * self.prenorm(x) + preshift, freqs, attn_params)
         x = x + postgate * self.mlp((1 + postscale) * self.postnorm(x) + postshift)
 

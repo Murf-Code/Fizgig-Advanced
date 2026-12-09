@@ -201,3 +201,10 @@ def test_global_replay_uses_the_same_unpadded_attention_as_standard(monkeypatch)
     torch.testing.assert_close(a, b, rtol=2e-3, atol=2e-3)
     for u, v in zip(direct.blocks, replay.blocks):
         torch.testing.assert_close(u.mlp.gate.weight.grad, v.mlp.gate.weight.grad, rtol=2e-2, atol=2e-3)
+
+
+def test_opted_in_int8_attention_keeps_ordinary_shape_policy(monkeypatch):
+    monkeypatch.setattr(ka, "_HIP", False)
+    monkeypatch.setattr(ka._int8_attention, "wanted", lambda: True)
+    simulated = SimpleNamespace(is_cuda=True, dtype=torch.bfloat16, device=torch.device("cuda"))
+    assert not ka.native_gqa_available(simulated)

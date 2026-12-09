@@ -1000,6 +1000,9 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         if host["host_available_gib"] is not None and minimum > host["host_available_gib"]:
             host_fit = False
             reason += f"; system RAM: master weights and Selective anchors need at least {minimum:.2f} GiB"
+    if (desc.key == "krea2" and str(run.get("compile_blocks") or "").lower() == "on"
+            and (run.get("global_replay") or p == "refined_int4" or n > 0)):
+        reason += "; experimental compilation peak is not calibrated"
     auto_requested = precision == "auto" or swap == -1
     # A manual choice may accept an estimated GPU peak shortfall only with
     # verified storage, known budgets and no compatibility/host blockers.

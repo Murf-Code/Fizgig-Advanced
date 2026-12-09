@@ -212,7 +212,8 @@ KREA2 = FamilyDescription(
     "levels (~18 GB at 1024px, measured ~27% faster than uncompiled). Requires Triton and, on "
     "Windows, a C++ compiler (VS Build Tools). Auto still leaves compilation off when swapping. "
     "On can compile Standard LoRA with Faster block swap when all blocks are checkpointed. "
-    "Classic swap, Global Replay and Refined INT4 stay uncompiled."),
+    "On can also compile Native INT8/BF16 Global Replay blocks. Refined INT4 compiles only modulation "
+    "and residual math; packed operators stay eager. Classic swap stays uncompiled."),
     preview_image=True,
     preview_checkpoint_sampling=SamplingSettings(
         "Turbo checkpoint", steps=8, cfg=1.0, sampler="euler", scheduler="simple", options=(("mu", 1.15),),

@@ -171,7 +171,8 @@ logger = logging.getLogger(__name__)
 
 def native_gqa_available(tensor: torch.Tensor) -> bool:
     """Conservatively target PyTorch's NVIDIA FlashAttention path, never math GQA."""
-    return (tensor.is_cuda and not _HIP and tensor.dtype in (torch.bfloat16, torch.float16)
+    return (tensor.is_cuda and not _HIP and not _int8_attention.wanted()
+            and tensor.dtype in (torch.bfloat16, torch.float16)
             and hasattr(torch.nn.attention, "sdpa_kernel")
             and torch.backends.cuda.flash_sdp_enabled()
             and getattr(torch.backends.cuda, "is_flash_attention_available", lambda: False)()

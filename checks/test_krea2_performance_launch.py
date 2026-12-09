@@ -73,3 +73,14 @@ def test_web_plan_reports_incompatible_selection_before_any_gpu_probe():
         "KREA2_TRAINING_METHOD": "Global replay"}, {})
     assert not stale
     assert report["unavailable"] and "Standard LoRA" in report["reason"]
+
+
+def test_explicit_replay_compile_has_uncalibrated_peak_warning():
+    def plan(mode):
+        return vram_plan.shared_plan(K2, K2.load_driver(), "int8", 0,
+            run={"network_dim": 32, "global_replay": True, "compile_blocks": mode},
+            megapixels=0.5, free_gb=23, card_gb=24, use_history=False)
+    ordinary, explicit = plan("auto"), plan("on")
+    assert "compilation peak is not calibrated" not in ordinary["reason"]
+    assert "compilation peak is not calibrated" in explicit["reason"]
+    assert ordinary["total_gb"] == explicit["total_gb"]

@@ -240,6 +240,98 @@ def _compile_stream_forward(forward, fullgraph):
     return run
 
 
+def is_compiler_oom(error: BaseException) -> bool:
+    """Dynamo/Inductor may wrap device allocation failures inside compiler exceptions."""
+    pending, seen = [error], set()
+    while pending:
+        cause = pending.pop()
+        if not isinstance(cause, BaseException) or id(cause) in seen:
+            continue
+        seen.add(id(cause))
+        if isinstance(cause, torch.OutOfMemoryError) or "out of memory" in str(cause).lower():
+            return True
+        pending.extend((cause.__cause__, cause.__context__, getattr(cause, "inner_exception", None)))
+    return False
+
+
+EXACT_POINTWISE_COMPILE_OPTIONS = {
+    "triton.cudagraphs": False, "freezing": False, "emulate_precision_casts": True,
+}
+
+
+def supports_replay_precision_casts():
+    # Preserve eager BF16 rounding at the operator boundaries of fused math.
+    # Older Torch builds must not silently use different fusion semantics.
+    from torch._inductor import config
+    return hasattr(config, "emulate_precision_casts")
+
+
+def compiler_graph_errors():
+    from torch._dynamo import exc
+    optional = getattr(exc, "FailOnRecompileLimitHit", None)
+    classes = (exc.BackendCompilerFailed, exc.Unsupported, exc.InternalTorchDynamoError)
+    return classes + ((optional,) if isinstance(optional, type) else ())
+
+
+class ReplayBlockCompile:
+    """Replay owns residency and executes backward eagerly, one block at a time."""
+
+    def __init__(self):
+        self.active = False
+
+    def wrap(self, eager, fullgraph):
+        graph_errors = compiler_graph_errors()
+        compiled = torch.compile(eager, fullgraph=fullgraph,
+                                 options=EXACT_POINTWISE_COMPILE_OPTIONS)
+
+        def run(*args, **kwargs):
+            if self.active and torch.is_grad_enabled():
+                try:
+                    return compiled(*args, **kwargs)
+                except graph_errors as exc:
+                    if is_compiler_oom(exc):
+                        raise
+                    # An earlier block/forward may already have used compiled math, or
+                    # backward may have accumulated gradients. Never retry within a step.
+                    raise RuntimeError("[compile] Global Replay block compilation failed. "
+                                       "Restart with Compile Blocks Off or Auto.") from exc
+            return eager(*args, **kwargs)
+
+        return run
+
+
+def compile_replay_blocks(dit, blocks, blocks_to_swap: int, fullgraph: bool) -> bool:
+    """Install in-place block forwards only, never compile or wrap the replay scheduler."""
+    if not supports_replay_precision_casts():
+        logger.warning("[compile] Global Replay requires compiler support for eager precision casts; running eager.")
+        return False
+    if not ready_to_compile(blocks_to_swap, stream_swap=blocks_to_swap > 0):
+        return False
+
+    from torch._dynamo.exc import BackendCompilerFailed, Unsupported
+    state = ReplayBlockCompile()
+    try:
+        forwards = [state.wrap(b.forward, fullgraph) for b in blocks]
+    except (BackendCompilerFailed, Unsupported) as exc:
+        if is_compiler_oom(exc):
+            raise
+        logger.warning("[compile] replay block setup failed (%s); running eager.", type(exc).__name__)
+        return False
+    def mark_dynamic(module, args):
+        if state.active and torch.is_grad_enabled():
+            _seq_dynamic(module, args)
+
+    for block, forward in zip(blocks, forwards):
+        block.forward = forward
+        block.register_forward_pre_hook(mark_dynamic)
+    dit._replay_block_compile = state
+    state.active = bool(forwards)
+    if state.active:
+        logger.info("[compile] enabled %d replay block forwards (one-block backward and ring waits stay eager)",
+                    len(forwards))
+    return state.active
+
+
 def compile_blocks(dit, blocks, blocks_to_swap: int = 0, fp8_scaled: bool = False,
                    boundary: str = "inside", fullgraph: bool = True, *,
                    stream_swap: bool = False) -> bool:

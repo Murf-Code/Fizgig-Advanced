@@ -63,8 +63,24 @@ class Krea2Driver(FamilyDriver):
 
     compile_send_only_swap = True
 
-    def compile_blocks(self, dit, boundary="inside", blocks_to_swap=0, *, stream_swap=False):
-        """Compile only an explicitly requested, verified training ring; never bypass classic swap."""
+    def compile_blocks(self, dit, boundary="inside", blocks_to_swap=0, *, stream_swap=False, replay_precision=None):
+        """Compile the requested block path; the scheduler and transfers remain eager."""
+        if self.global_replay:
+            if replay_precision not in ("int8", "bf16") or getattr(dit, "_refined_int4", False):
+                return False
+            from fizgig.krea2.offloading import LoRAStreamOffloader
+            swapped = max(int(getattr(dit, "blocks_to_swap", 0) or 0), blocks_to_swap)
+            if swapped:
+                offloader = getattr(dit, "offloader", None)
+                if not (isinstance(offloader, LoRAStreamOffloader) and offloader.supports_backward
+                        and not offloader.forward_only):
+                    logging.getLogger(__name__).warning(
+                        "[compile] Global Replay compilation requires actual H2D-only swap; running eager.")
+                    return False
+            from fizgig.families.compile import compile_replay_blocks
+            return compile_replay_blocks(dit, self.compile_targets(dit), swapped, self.description.compile_fullgraph)
+        if replay_precision is not None:
+            return False
         if stream_swap and blocks_to_swap > 0:
             from fizgig.krea2.offloading import LoRAStreamOffloader
             offloader = getattr(dit, "offloader", None)
