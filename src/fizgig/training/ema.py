@@ -162,10 +162,24 @@ class EMAWeights:
 
     def load_state_dict(self, sd):
         self.sync()
-        self.n = int(sd["n"])
-        if len(sd["shadow"]) != len(self.shadow):
-            raise ValueError(f"EMA state has {len(sd['shadow'])} tensors, network has "
-                             f"{len(self.shadow)} — different run configuration?")
+        if self._backup is not None or getattr(self, "poisoned", False):
+            raise RuntimeError("cannot load EMA while raw state is uncertain")
+        n = int(sd["n"])
+        if n < 0:
+            raise ValueError("EMA update count must be nonnegative")
+        incoming, shadows = sd["shadow"], self._shadow
+        if len(incoming) != len(shadows):
+            raise ValueError(f"EMA state has {len(incoming)} tensors, network has "
+                             f"{len(shadows)} — different run configuration?")
+        # Validate the entire checkpoint before writing anything. In particular,
+        # copy_ accepts broadcastable shapes, which are not valid adapter states.
+        # No second full shadow allocation is needed for this preflight.
+        for i, (t, s) in enumerate(zip(incoming, shadows)):
+            if (not isinstance(t, torch.Tensor) or t.shape != s.shape
+                    or not t.is_floating_point() or t.layout != torch.strided
+                    or t.device.type == "meta"):
+                raise ValueError(f"EMA state tensor {i} is incompatible with the network")
         with torch.no_grad():
-            for t, s in zip(sd["shadow"], self.shadow):
+            for t, s in zip(incoming, shadows):
                 s.copy_(t)
+        self.n = n

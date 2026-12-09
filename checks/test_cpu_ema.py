@@ -190,3 +190,55 @@ def test_cpu_ema_saved_setting_launch_and_planner(tmp_path):
     assert not batch_plan.run_for(desc, off, files)["ema_on_cpu"]
     gpu = {**values, "FAMILY_EMA_CPU": False}
     assert not batch_plan.run_for(desc, gpu, files)["ema_on_cpu"]
+
+
+@pytest.mark.parametrize("ema_class", [EMAWeights, TransactionalEMA])
+@pytest.mark.parametrize("on_cpu", [False, True])
+@pytest.mark.parametrize("problem", ["count", "shape", "broadcast", "integer", "meta", "negative_step"])
+def test_invalid_ema_checkpoint_rejected_before_mutation(ema_class, on_cpu, problem):
+    net = torch.nn.Linear(7, 5)
+    ema = ema_class(net, .98, on_cpu=on_cpu)
+    try:
+        ema.update()
+        before = [s.clone() for s in ema.shadow]
+        n = ema.n
+        state = {"n": n + 10, "shadow": [s + 1 for s in before]}
+        if problem == "count":
+            state["shadow"].pop()
+        elif problem == "shape":
+            state["shadow"][-1] = torch.ones(6)
+        elif problem == "broadcast":
+            state["shadow"][-1] = torch.ones(1)
+        elif problem == "integer":
+            state["shadow"][-1] = torch.ones_like(before[-1], dtype=torch.int64)
+        elif problem == "meta":
+            state["shadow"][-1] = torch.empty_like(before[-1], device="meta")
+        else:
+            state["n"] = -1
+        with pytest.raises(ValueError, match="EMA"):
+            ema.load_state_dict(state)
+        assert ema.n == n
+        assert all(torch.equal(a, b) for a, b in zip(ema.shadow, before))
+        ema.update()
+        ema.sync()
+        assert ema.n == n + 1
+    finally:
+        ema.close()
+
+
+@pytest.mark.parametrize("ema_class", [EMAWeights, TransactionalEMA])
+def test_ema_cannot_load_during_preview_transaction(ema_class):
+    net = torch.nn.Linear(7, 5)
+    ema = ema_class(net, .98, on_cpu=True)
+    try:
+        saved = ema.state_dict()
+        raw = [p.detach().clone() for p in net.parameters()]
+        ema.swap_in()
+        try:
+            with pytest.raises(RuntimeError, match="raw state"):
+                ema.load_state_dict(saved)
+        finally:
+            ema.swap_out()
+        assert all(torch.equal(p, r) for p, r in zip(net.parameters(), raw))
+    finally:
+        ema.close()
