@@ -309,7 +309,7 @@ def test_replay_pressure_trial_prefers_healthy_native_and_never_waives_budget():
 
 @pytest.mark.parametrize("rank,mp", [(64, 1024**2/1e6), (32, 1248**2/1e6),
                                      (64, 1248**2/1e6), (128, 2.)])
-def test_capacity_policy_uses_requested_workload_without_reducing_allowances(rank, mp):
+def test_capacity_policy_uses_requested_workload_without_hidden_device_allowance(rank, mp):
     from fizgig.families.hardware_plan import (
         krea2_estimated_candidates, choose_replay_estimate, REPLAY_DEVICE_ALLOWANCE_GIB,
         REPLAY_RESERVED_ANCHOR_GIB, replay_workload_growth)
@@ -322,6 +322,7 @@ def test_capacity_policy_uses_requested_workload_without_reducing_allowances(ran
         native_peak=lambda n: None, swaps=(26,), refined_available=True,
         host_available_gib=64., host_total_gib=64., previews=True)
     native, packed = candidates
+    assert REPLAY_DEVICE_ALLOWANCE_GIB == 0.
     for c in candidates:
         growth, area = replay_workload_growth(c.precision, rank, mp, 0.)
         assert c.peaks[1].gpu_gib == pytest.approx(
@@ -484,3 +485,23 @@ def test_full_size_krea2_weight_storage_allocator_trace(monkeypatch, expandable,
     assert card.peak_allocated == round(storage["gpu_main_weights_gib"] * GB) + GB
     card.release("synthetic_workspace")
     assert card.allocated == round(storage["gpu_main_weights_gib"] * GB)
+
+
+def test_krea2_small_card_uses_configured_margin_and_lower_resolution():
+    from fizgig.families.hardware_plan import (krea2_estimated_candidates,
+        REPLAY_RESERVED_ANCHOR_GIB, REPLAY_ANCHOR_MP, assess, Budget)
+    shapes = {"attn.wq": (6144,6144), "attn.wk": (1536,6144), "attn.wv": (1536,6144),
+              "attn.gate": (6144,6144), "attn.wo": (6144,6144), "mlp.up": (16384,6144),
+              "mlp.gate": (16384,6144), "mlp.down": (6144,16384)}
+    inventory = [(f"blocks.{i}.{name}", shape) for i in range(28) for name,shape in shapes.items()]
+    def candidates(mp):
+        return krea2_estimated_candidates(inventory,24.48,mp, native_peak=lambda n: None,
+            swaps=(26,), refined_available=True, host_total_gib=64., host_available_gib=48.,
+            previews=True, optimizer_growth_gib=1.4)
+    for anchor, lower in zip(candidates(REPLAY_ANCHOR_MP), candidates(.5)):
+        assert anchor.peaks[1].gpu_gib == pytest.approx(REPLAY_RESERVED_ANCHOR_GIB[anchor.precision]+1.4)
+        assert lower.peaks[1].gpu_gib < anchor.peaks[1].gpu_gib
+        assert lower.peaks[2].gpu_gib == pytest.approx(lower.peaks[1].gpu_gib+1.)
+        assert assess(anchor, Budget(10.8,48.,.3,2.)).status == "fits"
+        assert assess(anchor, Budget(9.,48.,.3,2.)).status == "no_fit"
+        assert assess(anchor, Budget(10.8,4.,.3,2.)).status == "no_fit"

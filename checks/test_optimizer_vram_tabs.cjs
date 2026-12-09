@@ -204,6 +204,18 @@ assert.ok(source.includes("Could not refresh training settings:"),"Expose form r
    matrixCount++;
  }
  console.log(matrixCount+" capacity arithmetic cases passed.");
+ const joint=capacity({card_gb:11.99,free_gb:10.8,total_gb:10.55,margin_gb:.3,
+   launch_budget_display:true,display_peak_gb:8.5,display_breakdown:[["Physical reference",8.5]],
+   breakdown:[["Provisional estimated peak",10.25],["Safety margin",.3]]});
+ approx(joint.total,10.55);
+ approx(joint.combined,11.74);
+ approx(joint.freeHeadroom,.25);
+ approx(joint.launchOver,0);
+ approx(joint.rows.filter(r=>r.label==="Safety margin").reduce((s,r)=>s+r.value,0),.3);
+ const jointTight=capacity({card_gb:12,free_gb:10.8,total_gb:10.9,margin_gb:.3,
+   launch_budget_display:true,breakdown:[["Provisional estimated peak",10.6],["Safety margin",.3]]});
+ approx(jointTight.launchOver,.1);
+ approx(jointTight.spillEstimate,0);
  // Synthetic payloads test rendering, not optimizer memory formula accuracy.
  const opts=["adamw","adamw8bit","pagedadamw8bit","muon","muon_me","polora","polaris_me",
    "puresoap","soap","lora_tsd","adafactor","prodigy","automagic3","automagic4",

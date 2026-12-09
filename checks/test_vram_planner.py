@@ -565,8 +565,8 @@ def test_shared_auto_joint_budget_prefers_packed_only_when_native_cannot_fit(tmp
         hardware_plan.enforce_launch_assessment(impossible)
 
 
-    # The selection policy covers higher workloads even though the 1 GiB
-    # compact Vesper trial does not. Inspect the actual shared planner call.
+    # The selection policy covers higher workloads even though the compact
+    # Vesper legacy-floor exception does not. Inspect the actual shared planner call.
     original_choose = hardware_plan.choose_replay_estimate
     policy_calls = []
     def capture_policy(candidates, budget, **kwargs):
@@ -718,7 +718,8 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
                 auto = cold(-1)
                 manual = [cold(n) for n in range(27)]
                 fitting = [p for p in manual if p["fits"]]
-                assert auto["runtime_allowance_gib"] == 1.
+                assert auto["runtime_allowance_gib"] == 0.
+                assert auto["launch_budget_display"]
                 assert not any(auto["corrections"].values())
                 if fitting:
                     assert auto["fits"] and auto["swap"] == min(p["swap"] for p in fitting)
@@ -732,6 +733,9 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
 
     for n, result in enumerate(results):
         assert result["swap"]==n and result["provisional"] and result["total_gb"]>0
+        assert result["launch_budget_display"]
+        assert result["runtime_allowance_gib"] == 0.
+        assert result["total_gb"] == pytest.approx(max(p["gpu_gib"] for p in result["phase_peaks"].values()) + result["margin_gb"])
         storage = result["display_storage_components"]
         assert storage["main_weights_gib"]*2**30==archive.PAYLOAD_BYTES
         assert storage["native_int8_main_weights_gib"] > storage["main_weights_gib"]

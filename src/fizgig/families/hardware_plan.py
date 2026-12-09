@@ -295,7 +295,8 @@ def enforce_launch_assessment(plan, *, qualification=False, require_auto_budget=
 # packed main-block bytes, legacy native family estimates, and explicit
 # engineering allowances. Not measured full-phase or dedicated-GPU peaks.
 # The Phase 15 26-swap rank32/1 MP reserved observation was 7916 MiB native
-# and 7826 MiB refined (Phase 15); allow 2 GiB beyond the allocator.
+# and 7826 MiB refined. Device headroom is the configured GPU margin, not
+# an unconditional extra allocation on top of these anchors.
 REPLAY_RESERVED_ANCHOR_GIB = {"int8": 7916/1024, "refined_int4": 7826/1024}
 # Phase 15 completed rank64/1024 and rank32/1248 observations (reserved MiB).
 REPLAY_R64_RESERVED_MIB = {"int8": 9174, "refined_int4": 9022}
@@ -308,13 +309,18 @@ REPLAY_RESOLUTION_SLOPE = {
 
 
 def replay_workload_growth(precision, rank, megapixels, adjustment_gib):
-    """Positive-only rank/area extrapolation; no measured joint high-rank
-    high-resolution run. Use the larger of empirical rank growth and the
-    Matrix planner's actual optimizer/LoRA delta, not their sum.
+    """Provisional rank/area extrapolation, not measured peak guarantees.
+    Use the larger of empirical rank growth and the Matrix planner's actual
+    optimizer/LoRA delta. Below the anchor, credit only the smaller observed
+    positive resolution slope (not the conservative high-resolution slope).
     """
     rank_delta = (REPLAY_R64_RESERVED_MIB[precision]/1024 - REPLAY_RESERVED_ANCHOR_GIB[precision])
     rank_growth = max(0., (rank-32)/32)*rank_delta
-    resolution_growth = max(0., megapixels-REPLAY_ANCHOR_MP)*REPLAY_RESOLUTION_SLOPE[precision]
+    area_delta = megapixels - REPLAY_ANCHOR_MP
+    observed_slope = max(0., (REPLAY_1248_RESERVED_MIB[precision]/1024 -
+        REPLAY_RESERVED_ANCHOR_GIB[precision]) / (1248**2/1e6 - REPLAY_ANCHOR_MP))
+    slope = REPLAY_RESOLUTION_SLOPE[precision] if area_delta >= 0 else min(observed_slope, REPLAY_RESOLUTION_SLOPE[precision])
+    resolution_growth = area_delta * slope
     return max(0., adjustment_gib, rank_growth), resolution_growth
 def replay_precision_delta(inventory, swap, megapixels, rank):
     """Provisional refined-minus-native training peak delta, not a device peak.
@@ -343,9 +349,10 @@ def replay_precision_delta(inventory, swap, megapixels, rank):
             + rank_fraction*(rank_delta-anchor_delta) + area_fraction*(area_delta-anchor_delta))
 
 
-# Engineering reserve, not a separately measured allocation. Retained in
-# conservative launch/Auto candidates, not the matched physical display.
-REPLAY_DEVICE_ALLOWANCE_GIB = 2.0
+# Keep this field for planner payload compatibility. The configured GPU
+# margin is the only generic device headroom; specific modeled overheads
+# (previews, optimizer, batch and experimental runtime) remain separate.
+REPLAY_DEVICE_ALLOWANCE_GIB = 0.0
 REPLAY_HOST_ALLOWANCE_GIB = 8.0
 REPLAY_HOST_MARGIN_GIB = 2.0
 
@@ -379,13 +386,16 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
     if native_full is None:
         return ()
     aux = max(0., raw_gib - 2*native_full["main_weights_gib"])
-    # Never credit lower resolution with unmeasured activation savings.
+    # Preview workload is independent of the training resolution.
     preview_growth = max(0., preview_mp - 1.) if previews else 0.
     candidates = []
     for p in ("int8", "refined_int4"):
         if p == "refined_int4" and not refined_available:
             continue
         adjustment, resolution_growth = replay_workload_growth(p, rank, megapixels, adjustment_gib)
+        if not global_replay:
+            # Standard has no paired low-resolution replay calibration.
+            resolution_growth = max(0., resolution_growth)
         history = max(0., (history_by_precision or {}).get(p, history_gib))
         adjustment += max(0., optimizer_growth_gib)
         anchor = krea2_replay_storage(inventory, p, 26, megapixels)
@@ -395,11 +405,9 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
             c = krea2_replay_storage(inventory, p, n, megapixels, pictures)
             if c is None:
                 continue
-            # Trial: use the measured replay anchor instead of stacking a legacy
-            # Standard/native floor and the full engineering allowance on it.
-            # Only the caller's explicitly qualified workload opts in.
-            allowance = 1.0 if calibrated_replay and global_replay and pictures == 1 else REPLAY_DEVICE_ALLOWANCE_GIB
-            gpu = (REPLAY_RESERVED_ANCHOR_GIB[p] + allowance
+            # The calibrated recipe may omit the legacy floor below; neither
+            # path adds an arbitrary device reserve to the measured anchor.
+            gpu = (REPLAY_RESERVED_ANCHOR_GIB[p] + REPLAY_DEVICE_ALLOWANCE_GIB
                    + c["gpu_main_weights_gib"] - anchor["gpu_main_weights_gib"]
                    + adjustment + resolution_growth + batch_extra_gib)
             if not global_replay:
@@ -477,7 +485,7 @@ def choose_replay_estimate(candidates, budget, *, precision="auto", swap=-1,
                            pressure_trial=False):
     """Prefer native for the requested workload, unless memory is tight.
 
-    The pressure policy is independent of the reduced device-allowance trial.
+    The pressure policy is independent of the calibrated legacy-floor exception.
     Candidates must already include the requested rank, resolution, optimizer,
     replay and preview costs. Search all permitted native layouts before
     selecting packed weights for additional capacity; fewer swaps alone are
