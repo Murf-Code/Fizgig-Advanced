@@ -2,7 +2,7 @@ import tempfile
 from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageOps
-from text_detector import probability_regions, protected_regions, MODEL_SHA, RECIPE, digest, TextDetector
+from text_detector import probability_regions, protected_regions, MODEL_SHA, RECIPE, digest, TextDetector, semantic_proposals
 from augment import reviewed_flip
 
 def reject(fn):
@@ -24,6 +24,14 @@ with tempfile.TemporaryDirectory() as d:
     reject(lambda:probability_regions(np.array([[np.nan]])))
     clear={"status":"clear","regions":[],"imageSha256":digest(p),"modelSha256":MODEL_SHA,"recipe":RECIPE}
     assert protected_regions(p,None,clear)==[[0,0,1,1]]
+    class Seg:
+        def masks(self,arr,prompts,**kw):
+            return [{"prompt":"eye","score":.8,"mask":np.asarray(mask)>0}]
+    region=semantic_proposals(p,["eye"],Seg())
+    assert region["status"]=="proposed" and len(region["regions"])==1
+    assert protected_regions(p,None,clear,region["regions"])==region["regions"]
+    incomplete=semantic_proposals(p,["eye","tail"],Seg())
+    assert incomplete["status"]=="incomplete" and incomplete["regions"]==[[0,0,1,1]]
     regions=protected_regions(p,m,clear);assert len(regions)==1 and regions[0][0]<40/192 and regions[0][2]>85/192
     assert protected_regions(p,m,{**clear,"status":"uncertain"})==[[0,0,1,1]]
     a={"imageSha256":digest(p),"maskSha256":digest(m),"textFreeReviewed":True,"mirrorSafeReviewed":True}

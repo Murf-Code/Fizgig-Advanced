@@ -183,13 +183,12 @@ def requested():
 
 
 class PreparedPilot:
-    def __init__(self, datasets, model, architecture):
+    def __init__(self, datasets, model, architecture, *, layout_only=False):
         import os
-        from fizgig.families.cache import encoder_stamp
         root, expected = os.environ.get(ENV_ROOT), os.environ.get(ENV_HASH)
         if not root or not expected or len(expected)!=64:
             raise ValueError("TCR requires explicit prepared root and READY SHA-256")
-        if architecture!="anima" or len(datasets)!=1 or not model:
+        if architecture!="anima" or len(datasets)!=1 or (not layout_only and not model):
             raise ValueError("TCR research pilot requires one ordinary Anima image dataset and a text encoder")
         self.root=Path(root).resolve()
         self.ready_hash=expected.lower()
@@ -204,12 +203,15 @@ class PreparedPilot:
             raise ValueError("TCR requires the prepared train/ folder, isolated cache/, repeats=1, ordinary buckets, unchanged .txt captions and no independent dropout")
         if getattr(ds,"smart_bucket_plan",None):
             raise ValueError("TCR initial pilot uses ordinary buckets only")
+        self.verify_files()
+        if layout_only:
+            return
+        from fizgig.families.cache import encoder_stamp
         if not Path(model).is_file():
             raise ValueError("TCR requires an explicitly fingerprinted encoder file")
         self.encoder=encoder_stamp(model,strict=True)
         self.settings=ds.tag_settings
         self.arch=architecture
-        self.verify_files()
         bindings=prepared_adapters(self.root,self.settings,self.encoder,architecture=architecture)
         self.by_path={}
         for _,(filename,adapter) in bindings.items():
@@ -317,9 +319,9 @@ class PlannedPicker:
         if type(choice) is not int or not 0<choice<len(a.texts):
             raise ValueError("Invalid planned selection")
         data=tv.VariantPicker.load(resolved,choice)
-        from fizgig.dataset import compact_text
-        base=compact_text.load(resolved,["cond__"])
-        if set(data)!=set(base) or not data or any(
+        _,keys=tv._header(resolved)
+        base={k for k in keys if k.startswith("cond__")}
+        if set(data)!=base or not data or any(
             v.is_floating_point() and not torch.isfinite(v).all() for v in data.values()
         ):
             raise ValueError("Incomplete or nonfinite planned conditioning")

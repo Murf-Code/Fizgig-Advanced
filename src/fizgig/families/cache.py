@@ -96,7 +96,7 @@ def _ref_sizes(item):
     return ",".join(f"{c.shape[1]}x{c.shape[0]}" for c in (item.control_content or []))
 
 
-def save_cond(desc, item, cond, refs="", encoder=""):
+def save_cond(desc, item, cond, refs="", encoder="", *, strict=False):
     os.makedirs(os.path.dirname(item.text_encoder_output_cache_path), exist_ok=True)
     md = {"architecture": desc.arch_id, "caption1": item.caption, "format_version": FORMAT_VERSION}
     if refs:
@@ -106,7 +106,7 @@ def save_cond(desc, item, cond, refs="", encoder=""):
     if encoder:
         md["text_encoder"] = encoder        # the encoder file it came from (--skip_existing re-encodes on a new one)
     from fizgig.dataset import compact_text      # Krea 2: only the real tokens on disk (the padding is never read)
-    compact_text.save({f"cond__{k}": _clean(v, k, item.item_key, strict=desc.arch_id == "krea2drv") for k, v in cond.items()},
+    compact_text.save({f"cond__{k}": _clean(v, k, item.item_key, strict=strict or desc.arch_id == "krea2drv") for k, v in cond.items()},
                       item.text_encoder_output_cache_path, md, getattr(desc, "text_cache_trim", False))
 
 
@@ -321,8 +321,7 @@ def _stage(args, desc, driver, datasets, device, aux, pairs, variants=True):
         if args.stage=="text":
             pilot=_tcr.PreparedPilot(datasets,args.model,desc.arch_id)
         else:
-            if desc.arch_id!="anima" or len(datasets)!=1:
-                raise ValueError("TCR pilot supports one Anima dataset")
+            _tcr.PreparedPilot(datasets,None,desc.arch_id,layout_only=True)
     skip = args.skip_existing
     if args.stage == "text":
         # a family's own text layout keeps the skip it had: --skip_existing is the shared text stage's, caption-checked
@@ -372,7 +371,7 @@ def _stage(args, desc, driver, datasets, device, aux, pairs, variants=True):
 
         def encode(batch):
             for it, c in zip(batch, driver.encode_text(te(), [it.caption for it in batch])):
-                save_cond(desc, it, c, encoder=enc)
+                save_cond(desc, it, c, encoder=enc, strict=pilot is not None)
         try:
             process_batches(args, datasets, files, paths, encode)
         finally:

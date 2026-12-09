@@ -6,6 +6,10 @@ on:
     paths:
       - scripts/research/tcr/**
       - src/fizgig/dataset/tag_variants.py
+      - src/fizgig/dataset/planned_captions.py
+      - src/fizgig/dataset/image_dataset.py
+      - src/fizgig/families/cache.py
+      - src/fizgig/families/train.py
       - .github/workflows/tcr-research.yml
   workflow_dispatch:
 jobs:
@@ -33,3 +37,7 @@ jobs:
       - run: node scripts/research/tcr/test_complementary.mjs
       - run: python -m pip install onnxruntime opencv-python-headless
       - run: python scripts/research/tcr/test_text_detector.py
+      - run: python -m pip install toml voluptuous
+      - run: PYTHONPATH=src python scripts/research/tcr/test_live_pilot.py
+      - run: python -m py_compile src/fizgig/families/train.py src/fizgig/families/cache.py src/fizgig/dataset/planned_captions.py
+      - run: python scripts/research/tcr/test_text_model.py
