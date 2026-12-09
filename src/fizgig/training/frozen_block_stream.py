@@ -68,7 +68,9 @@ class FrozenBlockStream:
         self.place(self.device)
         for block, ms in inventories:
             self._install(block, ms)
-        self.host_bytes = sum(m.weight.numel()*m.weight.element_size() for m in self.modules)
+        from fizgig.families.swap_memory import tensor_storage_bytes
+        self.host_bytes = tensor_storage_bytes(m.weight for m in self.modules)["cpu_bytes"]
+        self.transfer_bytes = max(tensor_storage_bytes(m.weight for m in ms)["cpu_bytes"] for _, ms in inventories)
         logger.info("[block swap] H2D-only synchronous: %d CPU-master blocks, %d net swapped, %.2f GB host weights",
                     len(selected), self.count, self.host_bytes / 1e9)
 

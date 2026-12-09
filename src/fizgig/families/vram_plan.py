@@ -1043,6 +1043,23 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         if host["host_available_gib"] is not None and need > host["host_available_gib"]:
             host_fit = False
             reason += f"; schedule-free export and offloaded weights need {need:.2f} GiB host RAM"
+    swap_memory = None
+    if dit and desc.key != "krea2" and n > 0:
+        from fizgig.families.swap_memory import header_swap_estimate
+        from fizgig.utils.st_meta import read_header
+        try:
+            swap_memory = header_swap_estimate(desc, driver, read_header(dit), p, n, previews=previews,
+                                               send_only=bool(run.get("send_only_swap", True)))
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            pass  # Unsupported or incomplete headers stay unknown.
+        if swap_memory is not None:
+            if host_components is None:
+                host_components = {}
+            host_components.update(swap_host_payload_gib=swap_memory["host_max_bytes"],
+                                   swap_staging_gib=swap_memory["staging_bytes"])
+            need = swap_memory["host_max_bytes"] + swap_memory["staging_bytes"] + ema_host_gib + sf_backup_gib
+            if host["host_available_gib"] is not None and need > host["host_available_gib"]:
+                reason += f"; modeled swap weights and staging may need {need:.2f} GiB system RAM (unqualified)"
     if (desc.key == "krea2" and str(run.get("compile_blocks") or "").lower() == "on"
             and (run.get("global_replay") or p == "refined_int4" or n > 0)):
         reason += "; experimental compilation peak is not calibrated"
@@ -1101,7 +1118,8 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 if estimated is not None else None), host_fit=host_fit, gpu_storage_fit=gpu_storage_fit,
                 provisional=estimated is not None, eligibility_reason=eligibility_reason,
                 archive_download_required=(p == "refined_int4" and archive_missing),
-                phase_peaks=phase_peaks, host_components=host_components, training_method=method, preview_enabled=bool(previews),
+                phase_peaks=phase_peaks, host_components=host_components, swap_memory=swap_memory,
+                training_method=method, preview_enabled=bool(previews),
                 host_margin_gib=REPLAY_HOST_MARGIN_GIB if estimated is not None else None,
                 host_allowance_gib=REPLAY_HOST_ALLOWANCE_GIB if estimated is not None else None,
                 native_load_mode=(estimated.candidate.native_load_mode if estimated is not None else None),

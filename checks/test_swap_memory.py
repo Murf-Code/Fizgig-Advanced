@@ -1,0 +1,66 @@
+import pytest
+import torch
+from types import SimpleNamespace
+from fizgig.families.swap_memory import exchange_storage, frozen_storage, klein_split, tensor_storage_bytes, header_swap_estimate
+
+
+def block(extra=False):
+    b = {"q": ((32,32),2), "out": ((32,32),2)}
+    if extra:
+        b["cross"] = ((32,48),2)
+    return b
+
+
+def test_distinct_exchange_layouts_coexist():
+    blocks = [block(),block(True),block(),block(True)]
+    plan = exchange_storage(blocks,2)
+    assert plan["layouts"] == 2
+    assert plan["staging_bytes"] == 2*(4096+7168)
+    assert plan["host_min_bytes"] == 8192
+    assert plan["host_max_bytes"] == 14336
+    assert plan["gpu_transfer_bytes"] == 0
+
+
+def test_unmatched_weights_overlap_resident_storage():
+    plan = exchange_storage([block(),block(),block(),block(True)],1)
+    assert plan["layouts"] == 1
+    assert plan["staging_bytes"] == 8192
+    assert plan["gpu_transfer_bytes"] == 3072
+
+
+@pytest.mark.parametrize("ring", [1,2,3,4])
+def test_frozen_slots_replace_resident_blocks(ring):
+    result = frozen_storage([block() for _ in range(28)],22,ring=ring)
+    assert result["host_max_bytes"] == (22+ring)*4096
+    assert result["gpu_resident_max_bytes"]+result["gpu_transfer_bytes"] == 6*4096
+    assert result["staging_bytes"] == (ring*4096 if ring>1 else 0)
+
+
+def test_klein_split_matches_training_ratios():
+    assert klein_split(10,8,24) == (4,12)
+    assert klein_split(24,8,24) == (6,20)
+    assert klein_split(1,8,24) == (0,1)
+
+
+def test_tensor_storage_counts_aliases_once():
+    base = torch.empty(128,dtype=torch.float32)
+    data = tensor_storage_bytes([base,base[:3],base.view(16,8),base.clone(),None])
+    assert data["cpu_bytes"] == 1024
+    assert data["pinned_bytes"] == data["gpu_bytes"] == 0
+
+
+@pytest.mark.parametrize("family,root", [("anima","blocks"),("anima_29b","blocks"),("flux3","single_blocks"),
+    ("zimage","layers"),("zimage_base","layers"),("fibo2","layers"),("moss_image","layers"),
+    ("qwen_image21","transformer_blocks")])
+@pytest.mark.parametrize("precision", ["bf16","int8"])
+def test_header_inventory_and_missing_block(family,root,precision):
+    desc = SimpleNamespace(key=family,n_blocks=4)
+    names = [f"{root}.{i}.q" for i in range(4)]
+    driver = SimpleNamespace(quant_target_names=lambda _: names,synchronous_frozen_swap=family.startswith("anima"))
+    header = {n+".weight":dict(shape=[32,32],dtype="BF16") for n in names}
+    result = header_swap_estimate(desc,driver,header,precision,2)
+    assert result is not None
+    expected = (3 if family.startswith("anima") else 2)*1024*(1 if precision=="int8" else 2)
+    assert result["host_max_bytes"]*2**30 == expected
+    header.pop(names[0]+".weight")
+    assert header_swap_estimate(desc,driver,header,precision,2) is None

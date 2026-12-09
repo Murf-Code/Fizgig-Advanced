@@ -3928,7 +3928,8 @@ function renderSystemRam(host, plan) {
     for(const [key,label] of [["offloaded_weights_gib","Offloaded main-block weights"],["cpu_master_gib","CPU master copies"],
       ["staging_max_gib","Staging maximum"],["replay_snapshots_gib","Replay snapshots (modeled)"],
       ["selective_anchor_gib","Selective anchors"],["selective_probe_cpu_gib","Selective probe buffers (modeled)"],
-      ["ema_cpu_gib","CPU EMA shadow & staging (modeled)"]])
+      ["ema_cpu_gib","CPU EMA shadow & staging (modeled)"],["schedule_free_backup_gib","Schedule-Free export backup"],
+      ["swap_host_payload_gib","Swap weight storage (modeled)"],["swap_staging_gib","Swap staging (modeled)"]])
       if(finite(h[key]))values.push({key,label,value:h[key]});
     v.summary.append(el("div",{class:"total-vram-summary"},el("b",{text:"Peak unknown"}),
       el("span",{text:c.total===null?"Capacity unknown":fmt(c.total)+" usable RAM"})));

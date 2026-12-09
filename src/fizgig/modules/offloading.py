@@ -201,6 +201,13 @@ class Offloader:
                                 [make(v) for _, _, v, _ in weight_swap_jobs])
         return self._staging[k]
 
+    def staging_memory(self):
+        """Actual retained transfer buffers; excludes CPU weights and allocator cache."""
+        from fizgig.families.swap_memory import tensor_storage_bytes
+        tensors = [t for pair in self._staging.values() for direction in pair for t in direction]
+        tensors += [t for buffers in self._pinned.values() for t in buffers]
+        return {**tensor_storage_bytes(tensors), "layouts": len(self._staging) + len(self._pinned)}
+
     def swap_weight_devices_cuda(self, device: torch.device, layer_to_cpu: nn.Module, layer_to_cuda: nn.Module):
         assert layer_to_cpu.__class__ == layer_to_cuda.__class__
 

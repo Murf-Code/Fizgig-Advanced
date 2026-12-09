@@ -37,7 +37,7 @@ jobs:
           pip install -r checks/requirements.txt
           pip install bitsandbytes==0.50.2
       - name: Frozen block streaming and family swap capability
-        run: python -m pytest -q checks/test_frozen_block_stream.py checks/test_block_swap_row.py checks/test_slow_step.py
+        run: python -m pytest -q checks/test_frozen_block_stream.py checks/test_block_swap_row.py checks/test_slow_step.py checks/test_swap_memory.py
       - name: Smart and Balance Buckets CPU and toggle regressions
         run: |
           python -m pytest --durations=10 -q checks/test_smart_bucketing.py checks/test_balance_buckets.py checks/test_balance_integration.py
