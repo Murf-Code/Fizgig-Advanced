@@ -5,7 +5,7 @@ a fresh cache, never mixed with the original's). Facts are the original trainer'
 klein/model_utils.py, networks/lora_klein.py), cited per value.
 """
 from fizgig.training.optimizer_metadata import MUON_DEFAULT_ARGS
-from fizgig.families.description import GENERAL_NEGATIVE, FamilyDescription, LoRAFormat, ModelFile, SamplingSettings
+from fizgig.families.description import GENERAL_NEGATIVE, FamilyDescription, FamilyOption, LoRAFormat, ModelFile, SamplingSettings
 from fizgig.training import timestep_spread
 from fizgig.klein.block_layout import picker_groups
 
@@ -34,6 +34,14 @@ KLEIN = FamilyDescription(
     trigger_attention=True,           # training maps' trigger-word map (an experiment)
     start_lr_bands=(("lora", 3e-5, 1.2e-3),),
     masked_training=True,
+    options=(FamilyOption(
+        key="KLEIN_BACKGROUND_KEPT", label="Background sent through the model (experimental)",
+        choices=(("All", ""), ("Half", "background_kept=0.5"), ("Quarter", "background_kept=0.25")),
+        default="All", section="masks", mode="lora",
+        hint="Keep the subject and its border every step, and sample the outside background. "
+             "With masks, Standard LoRA and fixed batch 1.",
+        summary="Background: {}",
+    ),),
     timestep_spread=timestep_spread.FLOW,     # Timestep focus presets (the shift's multiple / the curve's width)
     batch_training=True,              # Batch size (Other Options): training_loss_batch, exact per picture
     batch_gb=(0.8, 1.1),            # GB each extra picture takes: fixed, per MP (batch 1 vs 3)
