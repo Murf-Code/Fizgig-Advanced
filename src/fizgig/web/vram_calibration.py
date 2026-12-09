@@ -89,7 +89,7 @@ def krea_matrix():
             LEARNING_RATE="0.00025")
     for rank in (8, 16, 64):
         add("rank-"+str(rank), NETWORK_DIM=str(rank), NETWORK_ALPHA=str(rank))
-    for mp in ("0.25", "0.5", "0.75", "1.5"):
+    for mp in ("0.25", "0.5", "0.75"):
         add("mp-"+mp, DATASET_MEGAPIXELS=mp)
     for batch in (2, 4):
         add("batch-"+str(batch), BATCH_SIZE=str(batch))

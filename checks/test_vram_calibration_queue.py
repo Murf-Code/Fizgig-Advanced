@@ -10,7 +10,9 @@ def test_calibration_matrix_and_report(tmp_path, monkeypatch):
     # Dataset generation is separately tested; no large fixtures needed here.
     monkeypatch.setattr(cal,"generate_dataset",lambda p:p.mkdir())
     cases, info = cal.begin([SimpleNamespace(key="krea2")],hardware={"name":"test"})
-    assert len(cases) == len(cal.krea_matrix()) == 41
+    assert len(cases) == len(cal.krea_matrix()) == 40
+    assert {float(c["values"]["DATASET_MEGAPIXELS"]) for c in cases} == {0.25, 0.5, 0.75, 1.0}
+    assert all(float(c["values"]["DATASET_MEGAPIXELS"]) <= 1.0 for c in cases)
     assert len({c["lora"] for c in cases})==len(cases)
     assert all(c["values"]["MAX_TRAIN_EPOCHS"]=="1" and not c["values"]["SAVE_STATE"] for c in cases)
     assert info["estimate"]["high_minutes"] > info["estimate"]["low_minutes"] > 0
