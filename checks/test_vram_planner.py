@@ -463,6 +463,8 @@ def test_auto_pinned_swap_filters_incompatible_precision():
     drv.precision_problem = lambda p, path: "unsupported"
     with pytest.raises(ValueError, match="No compatible base precision"):
         quant.plan(desc, drv, "auto", 8, free_gb=30.0, dit_path="model")
+    with pytest.raises(ValueError, match="No compatible base precision"):
+        quant.plan(desc, drv, "auto", -1, free_gb=30.0, dit_path="model")
     with pytest.raises(ValueError, match="supported maximum"):
         quant.plan(desc, drv, "auto", 27, free_gb=30.0)
 
