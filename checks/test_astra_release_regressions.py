@@ -499,3 +499,42 @@ def test_native_optimizer_selection_still_works():
     p.grad = torch.ones_like(p)
     opt.step()
     assert torch.all(p < 1)
+
+
+@pytest.mark.parametrize("name, expected", [
+    ("polora", {"ns_steps": 7, "weight_decay": .02}),
+    ("polaris_me", {"ns_steps": 7, "weight_decay": .02}),
+    ("lora_tsd", {"ns_steps": 7, "momentum": .8, "weight_decay": .02}),
+])
+def test_optimizer_pair_args_survive_legacy_cleanup(name, expected):
+    from fizgig.training.optimizer_metadata import strip_muon_args, parse_optimizer_args
+    from fizgig.families import form
+    from fizgig.families.registry import get
+    raw = "ns_steps=7 momentum=0.8 weight_decay=0.02 nesterov=True"
+    assert parse_optimizer_args(strip_muon_args(raw, name)) == expected
+    values = {**form.DEFAULTS, "OPTIMIZER_TYPE": name, "OPTIMIZER_ARGS": raw}
+    result = form.state(get("krea2"), values)
+    # The form may return other forced values, but may not discard these arguments.
+    assert parse_optimizer_args(result["force"].get("OPTIMIZER_ARGS", raw)) == expected
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_puresoap_factor_dtype_step_and_continuation(dtype):
+    import copy
+    from fizgig.training.optimizers import create_optimizer
+    p = torch.nn.Parameter(torch.ones(4, 4, dtype=dtype))
+    args = "max_precond_dim=4 precondition_frequency=2 weight_decay=0.01"
+    opt, label = create_optimizer("puresoap", [p], .02, args)
+    for i in range(3):
+        p.grad = torch.arange(16, dtype=torch.float32).reshape(4, 4).add(i+1).to(dtype)
+        opt.step()
+    q = torch.nn.Parameter(p.detach().clone())
+    other, _ = create_optimizer("puresoap", [q], .02, args)
+    other.load_state_dict(copy.deepcopy(opt.state_dict()))
+    for i in range(3, 6):
+        p.grad = torch.arange(16, dtype=torch.float32).reshape(4, 4).add(i+1).to(dtype)
+        q.grad = p.grad.clone()
+        opt.step()
+        other.step()
+        assert torch.equal(p, q) and torch.isfinite(p).all()
+    assert p.dtype == dtype and label.startswith("PureSOAP(")
