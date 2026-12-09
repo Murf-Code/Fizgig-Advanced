@@ -565,7 +565,8 @@ def preview_plan_result(desc, driver, run, req, shared, *, free, card_gb):
                   "card_gb": card_gb, "free_gb": free}
     # H3 video uses its own legacy planner; attach the same advisory transfer
     # census as the shared planner without changing its calibrated total.
-    if desc.key in ("minimax", "minimax_image") and not result.get("swap_memory"):
+    if (getattr(desc, "key", None) in ("minimax", "minimax_image")
+            and not result.get("unavailable") and not result.get("swap_memory")):
         try:
             from fizgig.families.swap_memory import header_swap_estimate, read_swap_header
             n, p = result.get("swap"), result.get("precision")
