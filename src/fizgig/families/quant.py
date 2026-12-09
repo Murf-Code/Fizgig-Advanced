@@ -347,7 +347,13 @@ def plan(desc, driver, precision="auto", blocks_to_swap=-1, free_gb=None, margin
     if precision == "auto" and retire_krea_nf4 and getattr(desc, "key", "") == "krea2":
         offered = [p for p in offered if p != "nf4"]
     if precision == "auto" and dit_path:
-        offered = [p for p in offered if not driver.precision_problem(p, dit_path)] or offered
+        # Do not resurrect an incompatible precision just to draw a VRAM plan.
+        # The same resolver is used by the trainer and preview estimator.
+        rejected = {p: driver.precision_problem(p, dit_path) for p in offered}
+        offered = [p for p in offered if not rejected[p]]
+        if not offered:
+            raise ValueError("No compatible automatic base precision: " +
+                             "; ".join(f"{p}: {why}" for p, why in rejected.items()))
     cap = driver.max_blocks_to_swap()
     # Preserve the existing Auto placement until the new swap path has
     # measured GPU peak/throughput qualification. Manual counts are available.
