@@ -359,7 +359,8 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
                                global_replay=True, optimizer_growth_gib=0.,
                                selective_host_gib=0., selective_gpu_gib=0.,
                                refined_native_peak=None, history_by_precision=None,
-                               calibrated_replay=False, pictures=1, batch_extra_gib=0., ema_host_gib=0.):
+                               calibrated_replay=False, pictures=1, batch_extra_gib=0., ema_host_gib=0.,
+                               matched_refined_26=False):
     """Provisional joint planner for ordinary replay, including higher rank/MP.
 
     The measured anchor is at 26 swaps, not a zero-swap calibration.
@@ -410,8 +411,16 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
                 gpu += c["host_replay_modeled_gib"]
             legacy = (refined_native_peak(n) if p == "refined_int4" and refined_native_peak is not None
                       else native_peak(n))
-            if legacy is not None and not (calibrated_replay and global_replay and pictures == 1):
+            # A matching Refined INT4 26-swap replay observation supports
+            # the replay anchor, not an unrelated legacy native floor. Never
+            # extend this exception to a different precision or layout.
+            anchor_only = global_replay and pictures == 1 and (
+                calibrated_replay or (matched_refined_26 and p == "refined_int4" and n == 26))
+            if legacy is not None and not anchor_only:
                 if p == "int8" or not global_replay:
+                    if p == "refined_int4" and not global_replay:
+                        relative = replay_precision_delta(inventory, n, megapixels, rank)
+                        legacy += max(0., relative or 0.)
                     gpu = max(gpu, legacy)
                 else:
                     relative = replay_precision_delta(inventory, n, megapixels, rank)

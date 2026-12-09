@@ -2,6 +2,7 @@
 (families/vram_plan.py, quant.plan's extra_gb, Preferences > Training memory > Safety margin)."""
 from types import SimpleNamespace
 
+import pytest
 import torch
 from safetensors.torch import save_file
 
@@ -810,6 +811,33 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
     monkeypatch.setattr(hardware_plan,"host_memory_snapshot",lambda: {"host_available_gib":None,"host_total_gib":None})
     unknown = estimate(15)
     assert unknown["total_gb"]>0 and not unknown["fits"] and unknown["host_fit"] is None
+    # Dec 9 real-world regression: same recipe and 12 GB hardware as the
+    # observed successful 26-swap run. No fixed VRAM cap or forced launch.
+    monkeypatch.setattr(hardware_plan,"host_memory_snapshot",
+        lambda: {"host_available_gib":42.83,"host_total_gib":63.90})
+    observed = {**run, "optimizer_type":"puresoap",
+        "optimizer_args":"max_precond_dim=1536 precondition_frequency=10 weight_decay=0.01",
+        "selective_global_replay":True, "compile_blocks":"off", "preview_mp":1024**2/1e6}
+    def observed_plan(n, free=10.8, gpu="NVIDIA GeForce RTX 4070 Ti", **changes):
+        return vram_plan.shared_plan(desc,driver,"refined_int4",n,
+            run={**observed,**changes},megapixels=1.,pictures=1,free_gb=free,
+            card_gb=11.99,margin_gb=.3,gpu=gpu,use_history=False,previews=True)
+    observed_manual = observed_plan(26)
+    observed_auto = observed_plan(-1)
+    assert observed_manual["matched_refined_replay_anchor"] and observed_manual["fits"], observed_manual["reason"]
+    assert observed_auto["fits"] and observed_auto["swap"] <= 26, observed_auto["reason"]
+    assert observed_auto["total_gb"] == observed_plan(observed_auto["swap"])["total_gb"]
+    assert observed_manual["total_gb"] <= 10.8
+    assert observed_manual["training_reference_gib"] == observed_manual["phase_peaks"]["train"]["gpu_gib"]
+    assert observed_manual["phase_peaks"]["preview"]["gpu_gib"] > observed_manual["phase_peaks"]["train"]["gpu_gib"]
+    assert not observed_plan(26,free=7.)["fits"]
+    assert not observed_plan(25)["matched_refined_replay_anchor"]
+    assert not observed_plan(26,gpu="NVIDIA GeForce RTX 3090")["matched_refined_replay_anchor"]
+    assert not observed_plan(26,compile_blocks="on")["matched_refined_replay_anchor"]
+    assert not observed_plan(26,optimizer_args="max_precond_dim=512")["matched_refined_replay_anchor"]
+    monkeypatch.setattr(hardware_plan,"host_memory_snapshot",
+        lambda: {"host_available_gib":4.,"host_total_gib":64.})
+    assert not observed_plan(26)["fits"]
     # Restore known host telemetry before testing positive Standard Auto.
     monkeypatch.setattr(hardware_plan,"host_memory_snapshot",
         lambda: {"host_available_gib":42.83,"host_total_gib":63.90})
