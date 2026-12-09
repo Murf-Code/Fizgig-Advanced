@@ -15,7 +15,12 @@ def test_calibration_matrix_and_report(tmp_path, monkeypatch):
     assert all(float(c["values"]["DATASET_MEGAPIXELS"]) <= 1.0 for c in cases[:-1])
     assert cases[-1]["label"] == "mp-1.5-stress"
     assert float(cases[-1]["values"]["DATASET_MEGAPIXELS"]) == 1.5
-    assert {k:v for k,v in cal.krea_matrix()[-1][1].items() if k != "DATASET_MEGAPIXELS"} == {k:v for k,v in cal.krea_matrix()[0][1].items() if k != "DATASET_MEGAPIXELS"}
+    stress = cases[-1]["values"]
+    assert cal.is_stress(stress) and not any(cal.is_stress(c["values"]) for c in cases[:-1])
+    assert stress["NETWORK_DIM"] == stress["NETWORK_ALPHA"] == "16"
+    assert stress["BLOCKS_SWAP"] == "26" and stress["BATCH_SIZE"] == "1"
+    assert stress["OPTIMIZER_TYPE"] == "muon_me" and not stress["SAMPLE_ENABLED"]
+    assert stress["FAMILY_PRECISION"] == "Refined INT4"
     assert len({c["lora"] for c in cases})==len(cases)
     assert all(c["values"]["MAX_TRAIN_EPOCHS"]=="1" and not c["values"]["SAVE_STATE"] for c in cases)
     assert info["estimate"]["high_minutes"] > info["estimate"]["low_minutes"] > 0
@@ -78,3 +83,18 @@ def test_queue_skips_benchmark_start_failure_but_holds_normal_queue(tmp_path, mo
     queue.add("krea2",{},str(tmp_path),"normal",str(tmp_path))
     queue.start_next(lambda item:(False,"model unavailable"))
     assert queue.status()["held"] and len(queue.status()["items"])==1
+
+
+def test_stress_guard_requires_fit_and_extra_headroom():
+    g=cal.GIB
+    assert cal.stress_plan_issue({"fits":True,"peak_gb":9.5},10*g,1*g) is None
+    assert cal.stress_plan_issue({"fits":True,"peak_gb":10.1},10*g,1*g)
+    assert cal.stress_plan_issue({"fits":False,"reason":"estimated shortage"},10*g,0)
+    assert cal.stress_plan_issue({"fits":True,"peak_gb":None},10*g,0)
+    assert cal.stress_plan_issue({"fits":True,"peak_gb":1},int(.4*g),3*g)
+    assert cal.stress_pressure_reason(11*g,12*g) is None
+    assert cal.stress_pressure_reason(int(11.6*g),12*g)
+    assert cal.stress_pressure_reason(int(11.3*g),12*g,2*g,1*g)
+    assert cal.stress_pressure_reason(10*g,12*g,3*g,0) is None
+    assert cal.stress_pressure_reason(int(11.3*g),12*g,2*g,None) is None
+    assert cal.stress_pressure_reason(0,0) is None

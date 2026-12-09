@@ -262,6 +262,20 @@ def _poll_stats_loop():
                 peaks = _run.setdefault("calibration_phase_peaks",{}).setdefault(phase,{})
                 peaks["device_used"] = max(peaks.get("device_used",0),vu)
                 peaks["system_ram_used"] = max(peaks.get("system_ram_used",0),ru)
+            # Independent whole-device check also covers the cache stages and
+            # memory not managed by PyTorch. A guard failure is a failed case,
+            # not a user Stop that would hold the whole calibration queue.
+            proc = _run.get("proc")
+            if (_run["state"] == "running" and _run.get("calibration_stress") and proc is not None
+                    and proc.poll() is None and not _run.get("calibration_guard_reason")):
+                reason = vcal.stress_pressure_reason(vu,vt,_stats.get("shared_gpu_bytes"),
+                    (_run.get("calibration_baseline") or {}).get("shared_gpu_bytes"))
+                if reason:
+                    _run["calibration_guard_reason"] = reason
+                    try:
+                        proc.terminate()
+                    except OSError:
+                        logger.exception("Could not terminate guarded calibration process")
             mine = {"running": _run["proc"] is not None and _run["proc"].poll() is None, "state": _run["state"],
                     "lora": _run["lora"], "output_dir": _run["output_dir"]}
         time.sleep(1.0)
@@ -2418,7 +2432,7 @@ def _calibration_run_ended(result, lora, starter):
     if vcal.is_case(values) and lora == values.get("LORA_NAME"):
         try:
             now = time.time()
-            vcal.result(values,result,stats={
+            vcal.result(values,result,reason=_run.get("calibration_guard_reason") or "",stats={
                 "device_name":_stats.get("device_name"), "device_peak_bytes":_stats.get("vram_peak"),
                 "system_ram_peak_bytes":_stats.get("ram_peak"),
                 "shared_gpu_peak_bytes":_stats.get("shared_gpu_peak_bytes"),
@@ -2464,8 +2478,11 @@ def _popen(cmd, *, run_id=None):
     priority on Windows, so the desktop stays smooth)."""
     env = gpu_env(dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1"))
     env.pop("FIZGIG_VRAM_CALIBRATION",None)
+    env.pop("FIZGIG_VRAM_STRESS_GUARD",None)
     if vcal.is_case(_run.get("values")):
         env["FIZGIG_VRAM_CALIBRATION"] = "1"
+        if vcal.is_stress(_run.get("values")):
+            env["FIZGIG_VRAM_STRESS_GUARD"] = "1"
     if run_id is not None:
         env["FIZGIG_RUN_ID"] = str(run_id)
     kw = {}
@@ -2567,6 +2584,8 @@ def _run_stages(stages, out_dir):
             "device_total_bytes":_stats["vram"][1], "system_ram_used_bytes":_stats["ram"][0],
             "shared_gpu_bytes":_stats.get("shared_gpu_bytes")}
         _run["calibration_phase_peaks"] = {}
+        _run["calibration_stress"] = vcal.is_stress(_run.get("values")) and vcal.is_case(_run.get("values"))
+        _run["calibration_guard_reason"] = ""
         _stats["ram_peak"] = 0
         _stats["vram_peak"] = 0                # this run's peak, not the server's
         _stats["shared_gpu_peak_bytes"] = None
@@ -2692,8 +2711,11 @@ def _run_stages(stages, out_dir):
             history.end(_run.get("history_id"), "stopped", _run.get("progress"))
             _calibration_run_ended("stopped", _run.get("lora"), _queue_starter)
             return
-        if ret != 0:
-            kind = oom.classify(ret, mem)
+        guard_reason = _run.get("calibration_guard_reason") if _run.get("calibration_stress") else ""
+        if ret != 0 or guard_reason:
+            if guard_reason:
+                append_log("[calibration guard] " + guard_reason + "\n")
+            kind = oom.classify(ret, mem) if not guard_reason else None
             what = {"gpu": " - the GPU ran out of memory", "ram": " - system memory (RAM) ran out"}.get(kind, "")
             append_log(f"\n✖ {stage.name} failed (exit code {ret}){what}.\n" + _log_where())
             with _lock:

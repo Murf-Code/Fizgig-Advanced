@@ -16,6 +16,41 @@ TERMINAL = {"finished", "failed", "not_started", "removed", "stopped", "interrup
 LOCK = threading.RLock()
 MARKER = "__vram_calibration"
 SCHEMA = 1
+STRESS_RESERVE_GIB = 1.0
+STRESS_STOP_FREE_GIB = 0.5
+GIB = 2**30
+
+
+def is_stress(values):
+    return bool(_case_id(values) and str(values.get("DATASET_MEGAPIXELS")) == "1.5")
+
+
+def stress_plan_issue(plan, free_bytes, reserved_bytes):
+    """A deliberately strict admission check for the optional stress case only."""
+    if not plan or not plan.get("fits"):
+        return "No verified estimated fit: " + str((plan or {}).get("reason") or "plan unavailable")
+    peak = plan.get("peak_gb")
+    if peak is None or not math.isfinite(float(peak)) or float(peak) < 0:
+        return "Estimated peak unavailable"
+    # Reserved bytes are already charged to the current process; free +
+    # reserved is an upper bound on its available allocator budget.
+    budget = (free_bytes + reserved_bytes) / GIB - STRESS_RESERVE_GIB
+    if free_bytes < STRESS_RESERVE_GIB*GIB or peak > budget:
+        return f"Estimated peak {peak:.2f} GiB exceeds guarded budget {budget:.2f} GiB"
+    return None
+
+
+def stress_pressure_reason(used, total, shared=None, baseline_shared=None):
+    """Sampled dedicated pressure, not shared memory alone, triggers abort."""
+    if not total or used is None:
+        return None
+    free = max(0,total-used)/GIB
+    if free < STRESS_STOP_FREE_GIB:
+        return f"Dedicated headroom {free:.2f} GiB below {STRESS_STOP_FREE_GIB:.2f} GiB"
+    if (free < STRESS_RESERVE_GIB and shared is not None and baseline_shared is not None
+            and shared-baseline_shared >= .5*GIB):
+        return f"Dedicated headroom {free:.2f} GiB and shared GPU memory increased by {(shared-baseline_shared)/GIB:.2f} GiB"
+    return None
 
 
 def root():
@@ -111,7 +146,7 @@ def krea_matrix():
         OPTIMIZER_ARGS="max_precond_dim=1536 precondition_frequency=10 weight_decay=0.01",
         LEARNING_RATE="0.00025", BLOCKS_SWAP="Auto (detect from GPU)")
     # Exactly one high-resolution data point, after the ordinary Krea 2 suite.
-    add("mp-1.5-stress", DATASET_MEGAPIXELS="1.5")
+    add("mp-1.5-stress", DATASET_MEGAPIXELS="1.5", NETWORK_DIM="16", NETWORK_ALPHA="16", SAMPLE_ENABLED=False)
     return cases
 
 
