@@ -903,8 +903,10 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
     # The fixture has only main-block headers; select that actual Standard target subset.
     packed_standard = {**standard, "train_blocks": [b.id for b in driver.block_map(None)[0].blocks]}
     for n in range(27):
+        # Compare the same device budget: the legacy small-card allowance
+        # is part of results[n], not of a 48 GiB Standard estimate.
         packed = vram_plan.shared_plan(desc,driver,"refined_int4",n,run=packed_standard,
-            megapixels=1.,free_gb=48.,card_gb=48.,margin_gb=1.,use_history=False)
+            megapixels=1.,free_gb=10.8,card_gb=12.,margin_gb=1.,use_history=False)
         assert packed["provisional"] and not packed["eligibility_reason"]
         assert packed["training_method"] == "standard" and packed["swap"] == n
         assert packed["storage_components"]["host_replay_modeled_gib"] == 0.
