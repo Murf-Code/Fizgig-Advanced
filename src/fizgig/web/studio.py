@@ -59,16 +59,16 @@ def _reader(proc):
     for line in proc.stdout:
         if not line.startswith(EV):
             with _lock:
-                _S["log"] = (_S["log"] + [line.rstrip()])[-200:]
+                if _S["proc"] is proc:
+                    _S["log"] = (_S["log"] + [line.rstrip()])[-200:]
             continue
         try:
             ev = json.loads(line[len(EV):])
         except ValueError:
             continue
-        with _lock:
-            current = _S["proc"] is proc
-        if current:                              # a worker being stopped (a model switch) has its say no more
-            _event(ev)
+        # Check identity inside the same critical section as the state
+        # mutation, not before a model switch can replace the worker.
+        _event(ev, proc=proc)
     with _lock:
         if _S["proc"] is proc:
             _S.update(proc=None, state="idle", rendering=False, primary_busy=False, status="The Studio worker stopped.", progress=None)
@@ -82,10 +82,12 @@ def _reader(proc):
                           progress=None)
 
 
-def _event(ev):
+def _event(ev, proc=None):
     kind = ev.get("ev")
     nxt = None
     with _lock:
+        if proc is not None and _S["proc"] is not proc:
+            return
         if kind == "ready":
             _S["port"] = int(ev.get("port") or 0)
         elif kind == "status":
@@ -365,6 +367,11 @@ def load(desc, primary, donor, kw, settings, status, turbo, canvas=None, studio_
     if donor and not os.path.isfile(donor):
         raise ValueError("That donor LoRA isn't there.")
     with _lock:
+        if (_S["state"] == "loading" or _S.get("rendering") or _S.get("primary_busy")
+                or _S.get("nolora_busy") or _S.get("frank_saving")
+                or _R["state"] == "rendering" or _M["state"] == "rendering"
+                or any(t["state"] == "rendering" for t in _T.values())):
+            raise ValueError("Studio is busy; wait for the current load or render to finish.")
         other = _S["family"] and _S["family"] != desc.key
         load_id = int(_S.get("load_id") or 0) + 1
         _S.update(state="loading", status="Starting the Studio worker…", error="", progress=None, pending=None,
@@ -379,12 +386,15 @@ def load(desc, primary, donor, kw, settings, status, turbo, canvas=None, studio_
                 stop_worker()                    # leave enough on the card to crawl the next model - ACE then H3)
             _ensure_worker()
             with _lock:
+                if _S["load_id"] != load_id or _S["state"] != "loading":
+                    return
                 _S["status"] = status
             _send({"cmd": "load", "family": desc.key, "plan": kw, "primary": primary, "donor": donor or "",
                    "turbo": bool(turbo), "preview_settings": settings, "status": status, "canvas": canvas})
         except Exception as e:
             with _lock:
-                _S.update(state="idle", error=str(e), status=f"Couldn't start: {e}")
+                if _S["load_id"] == load_id and _S["state"] == "loading":
+                    _S.update(state="idle", error=str(e), status=f"Couldn't start: {e}")
     threading.Thread(target=go, daemon=True).start()
     return load_id
 

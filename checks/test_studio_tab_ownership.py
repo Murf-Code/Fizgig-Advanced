@@ -70,3 +70,54 @@ def test_server_scopes_studio_mutations():
     for action in ('"render"', '"cancel"', '"donor"', '"settings"', '"save"', '"reset"', '"frank_export"'):
         assert action in server[server.index('if what in ("keep", "map"'):server.index('if what == "download_setup"')]
     assert 'studio_session=b.get("studio_session") or ""' in server
+
+
+def test_studio_load_rejects_overlapping_work(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    primary = tmp_path / "primary.safetensors"
+    primary.touch()
+    desc = SimpleNamespace(key="krea2")
+    started = []
+    monkeypatch.setattr(studio.threading, "Thread", lambda **kw: SimpleNamespace(start=lambda: started.append(kw)))
+    with studio._lock:
+        prior = studio._S.copy()
+        studio._S.update(state="idle", rendering=False, primary_busy=False,
+                         nolora_busy=False, frank_saving=None, load_id=10)
+    try:
+        assert studio.load(desc, str(primary), "", {}, None, "Loading", True,
+                           studio_session="first") == 11
+        with pytest.raises(ValueError, match="Studio is busy"):
+            studio.load(desc, str(primary), "", {}, None, "Loading", True,
+                        studio_session="second")
+        assert studio._S["load_id"] == 11
+        assert studio._S["load_session"] == "first"
+        assert len(started) == 1
+        with studio._lock:
+            studio._S.update(state="ready", rendering=True)
+        with pytest.raises(ValueError, match="Studio is busy"):
+            studio.load(desc, str(primary), "", {}, None, "Loading", True)
+        assert studio._S["load_id"] == 11
+    finally:
+        with studio._lock:
+            studio._S.clear()
+            studio._S.update(prior)
+
+
+def test_retired_worker_cannot_change_current_studio_state():
+    old, current = object(), object()
+    with studio._lock:
+        prior = studio._S.copy()
+        studio._S.update(proc=current, state="loading", status="Current load", port=0)
+    try:
+        studio._event({"ev": "ready", "port": 1234}, proc=old)
+        studio._event({"ev": "error", "where": "load", "msg": "stale"}, proc=old)
+        assert studio._S["state"] == "loading"
+        assert studio._S["status"] == "Current load"
+        assert studio._S["port"] == 0
+        studio._event({"ev": "ready", "port": 4567}, proc=current)
+        assert studio._S["port"] == 4567
+    finally:
+        with studio._lock:
+            studio._S.clear()
+            studio._S.update(prior)
