@@ -7,7 +7,7 @@ lines the trainer reads (blank and # lines skipped), `hash` is FNV-1a of that li
 edited prompt is never scored against the wrong image and a moved one follows its text. At launch the resolved
 pairings are written beside the previews as `.pairs_<run>.json` (like the trainer's `.prompts_<run>.json`), so they
 survive a resume and the gallery can score without the form. Scores go to likeness.json's "paired" section:
-{"<sample file>": {"score": 0.81, "image": "0123.png", "index": 0}}."""
+{"<sample file>": {"score": 0.81, "image": "0123.png", "index": 0, "identity": {...}}}."""
 
 import json
 import os
@@ -104,27 +104,36 @@ def embed(path):
     """Whole-image DINOv2-base CLS (face_utils' pinned model and preprocessing), L2-normalised."""
     import numpy as np
     import torch
-    from PIL import Image
+    from fizgig.utils.upright import open_upright
     from fizgig import face_utils as fu
     if "m" not in _model:
         from transformers import AutoModel
         _model["m"] = fu._hf_pretrained(AutoModel, fu._DinoV2.model_id, fu._DinoV2.revision).to("cpu", torch.float32).eval()
-    x = fu._preprocess(Image.open(path), 256, 224, (0.485, 0.456, 0.406), (0.229, 0.224, 0.225))
+    x = fu._preprocess(open_upright(path), 256, 224, (0.485, 0.456, 0.406), (0.229, 0.224, 0.225))
     with torch.no_grad():
         v = _model["m"](pixel_values=torch.from_numpy(x)).pooler_output[0].float().numpy()
     return v / (np.linalg.norm(v) + 1e-8)
+
+
+def _file_identity(path):
+    """A stable cache key for the actual file, not just its display name."""
+    st = os.stat(path)
+    return [os.path.normcase(os.path.realpath(path)), st.st_dev, st.st_ino,
+            st.st_size, st.st_mtime_ns, st.st_ctime_ns]
 
 
 def score_pass(samples_dir, embed_fn=embed):
     """Score every not-yet-scored preview of a paired prompt in the folder; returns how many were added. A preview
     whose epoch recorded a different prompt at that index (a live prompt change) is skipped."""
     from fizgig.web import gallery_likeness as gl
+    from fizgig.web.server import picture_prompt, round_prompts
     try:
-        files = sorted(f for f in os.listdir(samples_dir) if f.lower().endswith(PICS))
+        files = sorted(e.name for e in os.scandir(samples_dir) if e.is_file() and e.name.lower().endswith(PICS))
     except OSError:
         return 0
     done = gl.read(samples_dir).get("paired") or {}
-    side, rec, refs, new = {}, {}, {}, {}
+    side, rec, rounds, refs, new = {}, {}, {}, {}, {}
+    keep = set(files)
     for f in files:
         m = _SAMPLE.match(f)
         if not m:
@@ -133,21 +142,48 @@ def score_pass(samples_dir, embed_fn=embed):
         if run not in side:
             side[run] = {p["index"]: p for p in read_sidecar(samples_dir, run)}
             rec[run] = _epoch_prompts(samples_dir, run)
+            rounds[run] = round_prompts(samples_dir, run)
         p = side[run].get(idx)
-        if not p or not os.path.exists(p.get("path") or ""):
+        if not p:
+            # Preserve scores when paired mode is off; the user can toggle it
+            # back on without discarding the gallery's historical results.
             continue
-        if (done.get(f) or {}).get("image") == os.path.basename(p["path"]):
-            continue                    # scored against this image already (a re-pick rescores)
-        said = rec[run].get(ep)
-        if isinstance(said, list) and idx < len(said) and prompt_hash(said[idx]) != p["hash"]:
+        prompt = picture_prompt(rounds[run], f, int(ep), idx)
+        if prompt is None:
+            said = rec[run].get(ep)
+            if isinstance(said, list):
+                if idx >= len(said):
+                    keep.discard(f)
+                    continue
+                prompt = said[idx]
+        if prompt is not None and prompt_hash(prompt) != p["hash"]:
+            keep.discard(f)
             continue
-        if p["path"] not in refs:
-            refs[p["path"]] = embed_fn(p["path"])
-        e = embed_fn(os.path.join(samples_dir, f))
-        new[f] = {"score": round(float(sum(a * b for a, b in zip(refs[p["path"]], e))), 4),
-                  "image": os.path.basename(p["path"]), "index": idx}
-    if new:
-        gl.merge_paired(samples_dir, new, set(files))
+        sample = os.path.join(samples_dir, f)
+        try:
+            ref_id, sample_id = _file_identity(p["path"]), _file_identity(sample)
+        except (OSError, KeyError, TypeError):
+            keep.discard(f)
+            continue
+        identity = {"reference": ref_id, "sample": sample_id, "prompt": p["hash"]}
+        if (done.get(f) or {}).get("identity") == identity:
+            continue
+        key = tuple(ref_id)
+        if key not in refs:
+            refs[key] = embed_fn(p["path"])
+        e = embed_fn(sample)
+        # Do not publish a score for pixels that changed during inference.
+        try:
+            if _file_identity(p["path"]) != ref_id or _file_identity(sample) != sample_id:
+                keep.discard(f)
+                continue
+        except OSError:
+            keep.discard(f)
+            continue
+        new[f] = {"score": round(float(sum(a * b for a, b in zip(refs[key], e))), 4),
+                  "image": os.path.basename(p["path"]), "index": idx, "identity": identity}
+    if new or set(done) - keep:
+        gl.merge_paired(samples_dir, new, keep)
     return len(new)
 
 
