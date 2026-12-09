@@ -1628,7 +1628,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                  metadata_tags=None, metadata_trigger_phrase=None, metadata_thumbnail=None,
                  resume_state_dir=None, adaptive_lr=False, adaptive_lr_min=1e-4, adaptive_lr_max=2e-4,
                  adaptive_lr_on_val=True,
-                 max_grad_norm=1.0, ema_decay=0.0, optimizer_type=None, optimizer_args="",
+                 max_grad_norm=1.0, ema_decay=0.0, ema_device=None, optimizer_type=None, optimizer_args="",
                  lr_scheduler="constant", lr_warmup_steps=0, lr_scheduler_num_cycles=1, lr_scheduler_power=1.0,
                  gradient_accumulation_steps=1, compile_blocks="auto", gradient_checkpointing="auto", blocks_to_swap=0, network_type="lora", lokr_factor=8,
                  log_per_image_loss=False, per_image_lr=False, auto_recaption=False, warmup_look_outliers=False,
@@ -2419,11 +2419,17 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             _vram_mp = driver.shared_plan_megapixels(low_group, _vram_mp)
     # this run's LoRA rank and optimizer past the figures' recipe, and what past runs measured (vram_plan); a
     # fine-tune trains no LoRA and plans its windows itself
+    if ema_device not in (None, "cpu", "gpu"):
+        raise ValueError("EMA device must be cpu or gpu.")
+    _ema_on_cpu = (ema_device == "cpu") if ema_device is not None else os.environ.get("FIZGIG_EMA_ON_CPU", "0") == "1"
     _vram_learn = background_kept >= 1 and not finetune and bool(getattr(desc, "train_memory", None))
     try:
         _ema_on = float(ema_decay or 0) > 0
     except (TypeError, ValueError):
         _ema_on = str(ema_decay).lower().startswith("short")
+    _ema_on_cpu = _ema_on_cpu and _ema_on
+    if _ema_on_cpu:
+        _vram_learn = False
     # ... and beside them: the EMA shadow, the optimizer's step and compile, frozen LoRA files, a small card's reserve
     _vram_adapter, _vram_why = (vram_plan.extra_gb(desc, dit_path, network_type, network_dim, optimizer_type,
                                                    optimizer_args=optimizer_args, ema=_ema_on,
@@ -2458,7 +2464,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         refined_auto=deferred_joint, preview_mp=sample_width*sample_height/1e6,
         estimate_without_archive=bool(deferred_joint and refined_int4_on_demand),
         retire_krea_nf4=retire_krea_nf4,
-        ema_decay=0.98 if str(ema_decay).lower().startswith("short") else ema_decay)
+        ema_decay=0.98 if str(ema_decay).lower().startswith("short") else ema_decay,
+        ema_on_cpu=_ema_on_cpu)
     # Reassess the resolved joint plan against current free memory after caches.
     if auto_joint_resolved:
         run_plan["refined_auto_resolved"] = True
@@ -3202,7 +3209,6 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     from fizgig.training.ema import EMAWeights
     _ema_class = TransactionalEMA if desc.key == "krea2" else EMAWeights
     # Explicit experimental override until CPU EMA has its own planner recipe and GPU qualification.
-    _ema_on_cpu = os.environ.get("FIZGIG_EMA_ON_CPU", "0") == "1"
     _short_ema = str(ema_decay).lower().startswith("short")
     if _short_ema:
         # short-run mode (from H3): the normal ramp never reaches 0.98 on a short run, so the window is sized to the
@@ -5912,6 +5918,8 @@ def setup_parser():
                    help="torch.compile the DiT blocks (families with compiles=True); auto weighs warm-up vs run length")
     p.add_argument("--ema_decay", type=lambda v: v if str(v).lower().startswith("short") else float(v), default=0.0,
                    help="EMA decay (0.98), 0 = off, or 'short' (sized to the run)")
+    p.add_argument("--ema_device", choices=("gpu", "cpu"), default=None,
+                   help="EMA shadow placement; CPU uses pinned asynchronous snapshots (experimental).")
     p.add_argument("--optimizer_type", default=None,
                    help="default: adamw for a LoRA, adafactor for a fine-tune (which takes adafactor, adamw8bit, "
                         "adamw, pagedadamw8bit, ademamix8bit, pagedademamix8bit, lion8bit or cmuon; anything else "
@@ -6042,7 +6050,7 @@ def main():
         metadata_tags=a.metadata_tags, metadata_trigger_phrase=a.metadata_trigger_phrase or a.trigger_word,
         metadata_thumbnail=a.metadata_thumbnail, resume_state_dir=a.resume, adaptive_lr=a.adaptive_lr,
         adaptive_lr_on_val=not a.adaptive_lr_train_loss, adaptive_lr_min=a.adaptive_lr_min, adaptive_lr_max=a.adaptive_lr_max, max_grad_norm=a.max_grad_norm,
-        ema_decay=a.ema_decay, optimizer_type=a.optimizer_type, optimizer_args=a.optimizer_args,
+        ema_decay=a.ema_decay, ema_device=a.ema_device, optimizer_type=a.optimizer_type, optimizer_args=a.optimizer_args,
         lr_scheduler=a.lr_scheduler, lr_warmup_steps=a.lr_warmup_steps,
         lr_scheduler_num_cycles=a.lr_scheduler_num_cycles, lr_scheduler_power=a.lr_scheduler_power,
         gradient_accumulation_steps=a.gradient_accumulation_steps, compile_blocks=a.compile_blocks,
