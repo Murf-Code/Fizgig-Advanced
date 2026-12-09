@@ -8,7 +8,7 @@ Sources: the model card, Tongyi's reference code, ComfyUI's implementation, AI-T
 import dataclasses
 
 from fizgig.training.optimizer_metadata import MUON_DEFAULT_ARGS
-from fizgig.families.description import GENERAL_NEGATIVE, FamilyDescription, LoRAFormat, ModelFile, SamplingSettings
+from fizgig.families.description import GENERAL_NEGATIVE, FamilyDescription, FamilyOption, LoRAFormat, ModelFile, SamplingSettings
 from fizgig.training import timestep_spread
 
 _COMFY = "Comfy-Org/z_image_turbo"
@@ -42,6 +42,14 @@ ZIMAGE = FamilyDescription(
     trigger_attention=True,           # training maps' trigger-word map (an experiment)
     start_lr_bands=(("lora", 3e-5, 4.5e-4), ("finetune", 1.7e-5, 3e-4), ("slider", 7e-5, 6e-4)),
     masked_training=True,
+    options=(FamilyOption(
+        key="ZIMAGE_BACKGROUND_KEPT", label="Background sent through the model (experimental)",
+        choices=(("All", ""), ("Half", "background_kept=0.5"), ("Quarter", "background_kept=0.25")),
+        default="All", section="masks", mode="lora",
+        hint="Keep the subject and its border every step, and sample the outside background. "
+             "With masks, Standard LoRA and fixed batch 1.",
+        summary="Background: {}",
+    ),),
     timestep_spread=timestep_spread.FLOW,     # Timestep focus presets (the shift's multiple / the curve's width)
     batch_training=True,              # Batch size (Other Options): training_loss_batch, exact per picture
     batch_gb=(0.45, 1.05),          # GB each extra picture takes: fixed, per MP (batch 1 vs 3)
