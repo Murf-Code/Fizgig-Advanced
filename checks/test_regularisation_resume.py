@@ -191,3 +191,11 @@ def test_v2_checkpoint_keeps_original_quota_policy():
     group,_ = _group(4)
     meta = {"regularisation_schedule":reg.snapshot(group,"fractional-v2",5)}
     assert reg.prepare(group,5,meta,4) == "fractional-v2"
+
+
+def test_uncapped_manager_keeps_legacy_order_fingerprint():
+    group,_ = _group(4)
+    assert all(ds.batch_manager.quota_mode == "fractional-v2" for ds in group.datasets)
+    _limit(group,5,reg.DEFAULT)
+    assert group.datasets[0].batch_manager.quota_mode == "fractional-v2"
+    assert group.datasets[1].batch_manager.quota_mode == "fractional-v3"

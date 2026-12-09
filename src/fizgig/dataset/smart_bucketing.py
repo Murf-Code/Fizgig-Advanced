@@ -111,6 +111,61 @@ def hybrid(rows, batch, min_area, min_crop):
 
 
 
+def repeat_hybrid(rows, batch, repeats, min_area, min_crop):
+    """Merge compatible source groups using actual repeated batch counts.
+
+    Every source still has exactly one cache geometry. Only move groups
+    when the total number of physical batches strictly falls, including
+    when the target is an existing third bucket. Complete native batches
+    remain intact where possible; the fallback native plan is always valid.
+    """
+    assigned = [b for _,b in rows]
+    def steps(n):
+        return (n*repeats + batch-1)//batch
+    # Rebuild after each successful merge so the next comparison reflects
+    # the current inventory, not a stale tail count.
+    for _ in range(min(len(rows), 128)):
+        groups = defaultdict(list)
+        for i,d in enumerate(assigned):
+            groups[d].append(i)
+        keys = sorted(groups, key=lambda d:(d[0]/d[1],math.prod(d),d))
+        best = None
+        for i,a in enumerate(keys):
+            na = len(groups[a])
+            if na*repeats % batch == 0:
+                continue
+            # Move the smallest number of whole sources needed to cover
+            # the repeated tail. For repeats > batch, this can be one.
+            ta = max(1, math.ceil((na*repeats % batch)/repeats))
+            for b in keys[i+1:i+129]:
+                nb = len(groups[b])
+                if nb*repeats % batch == 0:
+                    continue
+                tb = max(1, math.ceil((nb*repeats % batch)/repeats))
+                d = min(a[0],b[0]), min(a[1],b[1])
+                ids = groups[a][-ta:] + groups[b][-tb:]
+                if not all(acceptable(*rows[j],d,min_area,min_crop) for j in ids):
+                    continue
+                old = {k:len(groups.get(k,())) for k in {a,b,d}}
+                new = dict(old)
+                new[a] -= ta
+                new[b] -= tb
+                new[d] += ta+tb
+                gain = sum(steps(n) for n in old.values())-sum(steps(n) for n in new.values())
+                if gain <= 0:
+                    continue
+                loss = sum(1-math.prod(d)/math.prod(rows[j][1]) for j in ids)
+                score = (-gain,loss,len(ids),d,i)
+                if best is None or score < best[0]:
+                    best = score,ids,d
+        if best is None:
+            break
+        _,ids,d = best
+        for j in ids:
+            assigned[j] = d
+    return assigned
+
+
 def stem(path):
     return os.path.splitext(os.path.basename(path))[0]
 
@@ -146,9 +201,16 @@ def make_plan(paths, selector, batch, repeats=1):
     # other counts, try a source-level plan, then check actual repeated steps.
     effective = max(1, batch // repeats)
     dest = hybrid(rows, effective, MIN_AREA, MIN_CROP)
-    expanded = lambda a: [s for s in a for _ in range(repeats)]
-    if batches(expanded(dest), batch) >= batches(expanded(native), batch):
-        dest = native
+    def repeated_steps(assigned):
+        return sum((n*repeats + batch-1)//batch for n in Counter(assigned).values())
+    # A repeat count that does not divide the batch can leave a tail even
+    # when the source-level packing size is 1. Evaluate actual repeated
+    # steps instead of expanding every source into a large temporary list.
+    candidates = [native, dest]
+    if repeats > 1 and repeats % batch and batch % repeats:
+        candidates.append(repeat_hybrid(rows, batch, repeats, MIN_AREA, MIN_CROP))
+    dest = min(candidates, key=lambda a: (repeated_steps(a),
+               sum(b != d for b,d in zip(native,a)), -sum(math.prod(d) for d in a)))
     return {"version": VERSION, "batch": batch, "repeats": repeats,
             "target": list(selector.resolution), "step": selector.reso_steps,
             "no_upscale": bool(selector.no_upscale),

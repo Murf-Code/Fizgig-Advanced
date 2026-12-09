@@ -524,7 +524,9 @@ class BucketBatchManager:
         self.epoch = 0
 
         self.quota: Optional[dict] = None   # limit(): items a bucket gives each epoch (None = all of them)
-        self.quota_mode = "fractional-v3"
+        # Uncapped managers keep their historical epoch-order fingerprint.
+        # Only limit() selects the new sampling policy.
+        self.quota_mode = "fractional-v2"
         self.live_pools = {}  # reso -> original and newly admitted entries
         self.live_capacity = {}  # fixed original number of image slots
         self.reindex()

@@ -161,3 +161,28 @@ def test_preflight_and_holdout_use_one_saved_plan(tmp_path):
             write_latent(path, tuple(p["items"][sb.stem(path)][2]))
     assert scan(desc, text, held_paths=held, vae_model=str(vae), text_model=str(te)) == {
         "checked": 12, "latents": 0, "text": 0}
+
+
+def test_nondivisible_repeats_can_merge_source_tails():
+    # Three sources in each of two compatible buckets have nine repeated
+    # occurrences per bucket; combining their one-occurrence tails saves a step.
+    rows = [((800,800),(800,800))]*3 + [((800,784),(800,784))]*3
+    assigned = sb.repeat_hybrid(rows,4,3,sb.MIN_AREA,sb.MIN_CROP)
+    before = sb.batches([b for _,b in rows for _ in range(3)],4)
+    after = sb.batches([d for d in assigned for _ in range(3)],4)
+    assert before == 6 and after == 5
+    assert all(sb.acceptable(*row,d,sb.MIN_AREA,sb.MIN_CROP) for row,d in zip(rows,assigned))
+
+
+def test_repeat_hybrid_never_increases_physical_batches():
+    import random
+    rng = random.Random(42)
+    for batch,repeats in [(4,3),(5,2),(4,7),(8,3),(8,5)]:
+        for _ in range(10):
+            rows = [((w,h),(w,h)) for w,h in
+                    [(rng.choice(range(704,801,16)),rng.choice(range(704,801,16))) for _ in range(30)]]
+            assigned = sb.repeat_hybrid(rows,batch,repeats,sb.MIN_AREA,sb.MIN_CROP)
+            before = sb.batches([b for _,b in rows for _ in range(repeats)],batch)
+            after = sb.batches([d for d in assigned for _ in range(repeats)],batch)
+            assert after <= before
+            assert all(sb.acceptable(*row,d,sb.MIN_AREA,sb.MIN_CROP) for row,d in zip(rows,assigned))
