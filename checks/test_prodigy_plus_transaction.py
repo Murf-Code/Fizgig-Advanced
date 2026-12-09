@@ -94,3 +94,36 @@ def test_optimizer_selection_and_form_preflight():
     assert state["force"]["OPTIMIZER_ARGS"] == PRODIGY_PLUS_DEFAULT_ARGS
     assert state["force"]["MAX_GRAD_NORM"] == "0"
     assert launch.prodigy(values)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_resume_preserves_mixed_precision_optimizer_state(dtype):
+    g = torch.Generator().manual_seed(24)
+    p = torch.nn.Parameter(torch.randn(48, 40, generator=g).to(dtype))
+    opt = make([p])
+    for i in range(6):
+        p.grad = torch.randn(p.shape, generator=g).to(dtype)
+        opt.step()
+    q = torch.nn.Parameter(p.detach().clone())
+    resumed = make([q])
+    resumed.load_state_dict(copy.deepcopy(opt.state_dict()))
+    for key, value in opt.state[p].items():
+        if torch.is_tensor(value):
+            assert resumed.state[q][key].dtype == value.dtype
+            assert torch.equal(resumed.state[q][key], value)
+    for i in range(8):
+        grad = torch.randn(p.shape, generator=g).to(dtype)
+        p.grad, q.grad = grad.clone(), grad.clone()
+        opt.step()
+        resumed.step()
+        assert torch.equal(p, q)
+
+
+def test_resume_rejects_eval_weights():
+    p = torch.nn.Parameter(torch.randn(8, 8))
+    opt = make([p])
+    p.grad = torch.ones_like(p)
+    opt.step()
+    with ScheduleFreeWeights(opt).averaged():
+        with pytest.raises(ValueError, match="raw train-mode"):
+            make([p]).load_state_dict(copy.deepcopy(opt.state_dict()))

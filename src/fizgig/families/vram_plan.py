@@ -670,6 +670,8 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     # for pinned allocator retention, checkpoint copies and CPU conversion.
     # Do not claim a complete RAM peak when the factor census is not exact.
     ema_host_gib = 3 * ema_shadow_gb(shapes, rank) if cpu_ema and inventory is not None and shapes else 0.
+    sf_backup_gib = (ema_shadow_gb(shapes, rank) if str(opt).strip().lower() == "prodigyplus"
+                     and include_adapter and inventory is not None and shapes else 0.)
     # Published upstream peaks are not measured here; budget the observed
     # overhead conservatively rather than counting either experiment as a VRAM saving.
     perf_terms = []
@@ -787,7 +789,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 previews=previews, host_available_gib=host["host_available_gib"],
                 host_total_gib=host["host_total_gib"], direct_pin=quant.pin_swap_requested(),
                 preview_mp=run.get("preview_mp", 1.), calibrated_replay=calibrated_replay,
-                ema_host_gib=ema_host_gib)
+                ema_host_gib=ema_host_gib + sf_backup_gib)
             estimated, assessed = choose_replay_estimate(candidates,
                 Budget(free_gb, host["host_available_gib"], safety, REPLAY_HOST_MARGIN_GIB),
                 # Capacity policy applies to all eligible replay workloads,
@@ -1032,6 +1034,15 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                     reason += f"; modeled CPU EMA and offloaded weights need {need:.2f} GiB"
         else:
             reason += "; EMA host inventory unavailable"
+    if sf_backup_gib:
+        if host_components is None:
+            host_components = {}
+        host_components["schedule_free_backup_gib"] = sf_backup_gib
+        masters = (components or {}).get("host_masters_gib", host_components.get("offloaded_weights_gib", 0.))
+        need = masters + sf_backup_gib
+        if host["host_available_gib"] is not None and need > host["host_available_gib"]:
+            host_fit = False
+            reason += f"; schedule-free export and offloaded weights need {need:.2f} GiB host RAM"
     if (desc.key == "krea2" and str(run.get("compile_blocks") or "").lower() == "on"
             and (run.get("global_replay") or p == "refined_int4" or n > 0)):
         reason += "; experimental compilation peak is not calibrated"

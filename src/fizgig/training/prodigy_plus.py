@@ -772,6 +772,43 @@ class ProdigyPlusScheduleFree(CoreOptimiser):
                         use_orthograd=use_orthograd,
                         use_focus=use_focus)
 
+    def load_state_dict(self, state_dict):
+        """Preserve mixed-precision moments and sliced anchors on resume."""
+        from fizgig.training.optimizer_metadata import validate_prodigy_plus_args
+        groups = state_dict["param_groups"]
+        if len(groups) != len(self.param_groups):
+            raise ValueError("Schedule-Free checkpoint group count mismatch")
+        owners = {}
+        for old, new in zip(groups, self.param_groups):
+            validate_prodigy_plus_args(old)
+            if old.get("train_mode") is not True:
+                raise ValueError("Schedule-Free resume requires raw train-mode weights")
+            if tuple(old.get("optimiser_version", ())) != self.VERSION:
+                raise ValueError("Schedule-Free optimizer checkpoint version mismatch")
+            if len(old["params"]) != len(new["params"]):
+                raise ValueError("Schedule-Free checkpoint parameter count mismatch")
+            owners.update(zip(old["params"], new["params"]))
+        states = state_dict["state"]
+        if set(states) - set(owners):
+            raise ValueError("Schedule-Free checkpoint state ownership mismatch")
+        for key, entry in states.items():
+            if not entry:
+                continue
+            z = entry.get("z")
+            if not torch.is_tensor(z) or z.shape != owners[key].shape or z.dtype != owners[key].dtype:
+                raise ValueError("Schedule-Free checkpoint z layout mismatch")
+        # The base loader normally casts floating states to parameter dtype.
+        # Let it restore metadata, then copy the original mixed-precision
+        # tensors directly rather than allocating a second cast set of moments.
+        metadata = {key: {k: v for k, v in entry.items() if not torch.is_tensor(v)}
+                    for key, entry in states.items()}
+        super().load_state_dict({"param_groups": groups, "state": metadata})
+        for key, entry in states.items():
+            param = owners[key]
+            self.state[param].update({k: value.detach().to(device=param.device, copy=True)
+                                      for k, value in entry.items() if torch.is_tensor(value)})
+        self.parameters_to_process = None
+
     @torch.no_grad()
     def set_train_mode(self, train):
         for group in (g for g in self.param_groups if g['use_schedulefree'] and g['train_mode'] != train):
