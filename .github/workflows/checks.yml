@@ -65,6 +65,7 @@ jobs:
       - name: Optimizer VRAM panel regressions
         run: |
           node checks/test_optimizer_vram_tabs.cjs
+          node checks/test_optimizer_args_memory.cjs
           node checks/test_web_polling_order.cjs
           node checks/test_ui_conservative_lifecycle.cjs
           python -m pytest -q checks/test_console_log.py checks/test_memory_preview_errors.py checks/test_optimizer_preflight.py
