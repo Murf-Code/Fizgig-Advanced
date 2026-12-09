@@ -283,8 +283,6 @@ def available_archive(path):
 
 
 def ensure_local_archive(path):
-    if os.environ.get("FIZGIG_VRAM_CALIBRATION") == "1" and not available_archive(path):
-        raise RuntimeError("Calibration requires an installed Refined INT4 archive; downloads are disabled.")
     """Training-only first-use download of the exact locked release.
 
     The existing fetcher verifies SHA256 before linking Preferences; the
@@ -292,9 +290,10 @@ def ensure_local_archive(path):
     """
     if available_archive(path):
         return str(Path(path).expanduser().resolve())
+    if os.environ.get("FIZGIG_VRAM_CALIBRATION") == "1":
+        raise RuntimeError("Calibration requires an installed Refined INT4 archive; downloads are disabled.")
     from fizgig import user_data
     from fizgig.scripts.fetch_models import fetch_refined_int4, _load_prefs
-    import os
     print("[Refined INT4] Downloading or locating the verified archive before training.", flush=True)
     if not fetch_refined_int4(user_data.MODELS_DIR, user_data.PREFS_FILE):
         raise RuntimeError("Refined INT4 archive download failed; retry or set the verified archive in Preferences.")
