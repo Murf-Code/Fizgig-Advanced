@@ -175,6 +175,12 @@ def is_custom_optimizer(name) -> bool:
 def builtin_optimizer_args(name, raw) -> str:
     """Strip legacy built-in preset tokens; never apply the allowlist to a custom class."""
     key, s = str(name or DEFAULT_OPTIMIZER).strip().lower(), str(raw or "").strip()
+    # Legacy preset migration may remove known foreign keys, but must not
+    # hide malformed or duplicate arguments before form/launch validation.
+    try:
+        parse_optimizer_args(s)
+    except ValueError:
+        return s
     if (key not in _CATALOG and key != "adamw8bit_me") or key == "puresoap":
         return s
     if key != "prodigy":

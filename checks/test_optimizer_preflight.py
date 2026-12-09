@@ -124,3 +124,23 @@ def test_preset_optimizer_change_does_not_inherit_previous_args(inputs):
     assert "__opt_args" not in form.to_preset(desc, values)
     assert "__opt_args" not in form.inputs(desc, values, models={}, python="python", repo_dir=".",
                                              image_folder="", cache_root="", samples_dir="")
+
+
+@pytest.mark.parametrize("raw,problem", [
+    ("momentum=", "complete key=value"),
+    ("magnitude_scale=2 magnitude_scale=3", "duplicate optimizer arg"),
+    ("d_coef=1 d_coef=2", "duplicate optimizer arg"),
+])
+def test_legacy_stripping_cannot_hide_invalid_arguments(inputs, raw, problem):
+    from fizgig.training.optimizer_metadata import builtin_optimizer_args, lora_optimizer_problem
+    desc, build = inputs
+    assert builtin_optimizer_args("adamw", raw) == raw
+    assert problem in lora_optimizer_problem("adamw", raw)
+    values, st = build("adamw", raw)
+    assert problem in form.state(desc, values)["notes"]["OPTIMIZER_ARGS"]
+    plan = launch.plan(desc, st)
+    assert any(problem in issue for issue in plan.problems)
+    assert not plan.stages
+    parameter = torch.nn.Parameter(torch.ones(4, 4))
+    with pytest.raises(ValueError, match=problem):
+        create_optimizer("adamw", [parameter], .001, raw)
