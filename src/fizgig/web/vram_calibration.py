@@ -200,7 +200,7 @@ def _common():
             "ENABLE_CACHE":True, "ENABLE_BUCKET":True, "BUCKET_NO_UPSCALE":True,
             "SAMPLE_ENABLED":True, "SAMPLE_AT_FIRST":False, "SAMPLE_EVERY_N_EPOCHS":"1",
             "SAMPLE_PROMPT":"an abstract composition of colorful geometric shapes",
-            "SAMPLE_WIDTH":"1024", "SAMPLE_HEIGHT":"1024", "SAMPLE_STEPS":"10",
+            "SAMPLE_WIDTH":"1024", "SAMPLE_HEIGHT":"1024", "SAMPLE_STEPS":"10", "SAMPLE_SEED":"1234",
             "SAMPLE_CFG_SCALE":"1.0", "SAMPLE_LATER":False,
             "VALIDATION_LOSS":False, "VALIDATION_HOLDOUT":False,
             "BEST_CHECKPOINT_MODE":"Off", "ADAPTIVE_LR":False,
@@ -219,6 +219,9 @@ def estimate(cases):
             speed *= 1.2
         low += IMAGES*speed + 55
         high += IMAGES*speed*2.0 + 180
+        if v.get("SAMPLE_AT_FIRST"):
+            low += 10
+            high += 60
     return {"low_minutes":round(low/60), "high_minutes":round(high/60),
             "assumption":"4070 Ti reference, 4.5 s/image; 55–180 s fixed overhead/run; OOM and cold caches vary"}
 
@@ -231,7 +234,10 @@ def begin(families, *, hardware=None, revision=None):
         folder.mkdir(parents=True, exist_ok=False)
         generate_dataset(folder / "dataset")
         cases = []
-        for desc in families:
+        # Start with the Krea 2 reference when available: the sampling and
+        # gradient regression was observed on that family. Keep all other
+        # families in their original registry order.
+        for desc in sorted(families, key=lambda d: d.key != "krea2"):
             matrix = krea_matrix() if desc.key == "krea2" else other_matrix(desc)
             for label, changes in matrix:
                 i = len(cases)+1
@@ -239,6 +245,8 @@ def begin(families, *, hardware=None, revision=None):
                 ident = f"{sid}:{i}"
                 out = folder / "outputs" / lora
                 values = {**_common(), **changes, "LORA_NAME":lora, "LORA_OUTPUT_DIR":str(out), MARKER:ident}
+                if i == 1:
+                    values.update(SAMPLE_ENABLED=True, SAMPLE_AT_FIRST=True, SAMPLE_EVERY_N_EPOCHS="1")
                 cases.append(dict(id=ident, lora=lora, family=desc.key, label=label, values=values,
                                   image_folder=str(folder/"dataset"), output_dir=str(out), status="queued"))
         if not cases:

@@ -25,6 +25,10 @@ def test_calibration_matrix_and_report(tmp_path, monkeypatch):
     assert all(c["values"]["MAX_TRAIN_EPOCHS"]=="1" and not c["values"]["SAVE_STATE"] for c in cases)
     assert info["estimate"]["high_minutes"] > info["estimate"]["low_minutes"] > 0
     one=cases[0]
+    assert one["family"] == "krea2" and one["values"]["OPTIMIZER_TYPE"] == "muon_me"
+    assert one["values"]["SAMPLE_ENABLED"] and one["values"]["SAMPLE_AT_FIRST"]
+    assert one["values"]["SAMPLE_EVERY_N_EPOCHS"] == "1" and one["values"]["SAMPLE_SEED"] == "1234"
+    assert not any(c["values"]["SAMPLE_AT_FIRST"] for c in cases[1:])
     assert cal.is_case(one["values"])
     assert not cal.is_case({**one["values"],"LORA_NAME":"someone-else"})
     path=tmp_path/"trainer.log"
@@ -98,3 +102,16 @@ def test_stress_guard_requires_fit_and_extra_headroom():
     assert cal.stress_pressure_reason(10*g,12*g,3*g,0) is None
     assert cal.stress_pressure_reason(int(11.3*g),12*g,2*g,None) is None
     assert cal.stress_pressure_reason(0,0) is None
+
+
+def test_first_case_samples_and_prioritizes_krea2(tmp_path, monkeypatch):
+    monkeypatch.setattr(cal,"root",lambda:tmp_path)
+    monkeypatch.setattr(cal,"generate_dataset",lambda p:p.mkdir())
+    other=SimpleNamespace(key="sdxl",precisions=["bf16"],precision_labels={})
+    cases,_=cal.begin([other,SimpleNamespace(key="krea2")])
+    assert cases[0]["family"] == "krea2"
+    assert cases[0]["values"]["SAMPLE_AT_FIRST"]
+    assert [c["family"] for c in cases[-2:]] == ["sdxl","sdxl"]
+    assert sum(bool(c["values"]["SAMPLE_AT_FIRST"]) for c in cases) == 1
+    cases,_=cal.begin([other])
+    assert cases[0]["values"]["SAMPLE_AT_FIRST"] and not cases[1]["values"]["SAMPLE_AT_FIRST"]

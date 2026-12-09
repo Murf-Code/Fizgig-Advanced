@@ -4434,6 +4434,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
 
     last_gn = [None]
     zero_grad_streak = [0]
+    calibration_gradients = os.environ.get("FIZGIG_VRAM_CALIBRATION") == "1"
+    calibration_grad_updates = [0]
     # A step's numbers (its loss, each picture's loss, the grad norm) reach the CPU one step late: copied without
     # waiting (the caching host allocator gives a pinned buffer) and read at the next step's record point, by when
     # the GPU has finished them. Reading them at once (.item(), float()) made the CPU wait for the GPU at the end of
@@ -4479,6 +4481,13 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
 
     def _gn_done(gn, clip):
         last_gn[0] = float(gn)             # the run card's Grad norm
+        if calibration_gradients:
+            calibration_grad_updates[0] += 1
+            # This callback runs after the optimizer norm has been read back;
+            # use an update ordinal rather than the asynchronously advancing batch counter.
+            logger.info("[calibration-json] %s", json.dumps({"event":"gradient",
+                "update":calibration_grad_updates[0],"grad_norm":float(gn),
+                "finite":math.isfinite(float(gn)),"nonzero":math.isfinite(float(gn)) and float(gn) != 0.}))
         if desc.key == "krea2" and ftr is None and global_replay and not slider:
             zero_grad_streak[0] = zero_grad_streak[0] + 1 if gn == 0.0 else 0
             if zero_grad_streak[0] >= 8:
