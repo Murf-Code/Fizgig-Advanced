@@ -385,11 +385,12 @@ T.train_family("zimage", "x", cfg, out, "t", network_dim=4, network_alpha=4,
 
 @pytest.mark.parametrize("accum", [1, 2, 4, 8])
 @pytest.mark.parametrize("frac", [.375, .625])
-def test_shared_scheduler_uneven_split(tiny, tmp_path, monkeypatch, accum, frac):
+@pytest.mark.parametrize("helper_returns", [True, False])
+def test_shared_scheduler_uneven_split(tiny, tmp_path, monkeypatch, accum, frac, helper_returns):
     """Measure the actual lead scheduler with an uneven eight-image split.
 
-    Known count drift is explicitly reported as xfail, not a successful parity
-    check. Unexpected failures (including transport failures) still fail.
+    The global schedule must match a full-dataset run even when a helper
+    fails and its images are caught up locally. Preserve local optimizer cadence.
     """
     import math
     from pathlib import Path
@@ -407,15 +408,26 @@ def test_shared_scheduler_uneven_split(tiny, tmp_path, monkeypatch, accum, frac)
             local_steps.append(data["steps"])
         if Path(path).name == "job.json":
             folder = Path(path).parent
-            initial = load_file(str(folder / "start.safetensors"))
-            save_file({k: torch.zeros_like(v) for k, v in initial.items()},
-                      str(folder / "theirs.safetensors"))
+            if helper_returns:
+                initial = load_file(str(folder / "start.safetensors"))
+                save_file({k: torch.zeros_like(v) for k, v in initial.items()},
+                          str(folder / "theirs.safetensors"))
+            else:
+                write_json(str(folder / "failed.json"), {"reason": "fixture"})
     monkeypatch.setattr(T, "_write_json", transport)
     build = T._step_scheduler
-    schedules = []
+    schedules, optimizer_positions, clock_positions = [], [], []
     def record(*args, **kwargs):
         scheduler = build(*args, **kwargs)
         schedules.append(scheduler)
+        scheduler.optimizer.register_step_pre_hook(
+            lambda *_: optimizer_positions.append(scheduler.last_epoch))
+        original_step = scheduler.step
+        def clock_step(*a, **k):
+            result = original_step(*a, **k)
+            clock_positions.append(scheduler.last_epoch)
+            return result
+        scheduler.step = clock_step
         return scheduler
     monkeypatch.setattr(T, "_step_scheduler", record)
     assert _run(T, str(one), out, max_train_epochs=2, save_every_n_epochs=2,
@@ -424,7 +436,11 @@ def test_shared_scheduler_uneven_split(tiny, tmp_path, monkeypatch, accum, frac)
     assert len(schedules) == 1 and local_steps == [2 * (8 - round(8 * frac))]
     actual = schedules[0].last_epoch
     expected = 2 * math.ceil(8 / accum)
-    historical = 2 * math.ceil((8 - round(8 * frac)) / accum) + (2 * round(8 * frac)) // accum
-    if actual == historical and actual != expected:
-        pytest.xfail(f"Known shared scheduler drift: {actual} vs {expected} global updates")
     assert actual == expected
+    assert clock_positions == list(range(1, expected + 1))
+    local = 2 * math.ceil((8 - round(8 * frac)) / accum)
+    catchup = 0 if helper_returns else math.ceil(2 * round(8 * frac) / accum)
+    assert len(optimizer_positions) == local + catchup
+    assert optimizer_positions == sorted(optimizer_positions)
+    assert all(0 <= pos < expected for pos in optimizer_positions[:local])
+    assert optimizer_positions[local:] == [expected] * catchup
