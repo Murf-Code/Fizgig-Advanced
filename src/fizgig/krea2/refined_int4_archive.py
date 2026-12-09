@@ -115,7 +115,7 @@ def pin_launch(values, models, *, allow_download=False):
     """
     values = dict(values)
     label = str(values.get("FAMILY_PRECISION") or "").strip()
-    manual = label == "Refined INT4"
+    manual = label.lower() in ("refined int4", "refined_int4")
     automatic = not label or label.lower().startswith("auto")
     if not manual and not automatic:
         values.pop(PIN_KEY, None)
@@ -158,8 +158,8 @@ def pinned_models(family, values):
     pin = values.get(PIN_KEY)
     if pin is None:
         return {}
-    label = str(values.get("FAMILY_PRECISION") or "")
-    p = ("refined_int4" if label == "Refined INT4" else
+    label = str(values.get("FAMILY_PRECISION") or "").strip().lower()
+    p = ("refined_int4" if label in ("refined int4", "refined_int4") else
          "auto" if not label or label.lower().startswith("auto") else None)
     if (family != "krea2" or not isinstance(pin, dict)
             or p is None or pin.get("precision") != p
