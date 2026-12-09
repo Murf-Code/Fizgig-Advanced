@@ -27,6 +27,10 @@ jobs:
           export EXP=2f41498ca986e2ec825dca99db52562c75a414f6
           export REPORT="$RUNNER_TEMP/caption-integration"
           mkdir -p "$REPORT/conflicts"
+          # Snapshot the focused regression overlay before detaching to WIP.
+          # It changes only tests for the assembled Caption Workbench.
+          overlay="$RUNNER_TEMP/caption_rehearsal_test_overlay.diff"
+          python -c 'import json, sys; sys.stdout.write("".join(json.load(sys.stdin)))' < checks/caption_rehearsal_test_overlay.json > "$overlay"
           git checkout --detach "$WIP"
           python - <<'PY'
           import os, pathlib, subprocess, tempfile, json
@@ -154,6 +158,8 @@ jobs:
           for path, state in results.items():
               print(f"{state}: {path}")
           PY
+          git apply --check "$overlay"
+          git apply "$overlay"
           git add -A
           git diff --cached --binary > "$REPORT/clean-candidate.patch"
           git diff --cached --check
