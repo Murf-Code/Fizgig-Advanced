@@ -3665,6 +3665,22 @@ function renderTotalVram(host, plan) {
     advanced.append(el("div",{class:"optimizer-vram-sub",text:"Matched replay estimate: both precisions use the native training reference; Refined INT4 adjusts for paired reserved-memory observations and resident weight bytes. Not a measured dedicated-memory peak. Training display excludes preview-only allowances."}));
     if (plan.runtime_allowance_gib > 0) advanced.append(el("div",{class:"optimizer-vram-sub",text:fmt(plan.runtime_allowance_gib)+" unmeasured device allowance retained in conservative launch model, not an additional measured allocation."}));
   }
+  const portable = plan.portable_memory_reference;
+  if (portable?.advisory_only && Number.isFinite(portable.source_reserved_peak_gib) &&
+      Number.isFinite(portable.source_device_peak_gib) && Number.isFinite(portable.source_card_gib)) {
+    advanced.append(el("div",{class:"optimizer-vram-sub",text:
+      "Comparable measured workload ("+portable.source_gpu+", "+fmt(portable.source_card_gib)+"): "+
+      fmt(portable.source_reserved_peak_gib)+" allocator reserved; "+fmt(portable.source_device_peak_gib)+
+      " source device peak ("+portable.timed_steps+" timed steps)."}));
+    if (Number.isFinite(portable.target_allocator_headroom_gib)) {
+      const h = portable.target_allocator_headroom_gib;
+      advanced.append(el("div",{class:"optimizer-vram-sub",text:
+        "Destination allocator-only comparison: "+fmt(Math.abs(h))+(h >= 0 ? " remaining" : " short")+
+        " after the configured margin. Runtime overhead and actual cached shapes are unverified."}));
+    }
+    advanced.append(el("div",{class:"optimizer-vram-sub",text:
+      "Portable reference only: no verified swap/compile resolution or per-block savings; the launch estimate and Auto placement are unchanged."}));
+  }
   if (launchWarning) advanced.append(el("div",{class:"optimizer-vram-sub",text:launchWarning}));
   const keys = (S.fam?.form?.sections || []).flatMap(s=>s.rows || []).filter(Boolean).map(r=>r.key);
   const actions = vramReductionActions(plan,c,S.values,keys);
