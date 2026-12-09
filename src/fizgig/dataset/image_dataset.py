@@ -6,7 +6,6 @@ assembly.
 
 from concurrent.futures import ThreadPoolExecutor
 import glob
-from importlib.util import find_spec
 import math
 import os
 import random
@@ -26,6 +25,7 @@ from PIL import Image
 import cv2
 
 from fizgig.dataset import compact_text
+from fizgig.dataset.picture_formats import CORE_EXTENSIONS, training_extensions
 from fizgig.dataset.masks import (SEG_AREAS, element_map, face_box, folder_names, is_mask_file, load_element,
                                   load_face, load_mask, mask_for_stem, mask_problem)
 from fizgig.utils.safetensors import mem_eff_save_file, MemoryEfficientSafeOpen
@@ -46,19 +46,9 @@ logging.basicConfig(level=logging.INFO)
 # Constants
 # ---------------------------------------------------------------------------
 
-IMAGE_EXTENSIONS = [
-    ".png", ".jpg", ".jpeg", ".webp", ".bmp",
-    ".PNG", ".JPG", ".JPEG", ".WEBP", ".BMP",
-    ".avif", ".AVIF",
-]
-
-if find_spec("jxlpy") is not None:
-    from jxlpy import JXLImagePlugin  # noqa: F401
-    IMAGE_EXTENSIONS.extend([".jxl", ".JXL"])
-
-if find_spec("pillow_jxl") is not None:
-    import pillow_jxl  # noqa: F401
-    IMAGE_EXTENSIONS.extend([".jxl", ".JXL"])
+IMAGE_EXTENSIONS = [*CORE_EXTENSIONS, *(e.upper() for e in CORE_EXTENSIONS)]
+for _suffix in training_extensions()[len(CORE_EXTENSIONS):]:
+    IMAGE_EXTENSIONS.extend((_suffix, _suffix.upper()))
 
 # Video clips, MiniMax H3 only — passed in per-dataset rather than added to IMAGE_EXTENSIONS, so
 # a stray .mp4 in a Klein or Krea 2 folder is still ignored rather than handed to PIL. Declared

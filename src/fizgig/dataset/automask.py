@@ -48,7 +48,6 @@ KINDS = {
     "background": "Just the background, not the people",
 }
 BACKGROUND, HAIR, BODY, FACE, CLOTHES, OTHER = range(6)
-_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
 
 
 def available():
@@ -162,9 +161,13 @@ def keep_figure(mask, person, faces, keep):
 
 
 def pictures(folder):
+    """Every training-readable still format, excluding existing masks."""
+    from fizgig.dataset.picture_formats import training_extensions
+    exts = training_extensions()
     names = folder_names(folder)
     return sorted(os.path.join(folder, real) for low, real in names.items()
-                  if os.path.splitext(low)[1] in _IMAGE_EXTS and not is_mask_file(low))
+                  if os.path.splitext(low)[1] in exts and not is_mask_file(low)
+                  and os.path.isfile(os.path.join(folder, real)))
 
 
 def make_folder(folder, kind, models_dir, *, overwrite=False, subject=None, detector=None, log=print,

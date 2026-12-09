@@ -48,7 +48,7 @@ jobs:
         run: python -m pytest --durations=10 -q checks/test_model_files.py checks/test_refined_int4_archive.py checks/test_web_legacy_resume.py checks/test_startup_offer.py
       - name: Watermark detector installation safety and UI wiring
         run: |
-          python -m pytest --durations=10 -q checks/test_watermark_install.py checks/test_detector_import.py checks/test_prep_progress.py checks/test_wm_only_masks.py checks/test_prep_folders.py checks/test_prep_output_places.py
+          python -m pytest --durations=10 -q checks/test_watermark_install.py checks/test_detector_import.py checks/test_prep_progress.py checks/test_wm_only_masks.py checks/test_prep_folders.py checks/test_prep_output_places.py checks/test_image_prep_avif.py
           node --check src/fizgig/web/static/app.js
           node checks/test_prep_glass_editor.cjs
       - name: Optimizer VRAM panel regressions

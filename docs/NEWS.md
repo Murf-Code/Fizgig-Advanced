@@ -1,5 +1,9 @@
 # Fizgig news
 
+## Fizgig Advanced development (unreleased)
+
+**AVIF in Image Prep.** Mask making, Detail Crops, and Resize/Convert now include AVIF images. They preserve the existing mask/caption and source-file rules. Adapted from Peter Neill ([@shootthesound](https://github.com/shootthesound)) in upstream Fizgig: [masks](https://github.com/shootthesound/Fizgig/commit/74c337df), [detail crops](https://github.com/shootthesound/Fizgig/commit/05a73a51), and [resize/convert](https://github.com/shootthesound/Fizgig/commit/3c3e95c8).
+
 ## 17 Nov 2026: Royale renders part of a run, and Gizmo's crop box follows the mouse
 
 **LoRA Royale renders part of a run.** **Epochs from ... to ...** renders the stretch around an epoch you liked, and a finished run's folder lists its epochs again.
