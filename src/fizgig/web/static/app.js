@@ -2808,13 +2808,28 @@ function isVesper(values) {
 function optimizerDisplayValue(values) {
   return isVesper(values) ? "vesper_me" : String(values.OPTIMIZER_TYPE ?? "");
 }
+// Remember the entire argument string for each optimizer, including custom classes.
+ // Vesper shares a trainer key with LoRA-TSD but must have its own UI recipe.
+function rememberOptimizerArgs(values) {
+  const key = optimizerDisplayValue(values);
+  if (!key) return;
+  const held = {...(values.__opt_args || {})};
+  Object.defineProperty(held, key, {value: String(values.OPTIMIZER_ARGS || ""), enumerable: true,
+    configurable: true, writable: true});
+  values.__opt_args = held;
+}
+function rememberedOptimizerArgs(values, key) {
+  const held = values.__opt_args;
+  return held && Object.hasOwn(held, key) && typeof held[key] === "string" ? held[key] : undefined;
+}
 function pickVesper() {
   // Preserve the canonical WIP recipe for existing checkpoints, planner, queue and CLI.
   // Suggest a starting LR and retain the user’s Adaptive LR choice; do not change model/rank/seed settings.
   if (String(S.values.RESUME_TRAINING || "").trim()) {
     syncInputs(["OPTIMIZER_TYPE"]); return;
   }
-  const values = {OPTIMIZER_TYPE:"lora_tsd", OPTIMIZER_ARGS:VESPER_ARGS, LEARNING_RATE:"0.005",
+  rememberOptimizerArgs(S.values);
+  const values = {OPTIMIZER_TYPE:"lora_tsd", OPTIMIZER_ARGS:rememberedOptimizerArgs(S.values,"vesper_me") ?? VESPER_ARGS, LEARNING_RATE:"0.005",
     FAMILY_EMA:"0.98 (recommended)", KREA2_SELECTIVE_COMPENSATION:false,
     VALIDATION_EARLY_STOP:false, STAGE_MP:"Off",
     GRADIENT_ACCUMULATION:"1", MAX_GRAD_NORM:"0", LR_SCHEDULER:"constant", LR_WARMUP_STEPS:"0"};
@@ -2887,6 +2902,7 @@ function onValue(r, val) {
   if (r.key === "OPTIMIZER_TYPE" && val === "vesper_me") { pickVesper(); return; }
   const wasVesper = r.key === "OPTIMIZER_TYPE" && isVesper(S.values);
   const prev = S.values[r.key];
+  if (r.key === "OPTIMIZER_TYPE" && (prev !== val || wasVesper)) rememberOptimizerArgs(S.values);
   S.values[r.key] = val;
   if (BUCKET_MODE_KEYS.includes(r.key)) {
     normalizeBucketModes(r.key);
@@ -2909,7 +2925,10 @@ function onValue(r, val) {
     const opt = String(val || "").trim().toLowerCase();
     const prevOpt = String(prev || "").trim().toLowerCase();
     const wasProdigy = prevOpt === "prodigy", wasMuon = ["muon", "muon_me"].includes(prevOpt);
-    let curArgs = wasVesper ? "" : String(S.values.OPTIMIZER_ARGS || "").trim();
+    const switched = prev !== val || wasVesper;
+    const remembered = switched ? rememberedOptimizerArgs(S.values, String(val || "")) : undefined;
+    // On first selection use only this optimizer’s defaults, never the previous recipe.
+    let curArgs = switched ? "" : String(S.values.OPTIMIZER_ARGS || "").trim();
     if (opt !== "prodigy") curArgs = stripProdigyArgs(curArgs);
     if (!["muon", "muon_me"].includes(opt)) curArgs = stripMuonArgs(curArgs);
     if (!["muon_me", "polaris_me"].includes(opt)) curArgs = _stripOptKeys(curArgs, "", new Set(["chunk_memory_mib"]));
@@ -2980,6 +2999,10 @@ function onValue(r, val) {
         touched.push("OPTIMIZER_ARGS");
       }
       if (touched.length) syncInputs(touched);
+    }
+    if (switched && remembered !== undefined) {
+      S.values.OPTIMIZER_ARGS = remembered;
+      syncInputs(["OPTIMIZER_ARGS"]);
     }
   }
   if (!ctxIsLiveRun()) { /* the form isn't the run training: nothing of it goes to that run's previews */ }
