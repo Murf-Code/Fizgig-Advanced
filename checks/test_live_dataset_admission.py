@@ -224,3 +224,34 @@ def test_recovered_image_removal_does_not_hide_restored_source(tmp_path):
     assert "old" not in watch.removed_keys
     assert "old" not in watch.stale_image_keys
     assert not path.exists()
+
+
+def test_new_paired_image_reference_changed_during_encoding_is_not_admitted(tmp_path):
+    root, ds, watch = live_setup(tmp_path)
+    before = tmp_path / "before"
+    before.mkdir()
+    ds.control_directory = str(before)
+    ds.has_control = True
+    watch.driver.supports_references = True
+    Image.new("RGB", (256,256), "red").save(before / "old.png")
+    Image.new("RGB", (256,256), "red").save(before / "new.png")
+    Image.new("RGB", (256,256), "orange").save(root / "new.png")
+    watch.driver.text_hook = lambda: Image.new("RGB", (256,256), "green").save(before / "new.png")
+    watch._admit_new_images(1, None, torch.device("cpu"), False)
+    assert not ds.batch_manager.live_pools
+    assert watch._unscheduled_inputs() == ["new"]
+    watch.driver.text_hook = None
+    watch._admit_new_images(2, None, torch.device("cpu"), False)
+    assert "new" in {item.item_key for item in ds.batch_manager.live_pools[(256,256)]}
+
+
+def test_atomic_replacement_with_same_size_and_mtime_is_detected(tmp_path):
+    root, ds, watch = live_setup(tmp_path)
+    old = root / "old.txt"
+    stat = old.stat()
+    replacement = root / "replacement.txt"
+    replacement.write_text("new concept")
+    assert replacement.stat().st_size == stat.st_size
+    os.utime(replacement, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    os.replace(replacement, old)
+    assert watch._scan_sources() == ({}, {"old":"new concept"})

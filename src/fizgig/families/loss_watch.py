@@ -104,6 +104,16 @@ def _tag_settings(group):
     return out
 
 
+def _source_generation(path):
+    """Stat identity for the source generation actually read by an encoder."""
+    try:
+        st = os.stat(path)
+        return (os.path.realpath(path), st.st_size, st.st_mtime_ns,
+                st.st_ctime_ns, st.st_dev, st.st_ino)
+    except FileNotFoundError:
+        return ("", 0, 0, 0, 0, 0)
+
+
 def _items(group):
     """item_key -> ItemInfo over every watched training bucket (not the regularisation set's: its pictures are an
     anchor at their own fixed LR, never judged, throttled, excluded or recaptioned)."""
@@ -312,6 +322,8 @@ class Watch:
         prepared = []
         for ds, key, source, cap_path in candidates[:64]:
             try:
+                source_stat = _source_generation(source)
+                cap_stat = _source_generation(cap_path)
                 im = open_upright(source)
                 if im.mode not in ("RGB", "RGBA"):
                     im = im.convert("RGB")
@@ -344,12 +356,11 @@ class Watch:
                         item.mask_path = mask
                 self._owner_dataset(key)  # initialize the owner map before adding this entry
                 self._owner_cache[key] = ds
+                ref_stat = tuple(_source_generation(p) for p in self._reference_paths(key, source))
                 references = (self._reference_images(key, source, bucket)
                               if getattr(ds, "has_control", False) else [])
                 item.control_content = references or None
-                source_stat = (os.stat(source).st_size, os.stat(source).st_mtime_ns)
-                cap_stat = (os.stat(cap_path).st_size, os.stat(cap_path).st_mtime_ns) if cap_path and os.path.isfile(cap_path) else None
-                prepared.append((ds, key, source, cap_path, item, im, references, source_stat, cap_stat))
+                prepared.append((ds, key, source, cap_path, item, im, references, source_stat, cap_stat, ref_stat))
             except Exception:
                 logger.warning("[live-dataset] cannot prepare new image %s", key, exc_info=True)
         if not prepared:
@@ -359,12 +370,13 @@ class Watch:
                          ("live park cleanup", lambda: (gc.collect(), torch.cuda.empty_cache()))])
         latent_prepared = []
         admitted = []
+        admitted_generations = {}
         try:
             vae = self.driver.load_vae(self.vae_path, device)
             try:
                 with torch.no_grad():
                     for row in prepared:
-                        ds, key, source, cap_path, item, image, refs, source_stat, cap_stat = row
+                        ds, key, source, cap_path, item, image, refs, source_stat, cap_stat, ref_stat = row
                         scratch = copy.copy(item)
                         scratch.latent_cache_path += ".live-update"
                         try:
@@ -401,24 +413,25 @@ class Watch:
                 (reference if ref_text else plain).append(row)
 
             def activate(row, condition, refs_text=""):
-                ds, key, source, cap_path, item, _image, _refs, source_stat, cap_stat = row
-                original = os.stat(source)
-                now = (original.st_size, original.st_mtime_ns)
-                caption_now = (os.stat(cap_path).st_size, os.stat(cap_path).st_mtime_ns) if cap_path and os.path.isfile(cap_path) else None
-                if now != source_stat or caption_now != cap_stat:
-                    raise ValueError("Source or caption changed while encoding; will retry next boundary")
+                ds, key, source, cap_path, item, _image, _refs, source_stat, cap_stat, ref_stat = row
+                def validate_sources():
+                    if (_source_generation(source) != source_stat or
+                            _source_generation(cap_path) != cap_stat or
+                            tuple(_source_generation(p) for p in self._reference_paths(key, source)) != ref_stat):
+                        raise ValueError("Source, caption or reference changed while encoding; will retry next boundary")
+                validate_sources()
                 text_tmp = copy.copy(item)
                 text_tmp.text_encoder_output_cache_path += ".live-update"
                 try:
                     _save_live_text(self.driver.description, text_tmp, condition,
                                     refs=refs_text, encoder=cache.encoder_stamp(
                                         self.te_path, strict=self.driver.description.arch_id == "krea2drv"))
-                    if _refs and (not all(os.path.isfile(p) for p in self._reference_paths(key, source))):
-                        raise ValueError("Reference removed during new-image encoding")
+                    validate_sources()
                     os.replace(item.latent_cache_path + ".live-update", item.latent_cache_path)
                     os.replace(text_tmp.text_encoder_output_cache_path, item.text_encoder_output_cache_path)
                     if ds.batch_manager.add_live_item(tuple(item.bucket_size), item, ds.num_repeats):
                         admitted.append(key)
+                        admitted_generations[key] = (source_stat, cap_stat, cap_path, ref_stat)
                         if self.folder_weights is not None and float(getattr(ds, "loss_weight", 1.0)) != 1.0:
                             self.folder_weights[key] = float(ds.loss_weight)
                         logger.info("[live-dataset] epoch %s: admitted new image %s (fixed steps/epoch)", epoch, key)
@@ -472,8 +485,9 @@ class Watch:
             # Baseline ONLY newly admitted keys. Rebaselining existing keys could
             # erase an edit made while the encoder was occupied.
             if admitted:
-                fresh = self._source_state()
-                self._source_snapshot.update({k: fresh[k] for k in admitted if k in fresh})
+                # Record the generation that was encoded, not a later stat
+                # which might already describe a different source.
+                self._source_snapshot.update(admitted_generations)
         finally:
             for row in latent_prepared:
                 _remove(row[4].latent_cache_path + ".live-update")
@@ -740,14 +754,8 @@ class Watch:
             folder = folder or os.path.dirname(source) or self.image_dir or ""
             caption_ext = getattr(ds, "caption_extension", None) or self.caption_ext
             caption = os.path.splitext(source)[0] + caption_ext if source else os.path.join(folder, stem + caption_ext)
-            def stamp(path):
-                try:
-                    st = os.stat(path)
-                    return (os.path.realpath(path), st.st_size, st.st_mtime_ns)
-                except OSError:
-                    return ("", 0, 0)
-            refs = tuple(stamp(p) for p in self._reference_paths(key, source, ref_listings)) if source else ()
-            seen[str(key)] = (stamp(source), stamp(caption), caption, refs)
+            refs = tuple(_source_generation(p) for p in self._reference_paths(key, source, ref_listings)) if source else ()
+            seen[str(key)] = (_source_generation(source), _source_generation(caption), caption, refs)
         return seen
 
     def _scan_sources(self):
@@ -1106,10 +1114,10 @@ class Watch:
                         if paired and not getattr(self.driver, "supports_references", False) \
                                 and self.driver.description.key != "minimax":
                             raise ValueError("The driver cannot live-refresh paired references")
-                        def signature(paths):
-                            return tuple((p, os.stat(p).st_size, os.stat(p).st_mtime_ns) for p in paths)
-                        inputs = [source] + (self._reference_paths(k, source) if paired else [])
-                        fingerprint = signature(inputs)
+                        def signature():
+                            paths = [source] + (self._reference_paths(k, source) if paired else [])
+                            return tuple(_source_generation(p) for p in paths)
+                        fingerprint = signature()
                         with torch.no_grad():
                             upright = open_upright(source)
                             new_source_size = upright.size
@@ -1137,7 +1145,7 @@ class Watch:
                                 cache.save_latents(self.driver.description, scratch, encoded,
                                                    encoded_controls,
                                                    vae_encoder=cache.vae_stamp(self.vae_path, strict=self.driver.description.arch_id == "krea2drv"))
-                                if signature(inputs) != fingerprint:
+                                if signature() != fingerprint:
                                     raise ValueError("Source or reference changed during live VAE encoding")
                                 os.replace(scratch.latent_cache_path, new_cache)
                                 item.latent_cache_path = new_cache
