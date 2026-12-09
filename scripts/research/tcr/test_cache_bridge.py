@@ -73,7 +73,7 @@ def run():
             assert resumed.build(encode, te, compact=True) == 0
             # Normal variant generation replaces planned metadata only through
             # its ordinary explicit writer, and never trusts planned reuse.
-            tv.write_variants(encode, te, tv.TagSettings.from_params(shuffle=True, variants=2), arch=arch)
+            tv.write_variants(encode, te, base, tv.TagSettings.from_params(shuffle=True, variants=2), arch=arch)
             raises(lambda: resumed.choose(te, 1))
             raises(lambda: resumed.build(encode, te))
             results.append({"architecture": arch, "epochs": len(seq), "new_encodings": 2,
