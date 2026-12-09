@@ -729,6 +729,79 @@ const CaptionStudioViz = (() => {
     }
     return hue===null?value:"h"+Math.round(((hue%360+360)%360)/45)%8;
   }
+  // Two-level attribute-constrained layout: compact color neighborhoods,
+  // then pack their enclosing disks. Caption affinity supplies the local
+  // ordering and the relative placement of the neighborhood centers.
+  function clusterColorLayout(nodes,radii,keys,strands){
+    const groups=new Map(),membership=[];
+    nodes.forEach((n,i)=>{
+      const key=keys[i];
+      if(!groups.has(key))groups.set(key,{key,rows:[],x:0,y:0});
+      const g=groups.get(key);g.rows.push({i,r:radii[i],x:n.x,y:n.y});membership[i]=g;
+      g.x+=n.x;g.y+=n.y;
+    });
+    if(groups.size<2)return;
+    const buckets=[...groups.values()];
+    // Preserve the within-color ordering of the graph embedding, with
+    // a collision relaxation after compressing its original footprint.
+    for(const g of buckets){
+      g.x/=g.rows.length;g.y/=g.rows.length;
+      for(const n of g.rows){n.x=(n.x-g.x)*.55;n.y=(n.y-g.y)*.55;}
+      for(let pass=0;pass<96;pass++){
+        let worst=0;
+        for(let i=0;i<g.rows.length;i++)for(let j=i+1;j<g.rows.length;j++){
+          const a=g.rows[i],b=g.rows[j],dx=b.x-a.x,dy=b.y-a.y,d=Math.hypot(dx,dy);
+          const overlap=a.r+b.r+16-d;
+          if(overlap<=0)continue;
+          const ux=d?dx/d:1,uy=d?dy/d:0;
+          a.x-=ux*overlap/2;a.y-=uy*overlap/2;b.x+=ux*overlap/2;b.y+=uy*overlap/2;
+          worst=Math.max(worst,overlap);
+        }
+        if(worst<.05)break;
+      }
+      let stretch=1;
+      for(let i=0;i<g.rows.length;i++)for(let j=i+1;j<g.rows.length;j++){
+        const a=g.rows[i],b=g.rows[j],d=Math.hypot(a.x-b.x,a.y-b.y);
+        if(d>0)stretch=Math.max(stretch,(a.r+b.r+16)/d);
+      }
+      const left=Math.min(...g.rows.map(n=>n.x*stretch-n.r)),right=Math.max(...g.rows.map(n=>n.x*stretch+n.r));
+      const top=Math.min(...g.rows.map(n=>n.y*stretch-n.r)),bottom=Math.max(...g.rows.map(n=>n.y*stretch+n.r));
+      for(const n of g.rows){n.x=n.x*stretch-(left+right)/2;n.y=n.y*stretch-(top+bottom)/2;}
+      g.r=Math.max(...g.rows.map(n=>Math.hypot(n.x,n.y)+n.r));
+    }
+    // Place large neighborhoods first. Score tangent candidates by
+    // compactness and by the weighted caption links to placed groups.
+    const links=new Map(buckets.map(g=>[g,new Map()]));
+    for(const {i,j,weight} of strands.values()){
+      const a=membership[i],b=membership[j];if(a===b)continue;
+      links.get(a).set(b,(links.get(a).get(b)||0)+weight);
+      links.get(b).set(a,(links.get(b).get(a)||0)+weight);
+    }
+    buckets.sort((a,b)=>b.r-a.r||a.key.localeCompare(b.key));
+    const placed=[],gap=24;
+    for(const g of buckets){
+      let x=0,y=0,best=Infinity;
+      if(placed.length){
+        const sum=placed.reduce((s,p)=>s+(links.get(g).get(p)||0),0);
+        for(const a of placed)for(let step=0;step<48;step++){
+          const angle=step*Math.PI/24,d=a.r+g.r+gap;
+          const px=a.px+Math.cos(angle)*d,py=a.py+Math.sin(angle)*d;
+          if(placed.some(p=>Math.hypot(px-p.px,py-p.py)<p.r+g.r+gap-1e-7))continue;
+          const affinity=sum?placed.reduce((s,p)=>s+(links.get(g).get(p)||0)*
+            (Math.hypot(px-p.px,py-p.py)-p.r-g.r)**2,0)/sum:0;
+          const score=px*px+py*py+.8*affinity;
+          if(score<best){best=score;x=px;y=py;}
+        }
+        if(!Number.isFinite(best))x=Math.max(...placed.map(p=>p.px+p.r))+g.r+gap;
+      }
+      g.px=x;g.py=y;placed.push(g);
+    }
+    for(const g of buckets)for(const n of g.rows){
+      nodes[n.i].x=g.px+n.x;nodes[n.i].y=g.py+n.y;
+    }
+    const cx=nodes.reduce((s,n)=>s+n.x,0)/nodes.length,cy=nodes.reduce((s,n)=>s+n.y,0)/nodes.length;
+    for(const n of nodes){n.x-=cx;n.y-=cy;}
+  }
   function tagbenchModel(items,categories) {
     const graph=tagbenchGraph(items),{all,top,edges,linkCounts}=graph;
     const index=new Map(top.map((row,i)=>[row.tag,i]));
@@ -786,7 +859,7 @@ const CaptionStudioViz = (() => {
     // A gentle fixed-layout color bias complements caption affinity.
     const colorGroups=new Map(),colorKeys=nodes.map(n=>{
       const category=categories?.tags?.[n.tag];
-      const key=tagHueKey(categories?.tagColors?.[n.tag]||(category&&categories.colors?.[category])||tbHue(n.group));
+      const key=String(categories?.tagColors?.[n.tag]||(category&&categories.colors?.[category])||tbHue(n.group)).toLowerCase();
       if(!colorGroups.has(key))colorGroups.set(key,{x:0,y:0,count:0});
       colorGroups.get(key).count++;return key;
     });
@@ -837,6 +910,7 @@ const CaptionStudioViz = (() => {
       if(d>0)expansion=Math.max(expansion,(radii[i]+radii[j]+16)/d);
     }
     if(expansion>1)for(const n of nodes){n.x*=expansion;n.y*=expansion;}
+    clusterColorLayout(nodes,radii,colorKeys,strands);
     const colors=new Map();
     nodes.forEach(n=>{
       n.x+=500;n.y+=360;

@@ -124,6 +124,35 @@ for(const [i,a] of enlarged.nodes.entries())for(const b of enlarged.nodes.slice(
 }
 console.log("Node size bounds and expanded layout passed");
 
+// Attribute-constrained packing must make visibly coherent neighborhoods
+// even when the manual colors cut across the real caption communities.
+const colorPalette=["#ff4d6d","#ff7a59","#f0b429","#d6e15a","#3ddc97","#2ee6c7","#3ec6ff","#5b8cff","#9b6bff","#ff7ab6"];
+const colorRows=Array.from({length:285},(_,i)=>({tags:["common","solo","tag_"+(i%119),
+  "tag_"+((i*7+13)%119),"tag_"+((i*17+9)%119),"tag_"+((i+1)%119)]}));
+const uncolored=Viz.tagbenchModel(colorRows);
+for(const groupCount of [2,4,6,10]){
+  const tagColors=Object.fromEntries(Array.from({length:119},(_,i)=>["tag_"+i,colorPalette[i%groupCount]]));
+  const colored=Viz.tagbenchModel(colorRows,{tagColors}),nodes=colored.nodes,max=nodes[0].count;
+  assert.deepEqual(colored.edges,uncolored.edges);
+  assert.deepEqual(colored.chosen,uncolored.chosen);
+  assert.deepEqual(nodes.map(n=>[n.tag,n.group,n.count]),uncolored.nodes.map(n=>[n.tag,n.group,n.count]));
+  assert.deepEqual(nodes,Viz.tagbenchModel(colorRows,{tagColors}).nodes);
+  let same=0;
+  for(const a of nodes){
+    let nearest=null,distance=Infinity;
+    if(tagColors[a.tag])assert.equal(a.color,tagColors[a.tag]);
+    for(const b of nodes){
+      if(a===b)continue;
+      const d=Math.hypot(a.x-b.x,a.y-b.y);
+      assert.ok(d+1e-6>=Viz.countRadius(a.count,max)+Viz.countRadius(b.count,max)+16);
+      if(d<distance){nearest=b;distance=d;}
+    }
+    if(nearest.color===a.color)same++;
+  }
+  assert.ok(same/nodes.length>=.9,"At least 90% of nearest neighbors should match in this cross-colored fixture");
+}
+console.log("Color neighborhood cohesion, topology preservation, spacing and determinism passed");
+
 const envelope=Viz.communityEnvelope([{x:0,y:0,r:20},{x:60,y:10,r:10}]);
 assert.ok(envelope.path.startsWith("M ")&&envelope.path.endsWith(" Z"));
 assert.ok(envelope.width>=100);
