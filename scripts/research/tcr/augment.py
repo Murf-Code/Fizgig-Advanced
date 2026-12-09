@@ -13,7 +13,9 @@ from pathlib import Path
 from PIL import Image, ImageChops, ImageEnhance, ImageOps
 
 
-def augment(source, target, index, seed):
+def augment(source, target, index, seed, *, exposure=True, contrast_enabled=True):
+    if type(exposure) is not bool or type(contrast_enabled) is not bool or not (exposure or contrast_enabled):
+        raise ValueError("Select at least one photometric operation")
     with Image.open(source) as im:
         if im.mode != "RGB" or getattr(im, "n_frames", 1) != 1:
             raise ValueError(f"Only reviewed, single-frame RGB sources: {source}")
@@ -27,8 +29,8 @@ def augment(source, target, index, seed):
     limit = math.floor(original.width * original.height * 3 * 0.005)
     # Smaller than the initial research proposal; choose deterministic signs.
     for _ in range(8):
-        ev = rng.choice((-1, 1)) * rng.uniform(0.035, 0.10)
-        contrast = 1 + rng.choice((-1, 1)) * rng.uniform(0.015, 0.04)
+        ev = rng.choice((-1, 1)) * rng.uniform(0.035, 0.10) if exposure else 0.0
+        contrast = 1 + rng.choice((-1, 1)) * rng.uniform(0.015, 0.04) if contrast_enabled else 1.0
         out = ImageEnhance.Contrast(ImageEnhance.Brightness(original).enhance(2 ** ev)).enhance(contrast)
         clip = sum(out.histogram()[i] for i in (0, 255, 256, 511, 512, 767))
         if clip - base_clip > limit or ImageChops.difference(original, out).getbbox() is None:
@@ -193,6 +195,8 @@ if __name__ == "__main__":
         elif job.get("mode")=="flip":
             result=reviewed_flip(job["source"],job["target"],job["approval"],detector,job.get("maskSource"),job.get("maskTarget"))
         else:
-            result = augment(job["source"], job["target"], job["index"], job["seed"])
+            ops = job.get("photometric", {"exposure": True, "contrast": True})
+            result = augment(job["source"], job["target"], job["index"], job["seed"],
+                             exposure=ops["exposure"], contrast_enabled=ops["contrast"])
         results.append({"index": job["index"], **result})
     print(json.dumps(results))

@@ -61,6 +61,8 @@ function helper(python,args){
 export async function prepareDataset(sourceDir,input,outputDir,options={}){
   const mode=options.mode??"photometric",python=options.python??"python";
   if(!["photometric","geometric","flip","control"].includes(mode))throw Error("Mode must be photometric, geometric, reviewed flip, or explicit control");
+  const photometric=options.photometric??{exposure:true,contrast:true};
+  if(mode==="photometric"&&(!photometric||typeof photometric.exposure!=="boolean"||typeof photometric.contrast!=="boolean"||(!photometric.exposure&&!photometric.contrast)))throw Error("Select at least one photometric operation");
   const autoProtect=mode==="geometric"&&options.autoProtect===true;
   if((mode==="flip"||autoProtect)&&!options.textModel)throw Error("Reviewed flip or automatic region protection requires explicit pinned text model");
   const textModel=(mode==="flip"||autoProtect)?await fs.realpath(options.textModel):null;
@@ -178,6 +180,7 @@ export async function prepareDataset(sourceDir,input,outputDir,options={}){
       if(mode==="control")await fs.copyFile(source,target,1); // COPYFILE_EXCL
       else {
         const job={source,target,index:i,seed:options.seed??42,mode};
+        if(mode==="photometric")job.photometric=photometric;
         if(mode==="geometric"||mode==="flip"){
           const reviewed=effectiveById.get(v.source);
           job.approval=mode==="flip"?reviewed.flipApproved:reviewed.geometryApproved;

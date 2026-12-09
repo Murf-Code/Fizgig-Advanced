@@ -24,3 +24,9 @@
 .studio-balance-launch{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
 #captionsGrid [data-balance-mode=boost]::after,#captionsGrid [data-balance-mode=suppress]::after{content:"↑";display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;margin-left:5px;border-radius:50%;background:#2c6e4933;color:#70d5a3;font-size:11px;line-height:1;flex:none}
 #captionsGrid [data-balance-mode=suppress]::after{content:"↓";background:#9265ec30;color:#b99af5}
+
+.dataset-balance-popup .balance-augment-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin:10px 0}
+.dataset-balance-popup .balance-augment-options label{display:flex;align-items:center;gap:7px;min-width:0;font-size:13px}
+.dataset-balance-popup .balance-augment-options input{appearance:auto;accent-color:var(--accent,#9065e7);flex:none;width:16px;height:16px}
+.dataset-balance-popup .balance-augment-unavailable{opacity:.55}
+.dataset-balance-popup input[type=search]{color:var(--text,#e7e5f1);background:var(--panel,#171520);border:1px solid var(--border,#ffffff30);border-radius:8px;padding:7px}

@@ -38,6 +38,15 @@ try{
     assert.notDeepEqual(a,b);
     assert.equal(v.image.endsWith(".png"),true);
   }
+  for(const [exposure,contrast] of [[true,false],[false,true]]){
+    const alone=await prepareDataset(src,input,path.join(dir,exposure?"exposure-only":"contrast-only"),{plan:{strength:100},epochs:2,python,photometric:{exposure,contrast}});
+    assert.ok(alone.added>0);
+    for(const v of alone.variants){
+      assert.equal(v.augmentation.ev!==0,exposure);
+      assert.equal(v.augmentation.contrast!==1,contrast);
+    }
+  }
+  await assert.rejects(prepareDataset(src,input,path.join(dir,"no-photo"),{photometric:{exposure:false,contrast:false}}),/at least one/);
   const patch=await previewRefresh(dest,1,path.join(dir,"refresh.json"));
   assert.ok(patch.changes.length>0);
   const v=m.variants[0],c=path.join(dest,"train",v.caption),saved=await fs.readFile(c);

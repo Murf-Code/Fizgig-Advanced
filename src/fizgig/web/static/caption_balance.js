@@ -3,7 +3,7 @@ const CaptionBalance=(()=>{
   const norm=t=>String(t).trim().toLowerCase().replace(/_/g," ").replace(/\s+/g," ");
   const states=new Map();
   const state=key=>{
-    if(!states.has(key))states.set(key,{marks:new Map(),rep:30,sup:25,epochs:20,slots:4,photo:false,manifest:null});
+    if(!states.has(key))states.set(key,{marks:new Map(),rep:30,sup:25,epochs:20,slots:4,exposure:false,contrast:false,manifest:null});
     return states.get(key);
   };
   function icon(){
@@ -32,7 +32,7 @@ const CaptionBalance=(()=>{
   function options(s){
     return {plan:{strength:s.rep,targetTags:[...s.marks].filter(([,v])=>v==="boost").map(([t])=>t)},
       suppression:{strength:s.sup,tags:[...s.marks].filter(([,v])=>v==="suppress").map(([t])=>t),scope:"prepared-all",epochs:s.epochs,maxVariants:s.slots,reserveEmpty:false},
-      mode:s.photo?"photometric":"control",epochs:s.epochs};
+      mode:(s.exposure||s.contrast)?"photometric":"control",photometric:{exposure:!!s.exposure,contrast:!!s.contrast},epochs:s.epochs};
   }
   function reviewedInput(manifest,items,folder,ext,photo){
     if(ext!==".txt"||!Array.isArray(manifest?.images))throw Error("Import a reviewed .txt image manifest.");
@@ -124,8 +124,18 @@ const CaptionBalance=(()=>{
     }
     config.append(e("div",{class:"balance-section"},slider("Repetition Strength","rep"),e("p",{class:"balance-muted",text:"Targeted repetitions within exposure limits."}),e("strong",{text:"Target concepts"}),boost,addTag("boost")));
     config.append(e("div",{class:"balance-section"},slider("Suppression Strength","sup"),e("p",{class:"balance-muted",text:"Omit eligible tag occurrences across epochs."}),e("strong",{text:"Suppressed tags"}),sup,addTag("suppress")));
-    const photo=e("input",{type:"checkbox"});photo.checked=s.photo;photo.addEventListener("change",()=>{s.photo=photo.checked;invalidate();});
-    config.append(e("div",{class:"balance-section"},e("strong",{text:"Augmentation"}),e("label",{class:"balance-line"},photo,e("span",{text:"Reviewed exposure & contrast"})),e("p",{class:"balance-muted",text:"Off uses identical-image control repeats. Geometry and flipping remain separate reviewed research modes."})));
+    const photoBox=e("div",{class:"balance-augment-options"});
+    for(const [prop,label] of [["exposure","Exposure"],["contrast","Contrast"]]){
+      const check=e("input",{type:"checkbox","aria-label":label});check.checked=s[prop];
+      check.addEventListener("change",()=>{s[prop]=check.checked;invalidate();});
+      photoBox.append(e("label",{},check,e("span",{text:label})));
+    }
+    for(const [label,reason] of [["Crop / zoom","Needs protected-region review"],["Rotation","Needs protected-region review"],["Position jitter","Needs protected-region review"],["Horizontal flip","Needs verified text and mirror-safety review"]]){
+      const check=e("input",{type:"checkbox",disabled:"","aria-label":label});
+      photoBox.append(e("label",{class:"balance-augment-unavailable",title:reason},check,e("span",{text:label})));
+    }
+    config.append(e("div",{class:"balance-section"},e("strong",{text:"Augmentation"}),photoBox,
+      e("p",{class:"balance-muted",text:"Exposure and contrast apply independently to approved repetitions. Disabled options require additional review integration. No active options uses identical-image repeats."})));
     const advanced=e("details",{},e("summary",{text:"Advanced Options"}));
     for(const [label,prop,min,max] of [["Planned epochs","epochs",1,100],["Total caption slots per image","slots",1,32]]){
       const n=e("input",{type:"number",min:String(min),max:String(max),value:String(s[prop])});
@@ -148,7 +158,7 @@ const CaptionBalance=(()=>{
       invalidate();show("Preview");const token=serial;
       try{
         if(!c.valid())throw Error("Dataset changed. Reopen Dataset Balance.");
-        const opts=options(s),input=reviewedInput(s.manifest,c.items(),c.folder,c.ext,s.photo),vocab=vocabulary();
+        const opts=options(s),input=reviewedInput(s.manifest,c.items(),c.folder,c.ext,s.exposure||s.contrast),vocab=vocabulary();
         if([...opts.plan.targetTags,...opts.suppression.tags].some(t=>!vocab.has(t)))throw Error("Selected tag no longer exists.");
         const signature=c.signature();status.textContent="Calculating feasible allocation…";
         worker=new Worker("/caption_balance_worker.js",{type:"module"});

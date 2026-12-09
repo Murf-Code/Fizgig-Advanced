@@ -13,7 +13,7 @@ if(command==="prepare"){
   if(recipe.schema!=="tcr-workbench-recipe-v1"||typeof recipe.sourceFolder!=="string"||!recipe.input||!recipe.options||!["photometric","control"].includes(recipe.options.mode))throw Error("Invalid Workbench recipe");
   const options=recipe.options;
   const m=await prepareDataset(recipe.sourceFolder,recipe.input,output,{
-    plan:options.plan,epochs:options.epochs,mode:options.mode,suppression:options.suppression,
+    plan:options.plan,epochs:options.epochs,mode:options.mode,suppression:options.suppression,photometric:options.photometric,
     python:process.env.TCR_PYTHON||"python"});
   console.log("Prepared "+m.baseline+" originals + "+m.added+" derivatives; training folder: "+output+"/train");
 }else if(command==="preview-refresh"){
