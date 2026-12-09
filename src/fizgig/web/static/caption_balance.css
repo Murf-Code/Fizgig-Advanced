@@ -146,3 +146,7 @@
 @container (min-width:90px){.dataset-balance-popup .balance-segment-label[data-chars="10"]{display:block}}
 @container (min-width:98px){.dataset-balance-popup .balance-segment-label[data-chars="11"]{display:block}}
 @container (min-width:106px){.dataset-balance-popup .balance-segment-label[data-chars="12"]{display:block}}
+
+/* Repeats of a non-target tag are retained incidentally, never a green boost. */
+.dataset-balance-popup .balance-stack-added.balance-stack-incidental{background:#9395a5}
+.dataset-balance-popup .balance-chart-legend i.incidental{background:#9395a5}

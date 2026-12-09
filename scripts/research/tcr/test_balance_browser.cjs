@@ -6,7 +6,7 @@ const read=f=>fs.readFileSync(f,"utf8");
 const fixture=`<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/caption_balance.css">
 <main id="fixture" style="position:fixed;top:10px;left:10px;width:200px;height:100px"><button id="launch">Dataset Balance</button></main>
 <script src="/caption_balance.js"></script><script>
-const items=Array.from({length:300},(_,i)=>({name:"img"+i+".png",path:"/fixture/img"+i+".png",caption:(i<30?["trigger","feral","context"]:["trigger","anthro"]).join(", ")}));
+const items=Array.from({length:300},(_,i)=>({name:"img"+i+".png",path:"/fixture/img"+i+".png",caption:(i<15?["context","trigger","feral"]:i<30?["trigger","feral","context"]:["trigger","anthro"]).join(", ")}));
 const key="/fixture|.txt";
 CaptionBalance.set(key,"feral","boost");CaptionBalance.set(key,"context","suppress");
 CaptionBalance.state(key).rep=100;CaptionBalance.state(key).epochs=3;
@@ -33,6 +33,14 @@ const server=http.createServer((req,res)=>{if(req.url==="/"){res.setHeader("Cont
   assert.equal(await live.locator(".balance-repeat-total strong").innerText(),"300 / 300");
   const bar=live.locator(".balance-stack-row[data-tag=feral] .balance-stack-added");
   const baselineBar=live.locator(".balance-stack-row[data-tag=trigger] .balance-stack-original");
+  const suppressionRow=live.locator(".balance-stack-row[data-tag=context]");
+  const incidental=suppressionRow.locator(".balance-stack-incidental");
+  assert.ok(await incidental.isVisible());
+  assert.notEqual(await incidental.evaluate(el=>getComputedStyle(el).backgroundColor),await bar.evaluate(el=>getComputedStyle(el).backgroundColor));
+  assert.match(await suppressionRow.innerText(),/Suppress[\s\S]*30 → \d+[\s\S]*repeat omissions[\s\S]*incidental repeats[\s\S]*net increase/);
+  assert.equal(await live.locator(".balance-stack-row[data-tag=trigger] .balance-stack-incidental").count(),1);
+  assert.equal(await live.locator(".balance-stack-row[data-tag=feral] .balance-stack-incidental").count(),0);
+  assert.match(await live.locator(".balance-chart-legend").innerText(),/Boosted repeats[\s\S]*Incidental repeats/);
   const originalWidth=await baselineBar.evaluate(el=>el.style.width);
   const maxWidth=await bar.evaluate(el=>parseFloat(el.style.width));
   assert.equal(await baselineBar.locator(".balance-segment-label").textContent(),"300");
@@ -65,6 +73,8 @@ const server=http.createServer((req,res)=>{if(req.url==="/"){res.setHeader("Cont
   await page.waitForFunction(()=>!Array.from(document.querySelectorAll(".balance-footer button")).find(b=>b.textContent==="Apply").disabled);
   assert.equal(await preview.locator(".balance-stack-row:visible").count(),3);
   assert.ok(await preview.locator(".balance-stack-row[data-tag=feral] .balance-stack-added").isVisible());
+  assert.ok(await preview.locator(".balance-stack-row[data-tag=context] .balance-stack-incidental").isVisible());
+  assert.match(await preview.locator(".balance-stack-row[data-tag=context]").innerText(),/net increase/);
   assert.match(await preview.locator(".balance-exposure-totals").innerText(),/Training exposures per epoch/);
   assert.equal(await preview.locator(".balance-preview-slider output").first().innerText(),"100%");
   assert.equal(await preview.locator(".balance-repeat-total strong").innerText(),"300 / 300");
