@@ -325,16 +325,30 @@ const CaptionStudioViz = (() => {
     }
     const all=[...counts].map(([tag,count])=>({tag,count}))
       .sort((a,b)=>b.count-a.count||a.tag.localeCompare(b.tag));
-    const top=all.slice(0,120),keep=new Set(top.map(x=>x.tag)),pairs=new Map();
+    const top=all.slice(0,120),width=top.length;
+    // At most 120 visible tags: count each unordered pair in a bounded
+    // numeric table, avoiding a string allocation and hash lookup per pair.
+    // Keep first-seen order for stable sorting even when localeCompare ties.
+    const ids=new Map(top.map((row,i)=>[row.tag,i]));
+    const pairs=new Float64Array(width*width),used=[];
+    const present=new Uint8Array(width),tags=[];
     for(const it of items){
-      const tags=[...new Set((it.tags||[]).map(lower).filter(tag=>keep.has(tag)))];
+      present.fill(0);tags.length=0;
+      for(const raw of it.tags||[]){
+        const id=ids.get(lower(raw));
+        if(id===undefined||present[id])continue;
+        present[id]=1;tags.push(id);
+      }
       for(let i=0;i<tags.length;i++)for(let j=i+1;j<tags.length;j++){
-        const a=tags[i],b=tags[j],key=a<b?a+"\0"+b:b+"\0"+a;
-        pairs.set(key,(pairs.get(key)||0)+1);
+        const a=tags[i],b=tags[j];
+        const key=a<b?a*width+b:b*width+a;
+        if(pairs[key]===0)used.push(key);
+        pairs[key]++;
       }
     }
-    const edges=[...pairs].map(([key,w])=>{
-      const [a,b]=key.split("\0");return {a,b,w};
+    const edges=used.map(key=>{
+      const a=top[Math.floor(key/width)].tag,b=top[key%width].tag,w=pairs[key];
+      return a<b?{a,b,w}:{a:b,b:a,w};
     }).sort((a,b)=>b.w-a.w||a.a.localeCompare(b.a)||a.b.localeCompare(b.b));
     const linkCounts=new Map();
     for(const edge of edges){

@@ -65,3 +65,38 @@ assert.deepEqual(last.model.edges,expected.edges);
 assert.deepEqual(last.model.nodes.map(n=>[n.tag,n.x,n.y]),
   expected.nodes.map(n=>[n.tag,n.x,n.y]));
 console.log("Caption CPU perf: adaptive thumbnails, preview cache, tag-button reuse and view cancellation OK");
+
+
+// Compare the bounded pair counter against the original string-key
+// implementation. Repeated tags, case/whitespace, ties and the 120-tag
+// cutoff must not change the frequency, edge weights or ordering.
+function referencePairs(rows,top){
+  const keep=new Set(top.map(n=>n.tag)),pairs=new Map();
+  for(const row of rows){
+    const tags=[...new Set((row.tags||[]).map(t=>String(t).trim().toLocaleLowerCase()).filter(t=>keep.has(t)))];
+    for(let i=0;i<tags.length;i++)for(let j=i+1;j<tags.length;j++){
+      const a=tags[i],b=tags[j],key=a<b?a+"\0"+b:b+"\0"+a;
+      pairs.set(key,(pairs.get(key)||0)+1);
+    }
+  }
+  return [...pairs].map(([key,w])=>{const [a,b]=key.split("\0");return {a,b,w};})
+    .sort((a,b)=>b.w-a.w||a.a.localeCompare(b.a)||a.b.localeCompare(b.b));
+}
+let seed=71291;
+const random=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed;};
+const dense=Array.from({length:1500},(_,i)=>({
+  tags:["common"," COMMON ","", "café","cafe\u0301",
+    ...Array.from({length:52},()=> "tag_"+(random()%153)),
+    "rare_"+i],
+  coverIndex:i
+}));
+for(const rows of [[],[{tags:[]}],[{tags:["ONE","one"," one "]}],items,dense]){
+  const model=viz.tagbenchModel(rows);
+  assert.deepEqual(model.edges,referencePairs(rows,model.top));
+  const links=new Map();
+  for(const {a,b} of model.edges){
+    links.set(a,(links.get(a)||0)+1);links.set(b,(links.get(b)||0)+1);
+  }
+  assert.deepEqual(model.linkCounts,links);
+}
+console.log("Caption pair counting: exact reference parity including dense captions and vocabulary cutoff");
