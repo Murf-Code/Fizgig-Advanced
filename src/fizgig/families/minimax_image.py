@@ -274,6 +274,14 @@ MINIMAX_IMAGE = FamilyDescription(
     # steps at the noise level below sigma 0.5 (0.232, the last of the 6) follows LIKENESS_DEFAULTS' schedule; the
     # rest spread evenly over the 5 above. Off = the model's own even draw, 1 in 6 (~17%).
     options=(
+        FamilyOption(
+            key="MINIMAX_IMAGE_BACKGROUND_KEPT", label="Background sent through the model (experimental)",
+            choices=(("All", ""), ("Half", "background_kept=0.5"), ("Quarter", "background_kept=0.25")),
+            default="All", section="masks", mode="lora",
+            hint="Keep the subject and its border every step, and sample the outside background. "
+                 "With masks, Standard LoRA and fixed batch 1.",
+            summary="Background: {}",
+        ),
         FamilyOption("MINIMAX_IMAGE_LIKENESS_OPT", "Likeness optimization", kind="check",
                      tokens="likeness_opt=1", default="1",
                      hint="Weights training toward the last of the model's 6 steps, the nearly finished picture, "
