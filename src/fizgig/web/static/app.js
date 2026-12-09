@@ -24033,26 +24033,13 @@ function tabsMenu(open) {
 }
 
 // while a run trains, the Training tab opens at its Run card (the loss graph) and the Samples tab at Previews so far
+const TAB_RUN_SPOT = {samples: "#galleryCard"};
 function tabRunScroll(name) {
   if (name === "outputs") { S.runsToCurrent = true; return false; }   // loadRuns scrolls once the list is drawn
-  return false;
-}
-// Anchor the Samples visit rather than racing the saved-position restoration.
-// Re-align after the gallery read, but never after a different tab visit or user scroll.
-function scrollToSamplePreviews(loading) {
-  const revision=S._tabScrollRevision=(S._tabScrollRevision||0)+1;
-  const pane=document.querySelector(".notebook-pane");
-  const position=()=>[pane?.scrollTop||0,window.scrollY];
-  const valid=()=>revision===S._tabScrollRevision&&activeTab()==="samples";
-  let at=null;
-  const go=()=>{
-    if(!valid())return;
-    if(at&&position().some((p,i)=>Math.abs(p-at[i])>2))return;
-    $("galleryCard")?.scrollIntoView({block:"start",behavior:"instant"});
-    at=position();
-  };
-  requestAnimationFrame(go);
-  Promise.resolve(loading).catch(()=>{}).then(()=>requestAnimationFrame(()=>requestAnimationFrame(go)));
+  const live = S.run && (S.run.running || S.run.state === "starting");
+  const spot = live && TAB_RUN_SPOT[name] && document.querySelector(TAB_RUN_SPOT[name]);
+  if (spot) requestAnimationFrame(() => spot.scrollIntoView({block: "start", behavior: "smooth"}));
+  return !!spot;
 }
 function restoreTabScroll(name,pane,py,wy) {
   const revision=S._tabScrollRevision=(S._tabScrollRevision||0)+1;
@@ -24110,9 +24097,7 @@ function showTab(name) {
     if (b.dataset.tab === name) b.scrollIntoView({block: "nearest", inline: "nearest"});
   });
   document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === "tab-" + name));
-  const previewsOnEntry=name==="samples"&&training();
-  if (previewsOnEntry) S._tabScrollRevision=(S._tabScrollRevision||0)+1;
-  else if (!was || was.id !== "tab-" + name) {
+  if (!was || was.id !== "tab-" + name) {
     const [py, wy] = name === "prefs" ? [0, 0] : S.tabScroll["tab-" + name] || [0, 0];   // Preferences: always its top
     restoreTabScroll(name,pane,py,wy);
   }
@@ -24134,10 +24119,7 @@ function showTab(name) {
   if (name === "royale") royaleOpen();
   if (name === "refmod") refmodOpen();
   if (name === "metadata") mdWire();
-  if (name === "samples") {
-    const loading=loadGallery();
-    if(previewsOnEntry)scrollToSamplePreviews(loading);
-  }
+  if (name === "samples") loadGallery();
   if (name === "training") {
     if (was?.id !== "tab-training") trainingMotionVisit();
     runSummary(); runLossTick(!!(S.run && (S.run.running || S.run.state === "starting"))); loadCheckpoints();
@@ -25097,7 +25079,10 @@ function wire() {
   $("btnViewPreviews").addEventListener("click", async () => {   // the Samples tab, at its previews
     S.galleryFor=currentRunName(); S.galleryRun=currentRunName();
     showTab("samples");
-    if (!training()) scrollToSamplePreviews(loadGallery());
+    const go = () => $("galleryCard").scrollIntoView({block: "start"});
+    requestAnimationFrame(go);
+    try { await loadGallery(); } catch (e) { /* the previews show when they can */ }
+    go();                                    // again with the previews in (their tiles keep a fixed shape)
   });
   $("btnQueue").addEventListener("click", async () => {
     try {

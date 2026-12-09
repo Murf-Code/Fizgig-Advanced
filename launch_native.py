@@ -67,38 +67,6 @@ def desktop_splash_enabled(mode, no_splash, platform=None):
     return (platform or os.name) == 'nt' and mode == 'desktop' and not no_splash
 
 
-def round_desktop_splash(window, radius=8):
-    """Clip the actual Win32 splash frame, not just the canvas background."""
-    if os.name != 'nt':
-        return
-    try:
-        import ctypes
-        from ctypes import wintypes
-        user32, gdi32 = ctypes.windll.user32, ctypes.windll.gdi32
-        user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
-        user32.GetAncestor.restype = wintypes.HWND
-        user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
-        user32.GetWindowRect.restype = wintypes.BOOL
-        gdi32.CreateRoundRectRgn.argtypes = [ctypes.c_int] * 6
-        gdi32.CreateRoundRectRgn.restype = wintypes.HRGN
-        user32.SetWindowRgn.argtypes = [wintypes.HWND, wintypes.HRGN, wintypes.BOOL]
-        user32.SetWindowRgn.restype = ctypes.c_int
-        gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
-        gdi32.DeleteObject.restype = wintypes.BOOL
-        hwnd = user32.GetAncestor(window.winfo_id(), 2)  # GA_ROOT: Tk's outer frame
-        rect = wintypes.RECT()
-        if not hwnd or not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
-            return
-        w, h = rect.right-rect.left, rect.bottom-rect.top
-        if min(w, h) <= radius*2:
-            return
-        region = gdi32.CreateRoundRectRgn(0, 0, w, h, radius*2, radius*2)
-        if region and not user32.SetWindowRgn(hwnd, region, True):
-            gdi32.DeleteObject(region)  # Windows owns the region only on success
-    except Exception:
-        pass  # cosmetic only: a square splash is better than delaying startup
-
-
 def splash(proc, ready, desktop=False, prefs=None):
     """Best effort. The child keeps running if Tk/display is unavailable or the splash is dismissed."""
     try:
@@ -117,24 +85,32 @@ def splash(proc, ready, desktop=False, prefs=None):
         window.resizable(False, False)
         sw, sh = window.winfo_screenwidth(), window.winfo_screenheight()
         if desktop:
-            # Independent centered splash; never change the saved main window.
-            scale = min(1.0, sw/630, sh/715)
-            w, h = max(1, round(630*scale)), max(1, round(715*scale))
-            x, y = max(0, (sw-w)//2), max(0, (sh-h)//2)
+            # Match the normal application's footprint rather than opening a second
+            # small window. Keep the real WebView visible underneath for its watchdog.
+            try:
+                geom = (launcher_prefs() if prefs is None else prefs).get('app_window') or {}
+                w = min(sw, max(380, int(geom.get('width') or 1440)))
+                h = min(sh, max(600, int(geom.get('height') or 920)))
+                x, y = geom.get('x'), geom.get('y')
+                x = x if isinstance(x, int) and 0 <= x < sw else max(0, (sw-w)//2)
+                y = y if isinstance(y, int) and 0 <= y < sh else max(0, (sh-h)//2)
+            except (OSError, ValueError, TypeError, AttributeError):
+                w, h = min(sw,1440), min(sh,920)
+                x, y = max(0,(sw-w)//2), max(0,(sh-h)//2)
             window.overrideredirect(True)
             window.attributes('-topmost', True)
             window.bind('<Escape>', lambda _e: window.destroy())
             window.bind('<Button-1>', lambda _e: window.destroy())
             window.geometry('%dx%d+%d+%d' % (w,h,x,y))
-            cw = min(459*scale, w*.8, h*.70)/data['cols']
+            cw = min(309, w*.8, h*.54)/51
             rh = cw*1.5
             canvas = tk.Canvas(window, width=w, height=h, bg=bg, highlightthickness=0)
             canvas.pack(fill='both', expand=True)
             x0 = (w-cw*data['cols'])/2
-            y0 = (h-rh*data['rows']-90*scale)/2
+            y0 = (h-rh*data['rows']-90)/2
             font = tkfont.Font(family='Consolas', size=-max(1,round(rh)))
-            canvas.create_text(w/2, y0+rh*data['rows']+40*scale, text='Starting Fizgig…',
-                               fill='#c7bfcf', font=('TkDefaultFont',-max(1,round(22*scale))))
+            canvas.create_text(w/2, y0+rh*data['rows']+23, text='Starting Fizgig…',
+                               fill='#c7bfcf', font=('TkDefaultFont',11))
         else:
             window.geometry('430x475+%d+%d' % (max(0,(sw-430)//2),max(0,(sh-475)//2)))
             font = tkfont.Font(family='Consolas' if os.name == 'nt' else 'DejaVu Sans Mono', size=-10)
@@ -172,15 +148,13 @@ def splash(proc, ready, desktop=False, prefs=None):
         if ready.exists() or proc.poll() is not None:
             window.destroy(); return
         start = time.monotonic()
-        if desktop:
+        if desktop and os.environ.get("FIZGIG_PARALLEL_WEBVIEW") == "1":
             def mapped(event):
                 if event.widget is window:
-                    if os.environ.get("FIZGIG_PARALLEL_WEBVIEW") == "1":
-                        try:
-                            Path(str(ready) + ".mapped").touch()
-                        except OSError:
-                            pass  # desktop falls back to direct navigation
-                    round_desktop_splash(window, max(1, round(8*scale)))
+                    try:
+                        Path(str(ready) + ".mapped").touch()
+                    except OSError:
+                        pass  # desktop falls back to direct navigation
             window.bind("<Map>", mapped)
         window.deiconify()
         _profile_mark("launcher.splash-mapped")
