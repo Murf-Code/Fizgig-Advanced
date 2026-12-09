@@ -345,6 +345,46 @@ class AnimaDriver(FrozenBlockStreamDriver, FamilyDriver):
         arr = (pixels[0].float().permute(1, 2, 0).clamp(0, 1) * 255.0).round().byte().cpu().numpy()
         return Image.fromarray(arr)
 
+    # Official Turbo preview checkpoints (upstream Fizgig 64ca8f21).
+    _PREVIEW_ROOM_GB = 3.0
+
+    def park_for_preview(self, dit, device):
+        """Park without moving frozen CPU masters onto the GPU on restoration.
+
+        Always park on CUDA: a cached BF16 Turbo may be larger than the INT8
+        checkpoint that would otherwise fit alongside the training model.
+        """
+        if torch.device(device).type != "cuda" or not torch.cuda.is_available():
+            return None
+        from fizgig.families import quant
+        stream = getattr(dit, "_frozen_block_stream", None)
+        if stream is not None:
+            return self.park_for(dit, device, None, "Turbo checkpoint")
+        quant.move(dit, "cpu")
+        torch.cuda.empty_cache()
+        return "cpu"
+
+    def load_preview_checkpoint(self, path, device, int8=False):
+        """Frozen 28-block Turbo, independent of training precision and optimizer."""
+        import logging
+        from fizgig.families import quant
+        cuda = torch.cuda.is_available() and torch.device(device).type == "cuda"
+        size = self.dit_gb(path)
+        free = quant.free_vram_gb() if cuda else float("inf")
+        precision = "int8" if int8 or free < size + self._PREVIEW_ROOM_GB else "bf16"
+        model, swapped = quant.load_base(self, path, device, precision, 0, supports_backward=False)
+        logging.getLogger(__name__).info("[sample] Anima Turbo checkpoint: %s", precision)
+        return model.eval().requires_grad_(False), swapped
+
+    def unpark_after_preview(self, dit, device, token):
+        if token is None:
+            return
+        if token == "cpu":
+            from fizgig.families import quant
+            quant.move(dit, device)
+        else:
+            self.unpark(dit, device, token)
+
     def ft_spec(self, dit):
         """Fine-tuning: the 28 blocks' attention and MLP Linears (the NF4 trunk's), in four windows of similar size per
         block (self-attention ~17M parameters, cross-attention ~13M, each MLP matrix ~17M). The LLM adapter is never
