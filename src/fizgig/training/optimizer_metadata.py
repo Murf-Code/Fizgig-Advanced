@@ -333,6 +333,10 @@ def parse_optimizer_args(raw: str) -> dict:
         if "=" not in tok:
             raise ValueError(f"optimizer arg {tok!r} is not key=value")
         key, value = tok.split("=", 1)
+        if not key.isidentifier() or not value:
+            raise ValueError(f"optimizer arg {tok!r} is not a complete key=value")
+        if key in kwargs:
+            raise ValueError(f"duplicate optimizer arg {key!r}; give it once")
         if value.lower() in ("true", "false"):
             kwargs[key] = value.lower() == "true"
             continue
