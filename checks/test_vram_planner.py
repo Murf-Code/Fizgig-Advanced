@@ -744,8 +744,8 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
     assert not results[15]["fits"]
     assert results[15]["manual_vram_advisory"]
     assert hardware_plan.enforce_launch_assessment(results[15], manual_vram=True) == "manual_vram_warning"
-    # The physical visualization responds to the actual optimizer, without
-    # weakening the provisional conservative launch/Auto estimate.
+    # Ordinary eager replay now uses signed optimizer differences against
+    # the measured anchor for its launch estimate as well as the visualization.
     def variant(opt, rank=32, args="", ema=.98):
         return vram_plan.shared_plan(desc,driver,"refined_int4",15,
             run={**run,"optimizer_type":opt,"network_dim":rank,"optimizer_args":args,"ema_decay":ema},
@@ -756,7 +756,8 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
     rank16 = variant("muon_me",rank=16)
     assert low["display_peak_gb"] < ref["display_peak_gb"] < high["display_peak_gb"]
     assert rank16["display_peak_gb"] < ref["display_peak_gb"]
-    assert low["total_gb"] >= ref["total_gb"] - 1e-9
+    assert low["replay_anchor_model"] and ref["replay_anchor_model"] and high["replay_anchor_model"]
+    assert low["total_gb"] < ref["total_gb"] < high["total_gb"]
     assert not low["optimizer_unqualified"] and not high["optimizer_unqualified"]
     assert not low["fits"] and not high["fits"]
     assert not ref["optimizer_unqualified"]
@@ -775,7 +776,8 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
         assert abs(packed_plan["display_peak_gb"]-native["display_peak_gb"]-relative)<1e-8
         assert abs(native_joint["display_peak_gb"]-native["display_peak_gb"])<1e-8
         assert packed_plan["display_runtime_allowance_gib"]==0.
-        assert packed_plan["training_reference_gib"] == packed_plan["display_peak_gb"]
+        assert packed_plan["training_reference_gib"] == (packed_plan["phase_peaks"]["train"]["gpu_gib"]
+            if packed_plan["replay_anchor_model"] else packed_plan["display_peak_gb"])
         assert native_joint["display_runtime_allowance_gib"]==0.
     assert abs(hardware_plan.replay_precision_delta(census,26,1024**2/1e6,32)+90/1024)<1e-9
     assert abs(hardware_plan.replay_precision_delta(census,26,1024**2/1e6,64)+152/1024)<1e-9
@@ -838,6 +840,11 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
     # Older working configuration: not dependent on the special 1536-cap case.
     old = observed_plan(24, optimizer_args="max_precond_dim=512", selective_global_replay=False)
     assert old["replay_anchor_model"] and not old["matched_refined_replay_anchor"]
+    assert old["total_gb"] < 10.8, old["reason"]
+    auto_compile = observed_plan(24, optimizer_args="max_precond_dim=512",
+        selective_global_replay=False, compile_blocks="auto")
+    assert auto_compile["replay_anchor_model"]
+    assert auto_compile["total_gb"] == old["total_gb"]
     lighter = observed_plan(26, optimizer_args="max_precond_dim=512", selective_global_replay=False)
     assert lighter["total_gb"] < observed_manual["total_gb"]
     assert lighter["training_reference_gib"] == lighter["phase_peaks"]["train"]["gpu_gib"]
