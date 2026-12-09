@@ -7005,6 +7005,10 @@ body.caption-glass-ui .studio-image-context-menu .studio-danger-action:not(:disa
 #tab-captions .studio-tb-orb{outline:none}
 #tab-captions .studio-tb-orb:focus-visible .studio-tb-orb-core{stroke:var(--accent);stroke-width:2;vector-effect:non-scaling-stroke}
 #tab-captions .studio-tb-orb-core{transition:none}
+#tab-captions .studio-tb-pair-edge path{transition:stroke-opacity 120ms ease,opacity 120ms ease}
+@media(prefers-reduced-motion:reduce){
+  #tab-captions .studio-tb-pair-edge path{transition:none}
+}
 /* Hover titles use opacity only: no graph redraw, hitbox or layout change. */
 #tab-captions .studio-tb-orb-hover-title{opacity:0;pointer-events:none;transition:opacity 120ms ease-out}
 #tab-captions .studio-tb-constellation>svg:not(:active) .studio-tb-orb:hover .studio-tb-orb-hover-title,

@@ -358,6 +358,38 @@ const CaptionStudioViz = (() => {
     return [tip,{x:tip.x-ux*length-uy*width,y:tip.y-uy*length+ux*width},
       {x:tip.x-ux*length+uy*width,y:tip.y-uy*length-ux*width}];
   }
+  function bundledEdgeRoute(from,to,sourceRadius,targetRadius,bundle){
+    const dx=to.x-from.x,dy=to.y-from.y,d=Math.hypot(dx,dy);
+    if(!(d>sourceRadius+targetRadius+1))return null;
+    const ux=dx/d,uy=dy/d;
+    const bx=bundle?.x??ux,by=bundle?.y??uy;
+    const norm=Math.hypot(bx,by)||1;
+    // Share a launch direction, but stay within the target's hemisphere.
+    let sx=.45*ux+.55*bx/norm,sy=.45*uy+.55*by/norm;
+    const sn=Math.hypot(sx,sy)||1;sx/=sn;sy/=sn;
+    if(sx*ux+sy*uy<.45){sx=ux;sy=uy;}
+    const start={x:from.x+sx*sourceRadius,y:from.y+sy*sourceRadius};
+    const end={x:to.x-ux*targetRadius,y:to.y-uy*targetRadius};
+    const span=d-sourceRadius-targetRadius;
+    const c1={x:start.x+sx*span*.48,y:start.y+sy*span*.48};
+    const c2={x:end.x-ux*span*.27,y:end.y-uy*span*.27};
+    const label={x:(start.x+3*c1.x+3*c2.x+end.x)/8,y:(start.y+3*c1.y+3*c2.y+end.y)/8};
+    return {start,end,c1,c2,label,path:"M "+start.x+" "+start.y+" C "+c1.x+" "+c1.y+" "+c2.x+" "+c2.y+" "+end.x+" "+end.y};
+  }
+  function routeArrow(route,direction,length,width){
+    const tip=direction===1?route.end:route.start,prior=direction===1?route.c2:route.c1;
+    const dx=tip.x-prior.x,dy=tip.y-prior.y,d=Math.hypot(dx,dy);
+    if(d<length*.5)return null;
+    const x=dx/d,y=dy/d;
+    return [tip,{x:tip.x-x*length-y*width,y:tip.y-y*length+x*width},
+      {x:tip.x-x*length+y*width,y:tip.y-y*length-x*width}];
+  }
+  function focusedLineStyle(count,strength,highlighted=false,isolated=false){
+    const dense=Math.min(1,Math.max(0,(count-8)/72)),s=Math.min(1,Math.max(0,strength));
+    const width=(1.1+3.4*s)*(1-.42*dense),opacity=(.36+.38*s)*(1-.45*dense);
+    return {width:highlighted?Math.max(2,width*1.3):width,
+      opacity:highlighted?1:isolated?opacity*.18:opacity};
+  }
   function tagAffinity(shared,leftCount,rightCount){
     return shared/Math.sqrt(leftCount*rightCount)*shared/(shared+2);
   }
@@ -642,6 +674,20 @@ const CaptionStudioViz = (() => {
     const rivers=[...bridges.values()].sort((a,b)=>b.weight-a.weight||a.a-b.a||a.b-b.b).slice(0,14);
     return {clusters,rivers,unmapped};
   }
+  // Stable hue buckets for color neighborhoods and connection bundles.
+  function tagHueKey(color){
+    const value=String(color||"").toLowerCase();
+    const hsl=value.match(/hsl\(\s*([\d.]+)/);
+    let hue=hsl?Number(hsl[1]):null;
+    const hex=value.match(/#([0-9a-f]{6})\b/);
+    if(hue===null&&hex){
+      const [r,g,b]=[0,2,4].map(i=>parseInt(hex[1].slice(i,i+2),16)/255);
+      const max=Math.max(r,g,b),min=Math.min(r,g,b),d=max-min;
+      if(d<.08)return "neutral";
+      hue=60*(max===r?(g-b)/d:max===g?(b-r)/d+2:(r-g)/d+4);
+    }
+    return hue===null?value:"h"+Math.round(((hue%360+360)%360)/45)%8;
+  }
   function tagbenchModel(items,categories) {
     const graph=tagbenchGraph(items),{all,top,edges,linkCounts}=graph;
     const index=new Map(top.map((row,i)=>[row.tag,i]));
@@ -696,10 +742,19 @@ const CaptionStudioViz = (() => {
     const chosen=[...strands.keys()];
     const fx=new Float64Array(nodes.length),fy=new Float64Array(nodes.length);
     const centers=ids.map(()=>({x:0,y:0}));
+    // A gentle fixed-layout color bias complements caption affinity.
+    const colorGroups=new Map(),colorKeys=nodes.map(n=>{
+      const category=categories?.tags?.[n.tag];
+      const key=tagHueKey(categories?.tagColors?.[n.tag]||(category&&categories.colors?.[category])||tbHue(n.group));
+      if(!colorGroups.has(key))colorGroups.set(key,{x:0,y:0,count:0});
+      colorGroups.get(key).count++;return key;
+    });
     for(let step=0;step<125;step++){
       for(const center of centers){center.x=0;center.y=0;}
       for(const n of nodes){centers[n.group].x+=n.x;centers[n.group].y+=n.y;}
       centers.forEach((center,id)=>{center.x/=members.get(id);center.y/=members.get(id);});
+      for(const c of colorGroups.values()){c.x=0;c.y=0;}
+      nodes.forEach((n,i)=>{const c=colorGroups.get(colorKeys[i]);c.x+=n.x/c.count;c.y+=n.y/c.count;});
       fx.fill(0);fy.fill(0);
       for(let i=0;i<nodes.length;i++)for(let j=i+1;j<nodes.length;j++){
         const dx=nodes[i].x-nodes[j].x,dy=nodes[i].y-nodes[j].y;
@@ -713,8 +768,9 @@ const CaptionStudioViz = (() => {
       }
       nodes.forEach((n,i)=>{
         const center=centers[n.group];
-        const dx=fx[i]-n.x*.023+(center.x-n.x)*.12;
-        const dy=fy[i]-n.y*.023+(center.y-n.y)*.12;
+        const colorCenter=colorGroups.get(colorKeys[i]);
+        const dx=fx[i]-n.x*.023+(center.x-n.x)*.12+(colorCenter.x-n.x)*.045;
+        const dy=fy[i]-n.y*.023+(center.y-n.y)*.12+(colorCenter.y-n.y)*.045;
         const scale=Math.min(.45,(6-step*.035)/Math.max(1,Math.hypot(dx,dy)));
         n.x+=dx*scale;n.y+=dy*scale;
       });
@@ -1156,6 +1212,7 @@ const CaptionStudioViz = (() => {
     const t=(Math.sqrt(value)-1)/(Math.sqrt(max)-1);
     return min+(largest-min)*t;
   }
+  let constellationSerial=0;
   function tagbenchConstellation(model,onPick,pickedTag=null,options={}){
     const stage=document.createElement("div");stage.className="studio-tb-constellation";stage.tabIndex=0;
     if(!model.nodes.length&&!options.resume){stage.textContent="No tagged images in this dataset.";return stage;}
@@ -1182,7 +1239,11 @@ const CaptionStudioViz = (() => {
     canvas.setAttribute("aria-hidden","true");
     const ctx=canvas.getContext("2d");
     const packLayer=make("g",{"aria-label":"Dataset community overview"});
-    const edgeLayer=make("g"),nodeLayer=make("g"),labelLayer=make("g"),packLabels=make("g");
+    const maskId="tb-edge-clearance-"+(++constellationSerial);
+    const edgeMask=make("mask",{id:maskId,maskUnits:"userSpaceOnUse",maskContentUnits:"userSpaceOnUse","mask-type":"luminance"},defs);
+    const maskBackground=make("rect",{fill:"white"},edgeMask);
+    const maskHoles=make("g",{fill:"black"},edgeMask);
+    const edgeLayer=make("g",{mask:"url(#"+maskId+")"}),nodeLayer=make("g"),labelLayer=make("g"),packLabels=make("g");
     const nodes=model.nodes.map(n=>({...n,ox:0,oy:0,
       color:n.color===tbHue(n.group)?tbHue(n.group,92):n.color}));
     const at=new Map(nodes.map(n=>[n.tag,n])),all=new Map(model.all.map(n=>[n.tag,n]));
@@ -1200,7 +1261,8 @@ const CaptionStudioViz = (() => {
     const minZoom=()=>Math.min(.35,overviewZoom*.65);
     const wheelPause=180,wheelExitDistance=40;
     let closingWheel=null;
-    const temporaryTags=new Set(),focusEdges=new Map();
+    const temporaryTags=new Set(),focusEdges=new Map(),edgeHoles=new Map();
+    let hoveredPeer=null,focusedPeer=null;
     const focusedTags=new Set();
     let typeScale=1,packed=false;
     const activeCovers=new Set();
@@ -1473,31 +1535,71 @@ const CaptionStudioViz = (() => {
         });
       }
     }
-    function updateFocusEdges(){
+    function paintFocusEdges(){
+      const isolated=hoveredPeer||focusedPeer;
       for(const [tag,edge] of focusEdges){
-        const from=position(at.get(picked)),to=position(at.get(tag));
-        const dx=to.x-from.x,dy=to.y-from.y;
-        const cx=(from.x+to.x)/2-dy*.09,cy=(from.y+to.y)/2+dx*.09;
-        const path="M "+from.x+" "+from.y+" Q "+cx+" "+cy+" "+to.x+" "+to.y;
-        const strength=associationStrength(tag,edge.count??shared.get(tag));
-        edge.line.setAttribute("d",path);edge.hit.setAttribute("d",path);
-        edge.line.setAttribute("stroke-width",1.25+9.5*strength);
-        edge.line.setAttribute("stroke-opacity",activePair===tag?1:.42+.48*strength);
+        const highlighted=isolated===tag||(!isolated&&activePair===tag);
+        const style=focusedLineStyle(focusEdges.size,edge.strength||0,highlighted,!!isolated);
+        edge.line.setAttribute("stroke-width",style.width);
+        edge.line.setAttribute("stroke-opacity",style.opacity);
+        edge.arrow?.setAttribute("opacity",style.opacity);
+        edge.caption.setAttribute("visibility",highlighted&&edge.labelVisible?"visible":"hidden");
+      }
+    }
+    function bindEdgeHover(el,tag){
+      el.addEventListener("pointerenter",()=>{hoveredPeer=focusEdges.has(tag)?tag:null;paintFocusEdges();});
+      el.addEventListener("pointerleave",()=>{if(hoveredPeer===tag){hoveredPeer=null;paintFocusEdges();}});
+      el.addEventListener("focusin",()=>{focusedPeer=focusEdges.has(tag)?tag:null;paintFocusEdges();});
+      el.addEventListener("focusout",e=>{if(focusedPeer===tag&&!el.contains(e.relatedTarget)){focusedPeer=null;paintFocusEdges();}});
+    }
+    function updateFocusEdges(){
+      if(!focusEdges.size)return;
+      const from=position(at.get(picked)),scale=Math.max(.001,scalePixels());
+      const outer=n=>radius(n)+7/zoom;
+      const gap=9/scale;
+      const bounds={left:500+pan.x-500/zoom,right:500+pan.x+500/zoom,top:350+pan.y-350/zoom,bottom:350+pan.y+350/zoom};
+      const margin=100/zoom;
+      const rect={x:bounds.left-margin,y:bounds.top-margin,width:bounds.right-bounds.left+2*margin,height:bounds.bottom-bounds.top+2*margin};
+      for(const [k,value] of Object.entries(rect)){maskBackground.setAttribute(k,value);edgeMask.setAttribute(k,value);}
+      // Knock out every visible orb (including unrelated intermediates) and
+      // its ring from the connection layer, without rerouting the nodes.
+      for(const tag of focusedTags){
+        const n=at.get(tag),p=position(n);
+        let hole=edgeHoles.get(tag);
+        if(!hole){hole=make("circle",{},maskHoles);edgeHoles.set(tag,hole);}
+        hole.setAttribute("cx",p.x);hole.setAttribute("cy",p.y);hole.setAttribute("r",outer(n)+4/scale);
+      }
+      // Bundle by hue within angular sectors so distant opposite sides
+      // never have to wrap around the selected orb. Sector identity comes
+      // from the fixed layout, not the camera.
+      const bundles=new Map(),targets=new Map();
+      for(const [tag,edge] of focusEdges){
+        const n=at.get(tag),to=position(n),dx=to.x-from.x,dy=to.y-from.y,d=Math.hypot(dx,dy)||1;
+        const anchor=at.get(picked);
+        const sector=Math.round(Math.atan2(n.y-anchor.y,n.x-anchor.x)/(Math.PI/3));
+        const key=tagHueKey(n.color)+":"+((sector%6+6)%6);
+        let bundle=bundles.get(key);
+        if(!bundle){bundle={x:0,y:0};bundles.set(key,bundle);}
+        bundle.x+=dx/d;bundle.y+=dy/d;
+        targets.set(tag,{n,to,bundle});
+      }
+      const inside=p=>p.x>=bounds.left&&p.x<=bounds.right&&p.y>=bounds.top&&p.y<=bounds.bottom;
+      for(const [tag,edge] of focusEdges){
+        const {n,to,bundle}=targets.get(tag);
+        const route=bundledEdgeRoute(from,to,outer(at.get(picked))+gap,outer(n)+gap,bundle);
+        edge.strength=associationStrength(tag,edge.count??shared.get(tag));
+        edge.line.setAttribute("d",route?.path||"");edge.hit.setAttribute("d",route?.path||"");
         if(edge.arrow){
-          const target=at.get(edge.direction===1?tag:picked);
-          const vertices=tagArrow(edge.direction===1?from:to,edge.direction===1?to:from,
-            radius(target)+8*typeScale/zoom,(9+6*strength)*typeScale/zoom,(4+3*strength)*typeScale/zoom,edge.direction);
+          const vertices=route&&routeArrow(route,edge.direction,8/scale,3.5/scale);
           const shape=vertices?"M "+vertices.map(p=>p.x+" "+p.y).join(" L ")+" Z":"";
           edge.arrow.setAttribute("d",shape);edge.arrowHit?.setAttribute("d",shape);
         }
-        edge.caption.setAttribute("x",.04*from.x+.32*cx+.64*to.x);
-        edge.caption.setAttribute("y",.04*from.y+.32*cy+.64*to.y-10*typeScale/zoom);
-        const bounds={left:500+pan.x-500/zoom,right:500+pan.x+500/zoom,top:350+pan.y-350/zoom,bottom:350+pan.y+350/zoom};
-        const inside=p=>p.x>=bounds.left&&p.x<=bounds.right&&p.y>=bounds.top&&p.y<=bounds.bottom;
-        edge.caption.setAttribute("visibility",inside(from)&&inside(to)&&Math.hypot(dx,dy)>radius(at.get(picked))+radius(at.get(tag))+30/zoom?"visible":"hidden");
+        edge.labelVisible=!!route&&inside(route.label);
+        if(route){edge.caption.setAttribute("x",route.label.x);edge.caption.setAttribute("y",route.label.y-10*typeScale/zoom);}
         edge.caption.setAttribute("font-size",13*typeScale/zoom);
         edge.caption.setAttribute("stroke-width",3*typeScale/zoom);
       }
+      paintFocusEdges();
     }
     const nodeGeometry=n=>{
       const v=visual.get(n.tag);if(!v)return;
@@ -1567,6 +1669,7 @@ const CaptionStudioViz = (() => {
       const label=make("text",{fill:"var(--text-primary)","font-family":"system-ui, sans-serif","font-weight":650,stroke:"var(--bg-deep)","paint-order":"stroke","pointer-events":"none"},labelLayer);
       label.textContent=n.tag;
       visual.set(n.tag,{g,core,halo,ripple,ring,lossRing,warning,hit,artwork,number,label,grad,id,title,hoverTitle});
+      bindEdgeHover(g,n.tag);
       g.addEventListener("pointerdown",e=>{
         if(e.button!==0)return;e.stopPropagation();dismissMenu();cancelMotion();
         g.focus?.({preventScroll:true});
@@ -2024,6 +2127,7 @@ const CaptionStudioViz = (() => {
     }
     function layoutNeighborhood(){
       focusedTags.clear();focusEdges.clear();edgeLayer.replaceChildren();
+      edgeHoles.clear();maskHoles.replaceChildren();hoveredPeer=null;focusedPeer=null;
       if(!picked){clearTemporaryTags();return;}
       // Focus is a filter over the existing map, not a new layout.
       // Long-tail relationships stay in the panel until explicitly opened.
@@ -2068,6 +2172,7 @@ const CaptionStudioViz = (() => {
           event.preventDefault();openRelationship();
         });
         focusEdges.set(tag,{line,hit,caption,arrow,arrowHit,direction,count});
+        bindEdgeHover(control,tag);
       });
     }
     function selectNeighborhood(tag){
@@ -2405,7 +2510,7 @@ const CaptionStudioViz = (() => {
     return stage;
   }
 
-  return Object.freeze({buildGraph,waterfall,constellation,colorForTag,setTagbenchPalette,tagbenchModel,tagbenchWaterfall,tagbenchConstellation,waterfallScale,waterfallColumns,constellationPrefs,elasticOffset,constellationAtlas,summarizeAtlasLoss,lossTone,captionWarnings,tagDirection,tagArrow,auraDensity,auraCache,auraPaintAlpha,mergeAuraFields,coverZoomLevels,coverZoomOpacity,countRadius,communityEnvelope,overviewBlend,coverResolution,coverLabelLines,coverSlideClock,scopedCoverSamples,focusSpacingFactor,focusSpreadOffset,separateFocusPeers,focusLayoutOffsets,scaleFocusLayout,focusSpreadSpring});
+  return Object.freeze({buildGraph,waterfall,constellation,colorForTag,setTagbenchPalette,tagbenchModel,tagbenchWaterfall,tagbenchConstellation,waterfallScale,waterfallColumns,constellationPrefs,elasticOffset,constellationAtlas,summarizeAtlasLoss,lossTone,captionWarnings,tagDirection,tagArrow,tagHueKey,bundledEdgeRoute,routeArrow,focusedLineStyle,auraDensity,auraCache,auraPaintAlpha,mergeAuraFields,coverZoomLevels,coverZoomOpacity,countRadius,communityEnvelope,overviewBlend,coverResolution,coverLabelLines,coverSlideClock,scopedCoverSamples,focusSpacingFactor,focusSpreadOffset,separateFocusPeers,focusLayoutOffsets,scaleFocusLayout,focusSpreadSpring});
 })();
 // A classic WebWorker can import this existing pure graph implementation
 // without maintaining a second constellation algorithm.

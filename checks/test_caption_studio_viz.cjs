@@ -586,6 +586,32 @@ try {
     map.dispose();
   }
 
+  // Floating endpoints, route-aligned arrows, adaptive density and hover isolation.
+  {
+    const m=Viz.tagbenchModel([{tags:["anchor","peer","other"]},{tags:["anchor","peer"]}]);
+    const map=Viz.tagbenchConstellation(m,()=>{},"anchor",{relationsForTag:()=>new Map([["peer",2],["other",1]])});
+    const root=map.children[1];
+    map.resumeMap({...map.snapshotMap(),zoom:4,pan:{x:0,y:0}});
+    const edge=allIn(map).find(n=>n.attrs.class==="studio-tb-pair-edge"&&n.attrs["aria-label"].includes("peer"));
+    const other=allIn(map).find(n=>n.attrs.class==="studio-tb-pair-edge"&&n!==edge);
+    const line=edge.children[0],caption=edge.children[2],otherLine=other.children[0];
+    assert.match(line.attrs.d,/^M .* C /);
+    assert.equal(caption.attrs.visibility,"hidden");
+    const base=Number(otherLine.attrs["stroke-opacity"]);
+    const orb=allIn(map).find(n=>n.attrs["data-tag"]==="peer");
+    orb.handlers.pointerenter();
+    assert.equal(Number(line.attrs["stroke-opacity"]),1);
+    assert.ok(Number(otherLine.attrs["stroke-opacity"])<base);
+    orb.handlers.pointerleave();
+    assert.equal(Number(otherLine.attrs["stroke-opacity"]),base);
+    edge.handlers.pointerenter();
+    assert.equal(Number(line.attrs["stroke-opacity"]),1);
+    edge.handlers.pointerleave();
+    const mask=allIn(map).find(n=>String(n.attrs.id||"").startsWith("tb-edge-clearance-"));
+    assert.equal(mask.children[1].children.length,3);
+    map.dispose();
+  }
+
   // A dense focus retains the same bearings and all pairwise distances
   // up to a single scale factor throughout real camera zoom gestures.
   {
