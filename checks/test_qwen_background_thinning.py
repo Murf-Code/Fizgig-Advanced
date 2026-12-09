@@ -142,5 +142,14 @@ def test_batch_guard_and_single_picture_reporting(tiny):
     assert torch.equal(a.get_state(), b.get_state())
     torch.testing.assert_close(details["per"], expected, rtol=2e-3, atol=2e-3)
     torch.testing.assert_close(actual, expected.mean(), rtol=2e-3, atol=2e-3)
+    params = tuple(p for p in model_batch.parameters() if p.requires_grad)
+    coeff = expected.new_tensor([.25, .75])
+    ga = torch.autograd.grad((expected * coeff).sum(), params, allow_unused=True)
+    gb = torch.autograd.grad((details["per"] * coeff).sum(), params, allow_unused=True)
+    assert any(g is not None and g.abs().sum() > 0 for g in ga)
+    for left, right in zip(ga, gb):
+        assert (left is None) == (right is None)
+        if left is not None:
+            torch.testing.assert_close(left, right, rtol=2e-2, atol=2e-3)
     with pytest.raises(ValueError, match="masks must match"):
         drv.training_loss_batch(model_batch, xs, {"items": [cond, cond]}, gen(), loss_mask=raw)

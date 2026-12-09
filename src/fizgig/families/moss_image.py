@@ -378,7 +378,7 @@ MOSS_IMAGE = FamilyDescription(
             choices=(("All", ""), ("Half", "background_kept=0.5"), ("Quarter", "background_kept=0.25")),
             default="All", section="masks", mode="lora",
             hint="Keep the subject and border every step, and sample the outside background. "
-                 "With masks, Standard LoRA and fixed batch 1. May change how the subject blends into its surroundings.",
+                 "With masks and fixed-batch Standard LoRA. Larger batches use individual forwards and one weighted update. May change how the subject blends into its surroundings.",
             summary="Background: {}",
         ),
         FamilyOption("MOSS_LORA_SFT", "Train attention only", kind="check", tokens="lora_sft=1",

@@ -38,7 +38,7 @@ ANIMA = FamilyDescription(
         choices=(("All", ""), ("Half", "background_kept=0.5"), ("Quarter", "background_kept=0.25")),
         default="All", section="masks", mode="lora",
         hint="Keep the subject and its border every step, and sample the outside background. "
-             "With masks, Standard LoRA and fixed batch 1.",
+             "With masks and fixed-batch Standard LoRA. Larger batches use individual forwards and one weighted update.",
         summary="Background: {}",
     ),),
     timestep_spread=timestep_spread.FLOW,     # Timestep focus presets (the shift's multiple / the curve's width)
