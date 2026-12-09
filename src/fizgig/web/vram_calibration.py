@@ -110,6 +110,8 @@ def krea_matrix():
     add("observed-puresoap-1536-auto", OPTIMIZER_TYPE="puresoap", PURESOAP_BOUND="1536",
         OPTIMIZER_ARGS="max_precond_dim=1536 precondition_frequency=10 weight_decay=0.01",
         LEARNING_RATE="0.00025", BLOCKS_SWAP="Auto (detect from GPU)")
+    # Exactly one high-resolution data point, after the ordinary Krea 2 suite.
+    add("mp-1.5-stress", DATASET_MEGAPIXELS="1.5")
     return cases
 
 
@@ -131,8 +133,10 @@ def generate_dataset(folder):
     import random
     folder.mkdir(parents=True, exist_ok=False)
     # Eight per aspect ratio; exact counts divisible by 2 and 4.
+    # Preserve the original aspect ratios with enough source pixels for the
+    # single 1.5 MP case without disabling No Upscale or changing datasets.
     for i in range(IMAGES):
-        w, h = ((1024,1024), (1280,896), (896,1280))[i//8]
+        w, h = ((1280,1280), (1600,1120), (1120,1600))[i//8]
         rng = random.Random(7109+i)
         image = Image.new("RGB", (w,h), tuple(rng.randrange(35,190) for _ in range(3)))
         draw = ImageDraw.Draw(image)

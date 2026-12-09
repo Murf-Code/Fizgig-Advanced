@@ -10,9 +10,12 @@ def test_calibration_matrix_and_report(tmp_path, monkeypatch):
     # Dataset generation is separately tested; no large fixtures needed here.
     monkeypatch.setattr(cal,"generate_dataset",lambda p:p.mkdir())
     cases, info = cal.begin([SimpleNamespace(key="krea2")],hardware={"name":"test"})
-    assert len(cases) == len(cal.krea_matrix()) == 40
-    assert {float(c["values"]["DATASET_MEGAPIXELS"]) for c in cases} == {0.25, 0.5, 0.75, 1.0}
-    assert all(float(c["values"]["DATASET_MEGAPIXELS"]) <= 1.0 for c in cases)
+    assert len(cases) == len(cal.krea_matrix()) == 41
+    assert {float(c["values"]["DATASET_MEGAPIXELS"]) for c in cases[:-1]} == {0.25, 0.5, 0.75, 1.0}
+    assert all(float(c["values"]["DATASET_MEGAPIXELS"]) <= 1.0 for c in cases[:-1])
+    assert cases[-1]["label"] == "mp-1.5-stress"
+    assert float(cases[-1]["values"]["DATASET_MEGAPIXELS"]) == 1.5
+    assert {k:v for k,v in cal.krea_matrix()[-1][1].items() if k != "DATASET_MEGAPIXELS"} == {k:v for k,v in cal.krea_matrix()[0][1].items() if k != "DATASET_MEGAPIXELS"}
     assert len({c["lora"] for c in cases})==len(cases)
     assert all(c["values"]["MAX_TRAIN_EPOCHS"]=="1" and not c["values"]["SAVE_STATE"] for c in cases)
     assert info["estimate"]["high_minutes"] > info["estimate"]["low_minutes"] > 0
@@ -41,7 +44,8 @@ def test_generated_dataset_has_balanced_aspects(tmp_path):
         with Image.open(p) as image:
             shapes[image.size]=shapes.get(image.size,0)+1
         assert p.with_suffix(".txt").is_file()
-    assert sorted(shapes.values())==[8,8,8]
+    assert shapes == {(1280,1280):8, (1600,1120):8, (1120,1600):8}
+    assert all(w*h >= 1_500_000 for w,h in shapes)
 
 
 def test_reconcile_interrupted_and_removed(tmp_path, monkeypatch):
