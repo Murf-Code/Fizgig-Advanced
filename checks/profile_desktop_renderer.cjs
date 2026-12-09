@@ -12,9 +12,16 @@ const output = process.env.FIZGIG_STRESS_OUTPUT || "renderer-profile.json";
 const variant = process.env.FIZGIG_STRESS_VARIANT || "rotating";
 const ticks = Number(process.env.FIZGIG_STRESS_TICKS || 721);
 const quietSeconds = Number(process.env.FIZGIG_STRESS_QUIET || 60);
+// Optional bounded steady-state workload: warm up for 721 ticks, then
+// repeat a finite 720-tick set of loss/preview inputs at constant size.
+// Leave the original matched profile unchanged unless explicitly selected.
+const steady = process.env.FIZGIG_STRESS_STEADY === "1";
+const warmTicks = 721, cycleTicks = 720;
 assert.ok(["rotating","fixed","graph-only","preview-only","graph-no-log","log-only"].includes(variant));
 assert.ok(Number.isInteger(ticks) && ticks >= 10 && ticks <= 10000);
 assert.ok(Number.isFinite(quietSeconds) && quietSeconds >= 0 && quietSeconds <= 600);
+if(steady)assert.ok(ticks >= warmTicks+3*cycleTicks && (ticks-warmTicks)%cycleTicks===0,
+  "steady test requires at least three complete cycles after warmup");
 const withGraph = !["preview-only","log-only"].includes(variant);
 const withPreview = !["graph-only","graph-no-log","log-only"].includes(variant);
 const withLog = variant !== "graph-no-log";
@@ -27,12 +34,12 @@ let tick = 0;
 const counts = {loss:0,samples:0,checkpoints:0,media:0,logLines:0};
 const errors = [];
 const samples = [];
-const measurements = {variant,ticks,quietSeconds,counts,errors,samples,
+const measurements = {variant,ticks,quietSeconds,steady,warmTicks:steady?warmTicks:null,cycleTicks:steady?cycleTicks:null,counts,errors,samples,
   scope:"reconstructed synthetic browser workload; not original Chromium 158 test, not native Linux or CUDA; Playwright routing disables HTTP cache"};
 
 function lossPayload(i) {
-  const n = 2400 + Math.floor(1600 * Math.min(i,ticks-1) / (ticks-1));
-  const step0 = i * 5;
+  const n = 2400 + Math.floor(1600 * Math.min(i,(steady?warmTicks:ticks)-1) / ((steady?warmTicks:ticks)-1));
+  const step0 = (steady&&i>=warmTicks?warmTicks+(i-warmTicks)%cycleTicks:i) * 5;
   const points = Array.from({length:n}, (_,j) => {
     const s = step0+j+1, e = Math.ceil(s/100);
     return [s,e,.25+.1*Math.exp(-s/2000)+.015*Math.sin(s/23),j%20===0?.00045*(1-j/(n*2)):null];
@@ -54,7 +61,8 @@ function lossPayload(i) {
     val,val_groups,stop:null,polora:[]};
 }
 function previews(i) {
-  const newest = variant==="fixed" ? 24 : 24+Math.floor(i/3);
+  const inputTick = steady&&i>=warmTicks?warmTicks+(i-warmTicks)%cycleTicks:i;
+  const newest = variant==="fixed" ? 24 : 24+Math.floor(inputTick/3);
   const items=[];
   for(let e=newest;e>newest-12;e--) for(let j=0;j<3;j++) {
     const name=runName+"-e"+e+"-"+j+".png";
@@ -222,9 +230,28 @@ async function main(){
       },{i:tick,galleryVisit,hidden,withGraph,withPreview,withLog});
       counts.logLines+=withLog?40:0;
       if(tick%6===0)await page.waitForTimeout(55);
-      if([30,90,180,360].includes(tick+1) || tick+1===ticks)await snapshot("workload");
+      if(steady && tick+1>=warmTicks && (tick+1-warmTicks)%cycleTicks===0){
+        await snapshot(tick+1===warmTicks?"warmup-end":"steady-cycle-end");
+      } else if([30,90,180,360].includes(tick+1) || tick+1===ticks)await snapshot("workload");
     }
     measurements.workloadWallSeconds=(Date.now()-started)/1000;
+    if(steady){
+      const endpoints=samples.filter(s=>s.phase==="warmup-end"||s.phase==="steady-cycle-end");
+      const renderers=endpoints.map(s=>s.processes.renderer);
+      const sameRenderer=renderers.every(r=>r?.count===1 && r.pids[0]===renderers[0]?.pids[0]);
+      const deltas={};
+      for(const key of ["rssMiB","pssMiB","privateMiB"]){
+        const values=renderers.map(r=>r?.[key]);
+        deltas[key]=values.every(Number.isFinite)?values.slice(1).map((v,i)=>Math.round((v-values[i])*100)/100):null;
+      }
+      measurements.steadyState={sameRenderer,cycleDeltasMiB:deltas,
+        heapDeltasMiB:endpoints.slice(1).map((s,i)=>Math.round((s.heapMiB-endpoints[i].heapMiB)*100)/100),
+        note:"Compare all cycle endpoints and native dumps; a single quiet period or a successful test is not proof of stability."};
+      console.log("STEADY STATE",JSON.stringify(measurements.steadyState));
+      assert.ok(sameRenderer,"renderer changed during steady-state measurement");
+      assert.ok(deltas.rssMiB&&deltas.privateMiB,"missing renderer memory measurements");
+      assert.ok(endpoints.length>=4,"missing steady-state cycle measurements");
+    }
     await page.waitForTimeout(150);
     await snapshot("quiet-start");
     if(quietSeconds>0){await wait(quietSeconds*1000);await snapshot("quiet-end");}
