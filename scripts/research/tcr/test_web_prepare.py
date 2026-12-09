@@ -75,21 +75,37 @@ console.log(JSON.stringify({plan,schedule,legacy}));"""
         row.update(photometricApproved=True,centerSafe=True)
     with patch("subprocess.Popen",side_effect=AssertionError("No runtime subprocess permitted")):
         preview=preview_augmentation(combined,repo)
-        assert preview["applied"]["crop"]==result["added"]
-        assert preview["applied"]["rotation"]==result["added"]
-        assert preview["examples"][0]["before"].startswith("data:image/jpeg;base64,")
+        assert preview["planned"] and preview["total"]==result["added"]
+        assert "crop" in preview["sample"]["applied"] and "rotation" in preview["sample"]["applied"]
+        assert preview["sample"]["before"].startswith("data:image/jpeg;base64,")
         assert preview["digest"]==preview_augmentation(combined,repo)["digest"]
-        combined["previewDigest"]=preview["digest"]
+        combined["previewProofs"]={"0":preview["digest"]}
+        if preview["total"]>1:
+            second=preview_augmentation({**combined,"previewIndex":1},repo)
+            assert second["index"]==1 and second["digest"]!=preview["digest"]
+            combined["previewProofs"]["1"]=second["digest"]
         prepared_aug=prepare(combined,repo)
         manifest=json.loads((Path(prepared_aug["root"])/"tcr"/"manifest.json").read_text())
         assert all("rotation" in v["augmentation"]["applied"] for v in manifest["variants"])
-        combined["previewDigest"]="0"*64
+        combined["previewProofs"]["0"]="0"*64
         try:
             prepare(combined,repo)
         except ValueError as e:
             assert "preview changed" in str(e)
         else:
             raise AssertionError("Stale image proof admitted")
+    # Zero allocation still permits one clearly marked demonstration, but
+    # does not add images or require any fabricated proof on Apply.
+    zero=deepcopy(combined)
+    zero["options"]["plan"]["strength"]=0
+    zero.pop("previewProofs",None)
+    zero.update(json.loads(subprocess.check_output(["node","--input-type=module","-e",script],
+                            input=json.dumps(zero),text=True,cwd=repo)))
+    with patch("subprocess.Popen",side_effect=AssertionError("No runtime subprocess permitted")):
+        demo=preview_augmentation(zero,repo)
+        assert not demo["planned"] and demo["digest"] is None and demo["total"]>0
+        assert "exposure" in demo["sample"]["applied"]
+        assert prepare(zero,repo)["added"]==0
     assert not busy()
     # Same form/launch path as Start, queue and resume; model files here
     # are placeholders, so mock only external start admission checks.

@@ -443,27 +443,33 @@ def preview_augmentation(recipe, repo_dir):
     try:
         source,opts,records,plan,legacy,pool,entries=_request(recipe)
         transform=_Transform(repo_dir,opts)
-        proofs,examples,applied,skipped=[],[],Counter(),Counter()
-        reasons=Counter()
-        for i,a in enumerate(plan["additions"],1):
-            name,r=a["source"],records[a["source"]]
-            with tempfile.TemporaryDirectory(prefix="fizgig-balance-preview-") as tmp:
-                work=Path(tmp)
-                original=work/("source"+Path(name).suffix.lower())
-                _write(original,_stable(r["image"]))
-                mask=work/"source-mask.png" if r["mask"] else None
-                if mask:
-                    _write(mask,_stable(r["mask"]))
-                candidate,cmask,outcome=transform.candidate(original,mask,r["row"],i-1,pool["seed"],work)
-                proofs.append(_proof(name,original,mask,candidate,cmask,outcome))
-                applied.update(outcome["applied"])
-                skipped.update(v["operation"] for v in outcome["skipped"])
-                reasons.update(v["reason"] for v in outcome["skipped"])
-                if len(examples)<6:
-                    examples.append({"source":name,"before":_thumb(original),"after":_thumb(candidate),
-                                     "applied":outcome["applied"],"skipped":outcome["skipped"]})
-        return {"ok":True,"digest":_proof_digest(proofs),"examples":examples,
-                "applied":dict(applied),"skipped":dict(skipped),"reasons":dict(reasons)}
+        planned=bool(plan["additions"])
+        # If no repeat was allocated, offer a clearly labeled demonstration
+        # on an eligible original. It is never materialized by Apply.
+        targets={_norm(t) for t in opts["plan"]["targetTags"]}
+        eligible=[n for n,r in records.items() if r["split"]=="train" and r["row"].get("eligible") is True]
+        preferred=[n for n in eligible if targets.intersection(records[n]["keys"])]
+        names=[a["source"] for a in plan["additions"]] if planned else (preferred or eligible)
+        if not names:
+            return {"ok":True,"total":0,"planned":False,"reason":"No eligible source images for augmentation."}
+        index=recipe.get("previewIndex",0)
+        if type(index) is not int or not 0<=index<len(names):
+            raise ValueError("Invalid augmentation preview index")
+        name=names[index]
+        r=records[name]
+        with tempfile.TemporaryDirectory(prefix="fizgig-balance-preview-") as tmp:
+            work=Path(tmp)
+            original=work/("source"+Path(name).suffix.lower())
+            _write(original,_stable(r["image"]))
+            mask=work/"source-mask.png" if r["mask"] else None
+            if mask:
+                _write(mask,_stable(r["mask"]))
+            candidate,cmask,outcome=transform.candidate(original,mask,r["row"],index,pool["seed"],work)
+            proof=_proof(name,original,mask,candidate,cmask,outcome)
+            return {"ok":True,"index":index,"total":len(names),"planned":planned,
+                    "digest":_proof_digest([proof]) if planned else None,
+                    "sample":{"source":name,"before":_thumb(original),"after":_thumb(candidate),
+                              "applied":outcome["applied"],"skipped":outcome["skipped"]}}
     finally:
         _lock.release()
 
@@ -476,16 +482,22 @@ def prepare(recipe, repo_dir):
         source,opts,records,plan,legacy,pool,entries=_request(recipe)
         mode=opts["mode"]
         transform=_Transform(repo_dir,opts)
-        # Preview must correspond byte-for-byte to what is applied. No
-        # command line, no trust in a stale source thumbnail.
-        if any(transform.flags.values()) and not isinstance(recipe.get("previewDigest"),str):
+        # Verify every viewed planned example, without rendering unseen
+        # repetitions twice. Unseen candidates are first generated on Apply.
+        samples=recipe.get("previewProofs",{})
+        if not isinstance(samples,dict) or len(samples)>len(plan["additions"]) or any(
+            not isinstance(k,str) or not k.isascii() or not k.isdigit() or str(int(k))!=k or
+            not 0<=int(k)<len(plan["additions"]) or not isinstance(v,str) or
+            re.fullmatch(r"[0-9a-f]{64}",v) is None for k,v in samples.items()):
+            raise ValueError("Invalid augmentation preview proofs")
+        if any(transform.flags.values()) and plan["additions"] and not samples:
             raise ValueError("Preview image augmentation before Apply")
         proposed=source.parent / ("balanced-" + uuid.uuid4().hex)
         proposed.mkdir()
         dest=proposed
         train, held, meta = (dest / n for n in ("train", "holdout", "tcr"))
         train.mkdir(); meta.mkdir()
-        originals, variants, proofs = [], [], []
+        originals, variants = [], []
         for name,r in records.items():
             if r["split"] == "excluded":
                 continue
@@ -515,7 +527,8 @@ def prepare(recipe, repo_dir):
             src,smask=train/name,train/_mask(name) if mask else None
             with tempfile.TemporaryDirectory(prefix="candidate-",dir=dest) as tmp:
                 candidate,cmask,outcome=transform.candidate(src,smask,r["row"],i-1,pool["seed"],Path(tmp))
-                proofs.append(_proof(name,src,smask,candidate,cmask,outcome))
+                if str(i-1) in samples and _proof_digest([_proof(name,src,smask,candidate,cmask,outcome)])!=samples[str(i-1)]:
+                    raise ValueError("Augmentation preview changed; preview again before applying")
                 image=base+candidate.suffix.lower()
                 v=dict(id=ident,source=name,target=a["target"],image=image,caption=caption,mask=mask,
                        augmentation=outcome,imageSha256=_write(train/image,_stable(candidate)),
@@ -523,8 +536,6 @@ def prepare(recipe, repo_dir):
                 if mask:
                     v["maskSha256"]=_write(train/mask,_stable(cmask))
             variants.append(v)
-        if any(transform.flags.values()) and _proof_digest(proofs)!=recipe["previewDigest"]:
-            raise ValueError("Augmentation preview changed; preview again before applying")
         manifest=dict(schema="tcr-prepared-v1",mode=mode,automaticProtection=False,augmentationReview=None,
                       unifiedPool="unified-pool.json",baseline=plan["baseline"],
                       holdout=sum(r["split"]=="holdout" for r in originals),added=len(variants),

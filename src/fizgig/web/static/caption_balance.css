@@ -94,3 +94,6 @@
 .dataset-balance-popup .balance-config-panel .balance-stack-track{height:13px}
 .dataset-balance-popup .balance-live-graph.balance-graph-pending{opacity:.5}
 .dataset-balance-popup .balance-config-panel .balance-chart-divider{margin:14px 0}
+
+.dataset-balance-popup .balance-image-next{display:flex;flex-direction:column;gap:5px;background:none;border:0;color:var(--muted,#aaa6bc);padding:0;min-width:0;cursor:pointer;font-size:12px;text-align:left}
+.dataset-balance-popup .balance-image-next:hover img,.dataset-balance-popup .balance-image-next:focus-visible img{outline:1px solid var(--accent,#9065e7)}

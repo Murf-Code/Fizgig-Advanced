@@ -175,7 +175,7 @@ const CaptionBalance=(()=>{
     const out=e("div"),report=e("p",{class:"balance-muted"});
     let worker=null,result=null,serial=0,preparing=false,previewingImages=false;
     let liveWorker=null,liveTimer=null,liveSerial=0;
-    const recipe=r=>({schema:"tcr-workbench-recipe-v2",sourceFolder:c.folder,input:r.input,options:r.opts,plan:r.plan,schedule:r.schedule,legacy:r.legacy,previewDigest:r.previewDigest});
+    const recipe=r=>({schema:"tcr-workbench-recipe-v2",sourceFolder:c.folder,input:r.input,options:r.opts,plan:r.plan,schedule:r.schedule,legacy:r.legacy,previewProofs:r.previewProofs});
     const prepareBtn=btn("Apply",async()=>{
       if(preparing||previewingImages||!result||!c.valid()||result.signature!==c.signature()){invalidate();status.textContent="Dataset changed; preview again.";return;}
       try{c.beforeApply?.();}catch(err){status.textContent=err.message;return;}
@@ -402,7 +402,7 @@ const CaptionBalance=(()=>{
           if(data.error){status.textContent=data.error;return;}
           if(!c.valid()||signature!==c.signature()){status.textContent="Dataset changed; preview again.";return;}
           const {plan,schedule,legacy}=data;
-          const pending={input,opts,signature,plan,schedule,legacy};
+          const pending={input,opts,signature,plan,schedule,legacy,previewProofs:{}};
           const total=plan.baseline+plan.allocated,slots=schedule.entries.reduce((n,x)=>n+x.variants.length,0);
           const chart=e("div",{class:"balance-section balance-exposure-panel"});
           const details=e("div",{class:"balance-section balance-caption-panel"});
@@ -472,36 +472,57 @@ const CaptionBalance=(()=>{
           const shortfall=schedule.snapshots.reduce((n,ep)=>n+ep.quotas.reduce((a,q)=>a+q.shortfall,0),0);
           report.textContent=shortfall+" unmet suppression occurrences across the planned schedule.";
           if(opts.mode!=="control"){
-            previewingImages=true;previewBtn.disabled=true;
-            status.textContent="Rendering the actual planned repetitions…";
-            try{
-              const images=await api("/api/dataset_balance/preview_augmentation",recipe(pending));
-              if(token!==serial||!c.valid()||signature!==c.signature())return;
-              if(!images.ok)throw Error(images.error||"Augmentation preview failed.");
-              pending.previewDigest=images.digest;
-              const section=e("div",{class:"balance-section"},e("strong",{text:"Image augmentation preview"}));
-              section.append(e("p",{class:"balance-muted",text:Object.entries(images.applied).map(([k,n])=>k+": "+n).join(" · ")||"No image operations applied."}));
-              if(Object.keys(images.skipped).length){
-                section.append(e("p",{class:"balance-muted",text:"Skipped: "+Object.entries(images.skipped).map(([k,n])=>k+": "+n).join(" · ")}));
-                const reasons=e("details",{},e("summary",{text:"Why transformations were skipped"}));
-                for(const [reason,n] of Object.entries(images.reasons))reasons.append(e("p",{class:"balance-muted",text:n+" × "+reason}));
-                section.append(reasons,btn("Review crop / flip permissions",()=>show("Review")));
+            const section=e("div",{class:"balance-section balance-augmentation-preview"},e("strong",{text:"Image augmentation preview"}));
+            const note=e("p",{class:"balance-muted",text:plan.allocated?"Only the selected repeat is rendered. Click either image to see the next.":"No targeted repeats were allocated. These examples demonstrate the selected operations only; they will not be added to training."});
+            const frame=e("div"),counter=e("span",{class:"balance-muted",text:""});
+            let index=0,count=0;
+            const prev=btn("Previous",()=>load((index+count-1)%count)),next=btn("Next",()=>load((index+1)%count));
+            prev.disabled=next.disabled=true;
+            section.append(note,frame,e("div",{class:"balance-line"},prev,counter,next));out.append(section);
+            async function load(wanted){
+              if(previewingImages||preparing||token!==serial)return false;
+              previewingImages=true;previewBtn.disabled=true;prepareBtn.disabled=true;prev.disabled=next.disabled=true;controls.inert=true;
+              counter.textContent="Loading image…";
+              try{
+                const images=await api("/api/dataset_balance/preview_augmentation",{...recipe(pending),previewIndex:wanted});
+                if(token!==serial||!c.valid()||signature!==c.signature())return false;
+                if(!images.ok)throw Error(images.error||"Augmentation preview failed.");
+                count=images.total;
+                frame.replaceChildren();
+                if(!count){counter.textContent="";frame.append(e("p",{class:"balance-muted",text:images.reason}));return true;}
+                index=images.index;
+                if(images.planned)pending.previewProofs[String(index)]=images.digest;
+                const sample=images.sample;
+                const pair=e("div",{class:"balance-image-pair"});
+                for(const [label,url] of [["Original",sample.before],["Augmented",sample.after]]){
+                  const image=btn("",()=>{if(count>1)load((index+1)%count);},"balance-image-next");
+                  image.title="Click to view next image";image.setAttribute("aria-label",label+" image; next example");
+                  image.append(e("img",{src:url,alt:label+" "+sample.source}),e("span",{text:label}));
+                  pair.append(image);
+                }
+                frame.append(e("p",{class:"balance-muted",text:sample.source}),pair,
+                  e("p",{class:"balance-muted",text:sample.applied.length?"Applied: "+sample.applied.join(", "):"No selected operations could be applied to this image."}));
+                if(sample.skipped.length){
+                  const reasons=e("details",{},e("summary",{text:"Skipped operations ("+sample.skipped.length+")"}));
+                  for(const item of sample.skipped)reasons.append(e("p",{class:"balance-muted",text:item.operation+": "+item.reason}));
+                  frame.append(reasons,btn("Review crop / flip permissions",()=>show("Review")));
+                }
+                counter.textContent=(index+1)+" / "+count;
+                return true;
+              }catch(err){
+                if(token===serial){counter.textContent="Preview failed";status.textContent=err.message;}
+                return false;
+              }finally{
+                previewingImages=false;previewBtn.disabled=false;controls.inert=false;
+                if(token===serial){prev.disabled=next.disabled=count<2;prepareBtn.disabled=!result;}
               }
-              for(const sample of images.examples){
-                section.append(e("p",{class:"balance-muted",text:sample.source+" · "+(sample.applied.join(", ")||"unchanged")}),
-                  e("div",{class:"balance-image-pair"},
-                    e("div",{},e("img",{src:sample.before,alt:"Original "+sample.source}),e("span",{text:"Original"})),
-                    e("div",{},e("img",{src:sample.after,alt:"Prepared "+sample.source}),e("span",{text:"Prepared"}))));
-              }
-              out.append(section);
-            }catch(err){
-              if(token===serial)status.textContent=err.message;
-              return;
-            }finally{previewingImages=false;previewBtn.disabled=false;controls.inert=false;}
+            }
+            status.textContent="Loading one augmentation example…";
+            if(!await load(0))return;
           }
           if(token!==serial||!c.valid()||signature!==c.signature())return;
           result=pending;prepareBtn.disabled=false;
-          status.textContent="Apply creates a separate prepared dataset, enables the schedule and returns to Start. Validation holdout will be off for this fixed schedule.";
+          status.textContent=plan.allocated===0&&opts.mode!=="control"?"No added repetitions: Apply will use the caption schedule only. Augmentation examples are not included in training.":"Apply creates a separate prepared dataset, enables the schedule and returns to Start. Validation holdout will be off for this fixed schedule.";
         };
         current.postMessage({input,options:opts});
       }catch(err){status.textContent=err.message;}
