@@ -4,6 +4,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { fileURLToPath } from "node:url";
 import { prepareDataset, previewRefresh } from "./prepare.mjs";
 const dir=await fs.mkdtemp(path.join(os.tmpdir(),"tcr-test-"));
 const python=process.env.TCR_PYTHON||"python";
@@ -80,5 +81,15 @@ try{
   const badDest=path.join(dir,"stale-geometry");
   await assert.rejects(prepareDataset(geo,{images:bad},badDest,{mode:"geometric",plan:{strength:100},python}),/stale geometry review/);
   await assert.rejects(fs.stat(badDest));
-  console.log(JSON.stringify({geometryAdded:gm.added,unifiedEntries:JSON.parse(pool).entries.length,baseline:m.baseline,added:m.added,holdout:m.holdout,changes:patch.changes.length,controlAdded:control.added,checks:"export, source preservation, holdout/mask, photometric output, preview-only, stale caption, no overwrite, zero, approval and control"}));
+  const exp=path.join(dir,"experiment");
+  const ctrl=spawnSync(python,[fileURLToPath(new URL("./experiment_controls.py",import.meta.url)),dest,exp],{encoding:"utf8"});
+  assert.equal(ctrl.status,0,ctrl.stderr);
+  const e=JSON.parse(ctrl.stdout);assert.equal(e.matchedAdditions,m.added);
+  assert.equal(e.arms["A-baseline"],100);assert.equal(e.arms["D-augmented-targeted"],100+m.added);
+  assert.equal(e.trainingExecuted,false);
+  const v0=m.variants[0],src0=path.join(src,v0.source),dName=path.parse(v0.image).name+path.extname(v0.source);
+  assert.deepEqual(await fs.readFile(path.join(exp,"B-full-caption-repeats",dName)),await fs.readFile(src0));
+  assert.deepEqual(await fs.readFile(path.join(exp,"C-targeted-caption-repeats",v0.caption)),await fs.readFile(path.join(dest,"train",v0.caption)));
+  assert.deepEqual(await fs.readFile(path.join(exp,"D-augmented-targeted",v0.image)),await fs.readFile(path.join(dest,"train",v0.image)));
+  console.log(JSON.stringify({experimentControls:e.arms,geometryAdded:gm.added,unifiedEntries:JSON.parse(pool).entries.length,baseline:m.baseline,added:m.added,holdout:m.holdout,changes:patch.changes.length,controlAdded:control.added,checks:"export, source preservation, holdout/mask, photometric output, preview-only, stale caption, no overwrite, zero, approval and control"}));
 }finally{await fs.rm(dir,{recursive:true,force:true})}
