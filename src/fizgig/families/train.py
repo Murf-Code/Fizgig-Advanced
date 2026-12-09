@@ -1704,7 +1704,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     native_gqa = str((family_options or {}).get("krea2_native_gqa", "")).lower() in ("1", "true", "on", "yes")
     if native_gqa and (desc.key != "krea2" or finetune or slider_pairs or slider_prompts):
         raise RuntimeError("Attention without padding is currently supported on Krea 2 LoRA training runs.")
-    if background_kept < 1 and (desc.key not in ("krea2", "moss_image", "anima", "anima_29b") or not masked_training or batch_size_auto or finetune
+    if background_kept < 1 and (desc.key not in ("krea2", "moss_image", "anima", "anima_29b", "zimage", "zimage_base") or not masked_training or batch_size_auto or finetune
             or slider_pairs or slider_prompts or dop or share_worker is not None or (face_weight is not None and float(face_weight) != 1)
             or str(network_type or "lora").lower() != "lora"
             or str((family_options or {}).get("training_method", "") or "").lower() not in ("", "standard")):
