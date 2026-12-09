@@ -10,7 +10,7 @@ from fizgig.families.registry import get
 from pathlib import Path
 import tempfile
 from PIL import Image
-from fizgig.web.dataset_balance import prepare, busy, preview_augmentation
+from fizgig.web.dataset_balance import prepare, busy, preview_augmentation, validated_settings
 
 repo = Path(__file__).resolve().parents[3]
 with tempfile.TemporaryDirectory(prefix="balance test ") as tmp:
@@ -52,6 +52,8 @@ console.log(JSON.stringify({plan,schedule,legacy}));"""
     assert result["readySha256"] == hashlib.sha256((prepared / "READY.json").read_bytes()).hexdigest()
     assert {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in source.iterdir()} == before
     assert not busy()
+    key,settings=validated_settings("dataset|.txt",dict(rep=60,sup=30,epochs=20,slots=4,exposure=True,contrast=False,crop=True,rotation=False,jitter=False,flip=False,marks=[["Rare","boost"]]))
+    assert settings["marks"]==[["rare","boost"]] and settings["crop"] is True
     # Actual native image preview and immutable proof through Apply.
     from copy import deepcopy
     from PIL import ImageDraw
@@ -120,6 +122,29 @@ console.log(JSON.stringify({plan,schedule,legacy}));"""
             ordinary = launch.plan(desc, {**inputs, "DATASET_BALANCE_ENABLED": False})
         assert not ordinary.problems
         assert all("--tcr_prepared" not in stage.cmd for stage in ordinary.stages)
+        # Serialize the exact selected prepared identity through the real queue file.
+        from fizgig.web import queue
+        with patch.object(queue,"QUEUE_FILE",str(root/f"queue-{family}.json")):
+            queue.load()
+            item=queue.add(family,values,result["train"],"testbalance",str(root))
+            queue.load()
+            restored=queue.get(item["id"])
+            assert restored["values"]["DATASET_BALANCE_PLAN"]==values["DATASET_BALANCE_PLAN"]
+            assert restored["image_folder"]==result["train"]
+            queue.remove(item["id"])
+        resume=root/f"resume-{family}";resume.mkdir()
+        state=resume/"training_state.json"
+        state.write_text(json.dumps({"tcr_caption_contract":{"readySha256":result["readySha256"],"architecture":desc.arch_id,"batchSize":launch.batch_size(desc,inputs)}}))
+        pinned=dict(inputs,RESUME_TRAINING=str(resume))
+        launch._balance_context(desc,pinned)
+        launch._balance_resume_admission(desc,pinned)
+        for changed in ({**pinned,"_tcr_root":None},{**pinned,"_tcr_sha":"0"*64}):
+            try:
+                launch._balance_resume_admission(desc,changed)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Changed resume identity admitted")
     bad = {**body, "input": {"images": rows[:-1]}}
     try:
         prepare(bad, repo)

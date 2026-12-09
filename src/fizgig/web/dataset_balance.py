@@ -27,6 +27,35 @@ def busy():
     return _lock.locked()
 
 
+def validated_settings(key, value):
+    """Bound the persisted UI settings; never persist a review, file contents or plan."""
+    if not isinstance(key,str) or not key or len(key)>4096 or not isinstance(value,dict):
+        raise ValueError("Invalid Dataset Balance settings")
+    clean={}
+    for k,lo,hi in (("rep",0,100),("sup",0,100),("epochs",1,100),("slots",1,32)):
+        v=value.get(k)
+        if type(v) is not int or not lo<=v<=hi:
+            raise ValueError("Invalid Dataset Balance setting: "+k)
+        clean[k]=v
+    for k in ("exposure","contrast","crop","rotation","jitter","flip"):
+        if type(value.get(k)) is not bool:
+            raise ValueError("Invalid Dataset Balance augmentation setting")
+        clean[k]=value[k]
+    marks=value.get("marks")
+    if not isinstance(marks,list) or len(marks)>10000:
+        raise ValueError("Invalid Dataset Balance tag marks")
+    pairs={}
+    for pair in marks:
+        if not isinstance(pair,list) or len(pair)!=2 or pair[1] not in ("boost","suppress"):
+            raise ValueError("Invalid Dataset Balance tag mark")
+        tag=_norm(pair[0])
+        if len(tag)>512:
+            raise ValueError("Tag is too long")
+        pairs[tag]=pair[1]
+    clean["marks"]=[list(p) for p in pairs.items()]
+    return key,clean
+
+
 def _sha(b):
     return hashlib.sha256(b).hexdigest()
 

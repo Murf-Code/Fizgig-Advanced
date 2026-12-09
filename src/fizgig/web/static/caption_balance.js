@@ -1,13 +1,16 @@
 /* Research-only Dataset Balance; no source writes. */
 const CaptionBalance=(()=>{
   const norm=t=>String(t).trim().toLowerCase().replace(/_/g," ").replace(/\s+/g," ");
-  const states=new Map();
+  const states=new Map(),savedSettings=new Map(),saveTimers=new Map(),saveChains=new Map();
+  function restore(saved){
+    if(saved&&typeof saved==="object")for(const [key,value] of Object.entries(saved))savedSettings.set(key,value);
+  }
   const storageKey=key=>"fizgig.datasetBalance.v1:"+key;
   const state=key=>{
     if(!states.has(key)){
       const s={marks:new Map(),rep:30,sup:25,epochs:20,slots:4,exposure:false,contrast:false,crop:false,rotation:false,jitter:false,flip:false,manifest:null};
       try{
-        const saved=JSON.parse(localStorage.getItem(storageKey(key))||"null");
+        const saved=savedSettings.has(key)?savedSettings.get(key):JSON.parse(localStorage.getItem(storageKey(key))||"null");
         if(saved){
           for(const [k,min,max] of [["rep",0,100],["sup",0,100],["epochs",1,100],["slots",1,32]])
             if(Number.isInteger(saved[k])&&saved[k]>=min&&saved[k]<=max)s[k]=saved[k];
@@ -23,8 +26,25 @@ const CaptionBalance=(()=>{
   };
   function persist(key){
     const s=state(key);
-    try{localStorage.setItem(storageKey(key),JSON.stringify({marks:[...s.marks],rep:s.rep,sup:s.sup,
-      epochs:s.epochs,slots:s.slots,exposure:s.exposure,contrast:s.contrast,crop:s.crop,rotation:s.rotation,jitter:s.jitter,flip:s.flip}));}catch(_){}
+    const value={marks:[...s.marks],rep:s.rep,sup:s.sup,epochs:s.epochs,slots:s.slots,
+      exposure:s.exposure,contrast:s.contrast,crop:s.crop,rotation:s.rotation,jitter:s.jitter,flip:s.flip};
+    const previous=savedSettings.get(key);
+    if(JSON.stringify(previous)===JSON.stringify(value))return;
+    savedSettings.set(key,value);
+    try{localStorage.setItem(storageKey(key),JSON.stringify(value));}catch(_){}
+    if(typeof api==="function"){
+      clearTimeout(saveTimers.get(key));
+      saveTimers.set(key,setTimeout(()=>flush(key).catch(()=>{}),250));
+    }
+  }
+  function flush(key){
+    clearTimeout(saveTimers.get(key));saveTimers.delete(key);
+    if(typeof api!=="function"||!savedSettings.has(key))return Promise.resolve();
+    const value=savedSettings.get(key);
+    const pending=(saveChains.get(key)||Promise.resolve()).catch(()=>{}).then(()=>api("/api/dataset_balance/settings",{key,value}));
+    saveChains.set(key,pending);
+    pending.then(()=>{if(saveChains.get(key)===pending)saveChains.delete(key);},()=>{if(saveChains.get(key)===pending)saveChains.delete(key);});
+    return pending;
   }
   function icon(){
     const s=document.createElementNS("http://www.w3.org/2000/svg","svg");
@@ -135,6 +155,7 @@ const CaptionBalance=(()=>{
         if(!r.ok)throw Error(r.error||"Preparation failed.");
         if(!c.valid()||preparedResult.signature!==c.signature())throw Error("Dataset changed during preparation. No training settings were changed.");
         persist(c.key);
+        await flush(c.key);
         c.onPrepared(r);
         dialog.close();
       }catch(err){status.textContent=err.message;}
@@ -345,9 +366,9 @@ const CaptionBalance=(()=>{
     dialog.append(e("header",{class:"balance-heading"},icon(),title,close),e("p",{class:"balance-muted",text:"Targeted repetition and randomized tag suppression."}),tabs,body,status,e("footer",{class:"balance-footer"},previewBtn,prepareBtn),e("p",{class:"balance-muted",text:"Original dataset is always preserved."}));
     d.body.append(dialog);active={key:c.key,dialog,invalidate,chips};
     dialog.addEventListener("cancel",ev=>{if(preparing)ev.preventDefault();});
-    dialog.addEventListener("close",()=>{invalidate();dialog.remove();if(active?.dialog===dialog)active=null;c.launcher?.focus({preventScroll:true});});
+    dialog.addEventListener("close",()=>{invalidate();flush(c.key).catch(()=>{});dialog.remove();if(active?.dialog===dialog)active=null;c.launcher?.focus({preventScroll:true});});
     dialog.addEventListener("keydown",ev=>{if(ev.key!=="Escape")ev.stopPropagation();});
     invalidate();chips();show("Configure");dialog.showModal();
   }
-  return {state,persist,set,mark,options,draftReview,reviewedInput,icon,open,isOpen:()=>!!active?.dialog.open};
+  return {state,restore,persist,flush,set,mark,options,draftReview,reviewedInput,icon,open,isOpen:()=>!!active?.dialog.open};
 })();

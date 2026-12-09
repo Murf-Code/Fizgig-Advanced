@@ -2839,7 +2839,7 @@ def _balance_context(desc, inputs):
         (inputs.get("TAG_SHUFFLE") or _pct(inputs.get("TAG_DROPOUT")) or _cd_share(inputs.get("CAPTION_DROPOUT")), "independent caption shuffle/dropout"),
         (any((inputs.get("loss_watch") or {}).get(k) for k in ("per_image_lr", "warmup", "recaption")), "dynamic image weighting / recaptioning"),
         (dop_on(desc, inputs), "DOP"), (holdout_on(inputs), "validation holdout"),
-        (batch_auto(desc, inputs), "automatic batch size"), (inputs.get("keep_checkpointing"), "shared training"),
+        (batch_auto(desc, inputs), "automatic batch size"),
         (not inputs.get("enable_cache", True), "disabled cache preparation"),
         (inputs.get("caption_ext") != ".txt", "non-.txt captions"),
         (bool(option_tokens(desc, inputs)[1]), "custom auxiliary caches"),
@@ -2849,6 +2849,29 @@ def _balance_context(desc, inputs):
     if incompatible:
         raise ValueError("Dataset Balance: turn off " + ", ".join(incompatible) + " for this fixed-schedule research mode.")
     inputs.update(_tcr_root=str(root), _tcr_sha=digest, _tcr_slots=slots, recache=True)
+
+
+def _balance_resume_admission(desc,inputs):
+    """Reject changed exact schedules before running expensive cache stages."""
+    from pathlib import Path
+    import json
+    resume=_s(inputs.get("RESUME_TRAINING"))
+    if not resume:
+        return
+    state=Path(resume)/"training_state.json"
+    enabled=bool(inputs.get("_tcr_root"))
+    if not state.is_file():
+        if enabled:
+            raise ValueError("Dataset Balance resume requires its original native checkpoint.")
+        return
+    saved=json.loads(state.read_text(encoding="utf-8")).get("tcr_caption_contract")
+    if saved is None and not enabled:
+        return
+    if not isinstance(saved,dict) or not enabled:
+        raise ValueError("Dataset Balance checkpoint mode changed. Restore its prepared dataset or start from weights.")
+    if (saved.get("readySha256")!=inputs.get("_tcr_sha") or saved.get("architecture")!=desc.arch_id or
+            saved.get("batchSize")!=batch_size(desc,inputs)):
+        raise ValueError("Dataset Balance checkpoint identity or batch size changed. Restore its original settings.")
 
 
 def plan(desc, inputs):
@@ -2898,6 +2921,7 @@ def plan(desc, inputs):
         inputs["OPTIMIZER_ARGS"] = raw_oargs
     try:
         _balance_context(desc, inputs)
+        _balance_resume_admission(desc,inputs)
     except (OSError, ValueError, TypeError, KeyError) as e:
         return LaunchPlan(problems=[str(e)])
     p = LaunchPlan(problems=start_problems(desc, inputs))

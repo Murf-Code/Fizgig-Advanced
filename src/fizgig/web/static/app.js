@@ -412,6 +412,7 @@ async function bootOnce() {
   S.gpu = {chosen: pr.cuda_device || "", list: pr.gpus || [], envLocked: pr.gpu_env_locked};
   S.all = st.values || {};
   S.capSaved = st.captions || {};
+  CaptionBalance.restore(st.dataset_balance_settings||{});
   S.prepSaved = st.prep || {};
   $("imageFolder").value = S.imageFolder;
   for (const sel of document.querySelectorAll(".family-pick")) {     // Start's, Samples' and Training's: one choice

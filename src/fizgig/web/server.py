@@ -5220,6 +5220,22 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, OSError) as e:
                 return self.json({"error": str(e)}, 400)
         b = self._body()
+        if path == "/api/dataset_balance/settings":
+            from fizgig.web.dataset_balance import validated_settings
+            try:
+                key,value=validated_settings(b.get("key"),b.get("value"))
+                with _lock:
+                    st=load_state()
+                    saved=st.get("dataset_balance_settings")
+                    saved=dict(saved) if isinstance(saved,dict) else {}
+                    saved.pop(key,None)
+                    saved[key]=value
+                    # Keep the most recent 100 folders, not an unbounded history.
+                    st["dataset_balance_settings"]=dict(list(saved.items())[-100:])
+                    _write_json(STATE_FILE,st)
+                return self.json({"ok":True})
+            except (ValueError,OSError,TypeError) as e:
+                return self.json({"error":str(e)},400)
         if path in ("/api/dataset_balance/prepare","/api/dataset_balance/preview_augmentation"):
             from fizgig.web import dataset_balance
             try:
