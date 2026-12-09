@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/desktop-recovery-fixtures.yml'
       - 'checks/test_*'
+      - 'src/fizgig/web/**'
 jobs:
   recovery-regressions:
     runs-on: ubuntu-24.04

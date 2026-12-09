@@ -1,6 +1,10 @@
 name: Branch-wide audit
 on:
   workflow_dispatch:
+  push:
+    branches: [fizgig-wip]
+    paths:
+      - '.github/workflows/branch-audit.yml'
 
 jobs:
   static:
@@ -94,17 +98,27 @@ jobs:
 
   full-checks:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
+    env:
+      CUDA_VISIBLE_DEVICES: '-1'
+      OMP_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - name: Install test environment
         run: |
           python -m pip install --upgrade pip
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -r checks/requirements.txt
+          pip install bitsandbytes==0.50.2
+          npm install --no-save --package-lock=false jsdom@24.1.3
+          echo "FIZGIG_JSDOM=$(npm root)" >> "$GITHUB_ENV"
       - name: Discover complete test suite
         id: collection
         continue-on-error: true
@@ -116,15 +130,15 @@ jobs:
           tail -n 150 /tmp/branch-collection.log
           echo "Full test discovery exit: $result"
           exit "$result"
-      - name: Run broad tests excluding known upstream syntax blocker
+      - name: Run complete Python suite (including direction-edit tests)
         id: broad
         continue-on-error: true
         shell: bash
         run: |
           set +e
-          timeout 420s python -m pytest checks -q --ignore=checks/test_krea2_direction_edit_v2.py --disable-warnings --maxfail=30 > /tmp/branch-tests.log 2>&1
+          timeout 1200s python -m pytest checks -q -ra --disable-warnings --maxfail=30 --junitxml=branch-tests.xml > /tmp/branch-tests.log 2>&1
           result=$?
-          tail -n 220 /tmp/branch-tests.log
+          tail -n 300 /tmp/branch-tests.log
           echo "Full test suite exit: $result"
           exit "$result"
       - name: Enforce test audit results
@@ -139,3 +153,49 @@ jobs:
               exit 1
             fi
           done
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: branch-python-audit
+          path: |
+            /tmp/branch-collection.log
+            /tmp/branch-tests.log
+            branch-tests.xml
+          if-no-files-found: warn
+
+  javascript-regressions:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install browser and DOM fixtures
+        run: |
+          npm install --no-save --package-lock=false jsdom@24.1.3 playwright@1.51.1
+          npx playwright install --with-deps chromium
+          echo "FIZGIG_JSDOM=$(npm root)" >> "$GITHUB_ENV"
+      - name: Run every checked-in JavaScript regression independently
+        shell: bash
+        run: |
+          failed=0
+          for file in checks/test_*.cjs; do
+            echo "::group::$file"
+            if timeout 180s node "$file"; then
+              echo "PASS $file" >> js-audit.txt
+            else
+              echo "FAIL $file" >> js-audit.txt
+              failed=1
+            fi
+            echo "::endgroup::"
+          done
+          cat js-audit.txt
+          exit "$failed"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: branch-js-audit
+          path: js-audit.txt
+          if-no-files-found: warn

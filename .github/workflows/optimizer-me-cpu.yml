@@ -29,6 +29,7 @@ on:
       - 'checks/test_lr_hint_optimizer.py'
       - 'checks/test_vesper_wip_integration.py'
       - 'src/fizgig/web/server.py'
+      - 'src/fizgig/web/batch_plan.py'
   pull_request:
     branches: [fizgig-wip]
     paths:
