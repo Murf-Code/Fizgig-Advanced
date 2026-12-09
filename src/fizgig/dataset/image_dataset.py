@@ -524,7 +524,7 @@ class BucketBatchManager:
         self.epoch = 0
 
         self.quota: Optional[dict] = None   # limit(): items a bucket gives each epoch (None = all of them)
-        self.quota_mode = "fractional-v2"
+        self.quota_mode = "fractional-v3"
         self.live_pools = {}  # reso -> original and newly admitted entries
         self.live_capacity = {}  # fixed original number of image slots
         self.reindex()
@@ -555,7 +555,7 @@ class BucketBatchManager:
                                           for i in range(len(self.buckets[r])))
         self.bucket_batch_indices = [(r, i // self.bucket_batch(r)) for r, _, i, _ in self._balance_rows]
 
-    def limit(self, per_epoch: int, quota_mode="fractional-v2") -> int:
+    def limit(self, per_epoch: int, quota_mode="fractional-v3") -> int:
         """At most per_epoch items an epoch (a LoRA's regularisation set, --reg_per_epoch). Each bucket gives its
         share by its size: the whole part every epoch, and the leftover places go to buckets drawn afresh each epoch
         in proportion to what's left of their share (shuffle), so a small bucket whose share is under one picture
@@ -565,7 +565,7 @@ class BucketBatchManager:
         total = sum(len(b) for b in self.buckets.values())
         if per_epoch <= 0 or per_epoch >= total:
             return total
-        if quota_mode not in ("fixed-v1", "fractional-v1", "fractional-v2"):
+        if quota_mode not in ("fixed-v1", "fractional-v1", "fractional-v2", "fractional-v3"):
             raise ValueError(f"Unknown regularisation quota mode: {quota_mode}")
         # A capped regularisation quota uses its own sampler, not padding.
         if self.balance_buckets:
@@ -574,13 +574,18 @@ class BucketBatchManager:
             self.reindex()
             logger.info("[balance buckets] capped regularisation keeps its native quota")
         self.quota_mode = quota_mode
-        if quota_mode == "fractional-v2":
+        if quota_mode in ("fractional-v2", "fractional-v3"):
             # Stable starting order across processes and filesystem enumeration orders.
             self.buckets = {r: sorted(self.buckets[r], key=lambda it: str(it.item_key)) for r in self.bucket_resos}
         self._raw = {r: per_epoch * len(self.buckets[r]) / total for r in self.bucket_resos}
         quota = {r: int(v) for r, v in self._raw.items()}
         for r in sorted(self.bucket_resos, key=lambda r: self._raw[r] - quota[r], reverse=True)[:per_epoch - sum(quota.values())]:
             quota[r] += 1                      # the count: largest remainders first, the shares add up to per_epoch
+        if quota_mode == "fractional-v3":
+            from fizgig.dataset.regularisation_quota import FixedStepQuota
+            self._quota_sampler = FixedStepQuota({r: len(self.buckets[r]) for r in self.bucket_resos},
+                                                  {r: self.bucket_batch(r) for r in self.bucket_resos}, per_epoch)
+            quota = self._quota_sampler.initial()
         self.quota = quota
         self._fixed_quota = dict(quota)
         self.bucket_batch_indices = self._indices(quota)
@@ -593,6 +598,12 @@ class BucketBatchManager:
     def _draw_quota(self, rng):
         """This epoch's shares: each bucket's whole part, plus the leftover places by systematic sampling over the
         buckets in a random order, so a bucket gets one with a chance equal to its share's fraction."""
+        if self.quota_mode == "fractional-v3":
+            self.quota = self._quota_sampler.draw(rng)
+            self.bucket_batch_indices = self._indices(self.quota)
+            if len(self.bucket_batch_indices) != self._n_batches:
+                raise RuntimeError("Regularisation quota changed fixed epoch length")
+            return
         quota = {r: int(v) for r, v in self._raw.items()}
         extra = sum(self.quota.values()) - sum(quota.values())
         if extra > 0:

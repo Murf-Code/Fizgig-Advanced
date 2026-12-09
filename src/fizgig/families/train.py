@@ -1595,7 +1595,7 @@ def _apply_test_vram_cap(gb, at):
     logger.warning(f"[test] VRAM capped at {gb:g} GB from step {at} (FIZGIG_TEST_VRAM_CAP_GB) - a test setting")
 
 
-def _reg_limit(group, per_epoch, say=False, quota_mode="fractional-v2"):
+def _reg_limit(group, per_epoch, say=False, quota_mode="fractional-v3"):
     """A LoRA's regularisation set (dataset blocks marked is_reg): at most per_epoch of its pictures an epoch, a
     different handful each epoch (BucketBatchManager.limit). 0 = every one, as a fine-tune's set trains. The group's
     length follows, so the steps an epoch (and the run card's totals) count only what trains."""

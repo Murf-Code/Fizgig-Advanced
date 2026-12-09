@@ -146,3 +146,48 @@ def test_large_batches_never_pad_or_drop_regularisation_images():
         keys = [key for b in batches for key in b if key.startswith("reg:")]
         assert len(batches) == n
         assert len(keys) == len(set(keys)) == 5
+
+
+def test_fractional_v3_avoids_fixed_fallback_and_rotates_both_classes():
+    from fizgig.dataset.regularisation_quota import FixedStepQuota
+    counts = {"a":48,"b":42,"c":17,"d":13}
+    sampler = FixedStepQuota(counts,{r:4 for r in counts},12)
+    assert sampler.take == (1,1)
+    seen = Counter()
+    for seed in range(200):
+        quota = sampler.draw(random.Random(seed))
+        assert sum(quota.values()) == 12
+        assert sum((n+3)//4 for n in quota.values()) == 5
+        assert all(0 <= quota[r] <= counts[r] for r in counts)
+        for r,n in quota.items():
+            if n > sampler.base[r]:
+                seen[r] += 1
+    assert set(seen) == set(counts)
+    assert seen["a"] > seen["b"] and seen["c"] > seen["d"]
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_fractional_v3_random_inventories_preserve_counts_and_steps(seed):
+    from fizgig.dataset.regularisation_quota import FixedStepQuota
+    rng = random.Random(seed)
+    for _ in range(50):
+        counts = {i:rng.randint(1,50) for i in range(rng.randint(1,20))}
+        batches = {i:rng.choice([1,2,4,8]) for i in counts}
+        total = sum(counts.values())
+        if total <= 1:
+            continue
+        cap = rng.randrange(1,total)
+        sampler = FixedStepQuota(counts,batches,cap)
+        steps = lambda q: sum((n+batches[r]-1)//batches[r] for r,n in q.items())
+        initial = sampler.initial()
+        for _ in range(5):
+            quota = sampler.draw(rng)
+            assert sum(quota.values()) == cap
+            assert steps(quota) == steps(initial)
+            assert all(0 <= quota[r] <= counts[r] for r in counts)
+
+
+def test_v2_checkpoint_keeps_original_quota_policy():
+    group,_ = _group(4)
+    meta = {"regularisation_schedule":reg.snapshot(group,"fractional-v2",5)}
+    assert reg.prepare(group,5,meta,4) == "fractional-v2"
