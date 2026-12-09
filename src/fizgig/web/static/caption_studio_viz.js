@@ -1264,11 +1264,11 @@ const CaptionStudioViz = (() => {
     const maxCount=nodes[0]?.count||1;
     const visual=new Map();
     let labelOrder=nodes,overviewCamera=null,overviewZoom=1;
-    let rarePage=0,activePair=null,collection=null,collectionMotion=null;
+    let activePair=null,collection=null,collectionMotion=null;
     let branchTrail=[],globalShared=new Map(),multiSelecting=false,removing=false;
     const selectedTags=()=>multiSelecting?branchTrail:(picked?[picked]:[]);
     const isSelected=tag=>selectedTags().includes(tag);
-    const rarePageSize=16,primaryTags=new Set(nodes.map(n=>n.tag));
+    const primaryTags=new Set(nodes.map(n=>n.tag));
     const extraPositions=new Map(),maxZoom=8;
     const minZoom=()=>Math.min(.35,overviewZoom*.65);
     const wheelPause=180,wheelExitDistance=40;
@@ -1950,7 +1950,7 @@ const CaptionStudioViz = (() => {
         paintLoss(ring,row,total);title.textContent=base+lossDescription(row,total);
       }
       for(const flag of packedWarnings)flag.setAttribute("opacity",qualityEnabled?1:0);
-      lossLegend.hidden=!lossEnabled;
+      lossLegend.hidden=!lossEnabled||!!picked;
       const baseline=lossData?.baseline;
       lossLegend.textContent=lossPending?"Training loss · updating…":
         baseline?.measured?"Training loss · "+baseline.measured+" measured tagged images · red above mean / teal below · gray limited or similar":
@@ -1980,7 +1980,9 @@ const CaptionStudioViz = (() => {
       updateGeometry();
     }
     function renderPanel(){
-      spotlight.replaceChildren();spotlight.hidden=!picked||!at.has(picked);if(spotlight.hidden)return;
+      spotlight.replaceChildren();spotlight.hidden=!picked||!at.has(picked);
+      lossLegend.hidden=!lossEnabled||!spotlight.hidden;
+      if(spotlight.hidden)return;
       const n=at.get(picked),head=html("p","",undefined,spotlight);
       head.style.color=n.color;
       html("strong","",multiSelecting?branchTrail.join(" + "):n.tag,head);
@@ -1997,7 +1999,15 @@ const CaptionStudioViz = (() => {
         }
         if(row?.stuck||row?.suspect)html("div","studio-tb-pair-count",
           row.stuck+" stuck · "+row.suspect+" suspect (Loss Watch)",spotlight);
-        html("div","studio-tb-pair-count","Association only; not a tag-level training verdict.",spotlight);
+        const caveat=html("div","studio-tb-pair-count studio-tb-loss-note","Association only; not a tag-level training verdict.",spotlight);
+        caveat.title=lossLegend.textContent;
+        const legend=html("div","studio-tb-inline-legend",undefined,spotlight);
+        legend.setAttribute("aria-label","Training loss: red above mean, teal below mean, gray limited or similar");
+        for(const [color,label] of [["var(--danger)","Above"],["var(--data-teal)","Below"],["var(--text-secondary)","Similar / limited"]]){
+          const chip=html("span","",undefined,legend),dot=html("i","",undefined,chip);
+          dot.style.background=color;dot.setAttribute("aria-hidden","true");
+          html("span","",label,chip);
+        }
       }
       if(qualityEnabled){
         const warning=model.warnings?.get(n.tag);
@@ -2018,32 +2028,28 @@ const CaptionStudioViz = (() => {
       }
       if(options.collectionItems)button(spotlight,"View "+scoped+" "+(scoped===1?"image":"images"),
         "View images tagged "+picked,()=>openCollection(picked)).className="studio-tb-pair-action";
-      if(options.openWaterfall)button(spotlight,"Open in Waterfall","Open "+picked+" in Waterfall",
+      if(options.openWaterfall&&!(options.directWaterfall&&options.collectionItems))button(spotlight,"Open in Waterfall","Open "+picked+" in Waterfall",
         ()=>options.openWaterfall(picked,null,collectionState(picked,null))).className="studio-tb-pair-action";
       if(!shared.size)html("div","studio-tb-pair-empty",multiSelecting?"No additional shared tags":"No co-occurring tags",spotlight);
       if(activePair)renderPairPreview();
-      const rare=[...shared.keys()].filter(tag=>!primaryTags.has(tag));
-      const rareTotal=rare.length,rareShown=new Set(rare.slice(rarePage*rarePageSize,(rarePage+1)*rarePageSize));
-      if(shared.size)html("div","studio-tb-pair-count",
-        [...shared.keys()].filter(tag=>focusEdges.has(tag)).length+" of "+shared.size+" connections on map",spotlight);
-      if(rareTotal)html("div","studio-tb-pair-count",rareTotal+" additional tags · list only",spotlight);
-      if(rareTotal>rarePageSize){
-        const pages=Math.ceil(rareTotal/rarePageSize);
-        const page=html("div","studio-tb-pair-count","Additional tags "+(rarePage+1)+" / "+pages,spotlight);
-        const move=delta=>{
-          rarePage+=delta;activePair=null;renderPanel();
-        };
-        if(rarePage>0)button(page,"Previous","Previous additional connections",()=>move(-1)).className="studio-tb-pair-action";
-        if(rarePage+1<pages)button(page,"Next","Next additional connections",()=>move(1)).className="studio-tb-pair-action";
-      }
-      const list=html("ul","",undefined,spotlight);
+      if(!shared.size)return;
+      const heading=html("div","studio-tb-related-heading",undefined,spotlight);
+      html("strong","","Related tags",heading);
+      html("span","",String(shared.size),heading);
+      const list=html("ul","studio-tb-related-list",undefined,spotlight);
       for(const [tag,w] of shared){
-        if(!focusedTags.has(tag)&&!rareShown.has(tag))continue;
-        const item=html("li","",undefined,list);
+        const item=html("li","studio-tb-related-item",undefined,list);
         const direction=multiSelecting?0:tagDirection(globalShared.get(tag)||0,n.count,all.get(tag).count);
-        const b=button(item,(direction===1?"→ ":direction===-1?"← ":"")+tag,"Focus "+tag,event=>{if(event?.ctrlKey||event?.metaKey)toggleTag(tag);else choose(tag);if(!primaryTags.has(tag))center(tag);});b.style.color=model.colors.get(tag)||"";
+        const b=button(item,tag,"Focus "+tag,event=>{if(event?.ctrlKey||event?.metaKey)toggleTag(tag);else choose(tag);if(!primaryTags.has(tag))center(tag);});
+        b.className="studio-tb-related-name";b.style.color=model.colors.get(tag)||"";
+        const relationship=html("span","studio-tb-related-direction",undefined,item);
         if(options.branching&&direction===1)
-          button(item,"→","Follow branch to "+tag,()=>followBranch(tag)).className="studio-tb-pair-count-button";
+          button(relationship,"→","Follow branch to "+tag,()=>followBranch(tag)).className="studio-tb-pair-count-button";
+        else if(direction===-1){
+          const indicator=html("span","","←",relationship);indicator.title="Incoming relationship";
+        }else if(direction===1){
+          const indicator=html("span","","→",relationship);indicator.title="Outgoing relationship";
+        }
         const pair=button(item,String(w),"Preview "+w+" shared images with "+tag,()=>inspectPair(tag));
         pair.className="studio-tb-pair-count-button";
       }
@@ -2066,7 +2072,7 @@ const CaptionStudioViz = (() => {
       }
       if(options.collectionItems)button(preview,"View shared images","View shared images in Constellation",
         ()=>openCollection(picked,activePair)).className="studio-tb-pair-action";
-      if(options.openWaterfall||options.openPair)button(preview,"Open in Waterfall","Open shared images in Waterfall",
+      if((options.openWaterfall||options.openPair)&&!(options.directWaterfall&&options.openWaterfall&&options.collectionItems))button(preview,"Open in Waterfall","Open shared images in Waterfall",
         ()=>options.openWaterfall?options.openWaterfall(picked,activePair,collectionState(picked,activePair)):
           options.openPair(picked,activePair)).className="studio-tb-pair-action";
     }
@@ -2229,7 +2235,7 @@ const CaptionStudioViz = (() => {
     }
     function selectNeighborhood(tag){
       if(!picked&&tag)overviewCamera={zoom,pan:{...pan}};
-      camera=null;picked=tag;activePair=null;rarePage=0;
+      camera=null;picked=tag;activePair=null;
       const nextScope=tag?[...new Set([...branchTrail,tag])]:[];
       if(JSON.stringify(nextScope)!==JSON.stringify(coverScope)){
         stopCoverTimer();coverScope=nextScope;
@@ -2521,7 +2527,7 @@ const CaptionStudioViz = (() => {
       selectNeighborhood(pickedTag);
     }
     stage.snapshotMap=()=>({
-      ...collectionState(picked,null),overviewZoom,activePair,rarePage,
+      ...collectionState(picked,null),overviewZoom,activePair,
       panelScroll:spotlight.scrollTop,
       coverFrames:[...visual].filter(([,v])=>v.coverFrame).map(([tag,v])=>[tag,v.coverFrame]),
       positions:[...at.values()].map(n=>[n.tag,n.x,n.y])
@@ -2544,7 +2550,6 @@ const CaptionStudioViz = (() => {
       if(state.overviewCamera)overviewCamera={zoom:state.overviewCamera.zoom,pan:{...state.overviewCamera.pan}};
       if(Number.isFinite(state.overviewZoom)&&state.overviewZoom>0)overviewZoom=state.overviewZoom;
       if(state.activePair&&shared.has(state.activePair))activePair=state.activePair;
-      if(Number.isInteger(state.rarePage)&&state.rarePage>=0)rarePage=state.rarePage;
       input.value=state.query||"";
       if(state.qualityEnabled!==undefined)qualityEnabled=!!state.qualityEnabled;
       closingWheel=state.closingWheel||null;

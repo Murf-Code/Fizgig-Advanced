@@ -216,6 +216,10 @@ try {
   const direct=Viz.tagbenchConstellation(graph,()=>{},"paws",{
     ...options,directWaterfall:true,openWaterfall:(tag,peer,state)=>{directState=state;}
   });
+  assert.ok(byLabel(direct,"View images tagged paws"));
+  assert.ok(!byLabel(direct,"Open paws in Waterfall"));
+  byLabel(direct,"View images tagged paws").handlers.click();
+  assert.equal(directState.tag,"paws");
   const directTarget=allIn(direct).find(n=>n.attrs["data-tag"]==="paws");
   const directSvg=direct.children[1];
   for(let i=0;i<45;i++)directSvg.handlers.wheel({
@@ -272,8 +276,8 @@ try {
   scroll(largeAtlas,newHeader,100,1020);
   assert.equal(gallery(largeAtlas),undefined,"Reverse scroll over the header works even deep in the gallery");
 
-  // Every primary neighbor gets an edge, and only a bounded page of
-  // additional rare tags is materialized. All visible nodes have an edge.
+  // Every primary neighbor gets an edge; all related tags remain in the
+  // continuous scroll list without pagination or additional graph nodes.
   const many=Viz.tagbenchModel(Array.from({length:155},(_,i)=>({tags:["anchor","peer_"+i]})));
   const manyRelations=new Map(many.all.filter(n=>n.tag!=="anchor").map(n=>[n.tag,1]));
   const manyMap=Viz.tagbenchConstellation(many,()=>{},"anchor",{
@@ -283,11 +287,13 @@ try {
   const visibleNodes=()=>allIn(manyMap).filter(n=>n.attrs["data-tag"]&&n.style.display!=="none");
   assert.equal(pairNodes().length,119);
   assert.equal(visibleNodes().length,pairNodes().length+1);
-  assert.ok(allIn(manyMap).some(n=>n.textContent==="119 of 155 connections on map"));
-  const beforePeers=visibleNodes().map(n=>[n.attrs["data-tag"],n.attrs.transform]);
-  byLabel(manyMap,"Next additional connections").handlers.click();
+  const list=allIn(manyMap).find(n=>n.className==="studio-tb-related-list");
+  assert.equal(list.children.length,155);
+  assert.ok(!byLabel(manyMap,"Next additional connections"));
+  const offMap=many.all.find(n=>n.tag!=="anchor"&&!many.nodes.some(p=>p.tag===n.tag));
+  assert.ok(byLabel(manyMap,"Focus "+offMap.tag));
+  assert.ok(byLabel(manyMap,"Preview 1 shared images with "+offMap.tag));
   assert.equal(pairNodes().length,119);
-  assert.deepEqual(visibleNodes().map(n=>[n.attrs["data-tag"],n.attrs.transform]),beforePeers);
   assert.equal(visibleNodes().length,pairNodes().length+1);
   assert.ok(many.all.every(n=>many.colors.has(n.tag)));
   manyMap.dispose();
@@ -308,6 +314,14 @@ try {
   assert.ok(allIn(lionNode).some(n=>n.attrs.stroke==="var(--danger)"&&n.attrs.opacity==="1"));
   assert.ok(allIn(diag).some(n=>n.textContent==="Mean relative loss 2.000 · 3/3 measured"));
   assert.ok(allIn(diag).some(n=>n.textContent==="3 stuck · 0 suspect (Loss Watch)"));
+  const legend=allIn(diag).find(n=>n.className==="studio-tb-loss-legend");
+  assert.equal(legend.hidden,true);
+  assert.ok(allIn(diag).some(n=>n.className==="studio-tb-inline-legend"));
+  lionNode.handlers.keydown({key:"Enter",preventDefault(){},stopPropagation(){}});
+  assert.equal(legend.hidden,false);
+  assert.ok(!allIn(diag).some(n=>n.className==="studio-tb-inline-legend"));
+  lionNode.handlers.keydown({key:"Enter",preventDefault(){},stopPropagation(){}});
+  assert.equal(legend.hidden,true);
   assert.ok(allIn(diag).some(n=>String(n.textContent||"").includes("mean relative loss 2.000 · 3/3 measured")));
   byLabel(diag,"Toggle caption quality warnings").handlers.click();
   assert.ok(allIn(diag).some(n=>n.textContent==="Repeated tag in 1 captions"));

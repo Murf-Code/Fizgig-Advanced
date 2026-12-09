@@ -7024,7 +7024,23 @@ body.caption-glass-ui .studio-image-context-menu .studio-danger-action:not(:disa
 @media(prefers-reduced-motion:reduce){
   #tab-captions .studio-tb-orb-hover-title{transition:none!important}
 }
-#tab-captions .studio-tb-cluster{max-height:45%;width:min(190px,40%);padding:10px 12px}
+#tab-captions .studio-tb-cluster{max-height:calc(100% - 88px);width:min(244px,44%);padding:12px;box-sizing:border-box;scrollbar-gutter:stable;overflow-x:hidden;font-size:12px;line-height:1.4}
+#tab-captions .studio-tb-cluster p{align-items:baseline;overflow-wrap:anywhere}
+#tab-captions .studio-tb-cluster p>span{flex-shrink:0;font-variant-numeric:tabular-nums}
+#tab-captions .studio-tb-cluster .studio-tb-pair-count{color:var(--text-secondary);margin:3px 0;overflow-wrap:anywhere}
+#tab-captions .studio-tb-cluster .studio-tb-loss-note{font-size:11px}
+#tab-captions .studio-tb-inline-legend{display:flex;flex-wrap:wrap;gap:3px 8px;font-size:10px;color:var(--text-secondary);margin:5px 0 8px}
+#tab-captions .studio-tb-inline-legend>span{display:inline-flex;gap:4px;align-items:center;white-space:nowrap}
+#tab-captions .studio-tb-inline-legend i{width:6px;height:6px;border-radius:50%;flex:none}
+#tab-captions .studio-tb-cluster .studio-tb-pair-action{display:block;width:100%;margin:6px 0;box-sizing:border-box;text-align:center}
+#tab-captions .studio-tb-related-heading{display:flex;justify-content:space-between;align-items:center;border-top:1px solid var(--border);padding:9px 0 5px;margin-top:10px;color:var(--text-secondary)}
+#tab-captions .studio-tb-cluster .studio-tb-related-item{display:grid;grid-template-columns:minmax(0,1fr) 20px 44px;gap:4px;align-items:center;min-height:26px}
+#tab-captions .studio-tb-related-item .studio-tb-related-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#tab-captions .studio-tb-related-direction{text-align:center;color:var(--text-secondary)}
+#tab-captions .studio-tb-related-item>.studio-tb-pair-count-button{text-align:right;font-variant-numeric:tabular-nums;color:var(--text-secondary)}
+#tab-captions .studio-tb-related-item button:hover{color:var(--text-primary);text-decoration:underline}
+#tab-captions .studio-tb-pair-thumbs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px}
+#tab-captions .studio-tb-pair-thumbs img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:5px}
 #tab-captions .studio-tb-cluster p>button{border:0;background:transparent;color:var(--text-secondary);font-size:20px;cursor:pointer;padding:0 3px;line-height:1}
 #tab-captions .studio-tb-panel-caption{color:var(--text-secondary);font-size:11px;margin-bottom:9px}
 #tab-captions .studio-tb-cluster li{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:0}
