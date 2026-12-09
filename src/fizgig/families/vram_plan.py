@@ -699,6 +699,8 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     delta = 0.
     optimizer_growth = 0.
     calibrated_replay = False
+    matched_refined_26 = False
+    used_refined_anchor = False
     selective = bool(run.get("selective_global_replay", getattr(driver, "selective_global_replay", False)))
     from fizgig.krea2.refined_int4_archive import packed_optimizer_supported
     selector_anchor = selector_block = 0.
@@ -776,6 +778,25 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 and _args(args).get("research_r13") == "compact"
                 and _args(args).get("budget") == "snr_inv"
                 and current["compile_gib"] == 0.)
+            # Dec 9 observed run: RTX 4070 Ti (12 GB), Refined INT4,
+            # 26 swaps, rank32/1 MP, batch1, PureSOAP cap1536, EMA,
+            # selective replay, compile off. At step 83 the device showed
+            # 11.4/12 GB, torch reserved 8.25 GiB and 4.48 s/step.
+            # This supports using the existing measured replay anchor plus
+            # actual optimizer growth, rather than stacking an older native
+            # training floor on it. Not a full-run peak qualification: retain
+            # preview/selector/optimizer/host costs and upward history.
+            matched_refined_26 = bool(include_adapter and pictures == 1
+                and run.get("global_replay") and selective and int(rank) == 32
+                and 0.95 <= megapixels <= 1.05 and ema and not cpu_ema
+                and str(opt).lower() == "puresoap" and _soap_cap(opt, args) == 1536
+                and _args(args).get("precondition_frequency", 10) == 10
+                and str(run.get("compile_blocks") or "auto").lower() == "off"
+                and current["compile_gib"] == 0. and not perf_reserve
+                and not run.get("context_lora_path") and not run.get("training_adapter")
+                and not run.get("auto_batch") and card_gb is not None
+                and 11.5 <= card_gb <= 12.5
+                and str(gpu or "").strip().lower().endswith("rtx 4070 ti"))
             candidates = krea2_estimated_candidates(full_joint_inventory, raw_gib, megapixels,
                 native_peak=native_peak, global_replay=bool(run.get("global_replay")),
                 refined_available=refined_ok and (precision == "refined_int4" or bool(run.get("refined_auto")) or bool(run.get("refined_auto_resolved"))),
@@ -789,7 +810,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 previews=previews, host_available_gib=host["host_available_gib"],
                 host_total_gib=host["host_total_gib"], direct_pin=quant.pin_swap_requested(),
                 preview_mp=run.get("preview_mp", 1.), calibrated_replay=calibrated_replay,
-                ema_host_gib=ema_host_gib + sf_backup_gib)
+                ema_host_gib=ema_host_gib + sf_backup_gib, matched_refined_26=matched_refined_26)
             estimated, assessed = choose_replay_estimate(candidates,
                 Budget(free_gb, host["host_available_gib"], safety, REPLAY_HOST_MARGIN_GIB),
                 # Capacity policy applies to all eligible replay workloads,
@@ -813,7 +834,9 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
             estimated = candidate
     if estimated is not None:
         p, n = estimated.candidate.precision, estimated.candidate.swap
-        reason = ("Provisional calibrated replay-anchor estimate" if calibrated_replay else "Provisional joint RAM/VRAM estimate from Phase 13–16 and exact block storage"
+        used_refined_anchor = bool(matched_refined_26 and p == "refined_int4" and n == 26)
+        reason = ("Provisional matched RTX 4070 Ti PureSOAP replay-anchor estimate" if used_refined_anchor else
+                  "Provisional calibrated replay-anchor estimate" if calibrated_replay else "Provisional joint RAM/VRAM estimate from Phase 13–16 and exact block storage"
                   if run.get("global_replay") else
                   "Provisional Standard estimate: full checkpoint boundaries, replay anchor and native training floor; not a measured Standard peak")
         if pictures > 1:
@@ -1084,7 +1107,11 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     # not a measured physical peak and cannot justify lowering the budget.
     train_reference = None
     preview_reference = None
-    if display_calibration and display_peak is not None:
+    if used_refined_anchor and phase_peaks is not None:
+        # Learn against the actual corrected anchor so a later high-water
+        # observation can raise this provisional launch estimate.
+        train_reference = phase_peaks["train"]["gpu_gib"] - correction_value
+    elif display_calibration and display_peak is not None:
         train_reference = display_peak - correction_value
     elif phase_peaks is not None:
         train_reference = phase_peaks["train"]["gpu_gib"] - correction_value
@@ -1113,6 +1140,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 display_runtime_allowance_gib=(0. if display_calibration else
                     REPLAY_DEVICE_ALLOWANCE_GIB if estimated is not None else None),
                 display_calibration=display_calibration,
+                matched_refined_replay_anchor=used_refined_anchor,
                 auto_no_fit=bool(auto_requested and over_budget), **host, host_peak_gib=(estimated.host_peak_gib + REPLAY_HOST_MARGIN_GIB
                 if estimated is not None else None), host_fit=host_fit, gpu_storage_fit=gpu_storage_fit,
                 provisional=estimated is not None, eligibility_reason=eligibility_reason,
