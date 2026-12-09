@@ -1704,11 +1704,11 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     native_gqa = str((family_options or {}).get("krea2_native_gqa", "")).lower() in ("1", "true", "on", "yes")
     if native_gqa and (desc.key != "krea2" or finetune or slider_pairs or slider_prompts):
         raise RuntimeError("Attention without padding is currently supported on Krea 2 LoRA training runs.")
-    if background_kept < 1 and (desc.key != "krea2" or not masked_training or batch_size_auto or finetune
+    if background_kept < 1 and (desc.key not in ("krea2", "moss_image") or not masked_training or batch_size_auto or finetune
             or slider_pairs or slider_prompts or dop or share_worker is not None or (face_weight is not None and float(face_weight) != 1)
             or str(network_type or "lora").lower() != "lora"
             or str((family_options or {}).get("training_method", "") or "").lower() not in ("", "standard")):
-        raise RuntimeError("Background thinning needs masked Krea 2 Standard LoRA, fixed Batch Size 1, "
+        raise RuntimeError(f"Background thinning needs masked {desc.display_name} Standard LoRA, fixed Batch Size 1, "
                            "without Face Boost, DOP, shared training or slider data. Choose All to use these settings.")
     driver = desc.load_driver()
     driver.set_options(dict(family_options or {}))      # before the data: an option may shape the dataset
@@ -2419,7 +2419,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             _vram_mp = driver.shared_plan_megapixels(low_group, _vram_mp)
     # this run's LoRA rank and optimizer past the figures' recipe, and what past runs measured (vram_plan); a
     # fine-tune trains no LoRA and plans its windows itself
-    _vram_learn = not finetune and bool(getattr(desc, "train_memory", None))
+    _vram_learn = background_kept >= 1 and not finetune and bool(getattr(desc, "train_memory", None))
     try:
         _ema_on = float(ema_decay or 0) > 0
     except (TypeError, ValueError):
@@ -2659,7 +2659,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     _memory_cal_reference = None
     _memory_cal_windows = set()
     _memory_cal_phases = {}
-    if not share_worker and torch.cuda.is_available() and (finetune or desc.key in ("minimax", "vimoo", "anima", "sdxl")):
+    if background_kept >= 1 and not share_worker and torch.cuda.is_available() and (finetune or desc.key in ("minimax", "vimoo", "anima", "sdxl")):
         try:
             clip = None
             if desc.key == "minimax":
@@ -5006,7 +5006,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     def _share_ok():
         # gradient_checkpointing off (or partly): a big card planned this run without it, and a helper trains with it - the halves
         # would differ, so no share (set a helper to share before the run starts and it keeps checkpointing)
-        return (not (slider or ftr is not None or dop_cond or balance_bucket_mode) and watch.watch is None and optimizer is not None
+        return (background_kept >= 1 and not (slider or ftr is not None or dop_cond or balance_bucket_mode) and watch.watch is None and optimizer is not None
                 and gradient_checkpointing and not gc_off_blocks)
 
     def _worker_epochs():
