@@ -74,7 +74,21 @@ console.log(JSON.stringify({plan,schedule,legacy}));"""
     for row in combined["input"]["images"]:
         row.update(photometricApproved=True,centerSafe=True)
     with patch("subprocess.Popen",side_effect=AssertionError("No runtime subprocess permitted")):
+        unreviewed=deepcopy(combined)
+        for row in unreviewed["input"]["images"]:
+            row["centerSafe"]=False
+        proposed=preview_augmentation(unreviewed,repo)
+        assert "crop" not in proposed["sample"]["applied"]
+        assert "crop" in proposed["sample"]["proposal"]["applied"]
+        assert proposed["sample"]["proposal"]["after"]!=proposed["sample"]["after"]
+        assert proposed["digest"]==preview_augmentation(unreviewed,repo)["digest"]
+        unreviewed["previewProofs"]={"0":proposed["digest"]}
+        unreviewed_export=prepare(unreviewed,repo)
+        actual=json.loads((Path(unreviewed_export["root"])/"tcr"/"manifest.json").read_text())
+        assert all("crop" not in v["augmentation"]["applied"] for v in actual["variants"])
         preview=preview_augmentation(combined,repo)
+        assert preview["digest"]!=proposed["digest"]
+        assert "proposal" not in preview["sample"]
         assert preview["planned"] and preview["total"]==result["added"]
         assert "crop" in preview["sample"]["applied"] and "rotation" in preview["sample"]["applied"]
         assert preview["sample"]["before"].startswith("data:image/jpeg;base64,")

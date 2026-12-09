@@ -479,10 +479,25 @@ def preview_augmentation(recipe, repo_dir):
                 _write(mask,_stable(r["mask"]))
             candidate,cmask,outcome=transform.candidate(original,mask,r["row"],index,pool["seed"],work)
             proof=_proof(name,original,mask,candidate,cmask,outcome)
+            sample={"source":name,"before":_thumb(original),"after":_thumb(candidate),
+                    "applied":outcome["applied"],"skipped":outcome["skipped"]}
+            # Show a proposed crop on the same source before the user has
+            # reviewed it. This is a disposable visualization, never a
+            # training derivative or a proof of an approved transformation.
+            # Keep the actual transform's protected-region/mask constraints.
+            # Flip still requires mirror review and the pinned text detector.
+            needs_crop=any(v["operation"] in ("crop","rotation","jitter") and
+                           v["reason"]=="Protected central region not reviewed" for v in outcome["skipped"])
+            if needs_crop:
+                proposed_dir=work/"proposal"
+                proposed_dir.mkdir()
+                proposed,_,proposal=transform.candidate(
+                    original,mask,{**r["row"],"centerSafe":True},index,pool["seed"],proposed_dir)
+                if set(proposal["applied"])-set(outcome["applied"]):
+                    sample["proposal"]={"after":_thumb(proposed),"applied":proposal["applied"],
+                                        "skipped":proposal["skipped"]}
             return {"ok":True,"index":index,"total":len(names),"planned":planned,
-                    "digest":_proof_digest([proof]) if planned else None,
-                    "sample":{"source":name,"before":_thumb(original),"after":_thumb(candidate),
-                              "applied":outcome["applied"],"skipped":outcome["skipped"]}}
+                    "digest":_proof_digest([proof]) if planned else None,"sample":sample}
     finally:
         _lock.release()
 

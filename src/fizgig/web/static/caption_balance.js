@@ -535,9 +535,10 @@ const CaptionBalance=(()=>{
                 if(!count){counter.textContent="";frame.append(e("p",{class:"balance-muted",text:images.reason}));return true;}
                 index=images.index;
                 if(images.planned)pending.previewProofs[String(index)]=images.digest;
-                const sample=images.sample;
+                const sample=images.sample,proposal=sample.proposal;
+                const row=pending.input.images.find(r=>r.id===sample.source);
                 const pair=e("div",{class:"balance-image-pair"});
-                for(const [label,url] of [["Original",sample.before],["Augmented",sample.after]]){
+                for(const [label,url] of [["Original",sample.before],[proposal?"Proposed — not approved":"Augmented",proposal?.after||sample.after]]){
                   const image=btn("",()=>{if(count>1)load((index+1)%count);},"balance-image-next");
                   image.title="Click to view next image";image.setAttribute("aria-label",label+" image; next example");
                   image.append(e("img",{src:url,alt:label+" "+sample.source}),e("span",{text:label}));
@@ -545,10 +546,39 @@ const CaptionBalance=(()=>{
                 }
                 frame.append(e("p",{class:"balance-muted",text:sample.source}),pair,
                   e("p",{class:"balance-muted",text:sample.applied.length?"Applied: "+sample.applied.join(", "):"No selected operations could be applied to this image."}));
+                if(proposal)frame.append(e("p",{class:"balance-muted",text:"Proposed preview: "+proposal.applied.join(", ")+". Crop, rotation and jitter shown here are not yet included in training."}));
+                if(row){
+                  const manifestRow=s.manifest?.images.find(r=>r.id===sample.source);
+                  async function changePermission(key,value){
+                    if(previewingImages||preparing||token!==serial||!manifestRow)return;
+                    row[key]=value;manifestRow[key]=value;
+                    // Permission changes affect every repeat of this source.
+                    // Invalidate its old proofs, but preserve other reviewed sources.
+                    for(const k of Object.keys(pending.previewProofs))
+                      if(plan.additions[Number(k)]?.source===sample.source)delete pending.previewProofs[k];
+                    result=null;prepareBtn.disabled=true;
+                    if(await load(index)&&token===serial&&c.valid()&&signature===c.signature()){
+                      result=pending;prepareBtn.disabled=false;
+                      status.textContent="Image review updated. Apply uses only approved transformations.";
+                    }
+                  }
+                  const permissions=e("div",{class:"balance-section"});
+                  if(opts.geometry?.crop||opts.geometry?.rotation||opts.geometry?.jitter){
+                    const check=e("input",{type:"checkbox","aria-label":"Approve crop for this image"});check.checked=row.centerSafe===true;
+                    check.addEventListener("change",()=>changePermission("centerSafe",check.checked));
+                    permissions.append(e("label",{class:"balance-line"},e("span",{text:"Approve crop, rotation and jitter for this image (important content stays within central 76%)"}),check));
+                  }
+                  if(opts.flip){
+                    const check=e("input",{type:"checkbox","aria-label":"Approve flip for this image"});check.checked=row.mirrorSafe===true;
+                    check.addEventListener("change",()=>changePermission("mirrorSafe",check.checked));
+                    permissions.append(e("label",{class:"balance-line"},e("span",{text:"Confirm this image is text-free and mirror-safe"}),check));
+                  }
+                  if(permissions.children.length)frame.append(permissions);
+                }
                 if(sample.skipped.length){
-                  const reasons=e("details",{},e("summary",{text:"Skipped operations ("+sample.skipped.length+")"}));
+                  const reasons=e("details",{},e("summary",{text:"Skipped training operations ("+sample.skipped.length+")"}));
                   for(const item of sample.skipped)reasons.append(e("p",{class:"balance-muted",text:item.operation+": "+item.reason}));
-                  frame.append(reasons,btn("Review crop / flip permissions",()=>show("Review")));
+                  frame.append(reasons,btn("Review other sources",()=>show("Review")));
                 }
                 counter.textContent=(index+1)+" / "+count;
                 return true;
