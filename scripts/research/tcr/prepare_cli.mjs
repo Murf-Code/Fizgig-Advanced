@@ -1,0 +1,14 @@
+import { readFile } from "node:fs/promises";
+import { prepareDataset, previewRefresh } from "./prepare.mjs";
+const [command,...args]=process.argv.slice(2);
+if(command==="prepare"){
+  const [source,manifest,output,strength="30",epochs="8",mode="photometric"]=args;
+  if(!source||!manifest||!output)throw Error("prepare SOURCE REVIEWED_JSON NEW_OUTPUT [strength] [epochs] [photometric|control]");
+  const m=await prepareDataset(source,JSON.parse(await readFile(manifest,"utf8")) ,output,{plan:{strength:Number(strength)},epochs:Number(epochs),mode,python:process.env.TCR_PYTHON||"python"});
+  console.log("Prepared "+m.baseline+" originals + "+m.added+" derivatives; training folder: "+output+"/train");
+}else if(command==="preview-refresh"){
+  const [prepared,epoch,output]=args;
+  if(!prepared||!epoch||!output)throw Error("preview-refresh PREPARED FROM_EPOCH NEW_PATCH_JSON");
+  const p=await previewRefresh(prepared,Number(epoch),output);
+  console.log("Review-only patch: "+p.changes.length+" captions; no dataset files changed.");
+}else throw Error("Use prepare or preview-refresh");
