@@ -346,7 +346,8 @@ def test_page_wiring():
     html = open(os.path.join(STATIC, "index.html"), encoding="utf-8").read()
     js = open(os.path.join(STATIC, "app.js"), encoding="utf-8").read()
     server = open(os.path.join(ROOT, "src", "fizgig", "web", "server.py"), encoding="utf-8").read()
-    assert 'data-sam="0">Quick finder</button>' in html and "Who's in your pictures:" in html
+    assert 'data-sam="0" aria-pressed="false"><strong>Quick finder</strong><span>Automatic · CPU</span></button>' in html
+    assert "Who's in your pictures:" in html
     assert 'id="maskWho"' in html and 'id="maskCharState"' in html and 'id="maskSamDrawn"' in html
     assert "My pictures are drawn or furry characters" in html
     assert html.index('id="maskKinds"') < html.index('id="maskSamPreview"')     # one preview for both finders
