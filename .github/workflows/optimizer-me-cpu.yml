@@ -6,13 +6,15 @@ on:
     branches: [fizgig-wip, test/refined-int4-integration, test/layered-training-ux]
     paths:
       - '.github/workflows/optimizer-me-cpu.yml'
-      - 'src/fizgig/training/muon*.py'
-      - 'src/fizgig/training/memory_budget.py'
-      - 'src/fizgig/training/optimizers.py'
-      - 'src/fizgig/training/polora/**'
-      - 'src/fizgig/families/form.py'
-      - 'src/fizgig/families/launch.py'
-      - 'src/fizgig/families/train.py'
+      # Optimizer construction and replay depend on shared trainer, metadata,
+      # model-family and backend code, not only the optimizer implementation.
+      - 'src/fizgig/training/**'
+      - 'src/fizgig/families/**'
+      - 'src/fizgig/krea2/**'
+      - 'src/fizgig/utils/device.py'
+      - 'src/fizgig/utils/gpu_backend.py'
+      - 'checks/conftest.py'
+      - 'checks/requirements.txt'
       - 'checks/test_*muon*.py'
       - 'checks/test_*polora*.py'
       - 'checks/test_*polaris*.py'
@@ -21,21 +23,12 @@ on:
       - 'checks/test_state_safety.py'
       - 'checks/test_refined_int4_launch.py'
       - 'checks/test_vram_planner.py'
-      - 'src/fizgig/families/vram_plan.py'
-      - 'src/fizgig/families/hardware_plan.py'
-      - 'src/fizgig/families/quant.py'
-      - 'src/fizgig/families/krea2.py'
       - 'src/fizgig/web/static/app.js'
-      - 'src/fizgig/krea2/driver.py'
-      - 'src/fizgig/krea2/refined_int4_*.py'
       - 'checks/test_optimizers*.py'
       - 'checks/test_optimizer_me_choices.py'
       - 'checks/test_lr_hint_optimizer.py'
-      - 'src/fizgig/training/optimizer_me.py'
-      - 'src/fizgig/training/vesper*.py'
       - 'checks/test_vesper_wip_integration.py'
       - 'src/fizgig/web/server.py'
-      - 'src/fizgig/training/adam_bounded_optimizer.py'
   pull_request:
     branches: [fizgig-wip]
     paths:
