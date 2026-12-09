@@ -286,10 +286,9 @@ def create_optimizer(name: str, params, lr: float, args_str: str = "",
                      eps_floor_8bit: bool = False) -> tuple:
     """Build an optimizer. Returns `(optimizer, label)`; the label goes into LoRA metadata.
 
-    Falls back to plain AdamW if the requested one cannot be constructed — a training run should
-    not die at minute one over a dropdown, but the substitution is logged as a warning, never
-    silently. Prodigy, Muon, Automagic v4 and PoLoRA never fall back: they raise instead (Prodigy's lr=1.0 on
-    AdamW would wreck the run).
+    Fail closed if the selected optimizer cannot be constructed. Substituting
+    AdamW changes the update rule, state layout, memory requirement and checkpoint
+    identity. Manual, Auto and resumed jobs must all use the requested optimizer.
 
     `eps_floor_8bit` raises the 8-bit Adam family's eps to 1e-6. OFF by default: it is a
     MiniMax H3 workaround and every other family keeps the library default. See the note below.
@@ -436,15 +435,8 @@ def create_optimizer(name: str, params, lr: float, args_str: str = "",
             raise ValueError(f"unknown optimizer {name!r} — use one of {available_optimizers()} "
                              "or a full module.path.ClassName")
     except Exception as e:
-        if key in NEW_OPTIMIZERS:        # no AdamW at Prodigy's lr=1.0: say what's wrong and stop
-            raise ValueError(f"could not create {name}: {e}") from e
-        fallback_lr = 1e-4 if lr >= 0.01 else lr     # an AdamW never runs at another optimizer's high rate
-        if fallback_lr != lr:
-            logger.warning("[optimizer] could not create %s (%s) — falling back to AdamW at lr=%.1e "
-                           "(clamped from %.2g)", name, e, fallback_lr, lr)
-        else:
-            logger.warning("[optimizer] could not create %s (%s) — falling back to AdamW", name, e)
-        return torch.optim.AdamW(params_list, lr=fallback_lr), "adamw (fallback)"
+        raise ValueError(f"could not create {name}: {e}; correct Optimizer Args or install its dependency, "
+                         "then restart with the same optimizer or explicitly select another") from e
 
     label = name + (f"({args_str.strip()})" if args_str.strip() else "")
     logger.info("optimizer: %s — %s", label, describe(key))
