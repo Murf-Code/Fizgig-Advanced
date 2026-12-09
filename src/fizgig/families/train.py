@@ -1707,8 +1707,11 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     if background_kept < 1 and (desc.key not in ("krea2", "moss_image", "anima", "anima_29b", "zimage", "zimage_base", "qwen_image21", "klein", "flux3", "fibo2", "minimax_image") or not masked_training or batch_size_auto or finetune
             or slider_pairs or slider_prompts or dop or share_worker is not None or (face_weight is not None and float(face_weight) != 1)
             or str(network_type or "lora").lower() != "lora"
-            or str((family_options or {}).get("training_method", "") or "").lower() not in ("", "standard")):
-        raise RuntimeError(f"Background thinning needs masked {desc.display_name} Standard LoRA, fixed Batch Size 1, "
+            or str((family_options or {}).get("training_method", "") or "").lower() not in
+                (("", "standard", "global_replay", "selective_global_replay", "selective_global_replay_h2d")
+                 if desc.key == "krea2" else ("", "standard"))):
+        mode = "LoRA" if desc.key == "krea2" else "Standard LoRA"
+        raise RuntimeError(f"Background thinning needs masked {desc.display_name} {mode}, fixed Batch Size 1, "
                            "without Face Boost, DOP, shared training or slider data. Choose All to use these settings.")
     driver = desc.load_driver()
     driver.set_options(dict(family_options or {}))      # before the data: an option may shape the dataset

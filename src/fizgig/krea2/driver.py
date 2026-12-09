@@ -46,8 +46,6 @@ class Krea2Driver(FamilyDriver):
         super().set_options(options)
         self._background_kept = parse_background_kept(options.get("background_kept"))
         self._background_steps = 0
-        if self._background_kept < 1 and self.global_replay:
-            raise ValueError("Krea 2 background thinning requires Standard training, not Global or Selective Replay.")
 
     def ft_spec(self, dit):
         # the original's component windows (balanced: attention ~30% of a block, the MLP split in its three
@@ -600,7 +598,8 @@ class Krea2Driver(FamilyDriver):
             loss = with_prior(loss, prior, base, (pred.float() - base).pow(2).mean(dim=-1), mask_weight)
         return loss
 
-    def _block_local_training_loss(self, dit, latents, noise, t, cond, *, loss_mask=None, prior=None, per=False):
+    def _block_local_training_loss(self, dit, latents, noise, t, cond, *, loss_mask=None, prior=None, per=False,
+                                   keep=None, gathered=None):
         """Run a no-grad Krea 2 forward and save CPU activations for one-block-at-a-time backward replay.
 
         The returned loss is the ordinary full-model Krea 2 flow-matching loss from ``dit.last``;
@@ -623,9 +622,19 @@ class Krea2Driver(FamilyDriver):
         target, _, _ = patchify_block(noise - latent, patch)
         mask_weight = (None if loss_mask is None else
                        patchify_block(loss_mask.to(device=device).float(), patch)[0].mean(dim=-1))
-        base = prior_base(prior, loss_mask, lambda: self._forward(dit, noised, t, cond))
-        txt, txtmask = self._text(cond, device)
+        extra = {"keep": keep, "gathered": gathered} if keep is not None or gathered is not None else {}
+        base = prior_base(prior, loss_mask, lambda: self._forward(dit, noised, t, cond, **extra))
+        txt, txtmask = self._text(cond, device) if gathered is None else gathered
         img, pos, mask = prepare(noised, txt.shape[1], patch, txtmask)
+        if keep is not None:
+            # Preserve original positions and text; backward reuses compact boundaries.
+            n = img.shape[1]
+            img = img.index_select(1, keep)
+            pos = torch.cat((pos[:, :n].index_select(1, keep), pos[:, n:]), dim=1)
+            mask = torch.cat((mask[:, :n].index_select(1, keep), mask[:, n:]), dim=1)
+            target = target.index_select(1, keep)
+            if mask_weight is not None:
+                mask_weight = mask_weight.index_select(1, keep)
 
         block_inputs = []
         with torch.no_grad(), torch.autocast(device_type=device.type, dtype=DTYPE):
@@ -795,18 +804,12 @@ class Krea2Driver(FamilyDriver):
         if refs:
             raise RuntimeError("Krea 2 has no edit training (its DiT takes no reference latents)")
         thin = getattr(self, "_background_kept", 1.0) < 1 and torch.is_grad_enabled()
-        if thin and (latents.shape[0] != 1 or self.global_replay or diff_ref is not None or diff_weight):
-            raise ValueError("Krea 2 background thinning requires Standard training with one unpaired image.")
+        if thin and (latents.shape[0] != 1 or diff_ref is not None or diff_weight):
+            raise ValueError("Krea 2 background thinning requires one unpaired image.")
         patch = dit.config.patch
         n_tokens = (latents.shape[-2] // patch) * (latents.shape[-1] // patch)
         noise = torch.randn(latents.shape, generator=generator)
         t = self._sample_t(n_tokens, generator, min_t, max_t, self.timestep_spread)
-        if self.global_replay and torch.is_grad_enabled():
-            if diff_ref is not None or diff_weight:
-                raise RuntimeError("Global replay does not support paired/difference loss yet.")
-            loss = self._block_local_training_loss(
-                dit, latents, noise, t, cond, loss_mask=loss_mask, prior=prior)
-            return loss, {"t": float(t.mean()), "block_local": True, "block_local_phase": "global_replay"}
         thin_args = {}
         if thin:
             # Validation uses no_grad and remains full. An unmasked training
@@ -832,6 +835,12 @@ class Krea2Driver(FamilyDriver):
                 logging.getLogger(__name__).info(
                     "[masks] Krea 2 background kept %.0f%%, step %d: %s",
                     100 * self._background_kept, self._background_steps, reason)
+        if self.global_replay and torch.is_grad_enabled():
+            if diff_ref is not None or diff_weight:
+                raise RuntimeError("Global replay does not support paired/difference loss yet.")
+            loss = self._block_local_training_loss(
+                dit, latents, noise, t, cond, loss_mask=loss_mask, prior=prior, **thin_args)
+            return loss, {"t": float(t.mean()), "block_local": True, "block_local_phase": "global_replay"}
         loss = self.loss_at(dit, latents, noise, t, cond, diff_ref=diff_ref, diff_weight=diff_weight,
                             loss_mask=loss_mask, prior=prior, **thin_args)
         return loss, {"t": float(t.mean())}

@@ -177,12 +177,54 @@ def test_unsupported_options_throw_instead_of_silently_running_full():
     for invalid in ("nan", "infinity", -0.1, 1.2, True):
         with pytest.raises(ValueError, match="0 to 1"):
             parse_background_kept(invalid)
-    for replay in ("global_replay", "selective_global_replay", "selective_global_replay_h2d"):
-        with pytest.raises(ValueError, match="Standard"):
-            driver.set_options({"training_method": replay, "background_kept": .25})
     driver.set_options({"background_kept": .25})
     latent, cond, mask = data()
     with pytest.raises(ValueError, match="batch size 1"):
         driver.training_loss_batch(None, latent.expand(2, -1, -1, -1), cond, gen(), loss_mask=mask)
     with pytest.raises(ValueError, match="unpaired"):
         driver.training_loss(None, latent, cond, gen(), diff_ref=latent, loss_mask=mask)
+
+
+@pytest.mark.parametrize("method", ["global_replay", "selective_global_replay", "selective_global_replay_h2d"])
+@pytest.mark.parametrize("use_prior", [False, True])
+def test_thinned_replay_matches_standard_loss_and_gradients(method, use_prior):
+    import copy
+    torch.manual_seed(7)
+    latent, cond, raw = data()
+    mask = raw.clamp_min(.3)
+    standard = _tiny_dit(patch=2)
+    model = copy.deepcopy(standard)
+    direct, replay = Krea2Driver(), Krea2Driver()
+    direct.set_options({"background_kept": .25})
+    replay.set_options({"background_kept": .25, "training_method": method})
+
+    class Prior:
+        weight = .25
+
+        @staticmethod
+        @torch.no_grad()
+        def base(fn):
+            return fn()
+
+    prior = Prior() if use_prior else None
+    a, b = gen(), gen()
+    expected, _ = direct.training_loss(standard, latent, cond, a, loss_mask=mask,
+                                       thinning_mask=raw, prior=prior)
+    actual, info = replay.training_loss(model, latent, cond, b, loss_mask=mask,
+                                        thinning_mask=raw, prior=prior)
+    state = replay._pending_block_local
+    assert info["block_local"] and state["imglen"] < 240
+    assert state["target"].shape[1] == state["mask_weight"].shape[1] == state["imglen"]
+    assert state["block_inputs"][0].device.type == "cpu"
+    assert torch.equal(a.get_state(), b.get_state())
+    torch.testing.assert_close(actual, expected.detach(), rtol=2e-3, atol=2e-3)
+    expected.backward()
+    replay.backward_training_loss()
+    assert replay._pending_block_local is None
+    for actual_block, expected_block in zip(model.blocks, standard.blocks):
+        torch.testing.assert_close(actual_block.mlp.gate.weight.grad,
+                                   expected_block.mlp.gate.weight.grad, rtol=2e-2, atol=2e-3)
+    with torch.no_grad():
+        full, _ = replay.training_loss(model, latent, cond, gen(), loss_mask=mask)
+        baseline, _ = Krea2Driver().training_loss(model, latent, cond, gen(), loss_mask=mask)
+    assert torch.equal(full, baseline)
