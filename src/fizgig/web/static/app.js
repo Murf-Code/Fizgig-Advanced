@@ -19165,6 +19165,9 @@ function renderCaptionStudio(host,items,ext){
     sync();
     return {wrap,sync};
   };
+  const balanceKey=String(capFolder()||"")+"|"+ext;
+  const balanceAllowed=!S.cap.lossReview;
+  const balanceAction=(tag,mode)=>CaptionBalance.set(balanceKey,tag,mode);
   const categoryState=studioCategories();
   // Never build Constellation while showing Tags or Waterfall.
   // Its clustering and 220 physics passes are expensive CPU work and were
@@ -20209,6 +20212,7 @@ function renderCaptionStudio(host,items,ext){
     menuAction("Add to Filter",()=>filterByTag(tag,"and"));
     menuAction("Exclude from Filter",()=>filterByTag(tag,"not"));
     menuAction("Add to Filter (OR)",()=>filterByTag(tag,"or"));
+    if(balanceAllowed){separator();menuAction("Boost Tag",()=>balanceAction(tag,"boost"));menuAction("Suppress Tag",()=>balanceAction(tag,"suppress"));menuAction("Reset Balance",()=>balanceAction(tag,"reset"));}
     separator();
     const editable=!locked&&captionMode!=="prose";
     menuAction('Remove "'+tag+'"',()=>void removePickedTags(tag),!editable);
@@ -20252,6 +20256,7 @@ function renderCaptionStudio(host,items,ext){
         text:t,"aria-pressed":String(picked),
         title:"Click to select · Ctrl-click for multiple · Shift-click for range · double-click to rename"});
       button.style.setProperty("--studio-tag-color",CaptionStudioViz.colorForTag(t,categoryState));
+      if(balanceAllowed)CaptionBalance.mark(button,t,balanceKey);
       imageTagButtons.set(t.toLowerCase(),button);
       button.addEventListener("click",e=>{
         const key=t.toLowerCase();
@@ -20741,6 +20746,7 @@ function renderCaptionStudio(host,items,ext){
     addAction("Add to Filter",()=>filterByTag(tag,"and"));
     addAction("Exclude from Filter",()=>filterByTag(tag,"not"));
     addAction("Add to Filter (OR)",()=>filterByTag(tag,"or"));
+    if(balanceAllowed){separator();addAction("Boost Tag",()=>balanceAction(tag,"boost"));addAction("Suppress Tag",()=>balanceAction(tag,"suppress"));addAction("Reset Balance",()=>balanceAction(tag,"reset"));}
     separator();
     addAction(selectionState.size>1?"Remove Selected Tags from All Images":'Remove "'+tag+'" from All Images',
       ()=>void removeAllTagSelection(tag));
@@ -20767,6 +20773,7 @@ function renderCaptionStudio(host,items,ext){
       "data-tag":tag,
       "aria-pressed":selected?"true":"false"});
     tagBtn.style.setProperty("--studio-tag-color",CaptionStudioViz.colorForTag(tag,categoryState));
+    if(balanceAllowed)CaptionBalance.mark(tagBtn,tag,balanceKey);
     tagBtn.addEventListener("click",e=>{
       S.cap.studioTagFocus="all";
       if(e.detail>1)return;
@@ -21630,6 +21637,11 @@ function renderCaptionStudio(host,items,ext){
   scaleInput.addEventListener("dblclick",event=>{event.preventDefault();updateScale(100,true);});
   const actionBar=el("nav",{class:"studio-top-actions","aria-label":"Caption Workbench tools"},
     settingsBtn,refreshBtn,editMenu,toolsMenu,waterfallScaleControl);
+  if(balanceAllowed){
+    const launch=el("button",{type:"button",class:"btn btn-sm studio-balance-launch",title:"Dataset Balance","aria-haspopup":"dialog"},CaptionBalance.icon(),"Dataset Balance");
+    launch.addEventListener("click",()=>CaptionBalance.open({key:balanceKey,folder:capFolder(),ext,launcher:launch,items:()=>S.cap.items,tags:it=>studioTokens(it.caption,studioCaptionMode(it)),valid:()=>String(capFolder()||"")+"|"+capWorkspaceExt()===balanceKey&&!S.cap.lossReview,signature:()=>S.cap.items.map(it=>JSON.stringify([it.path,it.caption])).join("\n")}));
+    actionBar.append(launch);
+  }
   actionBar.addEventListener("click",event=>{
     if(window.matchMedia("(prefers-reduced-motion: reduce)").matches)return;
     const control=event.target.closest("button,summary,.studio-learning-toggle");
@@ -22262,7 +22274,7 @@ function renderCaptionStudio(host,items,ext){
   };
   if(S.cap.studioKeyHandler)document.removeEventListener("keydown",S.cap.studioKeyHandler);
   S.cap.studioKeyHandler=e=>{
-    if(e.defaultPrevented||e.repeat||!$("tab-captions").classList.contains("active")||
+    if(CaptionBalance.isOpen()||e.defaultPrevented||e.repeat||!$("tab-captions").classList.contains("active")||
       $("tab-captions").dataset.captionLoad!=="ready"||$("capView").value!=="studio"||S.cap.imageEditing)return;
     const target=e.target;
     if(target?.closest?.("[role=dialog],[contenteditable=true]"))return;
@@ -22367,6 +22379,7 @@ function renderCaptionStudio(host,items,ext){
   S.cap.studioTagPointerHandler=e=>{
     if(!host.contains(layout)||!$("tab-captions").classList.contains("active")||
        $("capView").value!=="studio")return;
+    if(CaptionBalance.isOpen())return;
     const scope=CaptionStudioTags.tagSelectionScope(e.target);
     if(scope==="menu")return;
     const before=new Set(imageTagPicked);

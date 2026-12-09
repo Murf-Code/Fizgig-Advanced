@@ -1,0 +1,26 @@
+
+/* Native top layer; never a grid/flex child of Caption Workbench. */
+.dataset-balance-popup{position:fixed;inset:12px 12px 12px auto;margin:0;width:min(590px,calc(100vw - 24px));max-width:none;max-height:calc(100dvh - 24px);box-sizing:border-box;padding:18px;overflow:auto;color:var(--text,#e7e5f1);background:var(--panel,#171520);border:1px solid var(--accent,#9265ec);border-radius:18px;box-shadow:0 0 24px #7954bd42,0 18px 64px #0008}
+.dataset-balance-popup::backdrop{background:transparent}
+.dataset-balance-popup[open]{display:flex;flex-direction:column;gap:12px}
+.dataset-balance-popup .balance-heading,.dataset-balance-popup .balance-line,.dataset-balance-popup .balance-footer{display:flex;align-items:center;gap:8px}
+.dataset-balance-popup .balance-heading h2{margin:0;flex:1;font-size:21px}
+.dataset-balance-popup .balance-heading svg{width:28px;height:28px;color:var(--accent,#a78bfa)}
+.dataset-balance-popup .balance-line{justify-content:space-between}
+.dataset-balance-popup .balance-tabs{display:flex;gap:4px}
+.dataset-balance-popup .balance-tabs button{flex:1}
+.dataset-balance-popup .balance-tabs button[aria-pressed=true]{background:var(--accent,#6941c6);color:white}
+.dataset-balance-popup .balance-body{min-height:0;flex:1;overflow:auto}
+.dataset-balance-popup .balance-section,.dataset-balance-popup details{border:1px solid var(--border,#ffffff20);border-radius:12px;padding:12px;margin-bottom:10px;background:#ffffff03}
+.dataset-balance-popup .balance-muted{color:var(--muted,#aaa6bc);font-size:12px;line-height:1.45;margin:4px 0}
+.dataset-balance-popup .balance-slider input{width:100%;accent-color:var(--accent,#9065e7)}
+.dataset-balance-popup .balance-chips{display:flex;flex-wrap:wrap;gap:5px;margin:8px 0}
+.dataset-balance-popup .balance-chip{padding:4px 9px;border-radius:12px;border:1px solid currentColor;background:transparent;color:#a98cf2}
+.dataset-balance-popup .balance-chip.boost{color:#6ec8a0}
+.dataset-balance-popup input[type=number]{max-width:80px}
+.dataset-balance-popup input[type=search]{min-width:0;flex:1}
+.dataset-balance-popup .balance-footer{justify-content:flex-end;flex-wrap:wrap}
+.dataset-balance-popup .balance-body [hidden]{display:none!important}
+.studio-balance-launch{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+#captionsGrid [data-balance-mode=boost]::after,#captionsGrid [data-balance-mode=suppress]::after{content:"↑";display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;margin-left:5px;border-radius:50%;background:#2c6e4933;color:#70d5a3;font-size:11px;line-height:1;flex:none}
+#captionsGrid [data-balance-mode=suppress]::after{content:"↓";background:#9265ec30;color:#b99af5}

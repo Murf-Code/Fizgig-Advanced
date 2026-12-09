@@ -5,6 +5,10 @@ on:
       - research/caption-uniqueness
     paths:
       - scripts/research/tcr/**
+      - src/fizgig/web/static/caption_balance*
+      - src/fizgig/web/static/app.js
+      - src/fizgig/web/static/index.html
+      - src/fizgig/web/server.py
       - src/fizgig/dataset/tag_variants.py
       - src/fizgig/dataset/planned_captions.py
       - src/fizgig/dataset/image_dataset.py
@@ -41,3 +45,7 @@ jobs:
       - run: PYTHONPATH=src python scripts/research/tcr/test_live_pilot.py
       - run: python -m py_compile src/fizgig/families/train.py src/fizgig/families/cache.py src/fizgig/dataset/planned_captions.py
       - run: python scripts/research/tcr/test_text_model.py
+      - run: node --check src/fizgig/web/static/caption_balance.js && node --check src/fizgig/web/static/app.js
+      - run: node scripts/research/tcr/test_workbench.mjs
+      - run: node checks/test_caption_header_layout.cjs && node checks/test_caption_workbench_focus.cjs
+      - run: python -m py_compile src/fizgig/web/server.py

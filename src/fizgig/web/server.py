@@ -4015,7 +4015,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8", extra=extra)
         if path == "/welcome.mp4":                  # the welcome popup's tour (it ships with Fizgig: no network)
             return self._stream(os.path.join(STATIC_DIR, "welcome_v8.mp4"), attachment=False)  # ranged: it seeks
-        if path in ("/app.js", "/sample_blur.js", "/stream_prefs.js", "/push_notifications.js", "/caption_studio_tags.js", "/caption_studio_viz.js",
+        if path in ("/tcr-planner.js", "/tcr-unified.js"):
+            filename = {"/tcr-planner.js": "planner.mjs", "/tcr-unified.js": "unified.mjs"}[path]
+            return self._file(os.path.join(BASE_DIR, "scripts", "research", "tcr", filename), "application/javascript; charset=utf-8")
+        if path in ("/caption_balance.js", "/caption_balance_worker.js", "/caption_balance.css", "/app.js", "/sample_blur.js", "/stream_prefs.js", "/push_notifications.js", "/caption_studio_tags.js", "/caption_studio_viz.js",
                     "/caption_studio_learning.js",
                     "/caption_studio_selection.js", "/caption_studio_training_picks.js",
                     "/caption_theme.js", "/caption_image_perf.js", "/caption_thumb_rail.js", "/caption_remove_bridge.js", "/mask_stroke_worker.js",

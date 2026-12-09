@@ -60,7 +60,10 @@ export function planTCR(input, options = {}) {
   // Provisional caps, not established learning or safety limits.
   const capFor=k=>{const p=n?k/n:0;return Math.min(budget,Math.max(Math.floor(budget*p),p<0.5?Math.floor(k*(1-p)*0.5):0))};
   const caps=new Map([...posts].map(([t,s])=>[t,capFor(s.size)]));
-  const targets=new Map([...posts].filter(([t])=>groups.get(t).size>=minSupport&&prevalence(t)<=0.2&&caps.get(t)>0).map(([t])=>[t,caps.get(t)]));
+  if(options.targetTags!=null&&!Array.isArray(options.targetTags))throw Error("targetTags must be an array");
+  const selectedTargets=options.targetTags==null?null:new Set(options.targetTags.map(norm));
+  const allowed=t=>selectedTargets===null||selectedTargets.has(t);
+  const targets=new Map([...posts].filter(([t])=>allowed(t)&&groups.get(t).size>=minSupport&&prevalence(t)<=0.2&&caps.get(t)>0).map(([t])=>[t,caps.get(t)]));
   const conjunctions=new Map(),pairKey=ts=>JSON.stringify([...new Set(ts)].sort(cmp));
   function register(ts){
     const key=pairKey(ts),tags=JSON.parse(key);
@@ -79,7 +82,7 @@ export function planTCR(input, options = {}) {
     const context=r.keys.filter(t=>prevalence(t)>=0.25&&prevalence(t)<0.95).sort((a,b)=>count(b)-count(a)||cmp(a,b))[0];
     const info=[];
     for(const t of r.keys){
-      if(groups.get(t).size<minSupport||!caps.get(t)||prevalence(t)>=0.8)continue;
+      if(!allowed(t)||groups.get(t).size<minSupport||!caps.get(t)||prevalence(t)>=0.8)continue;
       let cp=prevalence(t),cohort=null;
       if(context&&t!==context&&count(context)>=10){
         const k=pairKey([t,context]);
