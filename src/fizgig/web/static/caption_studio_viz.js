@@ -386,7 +386,7 @@ const CaptionStudioViz = (() => {
   }
   function focusedLineStyle(count,strength,highlighted=false,isolated=false){
     const dense=Math.min(1,Math.max(0,(count-8)/72)),s=Math.min(1,Math.max(0,strength));
-    const width=(1.1+3.4*s)*(1-.42*dense),opacity=(.36+.38*s)*(1-.45*dense);
+    const width=(1.1+3.4*s)*(1-.42*dense),opacity=Math.min(.9,1.2*(.36+.38*s)*(1-.45*dense));
     return {width:highlighted?Math.max(2,width*1.3):width,
       opacity:highlighted?1:isolated?opacity*.18:opacity};
   }

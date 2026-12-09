@@ -586,6 +586,17 @@ try {
     map.dispose();
   }
 
+  // Brighter resting connections still preserve density and hover contrast.
+  for(const count of [1,8,30,80,119]){
+    for(const strength of [0,.25,.5,.75,1]){
+      const dense=Math.min(1,Math.max(0,(count-8)/72));
+      const style=Viz.focusedLineStyle(count,strength);
+      assert.ok(Math.abs(style.opacity-1.2*(.36+.38*strength)*(1-.45*dense))<1e-9);
+      assert.equal(Viz.focusedLineStyle(count,strength,true).opacity,1);
+      assert.ok(Math.abs(Viz.focusedLineStyle(count,strength,false,true).opacity-style.opacity*.18)<1e-9);
+    }
+  }
+
   // Floating endpoints, route-aligned arrows, adaptive density and hover isolation.
   {
     const m=Viz.tagbenchModel([{tags:["anchor","peer","other"]},{tags:["anchor","peer"]}]);
