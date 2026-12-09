@@ -2912,6 +2912,15 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         load_mode = planned.get("native_load_mode") if planned is not None and precision == "int8" else None
         dit, swapped = quant.load_base(driver, dit_path, device, precision, blocks_to_swap, send_only=send_only,
                                         **({"native_load_mode": load_mode} if load_mode else {}))
+    if swapped:
+        from fizgig.families.swap_memory import model_swap_snapshot
+        try:
+            transfer_inventory = model_swap_snapshot(dit)
+            if transfer_inventory:
+                logger.info("[block swap] initialized transfer storage (bytes, pinned is a subset of host): %s",
+                            transfer_inventory)
+        except Exception:
+            logger.debug("[block swap] transfer storage diagnostics unavailable", exc_info=True)
     if global_replay and bsz > 1 and swapped and not hasattr(getattr(dit, "offloader", None), "copier"):
         raise RuntimeError("Batched Krea 2 replay requires H2D-only block streaming; classic fallback is not qualified")
     if resolved_krea2_base is not None:

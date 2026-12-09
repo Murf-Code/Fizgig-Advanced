@@ -1044,20 +1044,20 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
             host_fit = False
             reason += f"; schedule-free export and offloaded weights need {need:.2f} GiB host RAM"
     swap_memory = None
-    if dit and desc.key != "krea2" and n > 0:
+    if dit and desc.key != "krea2" and isinstance(n, int) and n > 0:
         from fizgig.families.swap_memory import header_swap_estimate
         from fizgig.utils.st_meta import read_header
         try:
             swap_memory = header_swap_estimate(desc, driver, read_header(dit), p, n, previews=previews,
                                                send_only=bool(run.get("send_only_swap", True)))
-        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        except Exception:
             pass  # Unsupported or incomplete headers stay unknown.
         if swap_memory is not None:
             if host_components is None:
                 host_components = {}
-            host_components.update(swap_host_payload_gib=swap_memory["host_max_bytes"],
-                                   swap_staging_gib=swap_memory["staging_bytes"])
-            need = swap_memory["host_max_bytes"] + swap_memory["staging_bytes"] + ema_host_gib + sf_backup_gib
+            host_components.update(swap_host_payload_gib=swap_memory["host_max_gib"],
+                                   swap_staging_gib=swap_memory["staging_gib"])
+            need = swap_memory["host_max_gib"] + swap_memory["staging_gib"] + ema_host_gib + sf_backup_gib
             if host["host_available_gib"] is not None and need > host["host_available_gib"]:
                 reason += f"; modeled swap weights and staging may need {need:.2f} GiB system RAM (unqualified)"
     if (desc.key == "krea2" and str(run.get("compile_blocks") or "").lower() == "on"

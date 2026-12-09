@@ -5,7 +5,6 @@ device copies, allocator overhead and preview rebuilds can change actual use.
 Byte counts never include the same physical storage twice in one inventory.
 """
 import math
-import re
 import os
 
 GIB = 2**30
@@ -193,7 +192,7 @@ def header_swap_estimate(desc, driver, header, precision, swap, *, previews=Fals
     if not out:
         return None
     return dict(mode=mode, qualification="header_component_estimate",
-                **{k:sum(x.get(k,0) for x in out)/GIB for k in
+                **{k.removesuffix("_bytes")+"_gib":sum(x.get(k,0) for x in out)/GIB for k in
                    ("host_min_bytes","host_max_bytes","staging_bytes","gpu_resident_max_bytes","gpu_transfer_bytes")},
                 layouts=sum(x["layouts"] for x in out))
 
@@ -217,3 +216,64 @@ def tensor_storage_bytes(tensors):
         else:
             totals["gpu_bytes"] += st.nbytes()
     return totals
+
+
+def _tensor_leaves(value):
+    import torch
+    if isinstance(value, torch.Tensor):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _tensor_leaves(item)
+    elif isinstance(value, (tuple,list)):
+        for item in value:
+            yield from _tensor_leaves(item)
+
+
+def ring_storage_snapshot(offloader):
+    """Live storage of the H2D implementations, after preparation or fencing.
+
+    Krea/MOSS and MiniMax INT8/NF4 use flat backing stores. MiniMax HQQ uses
+    individual tensor triples. Pinned bytes are a subset of CPU bytes, not
+    an additional memory charge. H3's pinned masters are not staging copies.
+    """
+    if hasattr(offloader, "cpu_flat"):
+        masters = offloader.cpu_flat
+        slots = getattr(offloader, "ring_flat", None)
+    elif hasattr(offloader,"cpu_data") and hasattr(offloader,"gpu_data"):
+        masters = offloader.cpu_data
+        slots = offloader.gpu_data
+    else:
+        return None
+    copier = getattr(offloader, "copier", None)
+    staging = getattr(copier, "_staging", None)
+    m = tensor_storage_bytes(_tensor_leaves(masters))
+    g = tensor_storage_bytes(_tensor_leaves(slots))
+    st = tensor_storage_bytes(_tensor_leaves(staging))
+    all_storage = tensor_storage_bytes(_tensor_leaves((masters,slots,staging)))
+    return dict(mode="H2D ring", host_master_bytes=m["cpu_bytes"], host_staging_bytes=st["cpu_bytes"],
+                gpu_ring_bytes=g["gpu_bytes"], host_unique_bytes=all_storage["cpu_bytes"],
+                pinned_host_bytes=all_storage["pinned_bytes"],
+                allocated_slots=sum(x is not None for x in (slots or ())))
+
+
+def model_swap_snapshot(model):
+    """Read already allocated transfer storage without creating tensor copies."""
+    out = {}
+    seen = set()
+    for name in ("offloader","offloader_double","offloader_single","_h2d_offloader"):
+        off = getattr(model,name,None)
+        if off is None or id(off) in seen:
+            continue
+        seen.add(id(off))
+        row = ring_storage_snapshot(off)
+        if row is None and callable(getattr(off,"staging_memory",None)):
+            row = {"mode":"exchange", **off.staging_memory()}
+        if row is not None:
+            out[name] = row
+    stream = getattr(model,"_frozen_block_stream",None)
+    if stream is not None:
+        out["frozen_stream"] = dict(mode="synchronous H2D", host_master_bytes=stream.host_bytes,
+                                    gpu_materialization_bytes=stream.transfer_bytes,
+                                    host_staging_bytes=0)
+    return out

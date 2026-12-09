@@ -38,7 +38,9 @@ def test_frozen_slots_replace_resident_blocks(ring):
 
 def test_klein_split_matches_training_ratios():
     assert klein_split(10,8,24) == (4,12)
-    assert klein_split(24,8,24) == (6,20)
+    assert klein_split(16,8,24) == (6,18)
+    with pytest.raises(ValueError):
+        klein_split(24,8,24)
     assert klein_split(1,8,24) == (0,1)
 
 
@@ -61,6 +63,27 @@ def test_header_inventory_and_missing_block(family,root,precision):
     result = header_swap_estimate(desc,driver,header,precision,2)
     assert result is not None
     expected = (3 if family.startswith("anima") else 2)*1024*(1 if precision=="int8" else 2)
-    assert result["host_max_bytes"]*2**30 == expected
+    assert result["host_max_gib"]*2**30 == expected
     header.pop(names[0]+".weight")
     assert header_swap_estimate(desc,driver,header,precision,2) is None
+
+
+@pytest.mark.parametrize("packed", [False,True])
+def test_ring_inventory_counts_flat_views_or_hqq_triples(packed):
+    from fizgig.families.swap_memory import ring_storage_snapshot, model_swap_snapshot
+    master = torch.empty(512,dtype=torch.uint8)
+    second = torch.empty_like(master)
+    staging = torch.empty(256,dtype=torch.uint8)
+    if packed:
+        off = SimpleNamespace(cpu_data={1:[(master[:256],master[256:],second)]},
+                              gpu_data=[None,None])
+    else:
+        off = SimpleNamespace(cpu_flat={1:master,2:second},ring_flat=None,
+                              copier=SimpleNamespace(_staging=[staging,staging[:10]]))
+    result = ring_storage_snapshot(off)
+    assert result["host_master_bytes"] == 1024
+    assert result["host_staging_bytes"] == (0 if packed else 256)
+    assert result["host_unique_bytes"] == 1024 + result["host_staging_bytes"]
+    assert result["allocated_slots"] == 0
+    model = SimpleNamespace(offloader=off,_h2d_offloader=off)
+    assert model_swap_snapshot(model) == {"offloader":result}
