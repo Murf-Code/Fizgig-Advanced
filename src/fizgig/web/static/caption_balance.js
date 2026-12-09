@@ -2,10 +2,30 @@
 const CaptionBalance=(()=>{
   const norm=t=>String(t).trim().toLowerCase().replace(/_/g," ").replace(/\s+/g," ");
   const states=new Map();
+  const storageKey=key=>"fizgig.datasetBalance.v1:"+key;
   const state=key=>{
-    if(!states.has(key))states.set(key,{marks:new Map(),rep:30,sup:25,epochs:20,slots:4,exposure:false,contrast:false,manifest:null});
+    if(!states.has(key)){
+      const s={marks:new Map(),rep:30,sup:25,epochs:20,slots:4,exposure:false,contrast:false,manifest:null};
+      try{
+        const saved=JSON.parse(localStorage.getItem(storageKey(key))||"null");
+        if(saved){
+          for(const [k,min,max] of [["rep",0,100],["sup",0,100],["epochs",1,100],["slots",1,32]])
+            if(Number.isInteger(saved[k])&&saved[k]>=min&&saved[k]<=max)s[k]=saved[k];
+          for(const k of ["exposure","contrast"])if(typeof saved[k]==="boolean")s[k]=saved[k];
+          if(Array.isArray(saved.marks))for(const pair of saved.marks)
+            if(Array.isArray(pair)&&typeof pair[0]==="string"&&["boost","suppress"].includes(pair[1]))
+              s.marks.set(norm(pair[0]),pair[1]);
+        }
+      }catch(_){}
+      states.set(key,s);
+    }
     return states.get(key);
   };
+  function persist(key){
+    const s=state(key);
+    try{localStorage.setItem(storageKey(key),JSON.stringify({marks:[...s.marks],rep:s.rep,sup:s.sup,
+      epochs:s.epochs,slots:s.slots,exposure:s.exposure,contrast:s.contrast}));}catch(_){}
+  }
   function icon(){
     const s=document.createElementNS("http://www.w3.org/2000/svg","svg");
     for(const [k,v] of Object.entries({viewBox:"0 0 24 24",width:"18",height:"18",fill:"none",stroke:"currentColor","stroke-width":"1.6","stroke-linecap":"round","stroke-linejoin":"round","aria-hidden":"true"}))s.setAttribute(k,v);
@@ -26,6 +46,7 @@ const CaptionBalance=(()=>{
     if(mode==="reset")s.marks.delete(t);
     else if(mode==="boost"||mode==="suppress")s.marks.set(t,mode);
     else throw Error("Invalid balance action");
+    persist(key);
     if(typeof document!=="undefined")document.querySelectorAll("#captionsGrid [data-balance-tag]").forEach(b=>mark(b,b.dataset.balanceTag,key));
     if(active?.key===key){active.invalidate();active.chips();}
   }
@@ -49,7 +70,7 @@ const CaptionBalance=(()=>{
     })};
   }
   function reviewedInput(manifest,items,folder,ext,photo){
-    if(ext!==".txt"||!Array.isArray(manifest?.images))throw Error("Import a reviewed .txt image manifest.");
+    if(ext!==".txt"||!Array.isArray(manifest?.images))throw Error("Dataset Balance requires .txt image captions.");
     const paths=new Map(),root=String(folder).replace(/\\/g,"/").replace(/\/+$/,"");
     for(const it of items){
       const p=String(it.path).replace(/\\/g,"/"),n=String(it.name);
@@ -97,47 +118,35 @@ const CaptionBalance=(()=>{
       for(const b of tabs.children)b.setAttribute("aria-pressed",String(b.textContent===name));
     }
     for(const name of Object.keys(views))tabs.append(btn(name,()=>show(name)));
-    const status=e("p",{class:"balance-muted",role:"status",text:"Review source permissions before previewing."});
+    const status=e("p",{class:"balance-muted",role:"status",text:"Choose your tags and augmentations, then preview."});
     const out=e("div"),report=e("p",{class:"balance-muted"});
     let worker=null,result=null,serial=0,preparing=false;
-    const save=(name,data)=>{
-      const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)+"\n"],{type:"application/json"}));
-      e("a",{href:url,download:name}).click();setTimeout(()=>URL.revokeObjectURL(url),1000);
-    };
-    const exportBtn=btn("Export recipe",()=>{
-      if(!result||!c.valid()||result.signature!==c.signature()){invalidate();status.textContent="Dataset changed; preview again.";return;}
-      save("tcr-preparation-recipe.json",{schema:"tcr-workbench-recipe-v1",sourceFolder:c.folder,input:result.input,options:result.opts});
-      status.textContent="Recipe exported. Original images and captions unchanged.";
-    },"btn btn-accent");
-    const prepareBtn=btn("Prepare dataset",async()=>{
+    const prepareBtn=btn("Apply",async()=>{
       if(preparing||!result||!c.valid()||result.signature!==c.signature()){invalidate();status.textContent="Dataset changed; preview again.";return;}
+      try{c.beforeApply?.();}catch(err){status.textContent=err.message;return;}
       const preparedResult=result;
-      preparing=true;prepareBtn.disabled=true;exportBtn.disabled=true;previewBtn.disabled=true;close.disabled=true;
+      preparing=true;prepareBtn.disabled=true;previewBtn.disabled=true;close.disabled=true;
       config.inert=true;review.inert=true;tabs.inert=true;
       status.textContent="Preparing a separate dataset. Source files are unchanged.";
       try{
         const r=await api("/api/dataset_balance/prepare",{schema:"tcr-workbench-recipe-v2",sourceFolder:c.folder,input:preparedResult.input,options:preparedResult.opts,plan:preparedResult.plan,schedule:preparedResult.schedule,legacy:preparedResult.legacy});
         if(!r.ok)throw Error(r.error||"Preparation failed.");
-        status.textContent="Prepared: "+r.baseline+" originals + "+r.added+" repetitions.";
-        const preparedBox=e("div",{class:"balance-section"},e("strong",{text:"Prepared training folder"}),e("p",{text:r.train}),
-          e("p",{class:"balance-muted",text:"Preparing alone does not enable exact caption scheduling."}));
-        out.append(preparedBox);
-        if(c.onPrepared){
-          const use=btn("Use for training",()=>{
-            try{
-              c.onPrepared(r);dialog.close();
-            }catch(err){status.textContent=err.message;}
+        if(!c.valid()||preparedResult.signature!==c.signature())throw Error("Dataset changed during preparation. No training settings were changed.");
+        persist(c.key);
+        c.onPrepared(r);
+        dialog.close();
+      }catch(err){status.textContent=err.message;}
           },"btn btn-accent");
           preparedBox.append(e("p",{class:"balance-muted",text:"Selects the prepared copy, enables exact scheduled captions, sets the planned epochs, and turns on cache preparation. The normal validation holdout is disabled for this fixed research dataset."}),use);
         }
       }catch(err){status.textContent=err.message;}
       finally{
-        preparing=false;prepareBtn.disabled=!result;exportBtn.disabled=!result;previewBtn.disabled=false;close.disabled=false;
+        preparing=false;prepareBtn.disabled=!result;previewBtn.disabled=false;close.disabled=false;
         config.inert=false;review.inert=false;tabs.inert=false;
       }
     },"btn btn-accent");
     function invalidate(){
-      serial++;worker?.terminate();worker=null;result=null;exportBtn.disabled=true;prepareBtn.disabled=true;out.replaceChildren();report.textContent="Preview required.";
+      persist(c.key);serial++;worker?.terminate();worker=null;result=null;prepareBtn.disabled=true;out.replaceChildren();report.textContent="Preview required.";
     }
     const boost=e("div",{class:"balance-chips"}),sup=e("div",{class:"balance-chips"});
     function chips(){
@@ -226,25 +235,19 @@ const CaptionBalance=(()=>{
         status.textContent="Review created. Correct groups, splits and source permissions as needed, then preview.";
       }catch(err){status.textContent=err.message;}
     });
-    const file=e("input",{type:"file",accept:".json,application/json","aria-label":"Reviewed manifest"});
-    file.addEventListener("change",async()=>{
-      invalidate();const token=serial;s.manifest=null;
-      try{const data=file.files[0]?JSON.parse(await file.files[0].text()):null;if(token!==serial)return;s.manifest=data;s.reviewKey=reviewKey();page=0;reviewRows();status.textContent=data?"Manifest loaded. Preview validates it.":"No manifest loaded.";}
-      catch(err){if(token===serial)status.textContent=err.message;}
-    });
-    const template=btn("Download review template",()=>{
-      save("tcr-review-template.json",{images:c.items().map(it=>({id:it.name,tags:c.tags(it),optionalTags:[],eligible:false,group:"",split:"train",photometricApproved:false}))});
-    });
-    review.append(e("div",{class:"balance-section"},e("strong",{text:"Source review"}),
-      e("p",{class:"balance-muted",text:"Approve only after checking that the selected suppressed tags can be omitted. Each image initially has its own source group; group near-duplicates together below. All images initially train. If augmentation is selected, approval also includes those mild image changes."}),
-      approve,reviewNote,reviewList,e("details",{},e("summary",{text:"Import or export a review template"}),file,template),report));
+    review.append(e("div",{class:"balance-section"},e("strong",{text:"Optional source review"}),
+      e("p",{class:"balance-muted",text:"Preview treats your selected suppressed tags as optional, except the first tag. Each image initially has its own source group. Use this review only to correct eligibility, group near-duplicates, or exclude pictures."}),
+      approve,reviewNote,reviewList,report));
     reviewRows();
     preview.append(out);
     function run(){
       invalidate();show("Preview");const token=serial;
       try{
         if(!c.valid())throw Error("Dataset changed. Reopen Dataset Balance.");
-        if(!s.manifest||s.reviewKey!==reviewKey()){show("Review");throw Error("Review or re-approve the current tags and source permissions.");}
+        if(!s.manifest||s.reviewKey!==reviewKey()){
+          s.manifest=draftReview(c.items(),s.marks,s.exposure||s.contrast);
+          s.reviewKey=reviewKey();page=0;reviewRows();
+        }
         const opts=options(s),input=reviewedInput(s.manifest,c.items(),c.folder,c.ext,s.exposure||s.contrast),vocab=vocabulary();
         if([...opts.plan.targetTags,...opts.suppression.tags].some(t=>!vocab.has(t)))throw Error("Selected tag no longer exists.");
         const signature=c.signature();status.textContent="Calculating feasible allocation…";
@@ -257,7 +260,7 @@ const CaptionBalance=(()=>{
           if(data.error){status.textContent=data.error;return;}
           if(!c.valid()||signature!==c.signature()){status.textContent="Dataset changed; preview again.";return;}
           const {plan,schedule,legacy}=data;
-          result={input,opts,signature,plan,schedule,legacy};exportBtn.disabled=false;prepareBtn.disabled=false;
+          result={input,opts,signature,plan,schedule,legacy};prepareBtn.disabled=false;
           const total=plan.baseline+plan.allocated,slots=schedule.entries.reduce((n,x)=>n+x.variants.length,0);
           const metric=(label,value)=>e("div",{},e("strong",{text:String(value)}),e("span",{class:"balance-muted",text:label}));
           out.append(e("div",{class:"balance-metrics"},metric("Original images",plan.baseline),metric("Prepared images",total),metric("Added repeats",plan.allocated),metric("Caption slots",slots)),
@@ -288,19 +291,19 @@ const CaptionBalance=(()=>{
           }
           const shortfall=schedule.snapshots.reduce((n,ep)=>n+ep.quotas.reduce((a,q)=>a+q.shortfall,0),0);
           report.textContent=shortfall+" unmet suppression occurrences across the planned schedule.";
-          status.textContent="Preview ready. Prepare a separate dataset or export the recipe."
+          status.textContent="Apply creates a separate prepared dataset, enables the schedule and returns to Start. Validation holdout will be off for this fixed schedule."
         };
         current.postMessage({input,options:opts});
       }catch(err){status.textContent=err.message;}
     }
     const previewBtn=btn("Preview Changes",run);
     body.append(config,preview,review);
-    dialog.append(e("header",{class:"balance-heading"},icon(),title,close),e("p",{class:"balance-muted",text:"Targeted repetition and randomized tag suppression."}),tabs,body,status,e("footer",{class:"balance-footer"},previewBtn,exportBtn,prepareBtn),e("p",{class:"balance-muted",text:"Original dataset is always preserved."}));
+    dialog.append(e("header",{class:"balance-heading"},icon(),title,close),e("p",{class:"balance-muted",text:"Targeted repetition and randomized tag suppression."}),tabs,body,status,e("footer",{class:"balance-footer"},previewBtn,prepareBtn),e("p",{class:"balance-muted",text:"Original dataset is always preserved."}));
     d.body.append(dialog);active={key:c.key,dialog,invalidate,chips};
     dialog.addEventListener("cancel",ev=>{if(preparing)ev.preventDefault();});
     dialog.addEventListener("close",()=>{invalidate();dialog.remove();if(active?.dialog===dialog)active=null;c.launcher?.focus({preventScroll:true});});
     dialog.addEventListener("keydown",ev=>{if(ev.key!=="Escape")ev.stopPropagation();});
     invalidate();chips();show("Configure");dialog.showModal();
   }
-  return {state,set,mark,options,draftReview,reviewedInput,icon,open,isOpen:()=>!!active?.dialog.open};
+  return {state,persist,set,mark,options,draftReview,reviewedInput,icon,open,isOpen:()=>!!active?.dialog.open};
 })();
