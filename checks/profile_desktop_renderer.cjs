@@ -93,7 +93,7 @@ async function main(){
   const browser=await chromium.launch({headless:true,args:["--disable-gpu"]});
   measurements.browser=browser.version();
   const page=await browser.newPage({viewport:{width:1440,height:1000},reducedMotion:"reduce"});
-  page.on("pageerror",e=>errors.push(e.message));
+  page.on("pageerror",e=>{const entry={tick,message:e.message,stack:e.stack};errors.push(entry);console.error("PROFILE PAGE EXCEPTION",JSON.stringify(entry));});
   const cdp=await page.context().newCDPSession(page), browserCDP=await browser.newBrowserCDPSession();
   let nativeSampling=false;
   try {
@@ -230,7 +230,7 @@ async function main(){
       assert.ok(counts.samples>0,"no previews exercised");
       assert.ok(samples.some(s=>s.ui.loadedPreviews>0),"fixture previews were not decoded");
     }
-    assert.deepEqual(errors,[],"page exceptions during workload");
+    assert.equal(errors.length,0,"page exceptions during workload: "+JSON.stringify(errors.slice(0,8)));
   } finally {
     if(nativeSampling)await cdp.send("Memory.stopSampling").catch(()=>{});
     fs.writeFileSync(output,JSON.stringify(measurements,null,2)+"\n");
