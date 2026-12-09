@@ -8,13 +8,18 @@ const CaptionStudioTags = (() => {
     if (override === "tags" || override === "prose") return override;
     const line = firstLine(text);
     if (!line) return "tags";
-    // Favour prose when uncertain: accidentally treating a sentence as tags
-    // would turn a sort/deduplicate click into a destructive rewrite.
+    // Auto-detect prose only when the caption has multiple complete
+    // sentences. One trailing period is common in comma-separated tag lists
+    // and must never switch an image to Natural Language automatically.
+    // The manual Natural Language toggle still allows single-sentence prose.
     const bits = line.split(delimiter).map(x => x.trim()).filter(Boolean);
-    if (/[.!?](?:\s|$)/.test(line)) return "prose";
-    if (bits.some(x => x.split(/\s+/).length >= 8)) return "prose";
-    if (bits.length === 1 && bits[0].split(/\s+/).length >= 5) return "prose";
-    return "tags";
+    const shortTags = bits.filter(x => x.split(/\s+/).length <= 3).length;
+    if (bits.length >= 3 && shortTags >= Math.ceil(bits.length * 0.8)) return "tags";
+    // Hybrid captions also support a first line with just one or two short tags.
+    if (/\r?\n/.test(String(text || "")) && bits.length && shortTags === bits.length &&
+        !/[.!?]["\u201d\u2019)]*$/.test(line)) return "tags";
+    const sentenceEnds = (String(text || "").match(/[.!?]+(?:["'”’)]*)(?=\s|$)/g) || []).length;
+    return sentenceEnds >= 2 ? "prose" : "tags";
   }
 
   function tags(text, mode = "auto", delimiter = ",") {
@@ -55,7 +60,10 @@ const CaptionStudioTags = (() => {
       }
       if (!token || token === ")" || token === "AND" || token === "OR" || token === "NOT")
         throw new Error("Expected a tag");
-      const stripped = token.replace(/^['"]|['"]$/g, "").replace(/\\"/g, '"');
+      let stripped = token.replace(/^['"]|['"]$/g, "").replace(/\\"/g, '"');
+      if(token.startsWith('"')){
+        try{stripped=JSON.parse(token);}catch{/* Accept legacy quoted search terms. */}
+      }
       if (!stripped.trim()) throw new Error("Empty tag");
       const key = stripped.toLocaleLowerCase();
       return have => have.has(key);
@@ -96,6 +104,56 @@ const CaptionStudioTags = (() => {
   function search(values, expression) {
     return compileSearch(expression)(values);
   }
+
+  // Longest known multiword tags win; explicit Boolean operators delimit terms.
+  function searchParts(expression, vocabulary=new Set()) {
+    const raw=String(expression||"");
+    const tokens=raw.match(/"(?:[^"\\]|\\.)*"|'[^']*'|\s+|[()]|[^\s()"]+|"/g)||[];
+    const op=x=>/^(AND|OR|NOT)$/i.test(x||"");
+    const boundary=x=>!x||op(x)||/^[()"']/.test(x)||x.startsWith("-");
+    const parts=[];
+    for(let i=0;i<tokens.length;i++){
+      const token=tokens[i];
+      if(/^\s+$/.test(token)||token==="("||token===")"){
+        parts.push({text:token,syntax:token});continue;
+      }
+      if(op(token)){
+        parts.push({text:token.toUpperCase(),syntax:token.toUpperCase(),operator:true});continue;
+      }
+      if(/^["']/.test(token)){
+        let label=token;
+        if(token[0]==='"'){try{label=JSON.parse(token);}catch(_){}}
+        else if(token.endsWith("'")&&token.length>1)label=token.slice(1,-1);
+        const known=vocabulary.has(String(label).toLocaleLowerCase());
+        parts.push({text:token,syntax:token,tag:known?label:null});continue;
+      }
+      const negative=token.startsWith("-")&&token.length>1;
+      let phrase=negative?token.slice(1):token,best=phrase,end=i;
+      let found=vocabulary.has(phrase.toLocaleLowerCase());
+      for(let j=i+1;j+1<tokens.length&&/^\s+$/.test(tokens[j])&&!boundary(tokens[j+1]);j+=2){
+        phrase+=tokens[j]+tokens[j+1];
+        if(vocabulary.has(phrase.toLocaleLowerCase())){best=phrase;end=j+1;found=true;}
+      }
+      if(found){
+        if(negative)parts.push({text:"-",syntax:"NOT ",operator:true});
+        parts.push({text:best,syntax:JSON.stringify(best),tag:best});
+        i=end;
+      }else parts.push({text:token,syntax:token});
+    }
+    return parts;
+  }
+  function naturalSearch(expression,vocabulary){
+    return searchParts(expression,vocabulary).map(p=>p.syntax).join("").trim();
+  }
+  function displaySearch(expression,vocabulary){
+    return searchParts(expression,vocabulary).map(p=>{
+      if(!p.tag||!/^["']/.test(p.text))return p.text;
+      const tag=String(p.tag);
+      if(/[()"']/.test(tag)||/(^|\s)(AND|OR|NOT)(\s|$)/i.test(tag)||tag.startsWith("-"))return p.text;
+      return tag;
+    }).join("");
+  }
+
   // TagBench context-menu Boolean actions: preserve the user's existing
   // expression and wrap it before combining to avoid changing precedence.
   function addFilter(expression, tag, mode = "and") {
@@ -203,7 +261,7 @@ const CaptionStudioTags = (() => {
     };
   }
 
-  return Object.freeze({datasetIndex, kind, tags, compose, unique, search, compileSearch, addFilter,
+  return Object.freeze({datasetIndex, kind, tags, compose, unique, search, compileSearch, addFilter, searchParts, naturalSearch, displaySearch,
     order, captionWildcards, wildcards, findTagMatches, tagSelectionScope, scopeTagSelections});
 })();
 if(typeof self!=="undefined"&&typeof document==="undefined")self.CaptionStudioTags=CaptionStudioTags;

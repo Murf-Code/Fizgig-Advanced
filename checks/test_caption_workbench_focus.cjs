@@ -6,6 +6,7 @@ const fs=require("node:fs");
 const vm=require("node:vm");
 const app=fs.readFileSync("src/fizgig/web/static/app.js","utf8");
 const css=fs.readFileSync("src/fizgig/web/static/style.css","utf8");
+const html=fs.readFileSync("src/fizgig/web/static/index.html","utf8");
 const get=(start,end)=>{
   const a=app.indexOf(start),b=app.indexOf(end,a+start.length);
   assert(a>=0&&b>a,"Missing implementation "+start);
@@ -44,15 +45,15 @@ assert.doesNotMatch(app,/const moreThumbs=el\(/);
 assert.match(css,/\.studio-thumb-rail\.is-windowed \.studio-thumb-window\{/);
 
 // The compact status must never imply success while a draft is unsaved.
-assert.match(app,/id:"studioLiveStatus"/);
+assert.match(html,/<button[^>]+id="captionStatusStar"[^>]+aria-controls="captionStatusDetail"/);
 assert.match(app,/if\(failedTask\)\{state="attention";label="Save failed";\}/);
 assert.match(app,/const savingTask=currentTasks\.some\(task=>task\.busy\|\|task\.pending\)/);
 assert.match(app,/else if\(status\?\.attention\)\{state="attention";label="Needs attention";\}/);
 assert.match(app,/state="saving";label="Saving…"/);
 assert.match(app,/state="pending";label="Pending next epoch"/);
 assert.match(app,/S\.cap\.studioStatusRefresh\?\.\(\)/);
-assert.match(app,/actionBar\.append\(learningToggle,learningFilter,learningSort,viewButtons,liveStatus\)/);
-assert.match(css,/\.studio-workspace-status\[data-state="attention"\]/);
+assert.match(app,/captionStarStatus\(state,label,failedTask\?/);
+assert.match(css,/\.caption-bench-monogram\[data-state="attention"\]/);
 
 // Image remains a full-height stage; Remove/Crop have no large detached UI.
 assert.match(app,/const pictureActions=el\("div",\{class:"studio-image-toolbar"/);

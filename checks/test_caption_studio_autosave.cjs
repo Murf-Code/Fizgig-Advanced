@@ -127,7 +127,19 @@ async function test(){
   // debounced to avoid network writes on every character.
   assert.match(app,/imageTagPicked\.clear\(\);remember\(true\);redraw\(\)/);
   assert.match(app,/ta\.value=studioCompose\(ta\.value,arr,"tags"\);remember\(true\);redraw\(\)/);
-  assert.match(app,/newTag\.value="";\s*remember\(true\);redraw\(\)/);
+  // Run the actual Add Tag action, including its new display-only input updates.
+  const addTag=between("  const addTag=value=>{","  const tagSuggestionList=");
+  const field={value:" blue "}, note=[];
+  const apply=new Function("locked","captionMode","ta","editorCompose","studioUnique","studioTokens",
+    "newTag","tintTagField","decoratedAdd","remember","redraw",addTag+"return addTag;")(
+    false,"tags",ta,values=>values.join(", "),values=>[...new Set(values)],text=>text.split(", "),
+    field,()=>note.push("tint"),{sync:()=>note.push("sync")},
+    immediate=>note.push(["save",immediate,ta.value]),()=>note.push("redraw"));
+  ta.value="animal";
+  apply(field.value);
+  assert.equal(field.value,"");
+  assert.equal(ta.value,"animal, blue");
+  assert.deepEqual(note,["tint","sync",["save",true,"animal, blue"],"redraw"]);
   assert.match(app,/captionText\.addEventListener\("input",[\s\S]*?remember\(\);/);
   console.log("Caption editor immediate saves, recovery cache, and undo/redo passed");
 }

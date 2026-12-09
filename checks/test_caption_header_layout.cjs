@@ -1,0 +1,32 @@
+"use strict";
+const fs=require("node:fs"),assert=require("node:assert/strict");
+const css=fs.readFileSync("src/fizgig/web/static/style.css","utf8");
+const header=css.match(/#tab-captions \.caption-bench-header\s*\{([^}]+)\}/)[1];
+assert.match(header,/flex:\s*0 0 auto/);
+assert.match(header,/min-height:\s*min-content/);
+assert.match(header,/overflow:\s*visible/);
+const host=css.match(/#tab-captions\.active\[data-caption-load="ready"\] #captionsGrid\.studio-host\s*\{([^}]+)\}/)[1];
+assert.match(host,/min-height:\s*0/);
+assert.match(host,/flex:\s*1 1 0/);
+const explore=css.match(/#tab-captions\.active #captionsGrid\.studio-host > \.studio-tb-explore:not\(\[hidden\]\)\s*\{([^}]+)\}/)[1];
+assert.match(explore,/flex:\s*1 1 0/);
+assert.match(explore,/height:\s*0/);
+assert.doesNotMatch(explore,/min-height:\s*min-content/);
+const toolbar=css.match(/#tab-captions\.active #captionsGrid\.studio-host > \.studio-main-actions\s*\{([^}]+)\}/)[1];
+assert.match(toolbar,/flex:\s*0 0 auto/);
+assert.match(css,/#tab-captions:not\(\[data-caption-load="ready"\]\)>\.caption-bench-header,/);
+console.log("Caption chrome remains intrinsic; workspace and explore stage fit available height; loading visibility remains guarded");
+
+// Virtual spacers must contribute to scrollHeight, never intrinsic rail height.
+const rail=css.match(/#tab-captions \.studio-host \.studio-thumb-rail\.is-windowed,\s*#tab-captions\.caption-theme-glass \.studio-thumb-rail\.is-windowed\s*\{([^}]+)\}/)[1];
+assert.match(rail,/flex:\s*1 1 0/);
+assert.match(rail,/height:\s*0/);
+assert.match(rail,/min-height:\s*0/);
+assert.match(rail,/contain:\s*size layout style/);
+assert.match(rail,/overflow-y:\s*auto/);
+assert.match(css,/grid-template-rows:\s*minmax\(0,1fr\)/);
+const app=fs.readFileSync("src/fizgig/web/static/app.js","utf8");
+assert.match(app,/const viewportHeight=Math\.min\(thumbs\.clientHeight,Math\.max\(1,window\.innerHeight/);
+assert.match(app,/if\(!thumbs\.isConnected\|\|!thumbs\.clientWidth\|\|!thumbs\.clientHeight\)return;/);
+assert.match(app,/if\(!thumbs\.clientWidth\|\|!thumbs\.clientHeight\)return;\s*\/\/ Width changes[^]*?queueWindow\(\);/);
+console.log("Virtual thumbnail rail is size-contained and repaints on height changes");

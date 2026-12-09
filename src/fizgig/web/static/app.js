@@ -11226,9 +11226,10 @@ function captionStageMediaFor(it) {
   const size=it.size||[];
   const ext=String(it.name||"").split(".").pop().toLowerCase();
   const supported=["png","jpg","jpeg","webp","bmp","tif","tiff","avif"].includes(ext);
+  const editRevision=S.cap.studioThumbRevisions?.get(it.path);
   if(!supported||Math.max(Number(size[0])||0,Number(size[1])||0)<=1600)
-    return mediaFor(it,true);
-  const revision=S.cap.studioThumbRevisions?.get(it.path)||it.time||0;
+    return mediaFor(editRevision?{...it,time:String(it.time||0)+"-"+editRevision}:it,true);
+  const revision=String(it.time||0)+"-"+(editRevision||0);
   const url="/api/preview?path="+encodeURIComponent(it.path)+
     "&t="+encodeURIComponent(TOKEN)+"&v="+encodeURIComponent(revision);
   return el("img",{loading:"eager",decoding:"async",src:url,alt:it.name});
@@ -12058,6 +12059,7 @@ async function meGo(i, force) {
   if (m.dirty && (!(await meSave()) || m.dirty)) return;           // moving on saves the one you were on
   if (!(await meRmSave(false))) return;               // and its red Remove edits
   m.at = i; m.name = shown[i].name;
+  m.ver=Math.max(Date.now(),(m.ver||0)+1);
   $("meCount").textContent = `${i + 1} of ${shown.length}`;
   $("meName").textContent = m.name;
   $("meState").textContent = "Loading…";
@@ -12091,6 +12093,7 @@ function meFresh() {
   meStopRemoveWorker();
   m.rm = null; m.rmBase = null; m.rmDirty = false; m.cropDrag = null; m.showBefore = false;
   m.strokeHistory=null;
+  m.rmStrokeHistory=null; m.pendingCropRedo=null; m.rmHandEdited=false; m.rmFromWm=false;
   // A new image must not briefly display the previous image's red marks
   // while its picture/watermark data is still loading.
   if(m.rmTint)m.rmTint.hidden=true;
@@ -12101,7 +12104,7 @@ function meFresh() {
 async function meReload() {
   // the same picture again after Crop, Remove or their undo: its new file and mask, the history kept
   const m = meState(), name = m.name;
-  m.ver = Date.now();
+  m.ver = Math.max(Date.now(),(m.ver||0)+1);
   const q = `folder=${encodeURIComponent(m.folder || S.imageFolder)}&name=${encodeURIComponent(name)}&t=${encodeURIComponent(TOKEN)}`;
   const pic = await meImage("/api/masks/edit/picture?" + q + "&v=" + m.ver).catch(() => null);
   if (!pic || m.name !== name) return false;
@@ -12418,10 +12421,8 @@ function meStopRemoveWorker(){
 function meDrainRemoveWorker(){
   return meState().removeBridge?.drain()||Promise.resolve();
 }
-function meRawRemoveSegment(segment){
-  const m=meState();
-  if(!m.rm)return;
-  const c=m.rm.getContext("2d");
+function mePaintRemoveSegment(canvas,segment){
+  const c=canvas.getContext("2d");
   c.globalCompositeOperation=segment.erase?"destination-out":"source-over";
   c.strokeStyle="#fff";c.fillStyle="#fff";c.lineCap="round";c.lineJoin="round";
   c.lineWidth=segment.width;c.beginPath();
@@ -12431,6 +12432,11 @@ function meRawRemoveSegment(segment){
     c.moveTo(segment.ax,segment.ay);c.lineTo(segment.bx,segment.by);c.stroke();
   }
   c.globalCompositeOperation="source-over";
+}
+function meRawRemoveSegment(segment){
+  const m=meState();
+  if(!m.rm)return;
+  mePaintRemoveSegment(m.rm,segment);
   const radius=segment.width/2;
   m.rmDirtyRect=meDirtyRect(m.rmDirtyRect,segment.ax,segment.ay,radius,m.rm.width,m.rm.height);
   m.rmDirtyRect=meDirtyRect(m.rmDirtyRect,segment.bx,segment.by,radius,m.rm.width,m.rm.height);
@@ -12464,6 +12470,7 @@ function meRmLine(a,b){
   if(!m.rm)m.rm=el("canvas",{width:m.mask.width,height:m.mask.height});
   const segment={ax:a.x,ay:a.y,bx:b.x,by:b.y,
     width:Math.max(1,Number($("meSize").value)/m.zoom),erase:!!m.flip};
+  if(m.rmStrokeHistory?.current)m.rmStrokeHistory.current.push(segment);
   // While the worker is starting, the old immediate path remains usable.
   // Terminate a not-yet-ready worker before changing its source canvas.
   if(!m.removeBridge||m.removeBridge.mask!==m.rm||
@@ -12472,6 +12479,66 @@ function meRmLine(a,b){
     meRawRemoveSegment(segment);
   }
   m.rmDirty=true;
+}
+// Record brush gestures as vector segments, not full-resolution images per
+// stroke. Only the initial overlay is copied; ordinary painting still uses
+// the worker. Replaying a gesture on Undo/Redo never touches the photo.
+function meBeginRemoveHistory(){
+  const m=meState();
+  if(!m.rm)m.rm=el("canvas",{width:m.mask.width,height:m.mask.height});
+  let h=m.rmStrokeHistory;
+  if(!h)h=m.rmStrokeHistory={base:meCopy(m.rm),baseDirty:m.rmDirty,
+    baseHandEdited:!!m.rmHandEdited,baseWatermark:!!m.rmFromWm,
+    past:[],future:[],current:null};
+  h.current=[];
+  h.past.push(h.current);h.future=[];
+  if(h.past.length>ME_UNDO){
+    for(const segment of h.past.shift())mePaintRemoveSegment(h.base,segment);
+    h.baseDirty=true;h.baseHandEdited=true;
+  }
+}
+async function mePendingTravel(direction){
+  const m=meState(),back=direction==="undo";
+  if(m.stepBusy||m.applyPreparing||m.saveTask)return true;
+  const h=m.rmStrokeHistory,from=h&&(back?h.past:h.future);
+  if(m.tool==="remove"&&from?.length){
+    if(h.current)return true; // finish the pointer gesture before replaying
+    m.stepBusy=true;
+    try{
+      await meDrainRemoveWorker();
+      if(m.rmSaving)await m.rmSaving;
+      meStopRemoveWorker();
+      (back?h.future:h.past).push(from.pop());
+      m.rm=meCopy(h.base);
+      for(const stroke of h.past)
+        for(const segment of stroke)mePaintRemoveSegment(m.rm,segment);
+      m.rmDirty=h.baseDirty||h.past.length>0;
+      m.rmHandEdited=h.baseHandEdited||h.past.length>0;
+      m.rmDirtyRect={l:0,t:0,r:m.rm.width,b:m.rm.height};
+      // Existing watermark sidecars are autosaved on pointerup. Reconcile
+      // them too; a new, unapplied erase selection remains purely in memory.
+      if(h.baseWatermark&&!(await meRmSave(false)))
+        throw new Error($("meState").textContent||"Couldn't restore the erase area.");
+      meDrawRemove();
+    }finally{
+      m.stepBusy=false;meImgBar();meDraw();
+      if(m.tool==="remove")mePrepareRemoveWorker();
+    }
+    return true;
+  }
+  if(m.tool==="crop"&&m.crop&&m.mask){
+    if(back&&!meCropWhole()){
+      m.pendingCropRedo={...m.crop};
+      m.crop={l:0,t:0,r:m.mask.width,b:m.mask.height};
+      meCropFit();meImgBar();meDraw();return true;
+    }
+    if(!back&&m.pendingCropRedo){
+      m.crop=m.pendingCropRedo;m.pendingCropRedo=null;
+      meImgBar();meDraw();return true;
+    }
+  }
+  if(back&&!h&&meDropPending())return true;
+  return false;
 }
 function meRatio() {
   const m = meState(), v = m.ratio;
@@ -12616,15 +12683,15 @@ function meImgBar() {
   $("meRatioWrap").style.display = t === "crop" ? "" : "none";
   $("meCropSize").style.display = t === "crop" ? "" : "none";
   $("meApply").style.display = $("meCancel").style.display = (on || showRm) ? "" : "none";
-  $("meApply").textContent = t === "crop" ? "Crop" : "Remove it";
+  $("meApply").textContent = t === "crop" ? "Crop" : "Erase";
   $("meApply").disabled = m.stepBusy || m.applyPreparing ||
     (t === "crop" ? meCropWhole() : !m.rmDirty);
   $("meBefore").style.display = m.before ? "" : "none";
   $("meImgWhat").textContent = t === "crop" ? "Crop Image: drag the corners or edges, or drag inside to move the box." :
     showRm ? (m.rmFromWm && !m.rmHandEdited ?
-      "Remove Tool: press Enter (or Remove it) to fill in the red area in this picture's file. The original is saved first. Add or erase with the mouse if you want." :
-      (m.rmDirty ? "Remove Tool: press Enter (or Remove it) to take out what's red." :
-        "Remove Tool: paint over what to take out. Right-click rubs the stroke out.")) : "Last Remove Tool:";
+      "Erase Tool: press Enter (or Erase) to fill in the red area in this picture's file. The original is saved first. Add or erase with the mouse if you want." :
+      (m.rmDirty ? "Erase Tool: press Enter (or Erase) to take out what's red." :
+        "Erase Tool: paint over what to take out. Right-click rubs the stroke out.")) : "Last Erase Tool:";
   if(S.cap?.imageEditing?.inline&&!m.cropDrag)S.cap.studioStatusRefresh?.();
 }
 async function mePicStep(path, body, what, busy) {
@@ -12666,7 +12733,7 @@ async function meApply() {
   } else if (m.tool === "remove" || (m.rmDirty && m.tool !== "crop")) {
     if (!m.rmDirty) { $("meState").textContent = "Paint over what to remove first."; return; }
     await meDrainRemoveWorker();
-    await meRmSave(true);                              // the watermark mask as you edited it, before it's filled
+    if(!(await meRmSave(true)))return;                  // the watermark mask as you edited it, before it's filled
     const old = m.pic, fromWm = m.rmFromWm;
     const r = await mePicStep("/api/masks/edit/remove", {
       png: await MaskEditorPerf.pngDataURL(m.rm),backup:!!fromWm},
@@ -12693,6 +12760,7 @@ function meCancel() {
   if (m.tool === "crop") meTool(m.prevTool || "brush");  // Esc leaves crop mode, the picture as it was
   else if (m.tool === "remove" || m.rmDirty) {
     meStopRemoveWorker();m.rm=null;m.rmDirty=false;m.rmFromWm=false;
+    m.rmStrokeHistory=null;
     meImgBar();meDraw();
   }
 }
@@ -13052,9 +13120,10 @@ function meWire() {
     pointerRect=cv.getBoundingClientRect();
     const p=meAt(e,pointerRect);
     if (e.button === 1 || space) { pan = {sx: p.sx, sy: p.sy, ox: m.ox, oy: m.oy}; m.panning = true; cursor.hidden=true; e.preventDefault(); return; }
-    if (m.stepBusy) return;
+    if (m.stepBusy||m.applyPreparing||(S.cap?.imageEditing?.inline&&studioHistory().busy)) return;
     if (m.tool === "crop") {                           // grab a handle, the box, or draw a new one
       if (e.button !== 0 || !m.crop) return;
+      m.pendingCropRedo=null;
       const mode = meCropHit(p);
       m.cropDrag = {mode, x: p.x, y: p.y, box: {...m.crop},
         ax: Math.max(0, Math.min(m.mask.width, p.x)), ay: Math.max(0, Math.min(m.mask.height, p.y))};
@@ -13062,6 +13131,7 @@ function meWire() {
     }
     if (m.tool === "remove") {                         // paint what to take out; right-drag rubs it out
       if (e.button !== 0 && e.button !== 2) return;
+      if(S.cap?.imageEditing?.inline)meBeginRemoveHistory();
       m.flip = e.button === 2; meRmLine(p, p); last = p; m.rmHandEdited = true; meImgBar(); meDrawRemove(); return;
     }
     if (m.tool === "sam") {                            // a click adds; right-click or Alt+click takes away
@@ -13084,6 +13154,7 @@ function meWire() {
     else if(pan||m.cropDrag||last)meDraw();
   });
   const up = () => {
+    if(m.rmStrokeHistory)m.rmStrokeHistory.current=null;
     if (last && m.tool === "remove")
       void meDrainRemoveWorker().then(()=>meRmSave(true)).finally(()=>{
         if(m.tool==="remove"&&m.mask&&!m.removeBridge?.active)
@@ -13110,7 +13181,7 @@ function meWire() {
     meDraw();
   }, {passive: false});
   document.addEventListener("keydown", (e) => {
-    if (!$("maskEdit").open || !($("tab-prep").classList.contains("active") ||
+    if (e.defaultPrevented || !$("maskEdit").open || !($("tab-prep").classList.contains("active") ||
         (S.cap?.imageEditing && $("tab-captions").classList.contains("active")))) return;
     if (/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement && document.activeElement.tagName) &&
         document.activeElement.type !== "range") return;
@@ -13118,21 +13189,28 @@ function meWire() {
     if (k === " ") { space = true; e.preventDefault(); }
     else if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === "z") {
       e.preventDefault();
-      if(S.cap?.imageEditing?.inline)document.querySelector("#captionsGrid .studio-image-undo")?.click();
+      if(e.repeat)return;
+      if(S.cap?.imageEditing?.inline)document.querySelector(e.shiftKey?
+        "#captionsGrid .studio-image-redo":"#captionsGrid .studio-image-undo")?.click();
+      else if(e.shiftKey)meRestore(m.redo,m.undo);
       else meRestore(m.undo,m.redo);
     }
     else if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === "y") {
       e.preventDefault();
+      if(e.repeat)return;
       if(S.cap?.imageEditing?.inline)document.querySelector("#captionsGrid .studio-image-redo")?.click();
       else meRestore(m.redo,m.undo);
     }
-    else if (k === "ArrowLeft") { e.preventDefault();
-      if(S.cap?.imageEditing?.inline)S.cap.studioStepImage?.(-1);
-      else meGo(m.at - 1);
+    else if (S.cap?.imageEditing?.inline&&captionImageArrowDelta(e)) {
+      const delta=captionImageArrowDelta(e);
+      e.preventDefault();
+      S.cap.studioStepImage?.(delta);
     }
-    else if (k === "ArrowRight") { e.preventDefault();
-      if(S.cap?.imageEditing?.inline)S.cap.studioStepImage?.(1);
-      else meGo(m.at + 1);
+    else if (!S.cap?.imageEditing?.inline&&k === "ArrowLeft") {
+      e.preventDefault();meGo(m.at - 1);
+    }
+    else if (!S.cap?.imageEditing?.inline&&k === "ArrowRight") {
+      e.preventDefault();meGo(m.at + 1);
     }
     else if (k === "[" || k === "]") meSizeKey(k);
     else if (k === "Enter" && (m.tool === "crop" || m.tool === "remove" || m.rmDirty)) {
@@ -13199,6 +13277,7 @@ function meTool(t) {
   const m = meState(), was = m.tool;
   if (t === was && t !== "crop") return meImgBar();
   if (t === "crop" && was === "crop") t = m.prevTool || "brush";   // C again leaves crop mode
+  if(t!==was)m.pendingCropRedo=null;
   if (t === "crop") m.prevTool = was;
   // Crop and Remove should show the actual photo, never a dark training-mask
   // overlay. Restore the user's previous mask view on returning to mask tools.
@@ -13216,7 +13295,7 @@ function meTool(t) {
       b.classList.toggle("active",b.dataset.view===m.view));
   }
   m.tool = t;
-  if (was === "remove" && t !== "remove" && !m.rmFromWm && !meLoadWmOn()) { m.rm = null; m.rmDirty = false; }   // a hand stroke not applied is dropped; a preloaded watermark stays
+  if (was === "remove" && t !== "remove" && !m.rmFromWm && !meLoadWmOn()) { m.rm = null; m.rmDirty = false; m.rmStrokeHistory=null; }   // a hand stroke not applied is dropped; a preloaded watermark stays
   m.cropDrag = null;
   m.crop = t === "crop" && m.mask ? {l: 0, t: 0, r: m.mask.width, b: m.mask.height} : null;
   if (m.crop) meCropFit();
@@ -16594,6 +16673,7 @@ function capFolder() {
 }
 const capFamily=()=>S.cap.lossReview?.family||S.family;
 const capWorkspaceExt=()=>S.cap.lossReview?.ext||capExt();
+const captionMapKey=(ext=capWorkspaceExt())=>String(capFolder()||"")+"|"+ext+(S.cap.lossReview?.id?"|run:"+S.cap.lossReview.id:"");
 
 async function openCaptionLossReview(runId,status="all",focus="") {
   if(!runId)return;
@@ -16998,7 +17078,8 @@ async function pollCaptions() {
     log.textContent = st.log.join("\n");
     if (atEnd) log.scrollTop = log.scrollHeight;
   }
-  if (S.cap.lastState && ["loading", "running", "translating"].includes(S.cap.lastState) && !busy) loadCaptions();   // done: the new captions
+  if (S.cap.lastState && ["loading", "running", "translating"].includes(S.cap.lastState) && !busy &&
+      document.querySelector("#tab-captions.active")) loadCaptions(); // don't index a hidden tab
   else if (busy && Date.now() - (S.cap.liveAt || 0) > 5000) { S.cap.liveAt = Date.now(); captionsLive(); }
   S.cap.lastState = st.state;
   if(capFolder() && $("capView")?.value==="studio" && document.querySelector("#tab-captions.active")) {
@@ -17022,21 +17103,42 @@ function captionModelsChanged() {
   if (document.querySelector("#tab-captions.active")) loadCaptions();
 }
 
+// Keep the modern workspace hidden until its first complete mount. Loading
+// another dataset cannot expose a previous dataset's interactive controls.
+function captionStarStatus(state,label,detail=""){
+  const star=$("captionStatusStar"),panel=$("captionStatusDetail");
+  if(!star||!panel)return;
+  if(star.dataset.state!==state)star.dataset.state=state;
+  star.title=label+(detail?" — "+detail:"");
+  star.setAttribute("aria-label","Workspace status: "+label+". View details");
+  panel.textContent=label+(detail?" — "+detail:"");
+  S.cap.studioStatusPosition?.();
+}
 function captionInitialState(state,detail=""){
   const tab=$("tab-captions");
   tab.dataset.captionLoad=state;
   $("captionScanPreview")?.remove();
+  // Keep old content mounted for safe editor cleanup, but make it neither
+  // visible nor interactive until the new dataset has rendered completely.
   const grid=$("captionsGrid");
-  grid.hidden=grid.inert=state!=="ready";
-  $("captionInitialState").hidden=state==="ready";
+  grid.hidden=state!=="ready";
+  grid.inert=state!=="ready";
   const drawer=tab.querySelector(".caption-tools-drawer");
   if(drawer)drawer.inert=state!=="ready";
+  $("captionInitialState").hidden=state==="ready";
+  if(state!=="ready"){
+    S.cap.studioStatusClose?.();
+    S.cap.studioStatusRefresh=null;
+    captionStarStatus(state==="error"?"attention":state==="empty"?"idle":"loading",
+      state==="error"?"Load failed":state==="empty"?"No dataset":"Loading",detail);
+  }
+  const loading=state==="initial"||state==="loading";
   $("captionInitialTitle").textContent=state==="error"?"Couldn't load Caption Workbench":
     state==="empty"?"Choose a dataset":"Loading Caption Workbench";
   $("captionInitialDetail").textContent=state==="error"?(detail||"Please retry."):
     state==="empty"?"Choose the training folder on the Start tab.":"Preparing dataset and captions…";
   $("captionInitialRetry").hidden=state!=="error";
-  $("captionInitialState").setAttribute("aria-busy",String(state==="loading"||state==="initial"));
+  $("captionInitialState").setAttribute("aria-busy",String(loading));
 }
 // Abort hung reads instead of leaving the workbench skeleton indefinitely.
 async function captionLoadRequest(label,ms,request){
@@ -17259,6 +17361,9 @@ async function loadCaptions() {
     S.cap.studioSelectionAnchor=null;
     S.cap.studioPath=null;
     S.cap.studioQuery="";
+    S.cap.studioConstellationReturn=null;
+    S.cap.studioConstellationRefresh=null;
+    S.cap.studioExplorePickedTag=null;
     if(!S.cap.lossReview)S.cap.studioLearningFilter="all";
     // Chronological history is scoped to one dataset/extension, never write to
     // another dataset when the Start tab's folder changes.
@@ -17381,10 +17486,19 @@ function captionLearningDecorate(tile,item) {
   CaptionStudioLearning.decorate(tile,
     CaptionStudioLearning.forPath(S.cap.learningMap,item.path),
     !!S.cap.studioLearningColors);
+  const stuck=tile.dataset.learningStatus==="stuck";
+  let halo=tile.querySelector(".studio-stuck-halo");
+  if(stuck&&!halo)tile.append(el("span",{class:"studio-stuck-halo","aria-hidden":"true"}));
+  else if(!stuck&&halo)halo.remove();
+  if(stuck&&!S.cap.studioLearningVisibility)
+    S.cap.studioLearningVisibility=CaptionStudioLearning.visibility(
+      typeof IntersectionObserver==="undefined"?null:IntersectionObserver);
+  S.cap.studioLearningVisibility?.update(tile);
 }
 function captionLearningUpdateMounted() {
   const host=$("captionsGrid");
   if(!host?.classList.contains("studio-host"))return;
+  host.querySelector(".studio-tb-constellation")?.refreshLearning?.();
   const byPath=new Map((S.cap.items||[])
     .map(it=>[CaptionStudioLearning.pathKey(it.path),it]));
   for(const tile of host.querySelectorAll(".studio-thumb-rail .studio-file[data-path], .studio-tb-flow-tile[data-path]")) {
@@ -17429,7 +17543,8 @@ function captionLearningRefresh() {
       const refilter=(S.cap.studioLearningFilter||"all")!=="all";
       // The verdict filter and loss sort use the same snapshot. Avoid replacing
       // a live caption editor while the user is typing.
-      if((resort||refilter)&&!document.activeElement?.closest?.("#captionsGrid .studio-editor")&&
+      const onMap=S.cap.studioExploreMode==="constellation";
+      if(!onMap&&(resort||refilter)&&!document.activeElement?.closest?.("#captionsGrid .studio-editor")&&
         !(document.activeElement?.closest?.("#captionsGrid")&&captionTextOwnsKeys(null,document.activeElement)))
         renderCaptions();
       else captionLearningUpdateMounted();
@@ -17468,6 +17583,8 @@ function renderCaptions() {
   captionAiControlsRestore();
   // The previous view owns all graph workers and Resize/IntersectionObservers.
   S.cap.studioStageDispose?.();
+  S.cap.studioLearningVisibility?.dispose();
+  S.cap.studioLearningVisibility=null;
   host.innerHTML = "";
   const ext = $("captionExt").value.trim() || ".txt";
   const q = $("capSearch").value.trim().toLowerCase();
@@ -17614,6 +17731,14 @@ function studioLiveSummary(status){
 // Keep the one Image Prep canvas, with its existing Remove/Crop/pointer
 // handlers, but mount ONLY the stage inside Tags. The heavy editor form and
 // its advanced mask controls stay in Image Prep.
+// All four arrows navigate the ordered image list; modifiers and native
+// text/slider controls retain their own keyboard behavior.
+function captionImageArrowDelta(event){
+  if(event.defaultPrevented||event.ctrlKey||event.metaKey||event.altKey||event.shiftKey||event.isComposing)return 0;
+  if(event.target?.closest?.("input,textarea,select,[contenteditable],[role=dialog]"))return 0;
+  return ["ArrowUp","ArrowLeft"].includes(event.key)?-1:
+    ["ArrowDown","ArrowRight"].includes(event.key)?1:0;
+}
 function captionInlineStageDetach(){
   const stage=$("meStage"),home=S.cap?.inlineStageHome;
   if(!stage||!home?.parent||stage.parentNode===home.parent)return;
@@ -17738,16 +17863,16 @@ async function captionImageClose(){
     return true;
   }finally{S.cap.imageClosing=false;}
 }
-function captionImageChanged(){
-  if(!S.cap?.imageEditing)return;
-  // Bust only the changed thumbnail's browser URL; the server already keys
-  // decoded bytes by filesystem mtime, but the browser caches by URL.
-  const path=S.cap.imageEditing.path;
+function captionImageChanged(path=S.cap?.imageEditing?.path,refresh=true){
+  if(!path)return;
+  // Bust the changed thumbnail's browser URL even if its editor is closed
+  // or the selected picture is different from the history entry.
+
   const versions=S.cap.studioThumbRevisions||
     (S.cap.studioThumbRevisions=new Map());
   versions.set(path,(versions.get(path)||0)+1);
   S.cap.studioThumbPreloader?.forget(path);
-  loadCaptions().catch(e=>console.warn("Caption Studio image refresh:",e));
+  if(refresh)loadCaptions().catch(e=>console.warn("Caption Studio image refresh:",e));
 }
 function studioCategories(){
   const key="fizgig_caption_categories:"+String(capFolder()||"");
@@ -17767,6 +17892,64 @@ function studioSaveCategories(state){
 }
 // Tag color is now edited in the tag's right-click menu, shared by Image
 // Tags and All Tags. Existing category colors remain readable for old datasets.
+// Shared icon vocabulary for image and tag menus and the inline image tools.
+function studioActionIcon(label){
+  const name=String(label).toLowerCase();
+  const paths=name==="erase"?["M7 21h14","m5 16-2-2a2 2 0 0 1 0-3l9-9a2 2 0 0 1 3 0l6 6a2 2 0 0 1 0 3l-10 10H9z","m7 7 10 10"]:
+    name.startsWith("crop")?["M6 2v14a2 2 0 0 0 2 2h14","M2 6h14a2 2 0 0 1 2 2v14"]:
+    name.startsWith("delete")||(/^remove (?:selected )?(?:image|tag)/.test(name))||name.startsWith('remove "')?["M3 6h18","M8 6V3h8v3","m19 6-1 15H6L5 6","M10 10v7","M14 10v7"]:
+    name.includes("file location")?["M3 7V5h6l3 3h8a1 1 0 0 1 1 1v2","M3 7v13h16l3-10H6L3 20"]:
+    name.includes("new tab")?["M13 5h6v6","m19 5-9 9","M19 13v6H5V5h6"]:
+    name.startsWith("copy")?["M8 8h12v12H8z","M16 4H4v12"]:
+    name.startsWith("paste")?["M9 3h6v4H9z","M9 5H5v16h14V5h-4"]:
+    name.startsWith("undo")?["M3 10h11a6 6 0 0 1 0 12","m8 5-5 5 5 5"]:
+    name.startsWith("redo")?["M21 10H10a6 6 0 0 0 0 12","m16 5 5 5-5 5"]:
+    name.includes("filter")?["M3 4h18l-7 8v6l-4 2v-8z"]:
+    name.includes("validation")||name.includes("sample")?["M12 3v18","M3 12h18"]:
+    name.includes("complete")?["m5 12 4 4L19 6"]:
+    name.includes("selection")||name.includes("select all")?["M3 3h18v18H3z","m7 12 3 3 7-7"]:null;
+  if(!paths)return null;
+  const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
+  for(const [key,value] of Object.entries({viewBox:"0 0 24 24",fill:"none",stroke:"currentColor",
+    "stroke-width":"1.7","stroke-linecap":"round","stroke-linejoin":"round",
+    class:"studio-action-icon","aria-hidden":"true"}))svg.setAttribute(key,value);
+  for(const d of paths){const p=document.createElementNS(svg.namespaceURI,"path");p.setAttribute("d",d);svg.append(p);}
+  return svg;
+}
+function studioActionLabel(button,label){
+  const icon=studioActionIcon(label);
+  button.replaceChildren();
+  if(icon)button.append(icon);
+  button.append(el("span",{class:"studio-action-label",text:label}));
+  if(/^(Delete|Remove (?:Selected )?(?:Image|Tag))/.test(label)&&!label.includes(" from "))button.classList.add("studio-danger-action");
+  return button;
+}
+function studioMountContextMenu(menu,event){
+  document.body.append(menu);
+  const position=()=>{
+    const r=menu.getBoundingClientRect();
+    menu.style.left=Math.max(6,Math.min(event.clientX,window.innerWidth-r.width-8))+"px";
+    menu.style.top=Math.max(6,Math.min(event.clientY,window.innerHeight-r.height-8))+"px";
+  };
+  position();
+  const close=()=>{menu.remove();document.removeEventListener("pointerdown",dismiss,true);};
+  const dismiss=e=>{if(!menu.isConnected||!menu.contains(e.target))close();};
+  document.addEventListener("pointerdown",dismiss,true);
+  menu.addEventListener("keydown",e=>{
+    if(e.key==="Escape"){e.preventDefault();e.stopPropagation();close();}
+    if(e.key==="ArrowDown"||e.key==="ArrowUp"){
+      if(e.target.closest("input"))return;
+      const buttons=[...menu.querySelectorAll(":scope > button:not(:disabled), :scope > details > summary")];
+      if(!buttons.length)return;
+      e.preventDefault();
+      const i=buttons.indexOf(document.activeElement);
+      buttons[(i+(e.key==="ArrowDown"?1:-1)+buttons.length)%buttons.length].focus();
+    }
+  });
+  menu.addEventListener("toggle",position,true);
+  menu.querySelector("button:not(:disabled)")?.focus({preventScroll:true});
+}
+
 function studioTagColorMenu(menu,tag,categories,done){
   const key=String(tag||"").toLocaleLowerCase();
   const current=categories.tagColors?.[key]||"";
@@ -18054,7 +18237,7 @@ function captionDuplicatePanel(ext){
         if(!(await captionConfirmRemoval({
           title:"Remove "+donors.length+" duplicate image"+(donors.length===1?"":"s")+"?",
           detail:"Move the unkept images, captions and masks into removed/. Tag merging is separate: merge first if you want to keep their unique tags. Nothing is permanently deleted.",
-          items:donors.map(pic=>pic.name),confirmLabel:"Move to removed/"
+          items:donors.map(pic=>pic.name),confirmLabel:"Remove "+donors.length+" Image"+(donors.length===1?"":"s")
         })))return;
         removeBtn.disabled=true;
         let completed=0;
@@ -18140,10 +18323,12 @@ async function studioTravel(direction){
   }
   if(op.entry.kind==="image" && S.cap.imageEditing){
     const m=meState();
-    if(m.dirty || m.rmDirty || m.stepBusy)
+    if(m.dirty||m.stepBusy||m.applyPreparing||m.saveTask||
+        (m.rmDirty&&(!m.rmFromWm||m.rmHandEdited||m.rmStrokeHistory?.past.length)))
       throw new Error("Save or finish pending picture/mask edits before undo/redo.");
   }
   history.busy=true;
+  let refreshImage=null;
   try{
     if(op.entry.kind==="captions"){
       const rows=op.entry.rows;
@@ -18161,13 +18346,33 @@ async function studioTravel(direction){
     }else if(op.entry.kind==="image"){
       const entry=op.entry;
       await api("/api/masks/edit/image_step",{step:entry.step,redo:!backward});
+      captionImageChanged(entry.path,false);
       const m=meState();
-      if(S.cap.imageEditing?.path===entry.path && m.name===entry.name){
-        const src=backward?m.undo:m.redo,dst=backward?m.redo:m.undo;
-        const index=src.findLastIndex(x=>x.step===entry.step);
-        if(index>=0){dst.push(...src.splice(index,1));}
-        await meRefreshFlags(entry.name);
-        await meReload();meImgBar();meDraw();
+      // The shared editor can retain a cached picture even after Crop closes
+      // its inline workspace. Invalidate it if that file was restored.
+      if(m.folder===entry.folder&&m.name===entry.name){
+        if(S.cap.imageEditing?.path===entry.path){
+          const src=backward?m.undo:m.redo,dst=backward?m.redo:m.undo;
+          const index=src.findLastIndex(x=>x.step===entry.step);
+          if(index>=0)dst.push(...src.splice(index,1));
+          refreshImage=async()=>{
+            m.stepBusy=true;
+            try{
+              m.before=null;
+              await meRefreshFlags(entry.name);
+              if(!(await meReload()))throw new Error("Couldn't reload the restored image.");
+              meImgBar();meDraw();
+            }finally{m.stepBusy=false;}
+          };
+        }else{
+          meStopRemoveWorker();
+          m.pic=null;m.mask=null;m.before=null;m.rm=null;m.rmBase=null;
+          m.rmDirty=false;m.rmStrokeHistory=null;m.undo=[];m.redo=[];m.list=[];
+        }
+      }else if(m.folder===entry.folder){
+        // A different cached image may have changed mask/watermark flags.
+        if(S.cap.imageEditing)refreshImage=()=>meRefreshFlags(entry.name);
+        else m.list=[];
       }
     }else if(op.entry.kind==="remove"){
       const entry=op.entry;
@@ -18178,8 +18383,12 @@ async function studioTravel(direction){
         entry.moved=result.moved;
       }
     }
+    // Move the history entry as soon as its disk transaction succeeded.
+    // A failed preview refresh must not replay the same committed edit.
     from.pop();to.push(op);
     S.cap.studioRevision=(S.cap.studioRevision||0)+1;
+    if(refreshImage)try{await refreshImage();}
+    catch(e){console.warn("Image was restored on disk; preview refresh failed:",e);}
   }finally{history.busy=false;}
   // Render after clearing the busy state so Undo/Redo buttons do not stay
   // permanently disabled following the first successful history operation.
@@ -18347,25 +18556,54 @@ function captionWorkbenchSettingsOpen(advanced=false,initializeOnly=false){
       renderCaptions();
     });
     row("Show tag autocomplete suggestions",autocomplete,"Uses known tags in the active dataset");
+    const constellation=(typeof CaptionStudioViz!=="undefined"&&CaptionStudioViz.constellationPrefs)
+      ? CaptionStudioViz.constellationPrefs(prefs.constellation)
+      : {elasticity:20,glass:true,celestial:true};
+    S.cap.studioConstellationPrefs=constellation;
+    const applyConstellation=()=>{
+      savePref("constellation",constellation);
+      document.querySelector("#captionsGrid .studio-tb-constellation")?.setPreferences?.(constellation);
+    };
+    fields.append(el("h3",{class:"caption-settings-section-title",text:"Constellation"}));
+    const elasticity=el("input",{type:"range",min:"0",max:"100",step:"5",value:String(constellation.elasticity),"aria-label":"Constellation elasticity"});
+    const elasticityValue=el("span",{class:"caption-elasticity-value"});
+    const syncElasticity=()=>{
+      elasticityValue.textContent=constellation.elasticity?constellation.elasticity+"%":"Off";
+      elasticity.setAttribute("aria-valuetext",elasticityValue.textContent);
+    };
+    syncElasticity();
+    elasticity.addEventListener("input",()=>{constellation.elasticity=Number(elasticity.value);syncElasticity();applyConstellation();});
+    elasticity.addEventListener("dblclick",()=>{elasticity.value="20";constellation.elasticity=20;syncElasticity();applyConstellation();});
+    fields.append(el("label",{class:"caption-settings-field caption-elasticity-field"},
+      el("span",{class:"caption-elasticity-title"},el("span",{text:"Elasticity"}),elasticityValue),elasticity,
+      el("small",{text:"Subtle movement of connected tags. Double-click to reset; 0% disables motion."})));
+    for(const [key,label,hint] of [["glassNodes","Glass nodes","Optional dimensional highlights (off for the original flat appearance)"],["celestial","Celestial background","Static stars and atmospheric shading"]]){
+      const toggle=el("input",{type:"checkbox"});toggle.checked=constellation[key];
+      toggle.addEventListener("change",()=>{constellation[key]=toggle.checked;applyConstellation();});
+      row(label,toggle,hint);
+    }
     const advancedPanel=el("details",{class:"caption-settings-advanced"});
     const advancedSummary=el("summary",{},
       el("span",{class:"caption-settings-advanced-label"},
         el("strong",{text:"Caption generation & batch tools"}),
         el("small",{text:"AI captioning models, trigger words, and batch caption actions"})));
-    original.open=false;
+    // The original drawer's summary is hidden in Settings. Only the outer
+    // disclosure may collapse; otherwise the nested details hides every tool.
+    original.open=true;
     advancedPanel.append(advancedSummary,original);
     const actions=el("footer",{class:"caption-settings-footer"},
       el("span",{class:"field-hint",text:"Changes apply to this Caption Workbench."}),
       el("button",{class:"btn btn-primary",type:"button",text:"Close",onclick:()=>hide()}));
-    dialog.append(heading,fields,advancedPanel,actions);
+    const settingsBody=el("div",{class:"caption-settings-body"},fields,advancedPanel);
+    dialog.append(heading,settingsBody,actions);
     overlay.append(dialog);
     document.body.append(overlay);
     let lastFocus=null;
     const hide=()=>{
       if(overlay.hidden)return;
       overlay.hidden=true;
-      original.open=false;
       advancedPanel.open=false;
+      original.open=true;
       document.body.classList.remove("caption-settings-open");
       if(lastFocus?.isConnected)lastFocus.focus({preventScroll:true});
     };
@@ -18389,7 +18627,7 @@ function captionWorkbenchSettingsOpen(advanced=false,initializeOnly=false){
         overlay.hidden=false;
         document.body.classList.add("caption-settings-open");
         advancedPanel.open=!!openAdvanced;
-        original.open=!!openAdvanced;
+        original.open=true;
         close.focus({preventScroll:true});
       }};
   }
@@ -18622,24 +18860,89 @@ function studioThumbIndex(offsets,position){
 // Confirmation for Caption Workbench image and tag removal. It is shared by
 // right-click actions, Delete shortcuts, the legacy caption cards and batch
 // tools; nothing is changed until the user explicitly confirms.
-function captionConfirmRemoval({title,detail,items=[],confirmLabel="Remove"}) {
+function captionTagRemovalTitle(tags,count) {
+  const names=tags.length<=2?tags.map(tag=>'“'+tag+'”').join(" and "):tags.length+" selected tags";
+  return "Remove "+names+" from "+count+" image"+(count===1?"":"s")+"?";
+}
+function captionTagRemovalConfirmation(tags,captions) {
+  if(tags.length>5)return {title:"Remove all selected tags?",detail:tags.length+" tags selected. This can be undone."};
+  const counts=new Map();
+  for(const caption of captions){
+    const present=new Set(studioTokens(caption,"tags").map(tag=>tag.toLowerCase()));
+    for(const tag of present)counts.set(tag,(counts.get(tag)||0)+1);
+  }
+  const rows=tags.map(tag=>({tag,count:counts.get(tag.toLowerCase())||0}));
+  if(rows.length===1)return {title:captionTagRemovalTitle(tags,rows[0].count)};
+  return {title:"Remove selected tags?",tagCounts:rows};
+}
+function captionTagRenameTitle(old,next,count){
+  return "Rename “"+old+"” to “"+next+"” in "+count+" image"+(count===1?"":"s")+"?";
+}
+// Never normalize or deduplicate an unrelated caption just because a
+// dataset-wide rename is running. Count only captions that actually change.
+function captionBulkTagChanges(affected,mode,old,newTag,drafts,reviewed){
+  const changes=[];
+  let blockedDraft=false,locked=0;
+  const key=old.trim().toLowerCase();
+  for(const it of affected){
+    if(studioCaptionMode(it)==="prose")continue;
+    const source=studioTokens(it.caption,"tags");
+    const matches=source.some(t=>t.toLowerCase()===key);
+    const draft=drafts.get(it.path);
+    const draftMatches=draft!==undefined&&studioTokens(draft,"tags").some(t=>t.toLowerCase()===key);
+    if(mode!=="add"&&!matches&&!draftMatches)continue;
+    if(reviewed?.has(it.path)){if(matches)locked++;continue;}
+    if(drafts.has(it.path)&&draft!==it.caption){blockedDraft=true;continue;}
+    if(mode!=="add"&&!matches)continue;
+    if(mode==="add"&&matches)continue;
+    const target=mode==="remove"?source.filter(t=>t.toLowerCase()!==key):
+      mode==="rename"?source.map(t=>t.toLowerCase()===key?newTag.trim():t):[...source,old.trim()];
+    if(mode==="rename"&&target.every((t,i)=>t===source[i]))continue;
+    const after=studioCompose(it.caption,studioUnique(target),"tags");
+    if(after!==it.caption)changes.push({folder:capItemFolder(it),name:capItemName(it),path:it.path,before:it.caption,after});
+  }
+  return {changes,blockedDraft,locked};
+}
+function captionConfirmRemoval({title,detail,items=[],tagCounts=[],confirmLabel="Remove",informational=false,compact=false,destructive=true}) {
   if(document.querySelector(".caption-removal-backdrop"))return Promise.resolve(false);
   return new Promise(resolve=>{
     const lastFocus=document.activeElement;
     const backdrop=el("div",{class:"caption-removal-backdrop"});
-    const modal=el("section",{class:"caption-removal-modal",role:"dialog",
+    const modal=el("section",{class:(informational||compact)?"caption-removal-modal caption-removal-compact":"caption-removal-modal",role:"dialog",
       "aria-modal":"true","aria-labelledby":"captionRemovalTitle",
       "aria-describedby":"captionRemovalDetails",tabindex:"-1"});
     const heading=el("h2",{id:"captionRemovalTitle",text:title});
     const description=el("p",{class:"caption-removal-description",id:"captionRemovalDetails",text:detail});
     const body=el("div",{class:"caption-removal-body"},description);
+    if(tagCounts.length){
+      const breakdown=el("div",{class:"caption-removal-tag-counts","aria-label":"Affected images per tag",tabindex:"0"});
+      for(const {tag,count} of tagCounts)breakdown.append(el("div",{class:"caption-removal-tag-row"},
+        el("span",{text:tag}),el("span",{text:count+" image"+(count===1?"":"s")})));
+      body.append(breakdown);
+    }
     const list=items.filter(Boolean).map(name=>String(name));
     if(list.length){
       const names=el("ul",{class:"caption-removal-list","aria-label":"Affected items"});
-      for(const name of list.slice(0,6))names.append(el("li",{text:name}));
-      if(list.length>6)names.append(el("li",{class:"caption-removal-more",
-        text:"… and "+(list.length-6)+" more"}));
+      const previewCount=list.length<=5?list.length:3;
+      for(const name of list.slice(0,previewCount))names.append(el("li",{text:name}));
       body.append(names);
+      if(list.length>previewCount){
+        let expanded=false;
+        const extra=[];
+        const toggle=el("button",{class:"btn btn-sm caption-removal-toggle",type:"button",
+          "aria-expanded":"false",text:"View all "+list.length+" items ("+(list.length-previewCount)+" more)"});
+        toggle.onclick=()=>{
+          expanded=!expanded;
+          if(expanded){
+            for(const name of list.slice(previewCount)){
+              const item=el("li",{text:name});extra.push(item);names.append(item);
+            }
+          }else{for(const item of extra)item.remove();extra.length=0;}
+          toggle.setAttribute("aria-expanded",String(expanded));
+          toggle.textContent=expanded?"Show fewer items":"View all "+list.length+" items ("+(list.length-previewCount)+" more)";
+        };
+        body.append(toggle);
+      }
     }
     let closed=false;
     const close=confirmed=>{
@@ -18650,34 +18953,42 @@ function captionConfirmRemoval({title,detail,items=[],confirmLabel="Remove"}) {
       resolve(confirmed);
     };
     const cancel=el("button",{class:"btn",type:"button",text:"Cancel",onclick:()=>close(false)});
-    const proceed=el("button",{class:"btn btn-danger",type:"button",
+    const proceed=el("button",{class:informational||!destructive?"btn btn-primary":"btn btn-danger",type:"button",
       text:confirmLabel,onclick:()=>close(true)});
-    const footer=el("div",{class:"caption-removal-actions"},cancel,proceed);
+    const footer=el("div",{class:"caption-removal-actions"},...(informational?[proceed]:[cancel,proceed]));
     modal.append(el("header",{class:"caption-removal-heading"},heading),body,footer);
     backdrop.append(modal);document.body.append(backdrop);
     backdrop.addEventListener("pointerdown",e=>{if(e.target===backdrop)close(false);});
     backdrop.addEventListener("keydown",e=>{
       if(e.key==="Escape"){e.preventDefault();e.stopPropagation();close(false);return;}
+      if(e.key==="Enter"&&!e.isComposing){
+        e.preventDefault();e.stopPropagation();
+        if(e.repeat)return;
+        const focused=document.activeElement;
+        if(focused===cancel){close(false);return;}
+        close(true);return;
+      }
       if(e.key!=="Tab")return;
-      const focusable=[cancel,proceed],first=focusable[0],last=focusable[focusable.length-1];
+      const focusable=[...modal.querySelectorAll("button, .caption-removal-tag-counts")],first=focusable[0],last=focusable[focusable.length-1];
+      if(document.activeElement===modal){e.preventDefault();(e.shiftKey?last:first)?.focus();return;}
       if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus();}
       else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus();}
     });
-    // Cancel, never the destructive action, receives initial keyboard focus.
-    cancel.focus({preventScroll:true});
+    // Enter confirms by default, but explicitly focused controls keep their meaning.
+    (informational?proceed:modal).focus({preventScroll:true});
   });
 }
 
 // Constellation layout is O(nodes²) over many iterations. Keep those
 // computations off the browser UI thread so typing, scrolling and navigation
 // remain responsive while the exact same TagBench graph is calculated.
-function captionGraphModelAsync(items,categories) {
+function captionGraphModelAsync(items,categories,lossGroups=null) {
   // Off-main-thread TagBench layout; cancellation ends the worker when the
   // user switches away. In older browsers, retain a safe synchronous fallback.
   if(typeof Worker==="undefined"){
     let canceled=false;
     const task=Promise.resolve().then(()=>
-      canceled?null:CaptionStudioViz.tagbenchModel(items,categories));
+      canceled?null:lossGroups?CaptionStudioViz.summarizeAtlasLoss(items,lossGroups):CaptionStudioViz.tagbenchModel(items,categories));
     task.cancel=()=>{canceled=true;};
     return task;
   }
@@ -18699,7 +19010,7 @@ function captionGraphModelAsync(items,categories) {
       else finish(event.data?.model);
     };
     worker.onerror=event=>finish(null,new Error(event.message||"Constellation worker failed"));
-    try{worker.postMessage({items,categories});}
+    try{worker.postMessage({items,categories,lossGroups});}
     catch(error){finish(null,error);}
   });
   task.cancel=()=>cancel?.();
@@ -18754,18 +19065,104 @@ function renderCaptionStudio(host,items,ext){
     }});
   // Search updates as you type. Restore focus and caret after Studio rebuilds,
   // and leave the bar visible when the filter produces zero results.
+  // Shared field chrome, with native inputs and one accessible clear action.
+  const decorateStudioField=(field,kind,label)=>{
+    const wrap=el("div",{class:"studio-accent-field"});
+    const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
+    for(const [name,value] of Object.entries({viewBox:"0 0 24 24",fill:"none",
+      stroke:"currentColor","stroke-width":"1.8","stroke-linecap":"round",
+      "aria-hidden":"true",class:"studio-field-icon"}))svg.setAttribute(name,value);
+    const path=document.createElementNS("http://www.w3.org/2000/svg","path");
+    path.setAttribute("d",kind==="add"?"M12 5v14M5 12h14":"M16 16l4 4M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0z");
+    svg.append(path);
+    const clear=el("button",{type:"button",class:"studio-field-clear",text:"×",
+      "aria-label":label,title:label});
+    const sync=()=>{clear.hidden=!field.value||field.disabled;};
+    const reset=()=>{
+      if(field.disabled||!field.value)return;
+      field.value="";
+      field.focus({preventScroll:true});
+      field.dispatchEvent(new Event("input",{bubbles:true}));
+      sync();
+    };
+    field.addEventListener("input",sync);
+    field.addEventListener("keydown",event=>{
+      if(event.key==="Escape"&&!event.isComposing&&field.value){
+        event.preventDefault();event.stopPropagation();reset();
+      }
+    });
+    clear.addEventListener("pointerdown",event=>event.preventDefault());
+    clear.addEventListener("click",reset);
+    wrap.append(svg,field,clear);
+    sync();
+    return {wrap,sync};
+  };
+  const categoryState=studioCategories();
+  // Never build Constellation while showing Tags or Waterfall.
+  // Its clustering and 220 physics passes are expensive CPU work and were
+  // previously executed on every normal image/tag selection!
+  // Keep only its tiny color palette, if a user visited the graph before.
+  const colorScope=captionMapKey(ext);
+  const palette=S.cap.studioTagbenchPalette?.key===colorScope&&
+    S.cap.studioTagbenchPalette?.revision===(S.cap.studioRevision||0)
+    ? S.cap.studioTagbenchPalette.colors : null;
+  categoryState.generatedColors=palette||new Map();
+  CaptionStudioViz.setTagbenchPalette(palette);
+  const searchRevision=S.cap.studioRevision||0;
+  const searchDelimiter=S.cap.studioDelimiter||localStorage.getItem("fizgig_caption_separator")||",";
+  let vocabularyCache=S.cap.studioSearchVocabulary;
+  if(!vocabularyCache||vocabularyCache.items!==S.cap.items||
+      vocabularyCache.revision!==searchRevision||vocabularyCache.delimiter!==searchDelimiter){
+    const vocabulary=new Set();
+    for(const item of S.cap.items||[])
+      for(const tag of studioTokens(item.caption,studioCaptionMode(item)))
+        vocabulary.add(tag.toLocaleLowerCase());
+    vocabularyCache=S.cap.studioSearchVocabulary={items:S.cap.items,revision:searchRevision,
+      delimiter:searchDelimiter,vocabulary};
+  }
+  const vocabulary=vocabularyCache.vocabulary;
+  const tintTagField=field=>{
+    const tag=field.value.trim();
+    if(vocabulary.has(tag.toLocaleLowerCase()))
+      field.style.color="color-mix(in srgb, "+CaptionStudioViz.colorForTag(tag,categoryState)+" 40%, var(--text-primary))";
+    else field.style.removeProperty("color");
+  };
   const createTagFilterBar=()=>{
-    const field=el("input",{type:"text",class:"w-path studio-tag-query",
-      placeholder:"Filter images by tags","aria-label":"Filter images by tags",
-      title:"Filter as you type. Supports AND, OR, NOT and quoted tags."});
-    field.value=S.cap.studioQuery||"";
-    const clear=el("button",{class:"btn btn-sm studio-tag-clear",type:"button",
-      text:"×","aria-label":"Clear image tag filter",title:"Clear image tag filter"});
+    const field=el("textarea",{rows:"1",class:"w-path studio-tag-query",
+      placeholder:"Filtered Images","aria-label":"Filter images by tags",
+      title:"Filter as you type. Supports AND, OR, NOT and multiword tags.",spellcheck:"false"});
+    const canonical=S.cap.studioQuery||"";
+    const draft=S.cap.studioSearchDraft;
+    field.value=canonical&&draft?.canonical===canonical&&draft?.vocabulary===vocabulary
+      ?draft.text:CaptionStudioTags.displaySearch(canonical,vocabulary);
     const bar=el("div",{class:"studio-filter-bar"});
-    const refreshClear=()=>{clear.hidden=!field.value;};
+    const decorated=decorateStudioField(field,"search","Clear image tag filter");
+    decorated.wrap.classList.add("studio-query-field");
+    const mirror=el("div",{class:"studio-query-mirror","aria-hidden":"true"});
+    decorated.wrap.insertBefore(mirror,field);
+    let composing=false;
+    const paint=()=>{
+      mirror.replaceChildren();
+      for(const p of CaptionStudioTags.searchParts(field.value,vocabulary)){
+        const span=el("span",{text:p.text});
+        if(p.operator)span.classList.add("studio-query-operator");
+        else if(p.tag){
+          span.classList.add("studio-query-tag");
+          span.style.setProperty("--studio-query-tag-color",CaptionStudioViz.colorForTag(p.tag,categoryState));
+        }
+        mirror.append(span);
+      }
+      mirror.append(document.createTextNode("\u200b"));
+    };
     const apply=()=>{
-      if(field.isComposing)return;
-      const next=field.value.trim();
+      if(composing)return;
+      const a=field.selectionStart,b=field.selectionEnd;
+      const normalized=CaptionStudioTags.searchParts(field.value,vocabulary).map(p=>p.text).join("");
+      if(normalized!==field.value){
+        field.value=normalized;field.setSelectionRange(a,b);
+      }
+      paint();
+      const next=CaptionStudioTags.naturalSearch(field.value,vocabulary);
       try{CaptionStudioTags.search([],next);}
       catch(e){
         field.setAttribute("aria-invalid","true");
@@ -18773,29 +19170,30 @@ function renderCaptionStudio(host,items,ext){
         return;
       }
       field.removeAttribute("aria-invalid");
-      field.title="Filter as you type. Supports AND, OR, NOT and quoted tags.";
+      field.title="Filter as you type. Supports AND, OR, NOT and multiword tags.";
+      S.cap.studioSearchDraft={canonical:next,text:field.value,vocabulary};
       if(next===S.cap.studioQuery)return;
-      const caret=field.selectionStart;
       S.cap.studioQuery=next;
       S.cap.page=0;
       renderCaptions();
       const replacement=$("captionsGrid").querySelector(".studio-tag-query");
       if(replacement){
         replacement.focus({preventScroll:true});
-        if(caret!==null)replacement.setSelectionRange(caret,caret);
+        replacement.setSelectionRange(a,b);
       }
     };
-    field.addEventListener("input",()=>{refreshClear();apply();});
-    field.addEventListener("compositionend",apply);
-    clear.addEventListener("click",()=>{
-      field.value="";
-      refreshClear();
-      apply();
-      // Also return focus if the filter was already empty.
-      $("captionsGrid").querySelector(".studio-tag-query")?.focus({preventScroll:true});
+    field.addEventListener("input",apply);
+    field.addEventListener("compositionstart",()=>{
+      composing=true;decorated.wrap.classList.add("is-composing");
     });
-    refreshClear();
-    bar.append(field,clear);
+    field.addEventListener("compositionend",()=>{
+      composing=false;decorated.wrap.classList.remove("is-composing");apply();
+    });
+    field.addEventListener("keydown",event=>{
+      if(event.key==="Enter"&&!event.isComposing){event.preventDefault();}
+    });
+    paint();
+    bar.append(decorated.wrap);
     return bar;
   };
   const selection=S.cap.studioSelection||(S.cap.studioSelection=new Set());
@@ -18804,6 +19202,7 @@ function renderCaptionStudio(host,items,ext){
     const next=CaptionStudioSelection.pick(order,selection,S.cap.studioPath,
       S.cap.studioSelectionAnchor,it.path,event,CAP_PAGE);
     if(next.page===null)return false;
+    S.cap.studioStarReveal={paths:new Set(next.selected.filter(path=>!selection.has(path))),until:performance.now()+220};
     selection.clear();
     next.selected.forEach(path=>selection.add(path));
     S.cap.studioPath=next.active;
@@ -18824,6 +19223,8 @@ function renderCaptionStudio(host,items,ext){
   // pagination. The active image must remain valid even on a later batch.
   const current=items.find(i=>i.path===S.cap.studioPath)||items[0];
   if(!current){
+    S.cap.studioStatusRefresh=null;
+    captionStarStatus("idle","No matching images","Clear the filters to see the dataset.");
     if(S.cap.imageEditing?.inline)
       void captionImageClose().catch(e=>console.warn("Closing image tool:",e));
     host.append(el("div",{class:"studio-empty-captions"},
@@ -18851,7 +19252,7 @@ function renderCaptionStudio(host,items,ext){
   S.cap.studioPath=current.path;
   // Tag selections never move to another image or dataset. Otherwise a
   // previous image's highlighted tag could be deleted from the new image.
-  const tagSelectionKey=String(capFolder()||"")+"|"+ext+"|"+current.path;
+  const tagSelectionKey=captionMapKey(ext)+"|"+current.path;
   if(S.cap.studioTagSelectionKey!==tagSelectionKey){
     S.cap.studioImageTagPicked?.clear();
     S.cap.studioPickedTags?.clear();
@@ -18867,17 +19268,7 @@ function renderCaptionStudio(host,items,ext){
   }
   let captionMode=studioCaptionMode(current);
   const locked=!!S.cap.studioReviewed?.has(current.path);
-  const categoryState=studioCategories();
-  // Never build Constellation while showing Tags or Waterfall.
-  // Its clustering and 220 physics passes are expensive CPU work and were
-  // previously executed on every normal image/tag selection!
-  // Keep only its tiny color palette, if a user visited the graph before.
-  const colorScope=String(capFolder()||"")+"|"+ext;
-  const palette=S.cap.studioTagbenchPalette?.key===colorScope&&
-    S.cap.studioTagbenchPalette?.revision===(S.cap.studioRevision||0)
-    ? S.cap.studioTagbenchPalette.colors : null;
-  categoryState.generatedColors=palette||new Map();
-  CaptionStudioViz.setTagbenchPalette(palette);
+
   const editorCompose=tags=>studioCompose(ta.value,tags,captionMode);
   const left=el("aside",{class:"caption-studio-panel studio-browser"});
   const center=el("div",{class:"caption-studio-panel studio-editor"});
@@ -18885,11 +19276,22 @@ function renderCaptionStudio(host,items,ext){
   const note=el("div",{class:"field-hint"});
   const say=s=>{note.textContent=s;};
   const btn=(s,fn)=>el("button",{class:"btn btn-sm",text:s,onclick:fn});
+  // The footer's current/total position already carries the image count.
+  // Avoid showing the total a second time in this narrow heading.
   left.append(el("div",{class:"studio-browser-heading"},
-    el("strong",{text:"Images"}),
-    el("span",{class:"field-hint",text:String(items.length)})));
+    el("strong",{text:"Images"})));
   left.append(createTagFilterBar());
-  const thumbs=el("div",{class:"studio-thumb-rail",role:"list","aria-label":"Dataset thumbnails",tabindex:"0"});
+  const thumbs=el("div",{class:"studio-thumb-rail",role:"list","aria-label":"Dataset thumbnails",
+    "aria-keyshortcuts":"ArrowUp ArrowDown ArrowLeft ArrowRight",tabindex:"0"});
+  const focusImageRail=()=>document.querySelector("#captionsGrid .studio-thumb-rail")?.focus({preventScroll:true});
+  thumbs.addEventListener("keydown",event=>{
+    const delta=captionImageArrowDelta(event);
+    if(!delta||!$("tab-captions").classList.contains("active")||
+       (S.cap.studioExploreMode||"list")!=="list")return;
+    event.preventDefault();event.stopPropagation();
+    stepImage(delta);
+    focusImageRail();
+  });
   const thumbViewKey=JSON.stringify([String(capFolder()||""),ext,
     $("capSearch").value,$("capFilter").value,$("capSort").value,S.cap.studioQuery||"",
     S.cap.studioLearningFilter||"all",!!(S.cap.studioLearningColors&&S.cap.studioWorstFirst),S.cap.lossReview?.id||""]);
@@ -18910,8 +19312,15 @@ function renderCaptionStudio(host,items,ext){
   missingBtn.classList.add("studio-missing-filter");
   missingBtn.classList.toggle("is-on",$("capFilter").value==="missing");
   missingBtn.title="Show only images without a caption";
-  const position=el("span",{class:"studio-position",text:String(Math.max(0,items.findIndex(i=>i.path===current.path)+1))+" / "+items.length});
-  const selectionCount=el("span",{class:"studio-selection-count",text:selection.size+" selected"});
+  // Keep a shorter label ready for the narrowest 96px thumbnail rail.
+  missingBtn.dataset.compact=$("capFilter").value==="missing"?"Missing ✓":
+    "Missing ("+missingTotal+")";
+  const position=el("span",{class:"studio-position",
+    text:String(Math.max(0,items.findIndex(i=>i.path===current.path)+1))+" / "+items.length});
+  // The active image already has a selection ring. Show a selection total
+  // only for a real multi-selection, where it conveys new information.
+  const selectionCount=el("span",{class:"studio-selection-count",
+    text:selection.size>1?selection.size+" selected":"",hidden:selection.size<=1});
   const missingNotice=el("span",{class:"studio-missing-notice",role:"status",
     text:S.cap.studioMissingNotice||"",hidden:!S.cap.studioMissingNotice});
   const nav=el("div",{class:"studio-thumb-footer"},
@@ -18927,8 +19336,8 @@ function renderCaptionStudio(host,items,ext){
   // TagBench image actions: select thumbnails directly, Delete to remove, or
   // right-click for a compact menu. Actual removals use Fizgig's reversible
   // removed/ workflow, keeping captions and masks paired with each picture.
-  const removeSelectedImages=async(targetPath=null)=>{
-    const paths=targetPath&&(selection.has(targetPath)&&selection.size>1)
+  const removeSelectedImages=async(targetPath=null,single=false)=>{
+    const paths=!single&&targetPath&&(selection.has(targetPath)&&selection.size>1)
       ? [...selection] : targetPath?[targetPath]:[...selection];
     const chosen=paths.map(path=>S.cap.items.find(it=>it.path===path)).filter(Boolean);
     if(!chosen.length)return say("Select one or more dataset images first.");
@@ -18943,7 +19352,7 @@ function renderCaptionStudio(host,items,ext){
     if(!(await captionConfirmRemoval({
       title:"Remove "+chosen.length+" selected image"+(chosen.length===1?"":"s")+"?",
       detail:"Move the selected images and their paired captions and masks into removed/. You can restore them later.",
-      items:chosen.map(it=>it.name),confirmLabel:"Move to removed/"
+      items:chosen.map(it=>it.name),confirmLabel:"Remove "+chosen.length+" Image"+(chosen.length===1?"":"s")
     })))return;
     if(S.cap.imageEditing?.path && chosen.some(it=>it.path===S.cap.imageEditing.path)){
       if(!(await captionImageClose()))return;
@@ -19041,11 +19450,22 @@ function renderCaptionStudio(host,items,ext){
     if(failures.length)alert("Review update failed for some images:\n"+failures.join("\n"));
     renderCaptions();
   };
+  const openImageInTab=it=>{
+    if(!it?.size)return;
+    const url="/api/media?path="+encodeURIComponent(it.path)+"&t="+encodeURIComponent(TOKEN);
+    window.open(url,"_blank","noopener");
+  };
   const openSelectedImage=path=>{
     const chosen=imageTargets(path);
-    if(!chosen.length)return;
-    const url="/api/media?path="+encodeURIComponent(chosen[0].path)+"&t="+encodeURIComponent(TOKEN);
-    window.open(url,"_blank","noopener");
+    if(chosen.length)openImageInTab(chosen[0]);
+  };
+  const revealImageFile=async it=>{
+    if(!it?.path)return say("Select an image first.");
+    try{
+      await api("/api/captions/reveal_file",{
+        path:it.path,folder:capItemFolder(it),name:capItemName(it)
+      });
+    }catch(error){say("Open File Location: "+error.message);}
   };
   const invertImageSelection=()=>{
     for(const it of items)selection.has(it.path)?selection.delete(it.path):selection.add(it.path);
@@ -19096,22 +19516,17 @@ function renderCaptionStudio(host,items,ext){
   const closeImageMenu=()=>{
     document.querySelectorAll(".studio-image-context-menu").forEach(node=>node.remove());
   };
-  const revealImageFile=async it=>{
-    if(!it?.path)return say("Select an image first.");
-    try{await api("/api/captions/reveal_file",{path:it.path,folder:capItemFolder(it),name:capItemName(it)});}
-    catch(error){say("Open File Location: "+error.message);}
-  };
-  const openImageMenu=(e,it)=>{
+  const openImageMenu=(e,it,{preview=false}={})=>{
     e.preventDefault();
     closeImageMenu();
-    const targets=imageTargets(it.path);
+    const targets=preview?[it]:imageTargets(it.path);
     const count=targets.length, complete=targets.every(i=>S.cap.studioReviewed?.has(i.path));
     const menu=el("div",{class:"studio-image-context-menu",role:"menu",
-      "aria-label":"TagBench image actions",tabindex:"-1"});
+      "aria-label":preview?"Image preview actions":"TagBench image actions",tabindex:"-1"});
     const action=(label,hint,fn,disabled=false)=>{
       const button=el("button",{type:"button",role:"menuitem",disabled,
         class:"studio-context-action"});
-      button.append(el("span",{text:label}));
+      studioActionLabel(button,label);
       if(hint)button.append(el("kbd",{text:hint}));
       button.addEventListener("click",()=>{
         closeImageMenu();
@@ -19121,54 +19536,63 @@ function renderCaptionStudio(host,items,ext){
       menu.append(button);
     };
     const separator=()=>menu.append(el("div",{class:"studio-context-rule",role:"separator"}));
-    action("Select All Images","Ctrl+A",()=>{S.cap.items.forEach(x=>selection.add(x.path));renderCaptions();});
-    action("Invert Selection","Ctrl+I",invertImageSelection);
-    separator();
-    action("Copy Tags","Ctrl+C",()=>copyImageTags(it.path),!count);
-    action("Paste Tags","Ctrl+V",()=>pasteImageTags(it.path),!count);
-    action("Copy File "+(count===1?"Name":"Names"),"Ctrl+Alt+C",()=>copyImageNames(it.path),!count);
-    separator();
-    action("Delete "+(count===1?"Image":"Images"),"Ctrl+Del",()=>removeSelectedImages(it.path),!count);
-    action("Open in New Tab","Ctrl+O",()=>openSelectedImage(it.path),!count||!targets[0]?.size);
+    // Preview targets exactly the visible image; thumbnail/Waterfall actions
+    // retain intentional bulk selections. Editing always targets one image.
     action("Open File Location","",()=>revealImageFile(it));
-    action(complete?"Mark Incomplete":"Mark Complete","Ctrl+K",
-      ()=>toggleImageReview(it.path),!count);
-    // Fizgig-specific training picks remain available as secondary actions;
-    // they should not interrupt the standard TagBench image context menu.
+    action("Open in New Tab",preview?"":"Ctrl+O",()=>preview?openImageInTab(it):openSelectedImage(it.path),!it.size);
     separator();
-    const pictures=validTrainingPictures(targets);
-    const plural=pictures.length===1?"Image":"Images";
-    const inValidation=pictures.length>0&&pictures.every(x=>
-      CaptionStudioTrainingPicks.present(
-        CaptionStudioTrainingPicks.names(S.values.VALIDATION_PICKED),x.name));
-    const inSamples=pictures.length>0&&pictures.every(x=>
-      CaptionStudioTrainingPicks.hasPair(samplePairs(),x.name));
-    action(inValidation?"Remove "+plural+" from Validation Images":"Add "+plural+" to Validation Images",
-      "",()=>toggleValidationImages(it.path),!pictures.length);
-    action(inSamples?"Remove "+plural+" from Sample Images":"Add "+plural+" to Sample Images",
-      "",()=>toggleSampleImages(it.path),!pictures.length);
-    action("Clear Selection","",()=>{selection.clear();renderCaptions();});
-    document.body.append(menu);
-    const rect=menu.getBoundingClientRect();
-    menu.style.left=Math.max(6,Math.min(e.clientX,window.innerWidth-rect.width-8))+"px";
-    menu.style.top=Math.max(6,Math.min(e.clientY,window.innerHeight-rect.height-8))+"px";
-    const dismiss=event=>{
-      if(!menu.isConnected){document.removeEventListener("pointerdown",dismiss,true);return;}
-      if(menu.contains(event.target))return;
-      closeImageMenu();document.removeEventListener("pointerdown",dismiss,true);
-    };
-    document.addEventListener("pointerdown",dismiss,true);
-    menu.addEventListener("keydown",event=>{
-      if(event.key==="Escape"){closeImageMenu();event.preventDefault();}
-      if(event.key==="ArrowDown"||event.key==="ArrowUp"){
-        event.preventDefault();
-        const buttons=[...menu.querySelectorAll("button:not(:disabled)")];
-        if(!buttons.length)return;
-        const idx=buttons.indexOf(document.activeElement);
-        buttons[(idx+(event.key==="ArrowDown"?1:-1)+buttons.length)%buttons.length].focus();
+    if(!preview){
+      action("Select All Images","Ctrl+A",()=>{S.cap.items.forEach(x=>selection.add(x.path));renderCaptions();});
+      action("Invert Selection","Ctrl+I",invertImageSelection);
+    }
+    if(preview){
+      action("Copy Caption","",()=>copyImageText(ta.value,"caption"),!ta.value.trim());
+      action("Copy File Name","",()=>copyImageText(it.name,"file name"));
+    }else{
+      if(S.cap.studioExploreMode==="list"){
+        action("Copy Tags","Ctrl+C",()=>copyImageTags(it.path),!count);
+        action("Paste Tags","Ctrl+V",()=>pasteImageTags(it.path),!count);
       }
-    });
-    menu.querySelector("button:not(:disabled)")?.focus({preventScroll:true});
+      action("Copy File "+(count===1?"Name":"Names"),"Ctrl+Alt+C",()=>copyImageNames(it.path),!count);
+    }
+    separator();
+    const canEditTarget=!S.cap.studioReviewed?.has(it.path)&&!!it.size&&
+      /\.(png|jpe?g|webp|bmp|avif|jxl)$/i.test(it.name);
+    const editTarget=async tool=>{
+      if(it.path===current.path&&S.cap.studioExploreMode!=="waterfall"&&S.cap.studioExploreMode!=="constellation")
+        return selectInlineTool(tool);
+      if(S.cap.imageEditing?.inline&&!(await captionImageClose()))return;
+      if(!pickImage(it,null))return;
+      S.cap.studioExploreMode="list";
+      S.cap.studioExploreNeedRedraw=true;
+      renderCaptions();
+      await captionImageOpen(it,tool);
+      S.cap.inlineRefreshControls?.();
+    };
+    if(preview||S.cap.studioExploreMode==="list"){
+      action("Erase","",()=>editTarget("remove"),!canEditTarget||(!preview&&count!==1));
+      action("Crop","",()=>editTarget("crop"),!canEditTarget||(!preview&&count!==1));
+      separator();
+    }
+    if(!preview){
+      action(complete?"Mark Incomplete":"Mark Complete","Ctrl+K",()=>toggleImageReview(it.path),!count);
+      const pictures=validTrainingPictures(targets);
+      const plural=pictures.length===1?"Image":"Images";
+      const inValidation=pictures.length>0&&pictures.every(x=>
+        CaptionStudioTrainingPicks.present(CaptionStudioTrainingPicks.names(S.values.VALIDATION_PICKED),x.name));
+      const inSamples=pictures.length>0&&pictures.every(x=>
+        CaptionStudioTrainingPicks.hasPair(samplePairs(),x.name));
+      action(inValidation?"Remove "+plural+" from Validation Images":"Add "+plural+" to Validation Images",
+        "",()=>toggleValidationImages(it.path),!pictures.length);
+      action(inSamples?"Remove "+plural+" from Sample Images":"Add "+plural+" to Sample Images",
+        "",()=>toggleSampleImages(it.path),!pictures.length);
+      if(S.cap.studioExploreMode==="list")
+        action("Clear Selection","",()=>{selection.clear();renderCaptions();});
+      separator();
+    }
+    action(count===1?"Remove Image":"Remove Selected Images",preview?"":"Ctrl+Del",
+      ()=>removeSelectedImages(it.path,preview),!count||targets.some(x=>x.crop||S.cap.studioReviewed?.has(x.path)));
+    studioMountContextMenu(menu,e);
   };
   // Single keyboard handler per render. Replace old handler so shortcuts never
   // close over a stale image or dataset.
@@ -19212,7 +19636,8 @@ function renderCaptionStudio(host,items,ext){
         (it.caption===null?", missing caption":"")+
         (chosen?", selected":""));
     }
-    selectionCount.textContent=selection.size+" selected";
+    selectionCount.hidden=selection.size<=1;
+    selectionCount.textContent=selection.size>1?selection.size+" selected":"";
     const at=items.findIndex(it=>it.path===S.cap.studioPath);
     position.textContent=(at<0?0:at+1)+" / "+items.length;
   };
@@ -19234,7 +19659,7 @@ function renderCaptionStudio(host,items,ext){
         const previous=S.cap.studioPath;
         if(!pickImage(it,e))return;
         if(S.cap.studioPath===previous)syncMountedSelection();
-        else renderCaptions();
+        else {renderCaptions();focusImageRail();}
       }},thumb);
     captionLearningDecorate(tile,it);
     const row=el("div",{class:"studio-browser-row",role:"listitem"},tile);
@@ -19274,7 +19699,7 @@ function renderCaptionStudio(host,items,ext){
   const prefetchNear=(start,end,direction)=>{
     clearTimeout(prefetchTimer);
     prefetchTimer=setTimeout(()=>{
-      if(!thumbs.isConnected)return;
+      if(!thumbs.isConnected||!thumbs.clientWidth||!thumbs.clientHeight)return;
       const [first,last]=CaptionThumbRail.prefetchRange(
         start,end,items.length,direction,3);
       for(let i=first;i<last;i++){
@@ -19284,11 +19709,14 @@ function renderCaptionStudio(host,items,ext){
     },180); // Skip costly lookahead until the user has really paused scrolling.
   };
   const paintWindow=()=>{
-    if(!thumbs.isConnected)return;
+    if(!thumbs.isConnected||!thumbs.clientWidth||!thumbs.clientHeight)return;
     rebuildGeometry();
     const {offsets,heights,total,gap}=geometry;
+    // Never interpret an accidentally unbounded rail as a visible viewport.
+    // The CSS scrollport is size-contained; this guard also covers first paint.
+    const viewportHeight=Math.min(thumbs.clientHeight,Math.max(1,window.innerHeight||thumbs.clientHeight));
     const top=pendingResizePosition??thumbs.scrollTop;
-    const bottom=top+Math.max(100,thumbs.clientHeight);
+    const bottom=top+viewportHeight;
     const start=Math.max(0,studioThumbIndex(offsets,top)-7);
     const end=Math.min(items.length,studioThumbIndex(offsets,bottom)+10);
     if(start===paintStart&&end===paintEnd){
@@ -19303,6 +19731,9 @@ function renderCaptionStudio(host,items,ext){
     paintStart=start;paintEnd=end;
     // Unlike replaceChildren(), this retains surviving rows and their img
     // decoding state. Only newly exposed rows are created.
+    for(const [index,row] of mountedThumbs)
+      if(index<start||index>=end)
+        S.cap.studioLearningVisibility?.forget(row.querySelector(".studio-file"));
     CaptionThumbRail.reconcile(windowRows,mountedThumbs,start,end,
       i=>createThumbRow(items[i],i,heights[i]));
     topSpace.style.height=offsets[start]+"px";
@@ -19323,9 +19754,10 @@ function renderCaptionStudio(host,items,ext){
   if(typeof ResizeObserver!=="undefined"){
     const observer=new ResizeObserver(()=>{
       if(!thumbs.isConnected){observer.disconnect();return;}
-      if(Math.abs(thumbs.clientWidth-railWidth)>=1){
-        rebuildGeometry();queueWindow();
-      }
+      if(!thumbs.clientWidth||!thumbs.clientHeight)return;
+      // Width changes rebuild geometry; height-only changes also change the
+      // visible range, including when returning from a hidden explorer view.
+      queueWindow();
     });
     observer.observe(thumbs);
     S.cap.studioThumbObserver?.disconnect();
@@ -19477,12 +19909,17 @@ function renderCaptionStudio(host,items,ext){
   ta.value=drafts.has(current.path)?drafts.get(current.path):(current.caption||"");
   captionMode=CaptionStudioTags.kind(ta.value,S.cap.studioModes?.get(current.path)||"auto",
     S.cap.studioDelimiter||",");
-  const naturalMode=S.cap.studioNaturalMode??(captionMode==="prose");
+  // Natural Language is a per-image view choice. A toggle made for one image
+  // must not force unrelated tag captions into the prose editor.
+  const naturalModes=S.cap.studioNaturalModes||
+    (S.cap.studioNaturalModes=new Map());
+  const naturalMode=naturalModes.has(current.path)?
+    naturalModes.get(current.path):(captionMode==="prose");
   const naturalCheckbox=el("input",{type:"checkbox",class:"studio-natural-check",
     "aria-label":"Show natural-language caption"});
   naturalCheckbox.checked=naturalMode;
   naturalCheckbox.addEventListener("change",()=>{
-    S.cap.studioNaturalMode=naturalCheckbox.checked;
+    naturalModes.set(current.path,naturalCheckbox.checked);
     if(naturalCheckbox.checked)S.cap.studioDock="all";
     renderCaptions();
     if(naturalCheckbox.checked)
@@ -19548,6 +19985,9 @@ function renderCaptionStudio(host,items,ext){
     queueAutosave(true);
     redraw();
   };
+  // Count the full caption with the selected model's real tokenizer.
+  // Requests are debounced and cached across image changes; no whitespace
+  // estimate is substituted if a model tokenizer is unavailable.
   const word=el("div",{class:"field-hint studio-caption-token-count",
     text:"Tokens: …","aria-live":"polite"});
   const tokenCache=S.cap.studioCaptionTokenCache||
@@ -19558,7 +19998,7 @@ function renderCaptionStudio(host,items,ext){
   const showTokenCount=count=>{
     const valid=Number.isInteger(count)&&count>=0;
     word.textContent=valid?count+" tokens":"Tokens: —";
-    word.classList.remove("studio-token-over-limit");
+    word.classList.toggle("studio-token-over-limit",valid&&count>75);
     if(valid)word.removeAttribute("title");
   };
   const refreshTokenCount=()=>{
@@ -19662,9 +20102,8 @@ function renderCaptionStudio(host,items,ext){
     const removing=parts.filter(tag=>picked.has(tag.toLowerCase()));
     if(!removing.length)return;
     if(!(await captionConfirmRemoval({
-      title:"Remove "+removing.length+" tag"+(removing.length===1?"":"s")+" from image?",
-      detail:"Remove these tags from "+current.name+". Other images and their captions are unchanged. You can undo the edit.",
-      items:removing,confirmLabel:"Remove "+(removing.length===1?"tag":"tags")
+      detail:"This can be undone.",...captionTagRemovalConfirmation(removing,[ta.value]),
+      compact:true,confirmLabel:"Remove"
     })))return;
     ta.value=studioCompose(ta.value,parts.filter(t=>!picked.has(t.toLowerCase())),"tags");
     for(const tag of picked)imageTagPicked.delete(tag);
@@ -19688,11 +20127,11 @@ function renderCaptionStudio(host,items,ext){
       S.cap.studioTagFocus="image";
       syncImageTagSelection(before);
     }
-    document.querySelectorAll(".studio-tag-context-menu").forEach(n=>n.remove());
+    closeImageMenu();
     const menu=el("div",{class:"studio-image-context-menu studio-tag-context-menu",role:"menu"});
-    const menuAction=(name,fn,disabled=false)=>menu.append(el("button",{
-      type:"button",role:"menuitem",text:name,disabled,
-      onclick:()=>{menu.remove();fn();}}));
+    const menuAction=(name,fn,disabled=false)=>menu.append(studioActionLabel(el("button",{
+      type:"button",role:"menuitem",disabled,class:"studio-context-action",
+      onclick:()=>{menu.remove();fn();}}),name));
     const separator=()=>menu.append(el("div",{class:"studio-context-rule",role:"separator"}));
     menuAction("Add to Filter",()=>filterByTag(tag,"and"));
     menuAction("Exclude from Filter",()=>filterByTag(tag,"not"));
@@ -19702,19 +20141,10 @@ function renderCaptionStudio(host,items,ext){
     menuAction('Remove "'+tag+'"',()=>void removePickedTags(tag),!editable);
     // Delete Tag operates on highlighted Image Tags only; selecting every
     // tag clears this image's tag line, not any other image's captions.
-    menuAction("Delete Tag",removePickedTags,!editable);
+    menuAction(imageTagPicked.size>1?"Remove Selected Tags":"Remove Tag",()=>void removePickedTags(),!editable);
     separator();
     studioTagColorMenu(menu,tag,categoryState,renderCaptions);
-    document.body.append(menu);
-    const bounds=menu.getBoundingClientRect();
-    menu.style.left=Math.max(6,Math.min(event.clientX,window.innerWidth-bounds.width-8))+"px";
-    menu.style.top=Math.max(6,Math.min(event.clientY,window.innerHeight-bounds.height-8))+"px";
-    const dismiss=e=>{
-      if(!menu.isConnected){document.removeEventListener("pointerdown",dismiss,true);return;}
-      if(menu.contains(e.target))return;
-      menu.remove();document.removeEventListener("pointerdown",dismiss,true);
-    };
-    document.addEventListener("pointerdown",dismiss,true);
+    studioMountContextMenu(menu,event);
   };
   tags.addEventListener("keydown",e=>{
     // Don't turn Backspace/Delete inside the inline rename input into a
@@ -19819,13 +20249,13 @@ function renderCaptionStudio(host,items,ext){
   const canEditPicture=!locked&&!!current.size&&
     /\.(png|jpe?g|webp|bmp|avif|jxl)$/i.test(current.name);
   const pictureActions=el("div",{class:"studio-image-toolbar","aria-label":"Image tools"});
-  const removeButton=btn("Remove",()=>void selectInlineTool("remove"));
+  const removeButton=btn("Erase",()=>void selectInlineTool("remove"));
   const cropButton=btn("Crop",()=>void selectInlineTool("crop"));
   removeButton.title="Paint over the area to remove · click again to exit (J)";
   cropButton.title="Drag a crop rectangle · click again to exit (C)";
   removeButton.disabled=cropButton.disabled=!canEditPicture;
   const sizeInput=el("input",{type:"range",min:"2",max:"400",step:"1",
-    "aria-label":"Remove brush size",title:"Remove brush size ([ / ])"});
+    "aria-label":"Erase brush size",title:"Erase brush size ([ / ])"});
   sizeInput.value=$("meSize").value;
   const sizeValue=el("span",{class:"studio-image-size-value",text:sizeInput.value+" px"});
   const sizeLabel=el("label",{class:"studio-image-brush-size"},
@@ -19840,7 +20270,7 @@ function renderCaptionStudio(host,items,ext){
   const applyImage=btn("Apply",async()=>{
     if(!S.cap.imageEditing?.inline||S.cap.imageEditing.path!==current.path)return;
     const m=meState(),was=m.tool;
-    if(m.stepBusy)return;
+    if(m.stepBusy||studioHistory().busy)return;
     if(was==="remove"&&!m.rmDirty){say("Paint the area to remove first.");return;}
     if(was==="crop"&&meCropWhole()){say("Drag a crop box before applying.");return;}
     try{
@@ -19857,36 +20287,26 @@ function renderCaptionStudio(host,items,ext){
   });
   applyImage.hidden=true;
   applyImage.classList.add("studio-image-apply","btn-primary");
-  applyImage.title="Apply the current Remove or Crop operation (Enter)";
-  const goBack=btn("Undo",async()=>{
+  applyImage.title="Apply the current Erase or Crop operation (Enter)";
+  const travelPictureHistory=async(direction)=>{
+    const backward=direction==="undo";
     try{
-      const latest=studioHistory().past.at(-1);
-      if(latest?.entry.kind==="image"){
-        if(S.cap.imageEditing?.inline&&meState().undo.length)
-          await meRestore(meState().undo,meState().redo);
-        else await studioTravel("undo");
-      }else if(S.cap.imageEditing?.inline&&meState().undo.length){
-        await meRestore(meState().undo,meState().redo);
-      }else if(latest&&!hist.past.length){
-        await studioTravel("undo");
-      }else historyStep("undo");
-    }catch(e){say("Undo failed: "+e.message);}
-  });
+      if(studioHistory().busy)return;
+      if(S.cap.imageEditing?.inline&&await mePendingTravel(direction))return;
+      const latest=(backward?studioHistory().past:studioHistory().future).at(-1);
+      // Unsaved caption drafts are local. Once a caption or picture has
+      // committed, the chronological dataset history is authoritative.
+      if(!S.cap.imageEditing?.inline&&drafts.has(current.path)&&
+          (backward?hist.past:hist.future).length){
+        historyStep(direction);return;
+      }
+      if(latest){await studioTravel(direction);return;}
+      if(!S.cap.imageEditing?.inline)historyStep(direction);
+    }catch(e){say((backward?"Undo":"Redo")+" failed: "+e.message);}
+  };
+  const goBack=btn("Undo",()=>void travelPictureHistory("undo"));
   goBack.classList.add("studio-image-undo");
-  const goForward=btn("Redo",async()=>{
-    try{
-      const latest=studioHistory().future.at(-1);
-      if(latest?.entry.kind==="image"){
-        if(S.cap.imageEditing?.inline&&meState().redo.length)
-          await meRestore(meState().redo,meState().undo);
-        else await studioTravel("redo");
-      }else if(S.cap.imageEditing?.inline&&meState().redo.length){
-        await meRestore(meState().redo,meState().undo);
-      }else if(latest&&!hist.future.length){
-        await studioTravel("redo");
-      }else historyStep("redo");
-    }catch(e){say("Redo failed: "+e.message);}
-  });
+  const goForward=btn("Redo",()=>void travelPictureHistory("redo"));
   goForward.classList.add("studio-image-redo");
   const refreshInlineButtons=()=>{
     if(!pictureActions.isConnected)return;
@@ -19905,13 +20325,13 @@ function renderCaptionStudio(host,items,ext){
     }else if(tool==="crop")applyImage.disabled=!!meState().stepBusy;
   };
   const selectInlineTool=async(tool)=>{
-    if(meState().stepBusy||meState().samBusy){
+    if(meState().stepBusy||meState().samBusy||studioHistory().busy){
       say("Finish the current image operation first.");return;
     }
     if(!canEditPicture){say(locked?"Unlock this reviewed image to edit it.":"Select a still image to edit.");return;}
     if(S.cap.imageEditing?.inline&&S.cap.imageEditing.path===current.path&&meState().tool===tool){
       if(tool==="remove"&&meState().rmDirty){
-        if(!confirm("Leave Remove mode? Your red removal area will be saved as a watermark mask, not applied to the picture."))return;
+        if(!confirm("Leave Erase mode? Your red removal area will be saved as a watermark mask, not applied to the picture."))return;
       }
       await captionImageClose();
       return;
@@ -19919,6 +20339,7 @@ function renderCaptionStudio(host,items,ext){
     try{await captionImageOpen(current,tool);refreshInlineButtons();}
     catch(e){say(e.message);}
   };
+  for(const [button,label] of [[removeButton,"Erase"],[cropButton,"Crop"],[goBack,"Undo"],[goForward,"Redo"]])studioActionLabel(button,label);
   pictureActions.append(removeButton,cropButton,goBack,goForward,sizeLabel,applyImage);
   S.cap.inlineRefreshControls=refreshInlineButtons;
   // When an image is re-rendered after saving, the tool strip keeps the same
@@ -19962,7 +20383,7 @@ function renderCaptionStudio(host,items,ext){
     el("div",{class:"studio-preview"},captionStageMediaFor(current)),
     ta,word,
     pictureActions,note);
-  const newTag=el("input",{placeholder:"Add tag · Enter to save",type:"text",
+  const newTag=el("input",{placeholder:"Add Tag",type:"text",
     class:"w-path",autocomplete:"off","aria-label":"Add image tag"});
   newTag.disabled=captionMode==="prose"||locked;
   // TagBench 1.2: freeform description follows tags on the first line.
@@ -19977,11 +20398,14 @@ function renderCaptionStudio(host,items,ext){
     if(!tag)return;
     ta.value=editorCompose(studioUnique([...studioTokens(ta.value,captionMode),tag]));
     newTag.value="";
+    tintTagField(newTag);
+    decoratedAdd.sync();
     remember(true);redraw();
   };
   const tagSuggestionList=el("div",{class:"studio-add-tag-suggestions",
     role:"listbox","aria-label":"Suggested tags",hidden:true});
-  const tagInputArea=el("div",{class:"studio-add-tag-input"},newTag,tagSuggestionList);
+  const decoratedAdd=decorateStudioField(newTag,"add","Clear new tag");
+  const tagInputArea=el("div",{class:"studio-add-tag-input"},decoratedAdd.wrap,tagSuggestionList);
   right.append(
     el("div",{class:"studio-image-tags-heading"},
       el("strong",{text:"Image Tags"}),naturalToggle),
@@ -20060,6 +20484,7 @@ function renderCaptionStudio(host,items,ext){
         id:"studio-add-tag-option-"+i,
         class:"studio-add-tag-suggestion",text:tag+" ("+count+")",
         "aria-label":"Add tag "+tag});
+      option.style.setProperty("--studio-tag-color",CaptionStudioViz.colorForTag(tag,categoryState));
       option.addEventListener("click",()=>chooseSuggestion(tag));
       fragment.append(option);
     });
@@ -20076,7 +20501,7 @@ function renderCaptionStudio(host,items,ext){
       updateSuggestions();
     });
   };
-  newTag.addEventListener("input",scheduleSuggestions);
+  newTag.addEventListener("input",()=>{tintTagField(newTag);scheduleSuggestions();});
   newTag.addEventListener("focus",scheduleSuggestions);
   newTag.addEventListener("blur",()=>{
     // Let pointer-based suggestion selection finish before dismissing.
@@ -20152,10 +20577,12 @@ function renderCaptionStudio(host,items,ext){
   // TagBench All Tags is a compact, searchable vertical list; categories do not
   // occupy an extra select control on every row. Keep category assignment via
   // context menus and the existing category manager.
-  const index=el("ul",{class:"studio-tag-index studio-tag-list",role:"list","aria-label":"All Tags"});
+  const index=el("ul",{class:"studio-tag-index studio-tag-list is-windowed",role:"list","aria-label":"All Tags"});
   const indexSearch=el("input",{type:"search",class:"studio-tag-search w-path",
-    placeholder:"Search Tags","aria-label":"Search Tags"});
+    placeholder:"Search All Tags","aria-label":"Search All Tags"});
   indexSearch.value=S.cap.studioIndexSearch||"";
+  tintTagField(indexSearch);
+  indexSearch.addEventListener("input",()=>tintTagField(indexSearch));
   const tagCount=el("div",{class:"studio-tag-count field-hint"});
   const selectionState=S.cap.studioPickedTags||(S.cap.studioPickedTags=new Set());
   const syncAllTagSelection=()=>{
@@ -20164,7 +20591,16 @@ function renderCaptionStudio(host,items,ext){
       button.setAttribute("aria-pressed","false");
     }
   };
-  let pendingTagClick=null;
+  let pendingTagClick=null,pendingTagFilter=null;
+  const commitTagFilter=()=>{
+    if(pendingTagClick)clearTimeout(pendingTagClick);
+    pendingTagClick=null;
+    if(pendingTagFilter===null)return false;
+    const exact=JSON.stringify(pendingTagFilter);pendingTagFilter=null;
+    S.cap.studioQuery=S.cap.studioQuery===exact?"":exact;
+    S.cap.page=0;S.cap.studioThumbScrollTop=0;
+    return true;
+  };
   let tagEditing=null;
   const beginTagRename=(row,tag)=>{
     if(tagEditing)return;
@@ -20173,7 +20609,7 @@ function renderCaptionStudio(host,items,ext){
       "aria-label":"Edit tag "+tag+" throughout the dataset",
       title:"Enter or click away to save · Escape or empty input to cancel"});
     row.replaceChildren(entry);
-    tagEditing={old:tag,entry};
+    tagEditing={old:tag,entry,row};
     let canceled=false,finished=false;
     const restore=()=>{
       // Keep the existing row, its listeners, selection, and the user's scroll
@@ -20203,7 +20639,7 @@ function renderCaptionStudio(host,items,ext){
       // Tags index. Do not rebuild a detached index after the API resolves.
     };
     entry.addEventListener("keydown",e=>{
-      if(e.key==="Enter"){e.preventDefault();e.stopPropagation();entry.blur();}
+      if(e.key==="Enter"&&!e.isComposing){e.preventDefault();e.stopPropagation();if(!e.repeat)entry.blur();}
       if(e.key==="Escape"){
         canceled=true;e.preventDefault();e.stopPropagation();entry.blur();
       }
@@ -20226,113 +20662,135 @@ function renderCaptionStudio(host,items,ext){
       }
     }
     S.cap.studioTagFocus="all";
-    document.querySelectorAll(".studio-tag-context-menu").forEach(n=>n.remove());
+    closeImageMenu();
     const menu=el("div",{class:"studio-image-context-menu studio-tag-context-menu",role:"menu"});
-    const addAction=(name,fn)=>menu.append(el("button",{type:"button",role:"menuitem",text:name,
-      onclick:()=>{menu.remove();fn();}}));
+    const addAction=(name,fn)=>menu.append(studioActionLabel(el("button",{type:"button",role:"menuitem",class:"studio-context-action",
+      onclick:()=>{menu.remove();fn();}}),name));
     const separator=()=>menu.append(el("div",{class:"studio-context-rule",role:"separator"}));
     addAction("Add to Filter",()=>filterByTag(tag,"and"));
     addAction("Exclude from Filter",()=>filterByTag(tag,"not"));
     addAction("Add to Filter (OR)",()=>filterByTag(tag,"or"));
     separator();
     addAction('Remove "'+tag+'"',()=>void apply("remove",tag,selection.size?"selection":"image"));
-    addAction("Delete Tag",()=>void deletePickedTags(tag));
+    addAction(selectionState.size>1?"Remove Selected Tags":"Remove Tag",()=>void deletePickedTags(tag));
     separator();
     studioTagColorMenu(menu,tag,categoryState,renderCaptions);
-    document.body.append(menu);
-    const rect=menu.getBoundingClientRect();
-    menu.style.left=Math.max(6,Math.min(e.clientX,window.innerWidth-rect.width-8))+"px";
-    menu.style.top=Math.max(6,Math.min(e.clientY,window.innerHeight-rect.height-8))+"px";
-    const dismiss=event=>{
-      if(!menu.contains(event.target)){menu.remove();document.removeEventListener("pointerdown",dismiss,true);}
-    };
-    document.addEventListener("pointerdown",dismiss,true);
+    studioMountContextMenu(menu,e);
   };
-  // Keep All Tags fully browsable without mounting thousands of rows on each
-  // image selection. Only rows near the scroll position cost DOM memory.
-  let matchedTagRows=[],renderedTagRows=0;
-  const tagBatchSize=80;
-  const appendTagRows=()=>{
-    if(renderedTagRows>=matchedTagRows.length)return;
-    const fragment=document.createDocumentFragment();
-    const end=Math.min(matchedTagRows.length,renderedTagRows+tagBatchSize);
-    for(const [tag,n] of matchedTagRows.slice(renderedTagRows,end)){
-      const category=categoryState.tags[tag]||"";
-      const row=el("li",{class:"studio-tag-list-item"});
-      const selected=selectionState.has(tag);
-      const tagBtn=el("button",{class:"studio-index-tag"+(selected?" is-picked":""),
-        type:"button",text:tag+" ("+n+")",title:"Click to filter images · Ctrl-click to select · Double-click to edit spelling · Right-click for tag actions",
-        "data-tag":tag,
-        "aria-pressed":selected?"true":"false"});
-      tagBtn.style.setProperty("--studio-tag-color",CaptionStudioViz.colorForTag(tag,categoryState));
-      tagBtn.addEventListener("click",e=>{
-        S.cap.studioTagFocus="all";
-        if(e.detail>1)return;
-        if(e.ctrlKey||e.metaKey){
-          selectionState.has(tag)?selectionState.delete(tag):selectionState.add(tag);
-          tagBtn.classList.toggle("is-picked",selectionState.has(tag));
-          tagBtn.setAttribute("aria-pressed",String(selectionState.has(tag)));
-          return;
-        }
-        // Plain clicks filter; only Ctrl/Cmd-click is a tag selection.
-        selectionState.clear();
-        syncAllTagSelection();
-        S.cap.studioTagFocus=null;
-        if(pendingTagClick)clearTimeout(pendingTagClick);
-        pendingTagClick=setTimeout(()=>{
-          pendingTagClick=null;
-          const exact=JSON.stringify(tag);
-          S.cap.studioQuery=S.cap.studioQuery===exact?"":exact;
-          S.cap.page=0;renderCaptions();
-        },260);
-      });
-      tagBtn.addEventListener("dblclick",e=>{
-        e.preventDefault();
-        if(pendingTagClick){clearTimeout(pendingTagClick);pendingTagClick=null;}
-        beginTagRename(row,tag);
-      });
-      tagBtn.addEventListener("contextmenu",e=>openTagActions(e,tag,row));
-      row.append(tagBtn);fragment.append(row);
+  // True virtualization: preserve the complete scroll extent using two
+  // size-contained spacers, recycling only rows near the visible viewport.
+  let matchedTagRows=[],tagRowHeight=29,tagWindowFrame=0,tagQueryFrame=0,tagResizeObserver=null;
+  let displayedTagQuery=null;
+  const mountedTags=new Map();
+  const tagTop=el("li",{class:"studio-tag-spacer",role:"presentation","aria-hidden":"true"});
+  const tagBottom=el("li",{class:"studio-tag-spacer",role:"presentation","aria-hidden":"true"});
+  index.append(tagTop,tagBottom);
+  const createTagRow=position=>{
+    const [tag,n]=matchedTagRows[position];
+    const row=el("li",{class:"studio-tag-list-item",role:"listitem",
+      "aria-setsize":String(matchedTagRows.length),"aria-posinset":String(position+1)});
+    row.style.height=tagRowHeight+"px";
+    const selected=selectionState.has(tag);
+    const tagBtn=el("button",{class:"studio-index-tag"+(selected?" is-picked":""),
+      type:"button",text:tag+" ("+n+")",title:"Click to filter images · Ctrl-click to select · Double-click to edit spelling · Right-click for tag actions",
+      "data-tag":tag,
+      "aria-pressed":selected?"true":"false"});
+    tagBtn.style.setProperty("--studio-tag-color",CaptionStudioViz.colorForTag(tag,categoryState));
+    tagBtn.addEventListener("click",e=>{
+      S.cap.studioTagFocus="all";
+      if(e.detail>1)return;
+      if(e.ctrlKey||e.metaKey){
+        selectionState.has(tag)?selectionState.delete(tag):selectionState.add(tag);
+        tagBtn.classList.toggle("is-picked",selectionState.has(tag));
+        tagBtn.setAttribute("aria-pressed",String(selectionState.has(tag)));
+        return;
+      }
+      // Plain clicks filter; only Ctrl/Cmd-click is a tag selection.
+      selectionState.clear();
+      syncAllTagSelection();
+      S.cap.studioTagFocus=null;
+      if(pendingTagClick)clearTimeout(pendingTagClick);
+      pendingTagFilter=tag;
+      pendingTagClick=setTimeout(()=>{
+        if(commitTagFilter())renderCaptions();
+      },260);
+    });
+    tagBtn.addEventListener("dblclick",e=>{
+      e.preventDefault();
+      if(pendingTagClick){clearTimeout(pendingTagClick);pendingTagClick=null;}
+      pendingTagFilter=null;
+      beginTagRename(row,tag);
+    });
+    tagBtn.addEventListener("contextmenu",e=>openTagActions(e,tag,row));
+    row.append(tagBtn);
+    return row;
+  };
+  const paintTagWindow=()=>{
+    // Before attachment, seed a small first window. Once visible, its actual
+    // height drives the range; never let spacer height become viewport height.
+    if(index.isConnected&&(!index.clientWidth||!index.clientHeight))return;
+    if(index.isConnected){
+      const font=parseFloat(getComputedStyle(index).getPropertyValue("--caption-settings-font"))||13;
+      const height=Math.max(20,Math.ceil(font*1.4+10));
+      if(height!==tagRowHeight){
+        const anchor=index.scrollTop/tagRowHeight;
+        tagRowHeight=height;
+        for(const row of mountedTags.values())row.style.height=height+"px";
+        tagBottom.style.height=matchedTagRows.length*height+"px";
+        index.scrollTop=anchor*height;
+      }
     }
-    index.append(fragment);
-    renderedTagRows=end;
+    const viewport=index.isConnected?Math.min(index.clientHeight,window.innerHeight||index.clientHeight):450;
+    const [start,end]=CaptionThumbRail.fixedWindow(matchedTagRows.length,index.scrollTop,viewport,tagRowHeight,8);
+    if(tagEditing){
+      const position=Number(tagEditing.row.getAttribute("aria-posinset"))-1;
+      if(position<start||position>=end){
+        // Inline rename retains the same click-away/blur save behavior.
+        tagEditing.entry.blur();
+        if(tagEditing)return;
+      }
+    }
+    CaptionThumbRail.reconcile(index,mountedTags,start,end,createTagRow,tagBottom);
+    tagTop.style.height=start*tagRowHeight+"px";
+    tagBottom.style.height=(matchedTagRows.length-end)*tagRowHeight+"px";
+    index.dataset.rendered=String(mountedTags.size);
   };
-  let displayedTagQuery=null,tagQueryFrame=0;
+  const queueTagWindow=()=>{
+    if(tagWindowFrame)return;
+    tagWindowFrame=requestAnimationFrame(()=>{
+      tagWindowFrame=0;if(index.isConnected)paintTagWindow();
+    });
+  };
   const tagRows=()=>{
     if(!index.isConnected&&displayedTagQuery!==null)return;
     const search=indexSearch.value.trim().toLocaleLowerCase();
     if(search===displayedTagQuery)return;
+    if(tagEditing){tagEditing.entry.blur();if(tagEditing)return;}
     displayedTagQuery=search;
     S.cap.studioIndexSearch=indexSearch.value;
     matchedTagRows=CaptionStudioTags.findTagMatches(searchableSorted,search);
-    renderedTagRows=0;
-    index.replaceChildren();
+    for(const row of mountedTags.values())row.remove();
+    mountedTags.clear();
     index.scrollTop=0;
-    appendTagRows();
+    paintTagWindow();
     tagCount.textContent=matchedTagRows.length+" / "+sorted.length+" Tags";
   };
   const scheduleTagRows=()=>{
     S.cap.studioIndexSearch=indexSearch.value;
     if(tagQueryFrame)return;
     tagQueryFrame=requestAnimationFrame(()=>{
-      tagQueryFrame=0;
-      tagRows();
+      tagQueryFrame=0;tagRows();
     });
   };
   stabilizeTagScroll(index);
-  let tagScrollLoadPending=false;
-  index.addEventListener("scroll",()=>{
-    if(tagScrollLoadPending)return;
-    tagScrollLoadPending=true;
-    requestAnimationFrame(()=>{
-      tagScrollLoadPending=false;
-      if(!index.isConnected)return;
-      if(index.scrollTop+index.clientHeight>=index.scrollHeight-520)
-        appendTagRows();
-    });
-  },{passive:true});
+  index.addEventListener("scroll",queueTagWindow,{passive:true});
+  if(typeof ResizeObserver!=="undefined"){
+    tagResizeObserver=new ResizeObserver(queueTagWindow);
+    tagResizeObserver.observe(index);
+  }
   indexSearch.addEventListener("input",scheduleTagRows);
   tagRows();
+  queueTagWindow();
   const indexMode=el("select",{class:"w-combo",title:"Explore tag frequencies and co-occurrences"});
   [["list","Tag list"],["waterfall","Frequency waterfall"],["constellation","Tag constellation"]]
     .forEach(([value,label])=>indexMode.append(el("option",{value,text:label})));
@@ -20356,7 +20814,8 @@ function renderCaptionStudio(host,items,ext){
     const url=URL.createObjectURL(new Blob([txt],{type:"text/plain;charset=utf-8"}));
     const a=document.createElement("a");a.href=url;a.download="fizgig_captions.txt";a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
   });
-  right.append(el("div",{class:"studio-tag-search-wrap"},indexSearch),
+  right.append(el("div",{class:"studio-tag-search-wrap"},
+    decorateStudioField(indexSearch,"search","Clear tag search").wrap),
     el("div",{class:"studio-tag-sort"},sortSelect,sortDirection),
     explore,tagCount);
   drawExplore();
@@ -20370,27 +20829,31 @@ function renderCaptionStudio(host,items,ext){
     if(mode==="rename"&&(!newTag||!newTag.trim()))return false;
     const affected=scope==="all"?S.cap.items:scope==="image"?[current]:
       selection.size?S.cap.items.filter(it=>selection.has(it.path)):[current];
-    if(affected.some(it=>drafts.has(it.path)&&drafts.get(it.path)!==it.caption)){
-      alert("Save your unsaved caption drafts before a bulk tag operation.");return;
+    const {changes,blockedDraft,locked:lockedCount}=captionBulkTagChanges(
+      affected,mode,old,newTag,drafts,S.cap.studioReviewed);
+    const notice=(title,detail)=>captionConfirmRemoval({title,detail,confirmLabel:"Done",informational:true});
+    if(blockedDraft){
+      await notice("Unsaved caption changes","Save the affected caption drafts before editing these tags.");
+      return false;
     }
-    if(mode!=="remove"&&!confirm("Apply "+mode+" tag to "+affected.length+" caption(s)?"))return false;
-    const changes=[];
-    for(const it of affected){
-      if(S.cap.studioReviewed?.has(it.path)||studioCaptionMode(it)==="prose")continue;
-      const source=studioTokens(it.caption,"tags");
-      const target=mode==="remove"?source.filter(t=>t.toLowerCase()!==old.trim().toLowerCase()):
-        mode==="rename"?source.map(t=>t.toLowerCase()===old.trim().toLowerCase()?newTag.trim():t):[...source,old.trim()];
-      const after=studioCompose(it.caption,studioUnique(target),"tags");
-      if(after!==it.caption)changes.push({folder:capItemFolder(it),name:capItemName(it),path:it.path,
-        before:it.caption,after});
+    if(!changes.length){
+      await notice("No editable captions match",lockedCount?
+        lockedCount+" reviewed image"+(lockedCount===1?" is":"s are")+" locked and will not be changed.":
+        "No images require this tag change.");
+      return false;
     }
-    if(!changes.length){say("No editable captions match.");return false;}
-    if(changes.length>1000){say("Too many changes for one atomic batch. Limit the selection to 1000 images.");return false;}
-    if(mode==="remove"&&!(await captionConfirmRemoval({
-      title:"Remove tag from "+changes.length+" image"+(changes.length===1?"":"s")+"?",
-      detail:'Remove "'+old.trim()+'" from '+changes.length+' editable caption'+(changes.length===1?"":"s")+
-        (scope==="all"?" across the dataset?":" in the selected scope?")+" This can be undone.",
-      items:[old.trim()],confirmLabel:"Remove tag"
+    if(changes.length>1000){
+      await notice("Too many affected images",changes.length+" images match. One atomic tag edit supports up to 1000 images.");
+      return false;
+    }
+    const title=mode==="rename"?captionTagRenameTitle(old.trim(),newTag.trim(),changes.length):
+      mode==="remove"?captionTagRemovalTitle([old.trim()],changes.length):
+      "Add “"+old.trim()+"” to "+changes.length+" image"+(changes.length===1?"":"s")+"?";
+    const detail="This can be undone."+(lockedCount?
+      " "+lockedCount+" reviewed image"+(lockedCount===1?" will":"s will")+" be skipped.":"");
+    if(!(await captionConfirmRemoval({
+      title,detail,compact:true,confirmLabel:mode==="rename"?"Rename":mode==="remove"?"Remove":"Add",
+      destructive:mode==="remove"
     })))return false;
     try{
       await api("/api/captions/batch_edit",{ext,edits:changes.map(c=>({
@@ -20403,7 +20866,7 @@ function renderCaptionStudio(host,items,ext){
       const n=$("captionsGrid").querySelector(".studio-bulk-note");
       if(n)n.textContent=changes.length+" captions updated · one undo restores the group";
       return true;
-    }catch(e){say(e.message);alert("Tag edit failed: "+e.message);return false;}
+    }catch(e){say(e.message);await notice("Tag edit failed",e.message);return false;}
   };
   // Undo/Redo remain beside Edit image/crop and on Ctrl+Z/Ctrl+Y.
   // The Edit Tags dropdown is reserved for the four TagBench editing actions.
@@ -20467,16 +20930,9 @@ function renderCaptionStudio(host,items,ext){
   // Menu items are appended below, once the Find & Replace dialog exists.
   // One compact status, with detailed diagnostics available on demand.
   // Keep the long live-update explanation out of the image workspace.
-  const liveStatus=el("details",{class:"studio-live-status studio-workspace-status",
-    id:"studioLiveStatus"});
-  const liveLabel=el("span",{class:"studio-status-label",text:"Saved"});
-  const liveSummary=el("summary",{"aria-label":"Dataset save and training status"},
-    el("span",{class:"studio-status-dot","aria-hidden":"true"}),liveLabel);
-  const liveDetail=el("div",{class:"studio-status-detail"});
-  liveStatus.append(liveSummary,liveDetail);
   const datasetPaths=new Set(S.cap.items.map(it=>it.path));
   const refreshStatus=()=>{
-    if(!liveStatus.isConnected)return;
+    if(!host.contains(layout))return;
     const status=S.cap.liveStatus;
     const pending=(Number(status?.pending_image_count)||0)+
       (Number(status?.pending_caption_count)||0);
@@ -20500,14 +20956,11 @@ function renderCaptionStudio(host,items,ext){
     }else if(pending){
       state="pending";label="Pending next epoch";
     }
-    liveStatus.dataset.state=state;
-    liveLabel.textContent=label;
     const details=studioLiveSummary(status);
-    liveDetail.textContent=failedTask?
+    captionStarStatus(state,label,failedTask?
       "Caption save failed for "+failedTask.name+
       "; the local draft is preserved and will retry. "+
-      failedTask.lastError.message+" "+details:details;
-    liveSummary.title=details;
+      failedTask.lastError.message+" "+details:details);
   };
   S.cap.studioStatusRefresh=refreshStatus;
   // Refresh once mounted; autosave and live-status polling use this callback.
@@ -20572,8 +21025,23 @@ function renderCaptionStudio(host,items,ext){
   const tagIndexPane=el("section",{class:"studio-tag-index-pane"});
   const imageStage=el("section",{class:"studio-image-stage"});
   const preview=center.querySelector(".studio-preview");
-  if(preview)imageStage.append(preview);
+  if(preview){
+    imageStage.append(preview);
+    // Normal preview has an image-focused right-click menu. When Remove or
+    // Crop takes over the stage, right-click belongs to the editor canvas
+    // (e.g. its brush erase), so never intercept it.
+    if(/\.(png|jpe?g|webp|bmp|avif|jxl|gif|tiff?)$/i.test(current.name))
+      preview.addEventListener("contextmenu",e=>{
+        if(S.cap.imageEditing?.inline||!e.target.closest("img"))return;
+        openImageMenu(e,current,{preview:true});
+      });
+  }
   const stepImage=delta=>{
+    if(S.cap.imageEditing?.inline){
+      const m=meState();
+      if(m.stepBusy||m.applyPreparing||m.samBusy||m.wmBusy||m.saveTask||
+         S.cap.inlineOpenTask||S.cap.imageClosing||studioHistory().busy)return;
+    }
     // Waterfall clicks update the live path without remounting the stage.
     const activePath=S.cap.studioPath||current.path;
     const idx=items.findIndex(i=>i.path===activePath);
@@ -20603,6 +21071,9 @@ function renderCaptionStudio(host,items,ext){
   while(right.firstChild)tagIndexPane.append(right.firstChild);
   while(center.firstChild)editorPane.append(center.firstChild);
   editorPane.querySelector(".studio-caption-head")?.remove();
+  // The token readout is the bottom-most line of the Image Tags section,
+  // above the section boundary, including while an autosave note is visible.
+  editorPane.append(word);
   // There is no separate Tag settings & categories section. Tag colors are
   // edited from the tag context menu and applied to all visualizations.
   if(naturalMode){
@@ -20629,11 +21100,11 @@ function renderCaptionStudio(host,items,ext){
     showAi.setAttribute("aria-selected",String(S.cap.studioDock==="ai"));
   };
   const showAll=btn("All Tags",()=>{
-    if(naturalMode){S.cap.studioNaturalMode=false;S.cap.studioDock="all";renderCaptions();}
+    if(naturalMode){naturalModes.set(current.path,false);S.cap.studioDock="all";renderCaptions();}
     else showTabs("all");
   });
   const showAi=btn("Auto-Captioner",()=>{
-    if(naturalMode){S.cap.studioNaturalMode=false;S.cap.studioDock="ai";renderCaptions();}
+    if(naturalMode){naturalModes.set(current.path,false);S.cap.studioDock="ai";renderCaptions();}
     else showTabs("ai");
   });
   showAll.setAttribute("role","tab");
@@ -20918,21 +21389,76 @@ function renderCaptionStudio(host,items,ext){
   document.addEventListener("keydown",S.cap.studioEditMenuDismiss);
   editMenu.querySelector("summary").setAttribute("aria-label","Edit Tags options");
   const toolsRow=el("div",{class:"studio-main-actions"});
-  const settingsBtn=btn("Settings",()=>captionWorkbenchSettingsOpen());
+  // Keep routine actions icon-only without losing their accessible labels.
+  const toolbarIcon=paths=>{
+    const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
+    for(const [name,value] of Object.entries({viewBox:"0 0 24 24",
+      width:"18",height:"18",fill:"none",stroke:"currentColor",
+      "stroke-width":"1.8","stroke-linecap":"round",
+      "stroke-linejoin":"round","aria-hidden":"true"}))svg.setAttribute(name,value);
+    for(const d of paths){
+      const path=document.createElementNS("http://www.w3.org/2000/svg","path");
+      path.setAttribute("d",d);svg.append(path);
+    }
+    return svg;
+  };
+  const toolbarMotion=()=>!window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const toolbarDelay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  const settingsBtn=btn("Settings",async()=>{
+    if(settingsBtn.classList.contains("is-opening-settings"))return;
+    if(toolbarMotion()){
+      settingsBtn.classList.add("is-opening-settings");
+      // Let the entire gear turn be visible before the modal blurs the toolbar.
+      await toolbarDelay(450);
+      settingsBtn.classList.remove("is-opening-settings");
+    }
+    if(settingsBtn.isConnected&&$("tab-captions")?.classList.contains("active"))
+      captionWorkbenchSettingsOpen();
+  });
+  settingsBtn.classList.add("studio-icon-action");
+  settingsBtn.setAttribute("aria-label","Settings");
+  settingsBtn.title="Settings";
+  settingsBtn.classList.add("studio-settings-action");
+  settingsBtn.replaceChildren(toolbarIcon([
+    "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6",
+    "M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.09a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.09a2 2 0 0 1 1 1.74v.5a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.09a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.09a2 2 0 0 0 2.73-.73l.22-.38a2 2 0 0 0-.73-2.73l-.15-.09a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.09a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"
+  ]));
   const refreshBtn=btn("Refresh",async()=>{
-    if(refreshBtn.disabled)return;
-    refreshBtn.disabled=true;
-    refreshBtn.textContent="Refreshing…";
+    if(S.cap.studioToolbarRefreshing)return;
+    S.cap.studioToolbarRefreshing=true;
+    const syncRefresh=button=>{
+      button.disabled=!!S.cap.studioToolbarRefreshing;
+      button.classList.toggle("is-refreshing",button.disabled);
+      if(button.disabled)button.setAttribute("aria-busy","true");
+      else button.removeAttribute("aria-busy");
+    };
+    syncRefresh(refreshBtn);
+    const minimum=toolbarMotion()?toolbarDelay(1000):Promise.resolve();
     try{
-      // Re-list from disk, including images manually restored from removed/.
-      // This must not move or restore files automatically.
+      // Paint the busy state before refreshing, and preserve it across remounts.
+      if(toolbarMotion())await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
       await loadCaptions();
     }catch(error){
       alert("Dataset refresh failed: "+error.message);
-      if(refreshBtn.isConnected){refreshBtn.disabled=false;refreshBtn.textContent="Refresh";}
+    }finally{
+      await minimum;
+      S.cap.studioToolbarRefreshing=false;
+      syncRefresh(refreshBtn);
+      document.querySelectorAll("#tab-captions .studio-refresh-action").forEach(syncRefresh);
     }
   });
+  refreshBtn.classList.add("studio-icon-action","studio-refresh-action");
+  if(S.cap.studioToolbarRefreshing){
+    refreshBtn.disabled=true;
+    refreshBtn.classList.add("is-refreshing");
+    refreshBtn.setAttribute("aria-busy","true");
+  }
   refreshBtn.title="Reload images and captions from the dataset folder";
+  refreshBtn.setAttribute("aria-label","Refresh dataset images and captions");
+  refreshBtn.replaceChildren(toolbarIcon([
+    "M20 11a8 8 0 0 0-14-5L4 8","M4 4v4h4",
+    "M4 13a8 8 0 0 0 14 5l2-2","M20 20v-4h-4"
+  ]));
   const existingWildcard=exportWildcard;
   const dupBtn=btn("Find Duplicate Images",()=>{
     document.querySelector(".caption-duplicates-backdrop")?.remove();
@@ -20976,29 +21502,125 @@ function renderCaptionStudio(host,items,ext){
     });
     dialog.focus({preventScroll:true});
   });
+  // Secondary tasks share one anchored menu, preserving their original callbacks.
+  const toolsMenu=el("details",{class:"studio-tools-menu"});
+  const toolsOptions=el("div",{class:"studio-tools-options"});
+  dupBtn.classList.add("studio-tools-action");
+  toolsOptions.append(dupBtn);
+  if(existingWildcard){
+    existingWildcard.classList.add("studio-tools-action");
+    toolsOptions.append(existingWildcard);
+  }
+  toolsMenu.append(el("summary",{text:"Tools",
+    title:"Find Duplicate Images or export caption wildcard"}),toolsOptions);
+  toolsOptions.addEventListener("click",event=>{
+    if(event.target.closest("button"))toolsMenu.open=false;
+  });
+  if(S.cap.studioToolsMenuDismiss){
+    document.removeEventListener("pointerdown",S.cap.studioToolsMenuDismiss);
+    document.removeEventListener("keydown",S.cap.studioToolsMenuDismiss);
+  }
+  S.cap.studioToolsMenuDismiss=event=>{
+    if(!toolsMenu.open)return;
+    if(event.type==="pointerdown"&&!toolsMenu.contains(event.target)){
+      toolsMenu.open=false;
+    }else if(event.type==="keydown"&&event.key==="Escape"){
+      toolsMenu.open=false;
+      toolsMenu.querySelector("summary")?.focus({preventScroll:true});
+      event.preventDefault();
+    }
+  };
+  document.addEventListener("pointerdown",S.cap.studioToolsMenuDismiss);
+  document.addEventListener("keydown",S.cap.studioToolsMenuDismiss);
+  toolsMenu.addEventListener("toggle",()=>{if(toolsMenu.open)editMenu.open=false;});
+  editMenu.addEventListener("toggle",()=>{if(editMenu.open)toolsMenu.open=false;});
+  if(typeof S.cap.studioWaterfallScale!=="number"){
+    try{S.cap.studioWaterfallScale=CaptionStudioViz.waterfallScale(localStorage.getItem("fizgig.caption.waterfall_scale"));}
+    catch(e){S.cap.studioWaterfallScale=100;}
+  }
+  const scaleInput=el("input",{type:"range",min:"50",max:"150",step:"10",
+    value:String(S.cap.studioWaterfallScale),"aria-label":"Waterfall image scale"});
+  const scaleIcon=()=>toolbarIcon(["M4 3h16a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1","M3 17l6-6 4 4 3-3 5 5","M15 7h.01"]);
+  const waterfallScaleControl=el("div",{class:"studio-waterfall-scale",hidden:true},
+    scaleIcon(),scaleInput,scaleIcon());
+  const updateScale=(value,persist=false)=>{
+    const scale=CaptionStudioViz.waterfallScale(value);
+    S.cap.studioWaterfallScale=scale;scaleInput.value=String(scale);
+    scaleInput.setAttribute("aria-valuetext",scale+"%");
+    scaleInput.title="Image scale: "+scale+"% · Double-click to reset";
+    fullStage.querySelector(".studio-tb-waterfall")?.setScale(scale);
+    if(persist)try{localStorage.setItem("fizgig.caption.waterfall_scale",String(scale));}catch(e){}
+  };
+  scaleInput.setAttribute("aria-valuetext",S.cap.studioWaterfallScale+"%");
+  scaleInput.title="Image scale: "+S.cap.studioWaterfallScale+"% · Double-click to reset";
+  scaleInput.addEventListener("input",()=>updateScale(scaleInput.value));
+  scaleInput.addEventListener("change",()=>updateScale(scaleInput.value,true));
+  scaleInput.addEventListener("dblclick",event=>{event.preventDefault();updateScale(100,true);});
   const actionBar=el("nav",{class:"studio-top-actions","aria-label":"Caption Workbench tools"},
-    settingsBtn,refreshBtn,editMenu,dupBtn);
-  if(existingWildcard)actionBar.append(existingWildcard);
+    settingsBtn,refreshBtn,editMenu,toolsMenu,waterfallScaleControl);
+  actionBar.addEventListener("click",event=>{
+    if(window.matchMedia("(prefers-reduced-motion: reduce)").matches)return;
+    const control=event.target.closest("button,summary,.studio-learning-toggle");
+    if(!control||!actionBar.contains(control)||control.disabled||
+        control.closest(".studio-bulk,.studio-tools-options"))return;
+    if(control===settingsBtn||control===refreshBtn||typeof control.animate!=="function")return;
+    control.animate([{transform:"scale(1)"},{transform:"scale(.96)"},{transform:"scale(1)"}],
+      {duration:180,easing:"ease-out"});
+  },true);
   // TagBench's Waterfall and Constellation replace the ENTIRE three-panel
   // stage. The normal Tags button restores the caption editor and lists.
   const fullStage=el("section",{class:"studio-tb-explore",hidden:true,
     "aria-label":"Caption Workbench visual explorer"});
   let mountedExploreView=null;
   let exploreGeneration=0;
+  const waterfallQuery=(state,peer=state.peer)=>{
+    const tags=[...new Set([...(state.branchTrail||[]),state.tag,...(peer?[peer]:[])])];
+    return tags.slice(1).reduce((query,t)=>CaptionStudioTags.addFilter(query,t),JSON.stringify(tags[0]));
+  };
+  const mapReturn=()=>{
+    const state=S.cap.studioConstellationReturn;
+    if(state){
+      S.cap.studioQuery=waterfallQuery(state,null);
+      S.cap.studioExploreNeedRedraw=true;
+    }
+    openView("constellation");
+  };
+  const returnToCollection=btn("← Back to map",mapReturn);
+  returnToCollection.classList.add("studio-tb-collection-return");
+  returnToCollection.hidden=true;
+  actionBar.prepend(returnToCollection);
   const clearExploreStage=()=>{
     ++exploreGeneration; // prevents stale worker results from mounting
     S.cap.studioGraphPending?.cancel?.();
     S.cap.studioGraphPending=null;
+    for(const tile of fullStage.querySelectorAll(".studio-tb-flow-tile"))
+      S.cap.studioLearningVisibility?.forget(tile);
     for(const child of fullStage.children)child.dispose?.();
     fullStage.replaceChildren();
+    actionBar.querySelector(".studio-waterfall-filter")?.remove();
     // Keep no invisible Waterfall or Constellation graph alive.
     S.cap.studioTagbenchGraph=null;
     mountedExploreView=null;
   };
+  const rememberConstellation=()=>{
+    if(mountedExploreView!=="constellation")return;
+    const network=fullStage.querySelector(".studio-tb-constellation");
+    const snapshot=network?.snapshotMap?.();
+    if(snapshot&&network.dataset.mapKey===captionMapKey()&&
+       snapshot.picked===(S.cap.studioExplorePickedTag||null)){
+      S.cap.studioConstellationRefresh={...snapshot,key:network.dataset.mapKey,
+        revision:network.mapRevision,items:network.mapItems};
+    }
+  };
   S.cap.studioStageDispose=()=>{
+    rememberConstellation();
     clearExploreStage();
     clearTimeout(prefetchTimer);
     S.cap.studioThumbObserver?.disconnect();
+    tagResizeObserver?.disconnect();
+    if(tagWindowFrame)cancelAnimationFrame(tagWindowFrame);
+    if(tagQueryFrame)cancelAnimationFrame(tagQueryFrame);
+    if(pendingTagClick)clearTimeout(pendingTagClick);
     S.cap.studioStageDispose=null;
   };
   const openView=(mode)=>{
@@ -21014,6 +21636,15 @@ function renderCaptionStudio(host,items,ext){
     // Reopening the already-mounted view must be a no-op. A dataset refresh
     // rebuilds the stage through renderCaptions, not through this button.
     if(mountedExploreView===view)return;
+    // Preserve the map before either direct navigation or a full rebuild.
+    rememberConstellation();
+    // A fast click on Waterfall must not discard the delayed single-click
+    // filter, nor mount a gallery from the previous unfiltered item array.
+    if(view==="waterfall"&&commitTagFilter()){
+      S.cap.studioExploreMode=view;
+      S.cap.studioExploreNeedRedraw=true;
+      renderCaptions();return;
+    }
     clearExploreStage();
     S.cap.studioExploreMode=view;
     indexMode.value="list";
@@ -21042,9 +21673,12 @@ function renderCaptionStudio(host,items,ext){
           S.cap.studioExploreNeedRedraw=true;
           for(const tile of fullStage.querySelectorAll(".studio-tb-flow-tile")){
             const image=tile.dataset.path;
-            tile.classList.toggle("is-picked",
-              selection.has(image)||image===S.cap.studioPath);
-            tile.setAttribute("aria-pressed",String(selection.has(image)));
+            const chosen=selection.has(image);
+            if(chosen&&!tile.classList.contains("is-picked"))tile.classList.add("studio-star-enter");
+            if(!chosen)tile.classList.remove("studio-star-enter");
+            tile.classList.toggle("is-picked",chosen);
+            tile.classList.toggle("active",image===S.cap.studioPath);
+            tile.setAttribute("aria-pressed",String(chosen));
           }
         };
         const openTagsImage=(it,event)=>{
@@ -21062,12 +21696,83 @@ function renderCaptionStudio(host,items,ext){
           });
         };
         const flow=CaptionStudioViz.tagbenchWaterfall(items,chooseImage,openImageMenu,
-          S.cap.studioPath,S.cap.studioSelection,TOKEN,captionLearningDecorate,openTagsImage);
+          S.cap.studioPath,S.cap.studioSelection,TOKEN,captionLearningDecorate,openTagsImage,S.cap.studioWaterfallScale);
+        const state=S.cap.studioConstellationReturn;
+        const mapState=state?.key===captionMapKey(ext)&&
+          state.mapOnly&&S.cap.studioQuery===waterfallQuery(state)?state:null;
+        if(S.cap.studioQuery){
+          const header=el("header",{class:"studio-waterfall-filter",
+            "aria-label":"Waterfall tag collection"});
+          const back=btn("← Back to Tags",()=>{
+            // Preserve the entire current tag query when returning to Tags.
+            S.cap.studioConstellationReturn=null;
+            S.cap.studioExploreNeedRedraw=true;
+            openView("list");
+          });
+          back.classList.add("studio-tb-pair-action");
+          header.append(back);
+          const heading=el("h3",{class:"studio-waterfall-tag-heading"});
+          for(const part of CaptionStudioTags.searchParts(S.cap.studioQuery,vocabulary)){
+            const span=el("span",{text:part.tag||part.text});
+            if(part.tag)span.style.color=CaptionStudioViz.colorForTag(part.tag,categoryState);
+            heading.append(span);
+          }
+          if(mapState){
+            heading.replaceChildren();
+            for(const [i,tag] of [...new Set([...(mapState.branchTrail||[]),mapState.tag,...(mapState.peer?[mapState.peer]:[])])].entries()){
+              if(i)heading.append(document.createTextNode(" + "));
+              const span=el("span",{text:tag});
+              span.style.color=CaptionStudioViz.colorForTag(tag,categoryState);heading.append(span);
+            }
+          }
+          heading.title=heading.textContent;
+          const count=items.reduce((n,it)=>n+(it.size?1:0),0);
+          header.append(heading,el("span",{class:"studio-waterfall-filter-count",
+            text:count+" "+(count===1?"image":"images")}));
+          // A single positive tag is an unambiguous map target. Complex
+          // Boolean searches without a map origin open the overview.
+          const parts=CaptionStudioTags.searchParts(S.cap.studioQuery,vocabulary)
+            .filter(part=>part.text.trim());
+          const focusTag=mapState?.tag||(parts.length===1&&parts[0].tag?
+            String(parts[0].tag).toLocaleLowerCase():null);
+          const constellation=btn("Open in Constellation",()=>{
+            S.cap.studioExplorePickedTag=focusTag;
+            // An explicit new tag/overview target supersedes the saved camera.
+            if(!mapState)S.cap.studioConstellationRefresh=null;
+            S.cap.studioConstellationReturn=focusTag?{
+              ...(mapState||{}),key:captionMapKey(ext),
+              revision:mapState?.revision??(S.cap.studioRevision||0),
+              tag:focusTag,picked:focusTag,peer:null,focusOnOpen:!mapState,
+              branchTrail:mapState?.branchTrail||[focusTag],
+              query:mapState?.query||"",closingWheel:null
+            }:null;
+            S.cap.studioExploreNeedRedraw=true;
+            openView("constellation");
+          });
+          constellation.classList.add("studio-tb-pair-action");
+          constellation.title=focusTag?"Select and zoom to "+focusTag:"Open the tag map overview";
+          header.append(constellation);
+          if(!mapState){
+            const clear=btn("×",()=>{
+              S.cap.studioQuery="";S.cap.studioSearchDraft=null;S.cap.studioConstellationReturn=null;
+              S.cap.page=0;S.cap.studioThumbScrollTop=0;renderCaptions();
+            });
+            clear.classList.add("studio-tb-pair-action");
+            clear.setAttribute("aria-label","Clear image tag filter");header.append(clear);
+          }
+          actionBar.insertBefore(header,waterfallScaleControl);
+        }
         fullStage.append(flow);
+        flow.setScale(S.cap.studioWaterfallScale);
+        if(mapState?.transition){
+          const frames=mapState.transition;delete mapState.transition;
+          if(!window.matchMedia("(prefers-reduced-motion: reduce)").matches)
+            fullStage.animate?.(frames,{duration:240,easing:"cubic-bezier(.2,.75,.25,1)"});
+        }
       }else{
         const revision=S.cap.studioRevision||0;
         const cache=S.cap.studioTagbenchGraph;
-        const datasetKey=String(capFolder()||"")+"|"+ext;
+        const datasetKey=captionMapKey(ext);
         const datasetItems=S.cap.items;
         const generation=exploreGeneration;
         const showGraph=model=>{
@@ -21079,16 +21784,55 @@ function renderCaptionStudio(host,items,ext){
           categoryState.generatedColors=model.colors;
           // The Image Tags palette is derived from this same model on return.
           S.cap.studioExploreNeedRedraw=true;
-          const network=CaptionStudioViz.tagbenchConstellation(model,tag=>{
+          let indexedTag=null,matchingRows=[];
+          const rowsForTag=tag=>{
+            if(indexedTag===tag)return matchingRows;
+            indexedTag=tag;
+            matchingRows=[];
+            for(let index=0;index<datasetItems.length;index++){
+              const it=datasetItems[index];
+              if(studioCaptionMode(it)!=="tags")continue;
+              const tags=new Set(studioTokens(it.caption,"tags").map(t=>t.trim().toLocaleLowerCase()));
+              if(tags.has(tag))matchingRows.push({it,tags,coverIndex:it.size?index:undefined});
+            }
+            return matchingRows;
+          };
+          const explicitResume=S.cap.studioConstellationReturn?.key===datasetKey?
+            S.cap.studioConstellationReturn:null;
+          const saved=S.cap.studioConstellationRefresh;
+          const refreshResume=saved?.key===datasetKey&&
+            saved.picked===(S.cap.studioExplorePickedTag||null)?saved:null;
+          const resume=explicitResume&&refreshResume&&!explicitResume.focusOnOpen&&
+            explicitResume.picked===refreshResume.picked?
+            {...explicitResume,...refreshResume}:explicitResume||refreshResume;
+          const scopedRows=(tag,trail=[])=>rowsForTag(tag).filter(({tags})=>trail.every(t=>tags.has(t)));
+          const collectionItems=(tag,peer,trail=[])=>scopedRows(tag,trail)
+            .filter(({it,tags})=>it.size&&(!peer||tags.has(peer))).map(({it})=>it);
+          // One bounded pool map for the current focus; never rescan captions
+          // for each animation tick, and never fall back to unrelated images.
+          let previewScope=null,previewPools=null;
+          const coverPool=(tag,scope=[])=>{
+            if(!scope.length)return model.coverSamples?.get(tag)||
+              (model.covers?.has(tag)?[model.covers.get(tag)]:[]);
+            if(previewScope!==scope){
+              previewScope=scope;
+              previewPools=CaptionStudioViz.scopedCoverSamples(rowsForTag(scope[scope.length-1]),scope);
+            }
+            return previewPools.get(tag)||[];
+          };
+          const network=CaptionStudioViz.tagbenchConstellation(model,(tag,selectedTags=[])=>{
 
           S.cap.studioExplorePickedTag=tag;
-          const exact=tag?JSON.stringify(tag):"";
+          const exact=tag?(selectedTags.length>1?waterfallQuery({tag,branchTrail:selectedTags}):JSON.stringify(tag)):"";
           S.cap.studioQuery=exact;
           S.cap.page=0;
           S.cap.studioExploreNeedRedraw=true;
           if(tag){
-            const matches=it=>studioTokens(it.caption,studioCaptionMode(it))
-              .some(value=>value.toLocaleLowerCase()===tag.toLocaleLowerCase());
+            const matches=it=>{
+              if(studioCaptionMode(it)!=="tags")return false;
+              const present=new Set(studioTokens(it.caption,"tags").map(value=>value.toLocaleLowerCase()));
+              return (selectedTags.length?selectedTags:[tag]).every(value=>present.has(value.toLocaleLowerCase()));
+            };
             const first=items.find(matches)||S.cap.items.find(matches);
             if(first){
               // If a prior name/missing-only filter hides the matching image,
@@ -21102,8 +21846,145 @@ function renderCaptionStudio(host,items,ext){
               S.cap.studioJumpToPath=first.path;
             }
           }
-          },S.cap.studioExplorePickedTag||null);
+          },resume?resume.picked:S.cap.studioExplorePickedTag||null,{
+            preferences:S.cap.studioConstellationPrefs,
+            resume,
+            thumbToken:TOKEN,
+            coverCountForTag:(tag,scope)=>coverPool(tag,scope).length,
+            coverForTag:(tag,frame=0,size=128,scope)=>{
+              const samples=coverPool(tag,scope);
+              const index=samples.length?samples[frame%samples.length]:undefined;
+              if(index===undefined)return null;
+              const it=datasetItems[index];
+              if(!it?.size)return null;
+              // The endpoint bounds the longest side; circular crop needs
+              // adequate resolution along the shorter side, too.
+              const [w,h]=it.size;
+              const cropScale=w>0&&h>0?Math.max(w,h)/Math.min(w,h):1;
+              const tier=CaptionStudioViz.coverResolution(size*cropScale);
+              return "/api/thumb?path="+encodeURIComponent(it.path)+"&size="+tier+"&t="+
+                encodeURIComponent(TOKEN)+"&v="+(S.cap.studioThumbRevisions?.get(it.path)||0);
+            },
+            collectionItems,
+            removeTags:tags=>deletePickedTags(null,tags),
+            branching:true,
+            directWaterfall:true,
+            waterfallScale:()=>S.cap.studioWaterfallScale,
+            onCollectionChange:visible=>{
+              waterfallScaleControl.hidden=!visible;
+              actionBar.classList.toggle("has-waterfall-scale",visible);
+            },
+            openWaterfall:(tag,peer,state)=>{
+              S.cap.studioConstellationReturn={...state,tag,peer,key:datasetKey,revision,mapOnly:true};
+              $("capSearch").value="";
+              $("capFilter").value="all";
+              S.cap.studioLearningFilter="all";
+              S.cap.studioQuery=waterfallQuery(S.cap.studioConstellationReturn);
+              S.cap.studioExploreMode="waterfall";
+              S.cap.studioExploreNeedRedraw=true;
+              S.cap.studioThumbScrollTop=0;S.cap.page=0;
+              renderCaptions();
+            },
+            editCollectionImage:(it,state)=>{
+              if(!pickImage(it,null,datasetItems))return;
+              S.cap.studioConstellationReturn={...state,key:datasetKey,revision};
+              // Keep the edited image in the editor even if its tag is removed.
+              $("capSearch").value="";
+              $("capFilter").value="all";
+              S.cap.studioLearningFilter="all";
+              S.cap.studioQuery="";
+              S.cap.studioJumpToPath=it.path;
+              S.cap.studioExploreNeedRedraw=true;
+              openView("list");
+            },
+            relationsForTag:(tag,trail=[])=>{
+              const related=new Map();
+              for(const {tags} of scopedRows(tag,trail))
+                for(const peer of tags)if(peer!==tag)related.set(peer,(related.get(peer)||0)+1);
+              return related;
+            },
+            previewPair:(tag,peer,trail=[])=>scopedRows(tag,trail).filter(row=>row.tags.has(peer))
+              .slice(0,4).map(({it})=>({src:thumbUrl(it),name:it.name})),
+            openPair:(tag,peer)=>{
+              // The graph measures the whole dataset. Use the same scope
+              // in Waterfall and carry the pair into the normal tag query.
+              $("capSearch").value="";
+              $("capFilter").value="all";
+              S.cap.studioLearningFilter="all";
+              S.cap.studioQuery=CaptionStudioTags.addFilter(JSON.stringify(tag),peer);
+              S.cap.studioExploreMode="waterfall";
+              S.cap.studioExploreNeedRedraw=true;
+              S.cap.studioThumbScrollTop=0;S.cap.page=0;
+              renderCaptions();
+            },
+            onNavigate:(mode,tag)=>{
+              S.cap.studioConstellationReturn=null;
+              S.cap.studioQuery=JSON.stringify(tag);
+              S.cap.studioExploreMode=mode;
+              S.cap.studioExploreNeedRedraw=true;
+              S.cap.studioThumbScrollTop=0;S.cap.page=0;
+              renderCaptions();
+            }
+          });
+          // Refresh loss independently of topology: no graph layout or
+          // preview restart. Prepare only measured rows in small UI chunks,
+          // then aggregate in the existing graph worker.
+          let lossSnapshot=null,lossResult=null,lossSerial=0,lossWork=null,lossDisposed=false;
+          const oldDispose=network.dispose;
+          network.dispose=()=>{
+            lossDisposed=true;lossSerial++;lossWork?.cancel?.();oldDispose?.();
+          };
+          network.refreshLearning=async()=>{
+            if(lossDisposed||!network.setLearning)return;
+            const enabled=!!S.cap.studioLearningColors;
+            const snapshot=S.cap.learningMap;
+            if(!enabled){
+              if(lossSnapshot===null&&!lossWork)return;
+              lossSerial++;lossWork?.cancel?.();lossWork=null;lossSnapshot=null;lossResult=null;
+              network.setLearning(null,false);return;
+            }
+            if(snapshot&&snapshot===lossSnapshot)return;
+            const serial=++lossSerial;lossWork?.cancel?.();lossWork=null;
+            lossSnapshot=snapshot;lossResult=null;
+            if(!snapshot?.size){network.setLearning(null,true);return;}
+            network.setLearning(null,true,true);
+            const stale=()=>lossDisposed||serial!==lossSerial||generation!==exploreGeneration||
+              S.cap.items!==datasetItems||(S.cap.studioRevision||0)!==revision;
+            try{
+              const measured=[];
+              for(let i=0;i<datasetItems.length;i++){
+                if(i&&i%400===0){await new Promise(resolve=>setTimeout(resolve,0));if(stale())return;}
+                const it=datasetItems[i],record=CaptionStudioLearning.forPath(snapshot,it.path);
+                if(!record||studioCaptionMode(it)!=="tags")continue;
+                measured.push({tags:studioTokens(it.caption,"tags"),recent:record.recent,verdict:record.verdict});
+              }
+              if(stale())return;
+              const groups=model.atlas.clusters.map(c=>({id:c.id,memberTags:c.memberTags}));
+              const task=captionGraphModelAsync(measured,null,groups);lossWork=task;
+              lossResult=await task;
+              if(stale())return;
+              lossWork=null;network.setLearning(lossResult,true);
+            }catch(error){
+              if(!stale()){lossWork=null;lossSnapshot=null;network.setLearning(null,true);}
+            }
+          };
+          network.dataset.mapKey=datasetKey;
+          network.mapRevision=revision;
+          network.mapItems=datasetItems;
           fullStage.replaceChildren(network);
+          S.cap.studioConstellationRefresh=null;
+          if(resume&&network.resumeMap){
+            if(explicitResume){
+              S.cap.studioConstellationReturn=null;
+              returnToCollection.hidden=true;
+            }
+            const sameGeometry=resume.revision===revision&&
+              (!resume.items||resume.items===datasetItems);
+            network.resumeMap({...resume,positions:sameGeometry?resume.positions:[],
+              coverFrames:sameGeometry?resume.coverFrames:[],
+              overviewZoom:sameGeometry?resume.overviewZoom:undefined});
+          }
+          network.refreshLearning();
         };
         if(cache?.key===datasetKey&&cache.items===datasetItems&&cache.revision===revision){
           showGraph(cache.model);
@@ -21115,8 +21996,8 @@ function renderCaptionStudio(host,items,ext){
           if(pending?.key===datasetKey&&pending.items===datasetItems&&pending.revision===revision)
             work=pending.promise;
           else{
-            const allTags=datasetItems.filter(it=>studioCaptionMode(it)==="tags")
-              .map(it=>({tags:studioTokens(it.caption,"tags")}));
+            const allTags=datasetItems.flatMap((it,index)=>studioCaptionMode(it)==="tags"?
+              [{tags:studioTokens(it.caption,"tags"),coverIndex:it.size?index:undefined}]:[]);
             work=captionGraphModelAsync(allTags,categoryState);
             S.cap.studioGraphPending={key:datasetKey,items:datasetItems,revision,promise:work,
               cancel:()=>work.cancel?.()};
@@ -21137,8 +22018,17 @@ function renderCaptionStudio(host,items,ext){
         }
       }
     }
-    learningToggle.hidden=view==="constellation";
+    returnToCollection.hidden=view!=="list"||!S.cap.studioConstellationReturn;
+    const showWaterfallScale=view==="waterfall"||
+      (view==="constellation"&&!!fullStage.querySelector(".studio-tb-collection"));
+    waterfallScaleControl.hidden=!showWaterfallScale;
+    actionBar.classList.toggle("has-waterfall-scale",showWaterfallScale);
+    learningToggle.hidden=false;
+    learningToggle.title=view==="constellation"?"Overlay average relative loss by tag and community. Does not change training.":
+      "Visualize per-image training loss and Loss Watch verdicts. Does not change training.";
+    learningLabel.textContent=view==="constellation"?"Training loss":"Per-image Loss";
     learningFilter.hidden=view==="constellation"||!learningCheck.checked;
+    learningSort.hidden=learningFilter.hidden;
     learningSort.hidden=learningFilter.hidden;
     for(const button of viewButtons.querySelectorAll("button")){
       const selected=button.dataset.view===view;
@@ -21179,37 +22069,47 @@ function renderCaptionStudio(host,items,ext){
       renderCaptions();
     }
   });
+  const learningLabel=el("span",{text:"Per-image Loss"});
   const learningToggle=el("label",{class:"studio-learning-toggle",
-    title:"Show Loss Watch status rings and enable filtering images by their training verdict. Selected-image rings remain unchanged."},
-    learningCheck,el("span",{text:"Loss Status"}));
+    title:"Visualize per-image training loss and Loss Watch verdicts, including per-image adaptive LR. This only changes the display, not training or adaptive LR."},
+    learningCheck,learningLabel);
   const learningFilter=el("label",{class:"studio-learning-filter-label",
-    hidden:!learningCheck.checked},
-    el("span",{text:"Image status"}),createLearningFilterSelect());
+    hidden:!learningCheck.checked,title:"Filter images by loss status"},
+    createLearningFilterSelect());
   const learningSort=createLearningSort();
-  actionBar.append(learningToggle,learningFilter,learningSort,viewButtons,liveStatus);
+  actionBar.append(learningToggle,learningFilter,learningSort,viewButtons);
   // TagBench shortcut parity. Only active inside Caption Workbench, and never
   // steals native typing shortcuts or Image Prep's own canvas bindings.
   const selectedForEdit=()=>imageTargets().filter(it=>!S.cap.studioReviewed?.has(it.path)&&
     studioCaptionMode(it)==="tags");
   const cleanTags=async(kind)=>{
     const eligible=selectedForEdit();
-    if(!eligible.length)return say("No unlocked tag captions selected.");
+    const label=kind==="duplicate"?"duplicate":"empty";
+    const report=detail=>captionConfirmRemoval({title:"Tag cleanup results",detail,confirmLabel:"Done",informational:true});
+    if(!eligible.length)return report("No unlocked tag captions selected. No changes made.");
     if(eligible.length>1000)return say("Tag cleanup supports up to 1000 images per operation.");
     if(eligible.some(it=>S.cap.studioDrafts?.has(it.path)&&
         S.cap.studioDrafts.get(it.path)!==(it.caption??"")))
       return say("Save caption drafts before tag cleanup.");
     const changes=eligible.map(it=>{
       const original=it.caption??"";
-      const tags=studioTokens(original,"tags");
-      const cleaned=kind==="duplicate"?studioUnique(tags):tags.filter(Boolean);
+      const delimiter=S.cap.studioDelimiter||",";
+      const line=original.split(/\r?\n/,1)[0];
+      const fields=line.split(delimiter).map(x=>x.trim());
+      const tags=fields.filter(Boolean);
+      const seen=new Set(),duplicates=[];
+      for(const tag of tags){const key=tag.toLocaleLowerCase();if(seen.has(key))duplicates.push(tag);else seen.add(key);}
+      const removed=kind==="duplicate"?duplicates.length:(line.trim()?fields.length-tags.length:0);
+      const cleaned=kind==="duplicate"?studioUnique(tags):tags;
       return {folder:capItemFolder(it),name:capItemName(it),path:it.path,before:it.caption,
-        after:studioCompose(original,cleaned,"tags")};
-    }).filter(r=>r.after!==r.before);
-    if(!changes.length)return say("No "+(kind==="duplicate"?"duplicate":"empty")+" tags found.");
+        removed,duplicates,after:removed?studioCompose(original,cleaned,"tags"):original};
+    }).filter(r=>r.removed>0&&r.after!==r.before);
+    if(!changes.length)return report("0 "+label+" tags found.");
+    const total=changes.reduce((sum,row)=>sum+row.removed,0);
     if(!(await captionConfirmRemoval({
       title:"Remove "+(kind==="duplicate"?"duplicate":"empty")+" tags?",
-      detail:"Clean "+changes.length+" caption"+(changes.length===1?"":"s")+" in the selected images. This can be undone.",
-      items:changes.map(row=>row.name),confirmLabel:"Clean tags"
+      detail:"Remove "+total+" "+label+" tag"+(total===1?"":"s")+" from "+changes.length+" image"+(changes.length===1?"":"s")+"? This can be undone.",
+      compact:true,confirmLabel:"Remove"
     })))return;
     try{
       await api("/api/captions/batch_edit",{ext,edits:changes.map(r=>({
@@ -21222,30 +22122,32 @@ function renderCaptionStudio(host,items,ext){
       }
       S.cap.studioRevision=(S.cap.studioRevision||0)+1;
       renderCaptions();
-    }catch(err){say(err.message);}
+      await report(total+" "+label+" tag"+(total===1?"":"s")+" found and removed.");
+    }catch(err){await report("Cleanup failed: "+err.message);}
   };
   // Delete Tag removes the *selected tags* from the *selected images*
   // (or the active image if no images are selected). It never assumes an
   // entire dataset as the deletion scope. Ctrl-click allows multiple tags.
-  const deletePickedTags=async(contextTag=null)=>{
-    const picked=contextTag&&selectionState.has(contextTag)?
-      [...selectionState]:contextTag?[contextTag]:[...selectionState];
+  const deletePickedTags=async(contextTag=null,graphTags=null)=>{
+    const picked=graphTags??(contextTag&&selectionState.has(contextTag)?
+      [...selectionState]:contextTag?[contextTag]:[...selectionState]);
     const wanted=new Set(picked.map(tag=>tag.toLowerCase()));
     if(!wanted.size)return false;
-    const chosen=imageTargets();
-    if(!chosen.length)return say("Select an image before deleting its tags.");
+    const chosen=graphTags?S.cap.items.filter(it=>studioCaptionMode(it)==="tags"&&
+      studioTokens(it.caption,"tags").some(tag=>wanted.has(tag.toLowerCase()))):imageTargets();
+    if(!chosen.length)return say(graphTags?"No dataset captions contain those tags.":"Select an image before removing its tags.");
     if(chosen.length>1000){
-      say("Select at most 1000 images for one tag deletion.");return true;
+      say(graphTags?"One atomic tag removal supports up to 1000 matching dataset images. Use Tags to remove from smaller selections.":"Select at most 1000 images for one tag removal.");return true;
     }
     if(chosen.some(it=>S.cap.studioReviewed?.has(it.path))){
-      say("Unlock reviewed images before deleting their tags.");return true;
+      say("Unlock reviewed images before removing their tags.");return true;
     }
     if(chosen.some(it=>studioCaptionMode(it)==="prose")){
-      say("Selected prose captions are protected from tag deletion.");return true;
+      say("Selected prose captions are protected from tag removal.");return true;
     }
     const drafts=S.cap.studioDrafts;
     if(chosen.some(it=>drafts?.has(it.path)&&drafts.get(it.path)!==(it.caption??""))){
-      say("Save caption drafts before deleting selected tags.");return true;
+      say("Save caption drafts before removing selected tags.");return true;
     }
     const changes=chosen.map(it=>({
       folder:capItemFolder(it),name:capItemName(it),path:it.path,before:it.caption,
@@ -21254,24 +22156,28 @@ function renderCaptionStudio(host,items,ext){
     })).filter(row=>row.after!==(row.before||""));
     if(!changes.length){say("None of the selected images contain those tags.");return true;}
     if(!(await captionConfirmRemoval({
-      title:"Delete "+wanted.size+" selected tag"+(wanted.size===1?"":"s")+"?",
-      detail:"Remove the selected tags from "+changes.length+" affected image"+
-        (changes.length===1?"":"s")+". This can be undone.",
-      items:picked,confirmLabel:"Delete "+(wanted.size===1?"tag":"tags")
+      detail:"This can be undone.",...captionTagRemovalConfirmation(picked,changes.map(row=>row.before)),
+      ...(graphTags?{title:captionTagRemovalTitle(picked,changes.length),detail:"Across the entire dataset: remove each selected tag wherever it occurs, not just from the shared images. Images are not deleted. This can be undone."}:{}),
+      compact:true,confirmLabel:"Remove"
     })))return true;
     try{
       await api("/api/captions/batch_edit",{ext,edits:changes.map(row=>({
         folder:row.folder,name:row.name,expected:row.before,text:row.after
       }))});
-      studioRecord("Delete selected tags",{kind:"captions",ext,rows:changes});
+      studioRecord("Remove selected tags",{kind:"captions",ext,rows:changes});
       for(const row of changes){
         const item=S.cap.items.find(it=>it.path===row.path);
         if(item)item.caption=row.after;
       }
       selectionState.clear();
+      if(graphTags){
+        S.cap.studioExplorePickedTag=null;S.cap.studioConstellationReturn=null;
+        S.cap.studioConstellationRefresh=null;
+        S.cap.studioQuery="";S.cap.studioExploreNeedRedraw=true;
+      }
       S.cap.studioRevision=(S.cap.studioRevision||0)+1;
       renderCaptions();
-    }catch(error){say("Delete selected tags: "+error.message);}
+    }catch(error){say("Remove selected tags: "+error.message);}
     return true;
   };
   if(S.cap.studioKeyHandler)document.removeEventListener("keydown",S.cap.studioKeyHandler);
@@ -21289,7 +22195,18 @@ function renderCaptionStudio(host,items,ext){
       if(e.key==="Escape"){handled();closeImageMenu();}
       return;
     }
-    if(typing)return;
+    if(typing&&target?.type!=="range")return;
+    // The same actions back the toolbar and keyboard, whether the inline
+    // editor is open or closed. Do not fall through to a second handler.
+    if(cmd&&!e.altKey&&(key==="z"||key==="y")){
+      handled();
+      const direction=key==="y"||e.shiftKey?"redo":"undo";
+      const button=document.querySelector("#captionsGrid .studio-image-"+direction);
+      if(button)button.click();
+      else void studioTravel(direction).catch(err=>say("Undo/Redo failed: "+err.message));
+      return;
+    }
+    if(S.cap.imageEditing||typing)return;
     if(cmd&&e.altKey&&key==="s"){
       handled();settingsBtn.click();return;
     }
@@ -21311,12 +22228,6 @@ function renderCaptionStudio(host,items,ext){
         return;
       }
     }
-    if(cmd&&!e.altKey&&(key==="z"||key==="y")){
-      handled();
-      void studioTravel(key==="y"||e.shiftKey?"redo":"undo")
-        .catch(err=>say("Undo/Redo failed: "+err.message));
-      return;
-    }
     if(cmd&&!e.altKey&&key==="k"){handled();void toggleImageReview();return;}
     if((e.key==="Delete"||e.key==="Backspace")&&!cmd&&!e.altKey&&
        S.cap.studioTagFocus==="image"&&imageTagPicked.size){
@@ -21335,8 +22246,9 @@ function renderCaptionStudio(host,items,ext){
     }
     if(e.key==="Backspace")return;
     if(e.altKey)return;
-    if(["ArrowRight","ArrowDown","ArrowLeft","ArrowUp"].includes(e.key)){
-      handled();stepImage(["ArrowRight","ArrowDown"].includes(e.key)?1:-1);return;
+    const imageDelta=captionImageArrowDelta(e);
+    if(imageDelta){
+      handled();stepImage(imageDelta);return;
     }
     if(!cmd){
       if(key==="/"){handled();left.querySelector(".studio-tag-query")?.focus();}
@@ -21490,7 +22402,7 @@ async function capRemove(it, card, status) {
   if(!(await captionConfirmRemoval({
     title:"Remove image?",
     detail:"Move this image and its paired caption and masks to removed/. You can restore them later.",
-    items:[it.name],confirmLabel:"Move to removed/"
+    items:[it.name],confirmLabel:"Remove Image"
   })))return false;
   const folder = capItemFolder(it);
   try {
@@ -21532,6 +22444,39 @@ function wireCaptions() {
     if (e.key.startsWith("Arrow") && captionTextOwnsKeys(e, document.activeElement))
       e.stopPropagation();
   });
+  const statusStar=$("captionStatusStar"),statusPanel=$("captionStatusDetail");
+  // Portal outside the glass header and scrolling notebook: their clipping
+  // and stacking contexts must not constrain the diagnostics popup.
+  document.body.append(statusPanel);
+  const closeStar=()=>{statusPanel.hidden=true;statusStar.setAttribute("aria-expanded","false");};
+  const positionStar=()=>{
+    if(statusPanel.hidden)return;
+    const r=statusStar.getBoundingClientRect(),margin=8,gap=8;
+    if(!$("tab-captions").classList.contains("active")||!statusStar.getClientRects().length||
+      r.bottom<=0||r.top>=window.innerHeight){closeStar();return;}
+    const below=Math.max(0,window.innerHeight-r.bottom-gap-margin);
+    const above=Math.max(0,r.top-gap-margin);
+    const useAbove=below<Math.min(statusPanel.scrollHeight+2,160)&&above>below;
+    statusPanel.style.maxHeight=Math.max(0,useAbove?above:below)+"px";
+    statusPanel.style.left=Math.max(margin,Math.min(r.left,window.innerWidth-statusPanel.offsetWidth-margin))+"px";
+    statusPanel.style.top=(useAbove?Math.max(margin,r.top-gap-statusPanel.offsetHeight):r.bottom+gap)+"px";
+  };
+  statusStar.addEventListener("click",()=>{
+    if(!statusPanel.hidden){closeStar();return;}
+    statusPanel.hidden=false;
+    statusStar.setAttribute("aria-expanded","true");
+    positionStar();
+  });
+  S.cap.studioStatusPosition=positionStar;
+  window.addEventListener("resize",positionStar);
+  document.addEventListener("scroll",positionStar,true);
+  document.addEventListener("pointerdown",event=>{
+    if(!statusPanel.hidden&&!statusStar.contains(event.target)&&!statusPanel.contains(event.target))closeStar();
+  });
+  document.addEventListener("keydown",event=>{
+    if(event.key==="Escape"&&!statusPanel.hidden){closeStar();statusStar.focus({preventScroll:true});}
+  });
+  S.cap.studioStatusClose=closeStar;
   $("captionInitialRetry").addEventListener("click",()=>void loadCaptions().catch(console.warn));
   $("captionsReload").addEventListener("click", loadCaptions);
   $("captionLossReviewExit").addEventListener("click",async()=>{
@@ -23050,6 +23995,7 @@ function restoreTabScroll(name,pane,py,wy) {
 }
 function showTab(name) {
   if(name!==activeTab())closeChoicePicker({immediate:true});
+  if(name!=="captions")S.cap?.studioStatusClose?.();
   if(name!=="prep"&&meDialogVisible()){
     if(meDialogDismissing)return;
     void meDialogDismiss().then(ok=>{if(ok)showTab(name);});
@@ -23072,6 +24018,10 @@ function showTab(name) {
   // scrolling pane; a phone scrolls the page itself). Read before anything below scrolls (the tab button's
   // scrollIntoView can move a phone's page)
   const pane = document.querySelector(".notebook-pane"), was = document.querySelector(".tab-panel.active");
+  if(name!=="captions"&&was?.id==="tab-captions"&&S.cap){
+    S.cap.loadSerial=(S.cap.loadSerial||0)+1;
+    cancelCaptionScan();
+  }
   S.tabScroll = S.tabScroll || {};
   if (was && was.id !== "tab-" + name) S.tabScroll[was.id] = [pane ? pane.scrollTop : 0, window.scrollY];
   const tb = document.querySelector(`.tab-item[data-tab="${name}"] span`);
