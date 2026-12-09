@@ -189,7 +189,7 @@ const buttons=()=>{
   assert.match(app,/title:"Remove "\+donors\.length\+" duplicate image"/);
   // Run the actual branch-local deletion function, not only its signature.
   const start=app.indexOf("  const deletePickedTags=async(contextTag=null,graphTags=null)=>{");
-  const end=app.indexOf("  if(S.cap.studioKeyHandler)",start);
+  const end=app.indexOf("  const removeAllTagSelection=",start);
   assert(start>=0&&end>start);
   const exercise=async({graph=false,reviewed=[],drafts=[],allow=true}={})=>{
     const items=[
@@ -218,8 +218,19 @@ const buttons=()=>{
   };
   let outcome=await exercise();
   assert.equal(outcome.calls.length,1);
-  assert.deepEqual(outcome.calls[0].body.edits.map(e=>e.name),["a.png"]);
-  assert.equal(outcome.items[1].caption,"cat, fox");
+  assert.deepEqual(outcome.calls[0].body.edits.map(e=>e.name),["a.png","b.png"]);
+  assert.equal(outcome.items[1].caption,"fox");
+  assert.equal(outcome.items[3].caption,"cat");
+  assert.match(outcome.prompts[0].detail,/Across the entire dataset/);
+  outcome=await exercise({reviewed:["b"]});
+  assert.equal(outcome.calls.length,0);
+  assert.match(outcome.messages[0],/Unlock reviewed/);
+  outcome=await exercise({drafts:[["b","cat, draft"]]});
+  assert.equal(outcome.calls.length,0);
+  assert.match(outcome.messages[0],/Save caption drafts/);
+  outcome=await exercise({allow:false});
+  assert.equal(outcome.calls.length,0);
+  assert.equal(outcome.items[0].caption,"cat, dog");
   outcome=await exercise({graph:true});
   assert.deepEqual(outcome.calls[0].body.edits.map(e=>e.name),["a.png","b.png"]);
   assert.match(outcome.prompts[0].detail,/Across the entire dataset/);
@@ -233,5 +244,8 @@ const buttons=()=>{
   outcome=await exercise({graph:true,allow:false});
   assert.equal(outcome.calls.length,0);
   assert.equal(outcome.items[0].caption,"cat, dog");
-  console.log("Caption removal confirmation and selected-image versus whole-dataset graph removal checks passed");
+  assert.match(app,/Remove Selected Tags from All Images/);
+  assert.match(app,/handled\(\);void removeAllTagSelection\(\);return;/);
+  assert.match(app,/selectionState\.add\(tag\);\s*syncAllTagSelection\(\);\s*S\.cap\.studioTagFocus="all"/);
+  console.log("Caption removal confirmation and whole-dataset All Tags and graph removal checks passed");
 })().catch(e=>{console.error(e);process.exitCode=1;});

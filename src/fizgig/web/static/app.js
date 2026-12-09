@@ -19320,12 +19320,17 @@ function renderCaptionStudio(host,items,ext){
   S.cap.studioPath=current.path;
   // Tag selections never move to another image or dataset. Otherwise a
   // previous image's highlighted tag could be deleted from the new image.
-  const tagSelectionKey=captionMapKey(ext)+"|"+current.path;
+  const tagDatasetKey=captionMapKey(ext);
+  const tagSelectionKey=tagDatasetKey+"|"+current.path;
+  if(S.cap.studioAllTagDatasetKey!==tagDatasetKey){
+    S.cap.studioPickedTags?.clear();
+    S.cap.studioTagFocus=null;
+    S.cap.studioAllTagDatasetKey=tagDatasetKey;
+  }
   if(S.cap.studioTagSelectionKey!==tagSelectionKey){
     S.cap.studioImageTagPicked?.clear();
-    S.cap.studioPickedTags?.clear();
     S.cap.studioImageTagAnchor=null;
-    S.cap.studioTagFocus=null;
+    if(S.cap.studioTagFocus==="image")S.cap.studioTagFocus=null;
     S.cap.studioTagSelectionKey=tagSelectionKey;
   }
   // TagBench: the active image is selected by default; dataset switches reset
@@ -20651,9 +20656,10 @@ function renderCaptionStudio(host,items,ext){
   const tagCount=el("div",{class:"studio-tag-count field-hint"});
   const selectionState=S.cap.studioPickedTags||(S.cap.studioPickedTags=new Set());
   const syncAllTagSelection=()=>{
-    for(const button of index.querySelectorAll(".studio-index-tag.is-picked")){
-      button.classList.remove("is-picked");
-      button.setAttribute("aria-pressed","false");
+    for(const button of index.querySelectorAll(".studio-index-tag")){
+      const picked=selectionState.has(button.dataset.tag);
+      button.classList.toggle("is-picked",picked);
+      button.setAttribute("aria-pressed",String(picked));
     }
   };
   let pendingTagClick=null,pendingTagFilter=null;
@@ -20736,8 +20742,8 @@ function renderCaptionStudio(host,items,ext){
     addAction("Exclude from Filter",()=>filterByTag(tag,"not"));
     addAction("Add to Filter (OR)",()=>filterByTag(tag,"or"));
     separator();
-    addAction('Remove "'+tag+'"',()=>void apply("remove",tag,selection.size?"selection":"image"));
-    addAction(selectionState.size>1?"Remove Selected Tags":"Remove Tag",()=>void deletePickedTags(tag));
+    addAction(selectionState.size>1?"Remove Selected Tags from All Images":'Remove "'+tag+'" from All Images',
+      ()=>void removeAllTagSelection(tag));
     separator();
     studioTagColorMenu(menu,tag,categoryState,renderCaptions);
     studioMountContextMenu(menu,e);
@@ -20757,7 +20763,7 @@ function renderCaptionStudio(host,items,ext){
     row.style.height=tagRowHeight+"px";
     const selected=selectionState.has(tag);
     const tagBtn=el("button",{class:"studio-index-tag"+(selected?" is-picked":""),
-      type:"button",text:tag+" ("+n+")",title:"Click to filter images · Ctrl-click to select · Double-click to edit spelling · Right-click for tag actions",
+      type:"button",text:tag+" ("+n+")",title:"Click to filter and select · Ctrl-click to select more · Delete removes selected tags from all images · Double-click to edit spelling",
       "data-tag":tag,
       "aria-pressed":selected?"true":"false"});
     tagBtn.style.setProperty("--studio-tag-color",CaptionStudioViz.colorForTag(tag,categoryState));
@@ -20770,10 +20776,11 @@ function renderCaptionStudio(host,items,ext){
         tagBtn.setAttribute("aria-pressed",String(selectionState.has(tag)));
         return;
       }
-      // Plain clicks filter; only Ctrl/Cmd-click is a tag selection.
+      // Plain clicks still filter, but also select the tag for Delete.
       selectionState.clear();
+      selectionState.add(tag);
       syncAllTagSelection();
-      S.cap.studioTagFocus=null;
+      S.cap.studioTagFocus="all";
       if(pendingTagClick)clearTimeout(pendingTagClick);
       pendingTagFilter=tag;
       pendingTagClick=setTimeout(()=>{
@@ -22190,19 +22197,20 @@ function renderCaptionStudio(host,items,ext){
       await report(total+" "+label+" tag"+(total===1?"":"s")+" found and removed.");
     }catch(err){await report("Cleanup failed: "+err.message);}
   };
-  // Delete Tag removes the *selected tags* from the *selected images*
-  // (or the active image if no images are selected). It never assumes an
-  // entire dataset as the deletion scope. Ctrl-click allows multiple tags.
+  // All Tags and Constellation both remove exact tags dataset-wide.
+  // Image Tags retains its separate current-image removal handler.
   const deletePickedTags=async(contextTag=null,graphTags=null)=>{
     const picked=graphTags??(contextTag&&selectionState.has(contextTag)?
       [...selectionState]:contextTag?[contextTag]:[...selectionState]);
     const wanted=new Set(picked.map(tag=>tag.toLowerCase()));
     if(!wanted.size)return false;
-    const chosen=graphTags?S.cap.items.filter(it=>studioCaptionMode(it)==="tags"&&
-      studioTokens(it.caption,"tags").some(tag=>wanted.has(tag.toLowerCase()))):imageTargets();
-    if(!chosen.length)return say(graphTags?"No dataset captions contain those tags.":"Select an image before removing its tags.");
+    const drafts=S.cap.studioDrafts;
+    const matches=caption=>studioTokens(caption,"tags").some(tag=>wanted.has(tag.toLowerCase()));
+    const chosen=S.cap.items.filter(it=>studioCaptionMode(it)==="tags"&&
+      (matches(it.caption)||(drafts?.has(it.path)&&matches(drafts.get(it.path)))));
+    if(!chosen.length)return say("No dataset captions contain those tags.");
     if(chosen.length>1000){
-      say(graphTags?"One atomic tag removal supports up to 1000 matching dataset images. Use Tags to remove from smaller selections.":"Select at most 1000 images for one tag removal.");return true;
+      say("One atomic tag removal supports up to 1000 matching dataset images.");return true;
     }
     if(chosen.some(it=>S.cap.studioReviewed?.has(it.path))){
       say("Unlock reviewed images before removing their tags.");return true;
@@ -22210,7 +22218,6 @@ function renderCaptionStudio(host,items,ext){
     if(chosen.some(it=>studioCaptionMode(it)==="prose")){
       say("Selected prose captions are protected from tag removal.");return true;
     }
-    const drafts=S.cap.studioDrafts;
     if(chosen.some(it=>drafts?.has(it.path)&&drafts.get(it.path)!==(it.caption??""))){
       say("Save caption drafts before removing selected tags.");return true;
     }
@@ -22219,10 +22226,11 @@ function renderCaptionStudio(host,items,ext){
       after:studioCompose(it.caption||"",
         studioTokens(it.caption,"tags").filter(tag=>!wanted.has(tag.toLowerCase())),"tags")
     })).filter(row=>row.after!==(row.before||""));
-    if(!changes.length){say("None of the selected images contain those tags.");return true;}
+    if(!changes.length){say("No dataset captions contain those tags.");return true;}
     if(!(await captionConfirmRemoval({
-      detail:"This can be undone.",...captionTagRemovalConfirmation(picked,changes.map(row=>row.before)),
-      ...(graphTags?{title:captionTagRemovalTitle(picked,changes.length),detail:"Across the entire dataset: remove each selected tag wherever it occurs, not just from the shared images. Images are not deleted. This can be undone."}:{}),
+      ...captionTagRemovalConfirmation(picked,changes.map(row=>row.before)),
+      title:captionTagRemovalTitle(picked,changes.length),
+      detail:"Across the entire dataset: remove each selected tag wherever it occurs. Images are not deleted. This can be undone.",
       compact:true,confirmLabel:"Remove"
     })))return true;
     try{
@@ -22235,6 +22243,8 @@ function renderCaptionStudio(host,items,ext){
         if(item)item.caption=row.after;
       }
       selectionState.clear();
+      if(picked.some(tag=>S.cap.studioQuery===JSON.stringify(tag)))S.cap.studioQuery="";
+      S.cap.studioExploreNeedRedraw=true;
       if(graphTags){
         S.cap.studioExplorePickedTag=null;S.cap.studioConstellationReturn=null;
         S.cap.studioConstellationRefresh=null;
@@ -22244,6 +22254,11 @@ function renderCaptionStudio(host,items,ext){
       renderCaptions();
     }catch(error){say("Remove selected tags: "+error.message);}
     return true;
+  };
+  const removeAllTagSelection=contextTag=>{
+    if(pendingTagClick)clearTimeout(pendingTagClick);
+    pendingTagClick=null;pendingTagFilter=null;
+    return deletePickedTags(contextTag);
   };
   if(S.cap.studioKeyHandler)document.removeEventListener("keydown",S.cap.studioKeyHandler);
   S.cap.studioKeyHandler=e=>{
@@ -22258,6 +22273,10 @@ function renderCaptionStudio(host,items,ext){
     const menu=document.querySelector(".studio-image-context-menu");
     if(menu){
       if(e.key==="Escape"){handled();closeImageMenu();}
+      else if(e.key==="Delete"&&!cmd&&!e.altKey&&!typing&&
+          S.cap.studioTagFocus==="all"&&selectionState.size){
+        handled();closeImageMenu();void removeAllTagSelection();
+      }
       return;
     }
     if(typing&&target?.type!=="range")return;
@@ -22300,7 +22319,7 @@ function renderCaptionStudio(host,items,ext){
     }
     if((e.key==="Delete"||e.key==="Backspace")&&!cmd&&!e.altKey&&
        S.cap.studioTagFocus==="all"&&selectionState.size){
-      handled();void deletePickedTags();return;
+      handled();void removeAllTagSelection();return;
     }
     // Bare Delete removes images only from the image rail, never while the
     // keyboard focus is in an All Tags or Image Tags control. Ctrl+Delete
