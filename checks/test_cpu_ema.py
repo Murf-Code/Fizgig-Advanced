@@ -116,6 +116,7 @@ def test_cuda_snapshots_survive_next_update_and_preview(dtype, monkeypatch):
     net = torch.nn.Linear(512, 256, dtype=dtype, device="cuda")
     host = TransactionalEMA(net, .98, on_cpu=True)
     expected = TransactionalEMA(net, .98)
+    stream.wait_stream(torch.cuda.current_stream())
     entered, release = threading.Event(), threading.Event()
     average = host._average
 
@@ -165,3 +166,27 @@ def test_cpu_average_waits_for_copy_completion(monkeypatch):
         assert calls == ["copy finished", "averaged"]
     finally:
         host.close()
+
+
+def test_cpu_ema_saved_setting_launch_and_planner(tmp_path):
+    from fizgig.families import form, launch
+    from fizgig.families.registry import get
+    from fizgig.web import batch_plan
+    desc = get("krea2")
+    dit = tmp_path / "dit.safetensors"
+    dit.touch()
+    model = next(m for m in desc.model_files if m.role == "dit")
+    files = {model.key: str(dit)}
+    values = {**form.DEFAULTS, "FAMILY_EMA": "0.98 (recommended)", "FAMILY_EMA_CPU": True}
+    assert "FAMILY_EMA_CPU" not in form.state(desc, values)["hidden"]
+    assert form.to_preset(desc, values)["FAMILY_EMA_CPU"] is True
+    assert batch_plan.run_for(desc, values, files)["ema_on_cpu"]
+    inputs = form.inputs(desc, values, models=files, python="python", repo_dir=str(tmp_path),
+                         image_folder=str(tmp_path), cache_root=str(tmp_path), samples_dir=str(tmp_path))
+    cmd = launch.train_command(desc, inputs, launch.LaunchPlan())
+    assert cmd[cmd.index("--ema_device")+1] == "cpu"
+    off = {**values, "FAMILY_EMA": "Off"}
+    assert "FAMILY_EMA_CPU" in form.state(desc, off)["hidden"]
+    assert not batch_plan.run_for(desc, off, files)["ema_on_cpu"]
+    gpu = {**values, "FAMILY_EMA_CPU": False}
+    assert not batch_plan.run_for(desc, gpu, files)["ema_on_cpu"]
