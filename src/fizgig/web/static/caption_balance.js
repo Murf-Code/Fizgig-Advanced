@@ -222,7 +222,7 @@ const CaptionBalance=(()=>{
       try{
         let r=preparedCopy?.preview===preparedResult?preparedCopy.response:null;
         if(!r){
-          r=await api("/api/dataset_balance/prepare",recipe(preparedResult));
+          r=await api("/api/dataset_balance/prepare",{...recipe(preparedResult),replacePrepared:c.replacePrepared?.()||null});
           if(!r?.ok||!r.root||!r.train||!r.source||!r.readySha256)throw Error(r?.error||"Preparation returned no verified dataset.");
           preparedCopy={preview:preparedResult,response:r};
         }

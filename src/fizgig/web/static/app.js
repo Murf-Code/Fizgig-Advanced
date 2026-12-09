@@ -2064,7 +2064,7 @@ function balancePreparedCopy(folder,pin){
   const key=balanceFolderKey(folder), train=balanceFolderKey(pin?.train||(pin?.root?pin.root+"/train":""));
   if(key&&train===key){
     const source=pin?.sourceSelection||pin?.source;
-    return {source:source&&balanceFolderKey(source)!==key?source:null};
+    return {source:source&&balanceFolderKey(source)!==key?source:null,pin};
   }
   // Recognize our generated directory name even if an old draft lost its
   // pin. Do not guess the source from sibling folder names.
@@ -2073,7 +2073,8 @@ function balancePreparedCopy(folder,pin){
 function returnToBalanceSource(copy){
   balanceDraftAdmission();
   if(!copy?.source)throw Error("Original dataset path is unavailable. Select the original folder on Start before opening Dataset Balance.");
-  S.values={...S.values,DATASET_BALANCE_ENABLED:false,DATASET_BALANCE_PLAN:null};
+  S.values={...S.values,DATASET_BALANCE_ENABLED:false,DATASET_BALANCE_PLAN:null,
+    DATASET_BALANCE_REPLACEMENT:copy.pin||null};
   S.ctx={kind:"draft"};
   $("imageFolder").value=copy.source;
   $("imageFolder").dispatchEvent(new Event("change"));
@@ -2084,8 +2085,8 @@ function returnToBalanceSource(copy){
 function activateBalancedDraft(r,admission){
   balanceDraftAdmission(admission);
   // Never mutate a shared values object or the live run's captured settings.
-  S.values={...S.values,DATASET_BALANCE_PLAN:{root:r.root,readySha256:r.readySha256,source:r.source,sourceSelection:admission.folder,train:r.train,baseline:r.baseline,added:r.added},
-    DATASET_BALANCE_ENABLED:true,MAX_TRAIN_EPOCHS:String(r.epochs),VALIDATION_HOLDOUT:false,ENABLE_CACHE:true};
+  S.values={...S.values,DATASET_BALANCE_PLAN:{root:r.root,readySha256:r.readySha256,source:r.source,sourceSelection:admission.folder,train:r.train,baseline:r.baseline,added:r.added,replaced:!!r.replaced,preservedReason:r.preservedReason||null,cleanupPending:r.cleanupPending||null},
+    DATASET_BALANCE_REPLACEMENT:null,DATASET_BALANCE_ENABLED:true,MAX_TRAIN_EPOCHS:String(r.epochs),VALIDATION_HOLDOUT:false,ENABLE_CACHE:true};
   // The independent draft must not auto-switch to a live run on tab entry.
   S.ctx={kind:"draft"};
   $("imageFolder").value=r.train;
@@ -2111,7 +2112,7 @@ function renderPlaced(place, host) {
     if(normalized(S.imageFolder)===normalized(pin.train||pin.root+"/train")){
       const details=Number.isInteger(pin.baseline)&&Number.isInteger(pin.added)?
         " — "+(pin.baseline+pin.added).toLocaleString()+" training images ("+pin.added.toLocaleString()+" repeats), "+S.values.MAX_TRAIN_EPOCHS+" epochs.":" — "+S.values.MAX_TRAIN_EPOCHS+" planned epochs.";
-      if(S.values.DATASET_BALANCE_ENABLED)host.append(el("p",{class:"balance-applied-confirmation",role:"status",text:"Dataset Balance applied"+details+" Original dataset preserved. "+(jobAlive()?"Ready for queue; current run unchanged.":"Ready for Start.")}));
+      if(S.values.DATASET_BALANCE_ENABLED)host.append(el("p",{class:"balance-applied-confirmation",role:"status",text:(pin.replaced?"Dataset Balance updated (previous copy replaced)":"Dataset Balance applied")+details+" Original dataset preserved. "+(pin.preservedReason?pin.preservedReason+". ":"")+(pin.cleanupPending?"Old temporary backup could not be removed. ":"")+(jobAlive()?"Ready for queue; current run unchanged.":"Ready for Start.")}));
       else host.append(el("p",{class:"field-hint",role:"status",text:"Dataset Balance is OFF. Starting now uses ordinary captions, not the prepared schedule."}));
     }
     host.append(el("div",{class:"field-row"},
@@ -21733,6 +21734,10 @@ function renderCaptionStudio(host,items,ext){
     let admission=null;
     launch.addEventListener("click",()=>{admission=null;CaptionBalance.open({key:balanceKey,folder:capFolder(),ext,launcher:launch,items:()=>S.cap.items,tags:it=>studioTokens(it.caption,studioCaptionMode(it)),valid:()=>String(capFolder()||"")+"|"+capWorkspaceExt()===balanceKey&&!S.cap.lossReview,signature:()=>S.cap.items.map(it=>JSON.stringify([it.path,it.caption])).join("\n"),
       thumbnail:p=>"/api/thumb?path="+encodeURIComponent(p)+"&size=360&t="+encodeURIComponent(TOKEN),
+      replacePrepared:()=>{
+        const pin=S.values.DATASET_BALANCE_REPLACEMENT;
+        return pin&&balanceFolderKey(pin.sourceSelection||pin.source)===balanceFolderKey(capFolder())?pin:null;
+      },
       beforeApply:()=>{admission=balanceDraftAdmission();},
       onPrepared:r=>activateBalancedDraft(r,admission)});});
     actionBar.append(launch);
@@ -25098,6 +25103,9 @@ function wire() {
       S.values.DATASET_BALANCE_PLAN=null;
       renderPlaced("start_folder",$("folderOptions"));
     }
+    const replacement=S.values.DATASET_BALANCE_REPLACEMENT;
+    if(ctxKind()==="draft"&&replacement&&balanceFolderKey(replacement.sourceSelection||replacement.source)!==balanceFolderKey(S.imageFolder))
+      S.values.DATASET_BALANCE_REPLACEMENT=null;
     loadTrigger(); refreshStateSoon(); saveStateSoon();
     if (S.imageFolder !== was) lookForget();
   };

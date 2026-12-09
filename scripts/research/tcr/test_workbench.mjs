@@ -178,6 +178,8 @@ for(const state of ["running","paused","finished"]){
   ops.returnToBalanceSource(copy);
   assert.equal(S.imageFolder,"/original");
   assert.equal(S.values.DATASET_BALANCE_PLAN,null);
+  assert.equal(S.values.DATASET_BALANCE_REPLACEMENT.root,r.root);
+  assert.equal(S.values.DATASET_BALANCE_REPLACEMENT.readySha256,r.readySha256);
   assert.equal(S.cap.balanceOpenAfterLoad.folder,"/original");
   assert.equal(JSON.stringify(live),before);
   assert.deepEqual(events,["save","start","save","captions"]);

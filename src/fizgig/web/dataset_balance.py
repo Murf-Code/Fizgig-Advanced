@@ -18,6 +18,7 @@ import re
 import shutil
 import threading
 import uuid
+from contextlib import nullcontext
 
 _lock = threading.Lock()
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".avif", ".jxl"}
@@ -535,7 +536,51 @@ def preview_augmentation(recipe, repo_dir):
         _lock.release()
 
 
-def prepare(recipe, repo_dir):
+def _replacement_root(source, pin):
+    """Only replace a native sibling copy with the exact previously applied identity."""
+    if not isinstance(pin, dict):
+        return None
+    raw = pin.get("root")
+    if not isinstance(raw, str) or not raw:
+        return None
+    candidate = Path(raw)
+    if (candidate.is_symlink() or not re.fullmatch(r"balanced-[0-9a-f]{32}", candidate.name)
+            or not candidate.is_dir()):
+        return None
+    root = candidate.resolve()
+    if root.parent != source.parent or root == source or root in source.parents:
+        return None
+    try:
+        if Path(pin.get("source") or "").resolve() != source:
+            return None
+        ready_bytes = (root / "READY.json").read_bytes()
+        ready = json.loads(ready_bytes)
+        if (ready.get("schema") != "tcr-ready-v1" or _sha(ready_bytes) != pin.get("readySha256")
+                or _sha((root / "tcr" / "manifest.json").read_bytes()) != ready.get("manifestSha256")):
+            return None
+        # Never replace a prepared directory associated with another source.
+        if ready.get("source") and Path(ready["source"]).resolve() != source:
+            return None
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+    return root
+
+
+def _publish_replacement(dest, root):
+    """Publish a fully prepared copy, preserving the old copy if rename fails."""
+    backup = root.parent / (".balance-retired-" + uuid.uuid4().hex)
+    root.rename(backup)
+    try:
+        dest.rename(root)
+    except BaseException:
+        backup.rename(root)
+        raise
+    # A cleanup failure must not report the successfully published plan as failed.
+    shutil.rmtree(backup, ignore_errors=True)
+    return root, str(backup) if backup.exists() else None
+
+
+def prepare(recipe, repo_dir, replacement_guard=None):
     if not _lock.acquire(blocking=False):
         raise RuntimeError("Dataset Balance preparation is already running")
     dest = None
@@ -602,12 +647,36 @@ def prepare(recipe, repo_dir):
                       holdout=sum(r["split"]=="holdout" for r in originals),added=len(variants),
                       epochs=pool["epochs"],seed=pool["seed"],originals=originals,variants=variants,
                       limitations=["Fixed prepared inventory; caption assignments are planned, not learned strength."])
-        ready=dict(schema="tcr-ready-v1",manifestSha256=_json(meta/"manifest.json",manifest),
+        ready=dict(schema="tcr-ready-v1",source=str(source),manifestSha256=_json(meta/"manifest.json",manifest),
                    planSha256=_json(meta/"plan.json",plan),scheduleSha256=_json(meta/"caption-schedule.json",legacy),
                    unifiedSha256=_json(meta/"unified-pool.json",pool))
         digest=_json(dest/"READY.json",ready)
+        replacement = recipe.get("replacePrepared")
+        replaced, preserved, cleanup = False, None, None
+        if replacement:
+            old = _replacement_root(source, replacement)
+            if old is None:
+                preserved = "Previous prepared identity unavailable or changed"
+            elif replacement_guard is None:
+                preserved = "Previous prepared copy could not be checked for job references"
+            else:
+                with replacement_guard(old) as reason:
+                    if reason:
+                        preserved = reason
+                    elif _replacement_root(source, replacement) != old:
+                        preserved = "Previous prepared identity changed during preparation"
+                    else:
+                        # Keep dest pointing at the staging directory until publication
+                        # succeeds; the exception cleanup must never delete the old copy.
+                        published, cleanup = _publish_replacement(dest, old)
+                        dest = None
+                        replaced = True
+                        return dict(ok=True,source=str(source),root=str(published),train=str(published/"train"),readySha256=digest,
+                                    baseline=manifest["baseline"],added=manifest["added"],epochs=manifest["epochs"],
+                                    replaced=True,cleanupPending=cleanup)
         return dict(ok=True,source=str(source),root=str(dest),train=str(train),readySha256=digest,
-                    baseline=manifest["baseline"],added=manifest["added"],epochs=manifest["epochs"])
+                    baseline=manifest["baseline"],added=manifest["added"],epochs=manifest["epochs"],
+                    replaced=replaced,preservedReason=preserved)
     except Exception:
         if dest is not None and dest.is_dir():
             shutil.rmtree(dest)

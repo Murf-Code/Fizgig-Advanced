@@ -79,6 +79,30 @@ console.log(JSON.stringify({plan,schedule,legacy}));"""
     with patch("subprocess.Popen",side_effect=AssertionError("No runtime subprocess permitted")):
         manual_result=prepare(manual,repo)
     assert manual_result["added"]==4
+    from contextlib import nullcontext
+    from fizgig.web import dataset_balance as db
+    old = manual_result
+    old_root = Path(old["root"])
+    (old_root/"cache").mkdir()
+    (old_root/"cache"/"old.bin").write_bytes(b"stale")
+    # Protected copies are never modified.
+    protected = prepare({**body,"replacePrepared":old},repo,replacement_guard=lambda _:nullcontext("queued job"))
+    assert protected["root"] != old["root"] and protected["preservedReason"] == "queued job"
+    assert (old_root/"cache"/"old.bin").is_file()
+    # Failure during staging must retain the previous copy and its READY pin.
+    with patch.object(db,"_json",side_effect=OSError("disk full")):
+        try:
+            prepare({**body,"replacePrepared":old},repo,replacement_guard=lambda _:nullcontext(None))
+        except OSError:
+            pass
+        else:
+            raise AssertionError("Staging failure not reported")
+    assert hashlib.sha256((old_root/"READY.json").read_bytes()).hexdigest()==old["readySha256"]
+    replaced = prepare({**body,"replacePrepared":old},repo,replacement_guard=lambda _:nullcontext(None))
+    assert replaced["replaced"] and replaced["root"] == old["root"] and replaced["added"] == 20
+    assert replaced["readySha256"] != old["readySha256"]
+    assert not (old_root/"cache"/"old.bin").exists()
+    assert not list(source.parent.glob(".balance-retired-*"))
     assert {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in source.iterdir()} == before
     # Actual native image preview and immutable proof through Apply.
     from copy import deepcopy

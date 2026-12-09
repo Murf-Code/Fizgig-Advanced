@@ -28,7 +28,7 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import nullcontext
+from contextlib import nullcontext, contextmanager
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -2269,6 +2269,33 @@ def _resumed(result):
 
 
 _claim = threading.Lock()                   # one Start at a time: checking and planning a run takes a few seconds
+
+
+@contextmanager
+def _balance_replacement_guard(root):
+    """Publication shares the Start claim and queue lock; no active job is repointed."""
+    from pathlib import Path
+    def references(record):
+        pin = (record.get("values") or {}).get("DATASET_BALANCE_PLAN")
+        try:
+            folder = Path(record.get("image_folder") or "").resolve()
+            return folder == root / "train" or (isinstance(pin, dict) and pin.get("root")
+                    and Path(pin["root"]).resolve() == root)
+        except (OSError, ValueError, TypeError):
+            return True
+    with _claim:
+        with webqueue.replacement_references() as queued:
+            with _lock:
+                live = dict(_run)
+            reason = None
+            if references(live) and (live.get("state") in ("starting", "running", "paused")
+                    or (live.get("proc") is not None and live["proc"].poll() is None)):
+                reason = "Previous copy is used by a running or paused job"
+            elif any(references(item) for item in queued):
+                reason = "Previous copy is used by a queued job"
+            elif any(references(item) for item in history.runs()):
+                reason = "Previous copy is retained for training history or checkpoints"
+            yield reason
 
 
 def _start(family_key, values, image_folder, resume="", ft_continue=None, note="", models=None, carry=""):
@@ -5239,8 +5266,9 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/api/dataset_balance/prepare","/api/dataset_balance/preview_augmentation"):
             from fizgig.web import dataset_balance
             try:
-                action = dataset_balance.prepare if path.endswith("/prepare") else dataset_balance.preview_augmentation
-                return self.json(action(b, BASE_DIR))
+                if path.endswith("/prepare"):
+                    return self.json(dataset_balance.prepare(b, BASE_DIR, replacement_guard=_balance_replacement_guard))
+                return self.json(dataset_balance.preview_augmentation(b, BASE_DIR))
             except (ValueError, OSError, RuntimeError, KeyError, TypeError, IndexError) as e:
                 return self.json({"error": str(e)}, 400)
         if path == "/api/captions/scan_cancel":

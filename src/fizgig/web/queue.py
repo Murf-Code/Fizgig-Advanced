@@ -16,6 +16,7 @@ import os
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 
 from fizgig.web import push_notifications
 from fizgig.user_data import user_file, read_json, write_json  # noqa: E402  (Fizgig's own files: user_data/)
@@ -56,10 +57,38 @@ def status():
                            if _q["failed"] else "")}
 
 
+@contextmanager
+def replacement_references():
+    """Keep queue references stable while a prepared dataset is published."""
+    with _lock:
+        yield tuple(dict(i) for i in _q["items"])
+
+
+def _check_balance_identity(values, image_folder):
+    # The queue may have planned a job just before replacement acquired its
+    # lock. Refuse inserting a stale prepared pin rather than silently changing
+    # the schedule of a job that was just requested.
+    pin = values.get("DATASET_BALANCE_PLAN")
+    if not isinstance(pin, dict) or not pin.get("root"):
+        return
+    import hashlib
+    from pathlib import Path
+    root = Path(pin["root"])
+    if Path(image_folder or "").resolve() != (root / "train").resolve():
+        return
+    try:
+        digest = hashlib.sha256((root / "READY.json").read_bytes()).hexdigest()
+    except OSError:
+        digest = None
+    if digest != pin.get("readySha256"):
+        raise ValueError("Dataset Balance changed while adding this job. Reapply or reopen the draft.")
+
+
 def add(family, values, image_folder, lora, output_dir):
     item = {"id": uuid.uuid4().hex[:10], "family": family, "values": dict(values), "image_folder": image_folder,
             "lora": lora, "output_dir": output_dir, "queued_at": time.strftime("%Y-%m-%d %H:%M")}
     with _lock:
+        _check_balance_identity(values, image_folder)
         _q["items"].append(item)
         _q["batch"] = True
         _save()
@@ -88,6 +117,7 @@ def update(item_id, family, values, image_folder, lora, output_dir):
     with _lock:
         for i in _q["items"]:
             if i["id"] == item_id:
+                _check_balance_identity(values, image_folder)
                 i.update(family=family, values=dict(values), image_folder=image_folder, lora=lora,
                          output_dir=output_dir)
                 _save()

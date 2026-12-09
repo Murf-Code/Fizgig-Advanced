@@ -1136,7 +1136,7 @@ POLORA_BOXES = {"POLORA_MAGNITUDE": "magnitude_scale", "POLORA_CURVATURE": "curv
 NOT_IN_PRESETS = ("FAMILY_TURBO_STRENGTH", "FAMILY_TURBO_ON", "FAMILY_PREVIEW_SMALL", "FAMILY_TURBO_STEPS", "FAMILY_TURBO_PACE", "CACHE_SAMPLE_MODEL",
                   "FAMILY_PREVIEW_LOOK",
                   "RESUME_TRAINING", "CAPTION_TRIGGER_WORD",     # the trigger word is the training folder's
-                  "DATASET_BALANCE_ENABLED", "DATASET_BALANCE_PLAN",  # prepared identity belongs to the selected folder
+                  "DATASET_BALANCE_ENABLED", "DATASET_BALANCE_PLAN", "DATASET_BALANCE_REPLACEMENT",  # prepared identity belongs to the selected folder
                   *POLORA_BOXES, "PURESOAP_BOUND")                # Optimizer Args holds them (no duplicates)
 # boxes a preset can't put an unknown value in (the desktop's _STRICT_COMBO_KEYS): the current choice stays
 # (Adaptive LR's Min / Max take a value of your own, Other..., so a preset or Last Train brings theirs as it is)
