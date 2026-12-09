@@ -1881,7 +1881,8 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
                       "anima": "ANIMA_BACKGROUND_KEPT", "anima_29b": "ANIMA_BACKGROUND_KEPT",
                       "zimage": "ZIMAGE_BACKGROUND_KEPT", "zimage_base": "ZIMAGE_BACKGROUND_KEPT",
                       "qwen_image21": "QWEN_BACKGROUND_KEPT", "klein": "KLEIN_BACKGROUND_KEPT",
-                      "flux3": "FLUX3_BACKGROUND_KEPT"}.get(desc.key)
+                      "flux3": "FLUX3_BACKGROUND_KEPT", "fibo2": "FIBO2_BACKGROUND_KEPT",
+                      "minimax_image": "MINIMAX_IMAGE_BACKGROUND_KEPT"}.get(desc.key)
     if background_key:
         if not launch.masked_on(desc, {**values, "image_folder": image_folder}) or kind != "standard":
             hidden.add(background_key)
