@@ -607,7 +607,7 @@ try {
       const style=Viz.focusedLineStyle(count,strength);
       assert.ok(Math.abs(style.opacity-1.2*(.36+.38*strength)*(1-.45*dense))<1e-9);
       assert.equal(Viz.focusedLineStyle(count,strength,true).opacity,1);
-      assert.ok(Math.abs(Viz.focusedLineStyle(count,strength,false,true).opacity-style.opacity*.18)<1e-9);
+      assert.ok(Math.abs(Viz.focusedLineStyle(count,strength,false,true).opacity-style.opacity*.90)<1e-9);
     }
   }
 
@@ -638,7 +638,7 @@ try {
     assert.equal(line.attrs["data-glowing"],"true");
     assert.equal(otherLine.attrs["data-glowing"],"false");
     assert.equal(Number(linked.attrs.opacity),.85);
-    assert.ok(Number(otherLine.attrs["stroke-opacity"])<base);
+    assert.ok(Math.abs(Number(otherLine.attrs["stroke-opacity"])-base*.90)<1e-9);
     assert.equal(glow.attrs.visibility,"visible");
     assert.ok(glow.children.every(path=>path.attrs.d===line.attrs.d));
     // The caption is above the masked edges and orbs, not inside the mask.
