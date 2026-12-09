@@ -1250,7 +1250,9 @@ def apply_preset(desc, values, preset, whole=False):
         p["OPTIMIZER_TYPE"] = "puresoap"
         p.pop("OPTIMIZER_ARGS", None)
     for k in STRICT_CHOICES:
-        if whole and k == "OPTIMIZER_TYPE" and str(p.get(k, "")).lower() == "soap":
+        if k == "OPTIMIZER_TYPE":
+            # Keep saved names even when an optional dependency is absent, or a custom class is specified.
+            # A genuine typo should reach preflight instead of silently selecting this family's default.
             continue
         if k in p and k in rows and rows[k].get("choices"):
             opts, v = [str(c) for c in rows[k]["choices"]], str(p[k])
@@ -1291,20 +1293,8 @@ def apply_preset(desc, values, preset, whole=False):
             out["LEARNING_RATE"] = PURESOAP_DEFAULT_LR
         return out
     if "OPTIMIZER_ARGS" not in p:
-        from fizgig.training.optimizer_metadata import strip_muon_args, strip_polora_args, strip_prodigy_args
-        _opt_p = str(out.get("OPTIMIZER_TYPE") or "").strip().lower()
-        _oa = str(out.get("OPTIMIZER_ARGS") or "")
-        if _opt_p != "prodigy":
-            _oa = strip_prodigy_args(_oa)
-        if _opt_p not in ("muon", "muon_me"):
-            _oa = strip_muon_args(_oa, _opt_p)
-        if _opt_p not in ("polora", "polaris_me"):
-            _oa = strip_polora_args(_oa, _opt_p)        # LoRA-TSD keeps magnitude_scale
-        from fizgig.training.optimizer_metadata import LORA_TSD_ONLY_KEYS, SOAP_ONLY_KEYS, _strip_keys
-        for _own, _keys in (("soap", SOAP_ONLY_KEYS), ("lora_tsd", LORA_TSD_ONLY_KEYS)):
-            if _opt_p != _own:
-                _oa = _strip_keys(_oa, "", _keys)
-        out["OPTIMIZER_ARGS"] = _oa
+        from fizgig.training.optimizer_metadata import builtin_optimizer_args
+        out["OPTIMIZER_ARGS"] = builtin_optimizer_args(out.get("OPTIMIZER_TYPE"), out.get("OPTIMIZER_ARGS"))
     return out
 
 
@@ -1630,15 +1620,11 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
             notes["ADAPTIVE_LR"] = "LoRA-TSD adapts its real learning rate; magnitude_scale stays as set, and each step's change stays " \
                                    "capped by max_delta_norm times magnitude_scale."
         from fizgig.training.optimizer_metadata import (
-            MUON_DEFAULT_ARGS, PRODIGY_DEFAULT_ARGS, strip_muon_args, strip_prodigy_args,
+            MUON_DEFAULT_ARGS, PRODIGY_DEFAULT_ARGS, builtin_optimizer_args,
         )
         opt = str(values.get("OPTIMIZER_TYPE", "")).strip().lower()
         raw_args = str(values.get("OPTIMIZER_ARGS") or "").strip()
-        cleaned_args = raw_args
-        if opt != "prodigy":
-            cleaned_args = strip_prodigy_args(cleaned_args)
-        if opt not in ("muon", "muon_me"):
-            cleaned_args = strip_muon_args(cleaned_args, opt)
+        cleaned_args = builtin_optimizer_args(opt, raw_args)
     if opt in ("automagic3", "automagic4"):
         disabled.add("ADAPTIVE_LR")
         if values.get("ADAPTIVE_LR"):
@@ -2010,6 +1996,16 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
                             "uncapped": info["uncapped"], "cap_warn": info["cap_warn"], "error": info["error"]})
         if not folders:
             hidden.update({"FOLDER_BALANCE", "FOLDER_OPTS"})
+    from fizgig.training.optimizer_metadata import OptimizerConfigError, lora_optimizer_problem
+    if kind == "finetune":
+        try:
+            launch.ft_optimizer(values)
+        except OptimizerConfigError as exc:
+            notes["FAMILY_FT_OPTIMIZER"] = str(exc)
+    else:
+        optimizer_problem = lora_optimizer_problem(opt, force.get("OPTIMIZER_ARGS", raw_args))
+        if optimizer_problem:
+            notes["OPTIMIZER_ARGS"] = optimizer_problem
     return {"hidden": sorted(hidden), "disabled": sorted(disabled), "notes": notes, "kind": kind,
             "media": sorted(media), "turbo_file": bool(speed_file), "force": force, "actions": actions,
             "shown": shown, "checkpoint_file": bool(checkpoint_file), "labels": labels, "checkpoint_turbo": ck_turbo,

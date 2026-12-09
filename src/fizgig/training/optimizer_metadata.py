@@ -142,18 +142,113 @@ _CATALOG = {
 DEFAULT_OPTIMIZER = "adamw8bit"
 
 # What a full fine-tune can train with (families/ft.py make_optimizer, one optimizer per weight at the fine-tune's
-# fixed rate), Adafactor first - the default. Muon, Prodigy and Automagic are LoRA optimizers: a fine-tune given one
-# trains with Adafactor and says so. The number is the optimizer state per GB of the window's bf16 weights, which
+# fixed rate), Adafactor first - the default. The number is the optimizer state per GB of the window's bf16 weights, which
 # the fine-tune planner adds to each window (Adafactor's factored state is in every family's measured overhead).
 FT_OPTIMIZERS = {"adafactor": 0.0, "adamw8bit": 1.0, "pagedadamw8bit": 1.0, "ademamix8bit": 1.5,
                  "pagedademamix8bit": 1.5, "lion8bit": 0.5, "adamw": 2.0, "cmuon": 1.0}
 FT_DEFAULT_OPTIMIZER = "adafactor"
 
 
+class OptimizerConfigError(ValueError):
+    """A user-facing optimizer setting error, before model/optimizer allocation."""
+
+
 def ft_optimizer(name) -> str:
-    """The optimizer a fine-tune runs for this choice: itself when a fine-tune can use it, else Adafactor."""
+    """Default only when no optimizer was requested; never substitute an explicit choice."""
     n = str(name or "").strip().lower()
-    return n if n in FT_OPTIMIZERS else FT_DEFAULT_OPTIMIZER
+    if not n:
+        return FT_DEFAULT_OPTIMIZER
+    if n not in FT_OPTIMIZERS:
+        raise OptimizerConfigError(
+            "Select a supported full fine-tune optimizer: " + ", ".join(FT_OPTIMIZERS) + ".")
+    return n
+
+
+def is_custom_optimizer(name) -> bool:
+    """Recognize a dotted class without importing it during preview or preflight."""
+    parts = str(name or "").strip().split(".")
+    return len(parts) > 1 and all(part.isidentifier() for part in parts)
+
+
+def builtin_optimizer_args(name, raw) -> str:
+    """Strip legacy built-in preset tokens; never apply the allowlist to a custom class."""
+    key, s = str(name or DEFAULT_OPTIMIZER).strip().lower(), str(raw or "").strip()
+    if (key not in _CATALOG and key != "adamw8bit_me") or key == "puresoap":
+        return s
+    if key != "prodigy":
+        s = strip_prodigy_args(s)
+    if key not in ("muon", "muon_me"):
+        s = strip_muon_args(s, key)
+    if key not in ("polora", "polaris_me"):
+        s = strip_polora_args(s, key)
+    for owner, keys in (("soap", SOAP_ONLY_KEYS), ("lora_tsd", LORA_TSD_ONLY_KEYS)):
+        if key != owner:
+            s = _strip_keys(s, "", keys)
+    if key not in ("muon_me", "polaris_me"):
+        s = _strip_keys(s, "", ("chunk_memory_mib",))
+    if key != "muon_me":
+        s = _strip_keys(s, "", ("auto_memory_budget", "memory_reserve_mib", "memory_growth_steps"))
+    return s
+
+
+# Static keyword checks for the built-in and pinned dependency APIs. Value, device
+# and package validation still happen in the actual optimizer constructor.
+_ADAMW_ARGS = frozenset("betas eps weight_decay amsgrad foreach maximize capturable differentiable fused".split())
+_BNB_ADAMW_ARGS = frozenset("betas eps weight_decay amsgrad optim_bits args min_8bit_size".split())
+_BNB_MIX_ARGS = frozenset("betas alpha t_alpha t_beta3 eps weight_decay min_8bit_size".split())
+_MUON_ARGS = frozenset(("weight_decay", "eps", *MUON_ONLY_KEYS))
+_AUTOMAGIC_ARGS = frozenset("min_lr max_lr beta2 eps clip_threshold weight_decay polarity_history fused".split())
+_FIXED_OPTIMIZER_ARGS = {
+    "adamw": _ADAMW_ARGS,
+    "adamw_me": _ADAMW_ARGS,
+    "adamw8bit": _BNB_ADAMW_ARGS | {"is_paged"},
+    "adamw8bit_me": _BNB_ADAMW_ARGS | {"is_paged"},  # historical spelling
+    "pagedadamw8bit": _BNB_ADAMW_ARGS,
+    "ademamix8bit": _BNB_MIX_ARGS | {"is_paged"},
+    "pagedademamix8bit": _BNB_MIX_ARGS,
+    "lion8bit": frozenset("betas weight_decay args min_8bit_size is_paged".split()),
+    "lion_me": frozenset(("betas", "weight_decay")),
+    "ademamix_me": frozenset(("betas", "alpha", "eps", "weight_decay")),
+    "adafactor": frozenset("eps clip_threshold decay_rate beta1 weight_decay scale_parameter relative_step warmup_init".split()),
+    "muon": _MUON_ARGS,
+    "muon_me": _MUON_ARGS | {"chunk_memory_mib", "auto_memory_budget", "memory_reserve_mib", "memory_growth_steps"},
+    "prodigy": frozenset(("betas", "eps", "weight_decay", *PRODIGY_ONLY_KEYS)),
+    "soap": frozenset(("betas", "eps", "weight_decay", *SOAP_ONLY_KEYS)),
+    "automagic3": _AUTOMAGIC_ARGS,
+    "automagic4": _AUTOMAGIC_ARGS | {"sensitivity_quantile", "step_target"},
+    "polora": frozenset(("epsilon", "ns_steps", *POLORA_ONLY_KEYS)),
+    "polaris_me": frozenset(("epsilon", "ns_steps", "chunk_memory_mib", *POLORA_ONLY_KEYS)),
+    "lora_tsd": frozenset("momentum ball_iters ns_steps max_delta_norm ridge_eps balance zero_eps magnitude_scale log_every research_r13".split()),
+}
+_FIXED_OPTIMIZER_ARGS["lora_tsd_compact"] = _FIXED_OPTIMIZER_ARGS["lora_tsd"] | frozenset(
+    "tangent_lr_scale budget tangent_clip polar polar_rank_tau tangent_decay tangent_horizon tangent_floor budget_min budget_beta budget_fast_beta "
+    "budget_max tangent_hysteresis momentum_transport warm_metric tangent_diagnostics budget_power".split())
+
+
+def lora_optimizer_problem(name, raw) -> str:
+    """Return an early, dependency-free form/queue diagnostic; custom kwargs pass through."""
+    selected = str(name or DEFAULT_OPTIMIZER).strip()
+    key = selected.lower()
+    if key not in _CATALOG and key != "adamw8bit_me" and not is_custom_optimizer(selected):
+        return "Unknown optimizer. Choose a listed optimizer or give the full module.path.ClassName."
+    try:
+        if key == "puresoap":
+            puresoap_kwargs(str(raw or ""))
+            return ""
+        arguments = parse_optimizer_args(builtin_optimizer_args(selected, raw))
+    except ValueError as exc:
+        return f"Optimizer Args: {exc}"
+    if key == "lora_tsd" and arguments.get("research_r13") not in (None, "compact"):
+        return "Optimizer Args: the only supported research_r13 variant is compact (Vesper-ME)."
+    # params and lr are always supplied by Fizgig.
+    allowed = _FIXED_OPTIMIZER_ARGS.get(
+        "lora_tsd_compact" if key == "lora_tsd" and arguments.get("research_r13") == "compact" else key)
+    unsupported = set(arguments) & {"params", "lr"}
+    if allowed is not None:
+        unsupported |= set(arguments) - allowed
+    if unsupported:
+        return f"Unsupported Optimizer Args for {selected}: " + ", ".join(sorted(unsupported)) + "."
+    return ""
 
 
 def available_optimizers(*, probe: bool = True) -> list[str]:

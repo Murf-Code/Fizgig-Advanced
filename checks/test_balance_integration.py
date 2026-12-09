@@ -9,6 +9,7 @@ from fizgig.dataset.config import ConfigSanitizer
 from fizgig.families import form
 from fizgig.families.loss_watch import Watch
 from fizgig.training.epoch_order import layout
+from test_save_stop import _losses, _run, data, tiny  # noqa: F401 - shared CPU trainer fixtures
 
 
 def inventory():
@@ -167,3 +168,38 @@ def test_281_image_batch_four_fragmented_inventory_resume():
     assert {key for _, keys, _ in first+second for key in keys} == {
         it.item_key for items in buckets.values() for it in items}
     assert sum(map(len, buckets.values())) == 281
+    from fizgig.dataset.balance_buckets import exposure_budget
+    budget = exposure_budget([len(items) for items in buckets.values()], 4, 10)
+    uninterrupted = first + second + [row for epoch in range(2, 10) for row in schedule(balanced, epoch)]
+    resumed = BucketBatchManager(buckets, 4, balance_buckets=True)
+    tail = [row for epoch in range(4, 10) for row in schedule(resumed, epoch)]
+    assert len(uninterrupted) == budget.total_batches == 710
+    assert budget.extra_slots == 30
+    assert tail == uninterrupted[4 * budget.batches_per_logical_epoch:]
+
+
+def test_train_and_resume_with_rounded_logical_epochs(tiny, tmp_path):
+    import json
+    from pathlib import Path
+    from safetensors.torch import load_file
+
+    trainer, cached_config = tiny
+    config = tmp_path / "balance.toml"
+    config.write_text(Path(cached_config).read_text().replace(
+        "batch_size = 2", "batch_size = 3\nbalance_buckets = true"))
+    full, resumed = tmp_path / "full", tmp_path / "resumed"
+    assert _run(trainer, str(config), full) == "done"
+    assert _run(trainer, str(config), resumed, press_at=5) == "stopped"
+    restore = resumed / "t-000002-state"
+    meta = json.loads((restore / "training_state.json").read_text())
+    assert meta["balance_bucket_mode"] and meta["balance_bucket_layout"]
+    assert meta["mid_epoch"]["steps_per_epoch"] == 3
+    assert meta["global_step"] == 5
+    (resumed / ".pause_requested").unlink()
+    assert _run(trainer, str(config), resumed, resume=str(restore)) == "done"
+    assert [row["s"] for row in _losses(resumed)] == list(range(1, 10))
+    assert _losses(resumed) == _losses(full)
+    weights = load_file(str(full / "t.safetensors"))
+    restored = load_file(str(resumed / "t.safetensors"))
+    assert weights.keys() == restored.keys()
+    assert all(torch.equal(weights[k], restored[k]) for k in weights)

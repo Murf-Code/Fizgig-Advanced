@@ -417,11 +417,19 @@ def test_shared_scheduler_uneven_split(tiny, tmp_path, monkeypatch, accum, frac,
     monkeypatch.setattr(T, "_write_json", transport)
     build = T._step_scheduler
     schedules, optimizer_positions, clock_positions = [], [], []
+    effective_rates, updated_weights = [], []
+    before = []
     def record(*args, **kwargs):
         scheduler = build(*args, **kwargs)
         schedules.append(scheduler)
-        scheduler.optimizer.register_step_pre_hook(
-            lambda *_: optimizer_positions.append(scheduler.last_epoch))
+        def before_step(opt, *_):
+            optimizer_positions.append(scheduler.last_epoch)
+            effective_rates.append(opt.param_groups[0]["lr"])
+            before[:] = [(p, p.detach().clone()) for g in opt.param_groups for p in g["params"]]
+        def after_step(*_):
+            updated_weights.append(any(not torch.equal(p, old) for p, old in before))
+        scheduler.optimizer.register_step_pre_hook(before_step)
+        scheduler.optimizer.register_step_post_hook(after_step)
         original_step = scheduler.step
         def clock_step(*a, **k):
             result = original_step(*a, **k)
@@ -444,3 +452,7 @@ def test_shared_scheduler_uneven_split(tiny, tmp_path, monkeypatch, accum, frac,
     assert optimizer_positions == sorted(optimizer_positions)
     assert all(0 <= pos < expected for pos in optimizer_positions[:local])
     assert optimizer_positions[local:] == [expected] * catchup
+    assert all(lr > 0 for lr in effective_rates[local:])
+    if catchup:
+        assert all(updated_weights[local:])
+    assert [g["lr"] for g in schedules[0].optimizer.param_groups] == schedules[0].get_last_lr()

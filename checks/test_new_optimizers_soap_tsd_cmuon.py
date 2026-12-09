@@ -119,7 +119,7 @@ def test_cmuon_fine_tune_wiring(monkeypatch):
     # the planner makes room for its momentum (one bf16 copy of the window's weights)
     seen = {}
 
-    def fake_plan(dit, spec, rot, free_gb, allow_stream, mp, max_parts):
+    def fake_plan(dit, spec, rot, free_gb, allow_stream, mp, max_parts, *, details=None):
         seen["wf"] = spec.window_factor
         return None, False, [], free_gb
     monkeypatch.setattr(ft, "plan_windows", fake_plan)

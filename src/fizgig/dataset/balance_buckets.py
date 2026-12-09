@@ -19,6 +19,7 @@ def selected_mode(enable_bucket=True, smart_bucketing=False, balance_buckets=Fal
 
 @dataclass(frozen=True)
 class ExposureBudget:
+    """Accounting for logical training epochs over physical padded cycles."""
     original: int
     padded: int
     batch_size: int
@@ -28,7 +29,12 @@ class ExposureBudget:
 
     @property
     def batches_per_epoch(self):
+        """Number of batches in a full physical padded cycle."""
         return self.padded // self.batch_size
+
+    @property
+    def batches_per_logical_epoch(self):
+        return logical_batches((self.original,), self.batch_size)
 
     @property
     def total_batches(self):
@@ -38,9 +44,13 @@ class ExposureBudget:
     def effective_epochs(self):
         return Fraction(self.total_batches, self.batches_per_epoch)
 
+    @property
+    def extra_slots(self):
+        return self.total_batches * self.batch_size - self.original * self.requested_epochs
+
 
 def logical_batches(counts, batch_size):
-    """Logical epochs track the unpadded image budget, rounded to a batch."""
+    """Logical epochs use a fixed step count, rounding the original budget up once per epoch."""
     if batch_size < 1:
         raise ValueError("Positive batch size required")
     return (sum(counts) + batch_size - 1) // batch_size
@@ -61,9 +71,9 @@ def balanced_window(buckets, batch_size, epoch, seed, *, key):
     n = sum(counts)
     if not n:
         return []
-    steps = logical_batches(counts, batch_size)
-    physical = sum((c + batch_size - 1) // batch_size for c in counts)
-    padded = physical * batch_size
+    budget = exposure_budget(counts, batch_size, 1)
+    steps = budget.batches_per_logical_epoch
+    physical, padded = budget.batches_per_epoch, budget.padded
     start = epoch * steps
     result = []
     while len(result) < steps:
@@ -85,17 +95,19 @@ def balanced_window(buckets, batch_size, epoch, seed, *, key):
 
 
 def exposure_budget(counts, batch_size, epochs):
-    """Round the target exposure budget up by at most batch_size - 1 slots.
+    """Count the same full batches the live sampler uses.
 
     Counts include configured repeats and exclude holdouts. Only compatible
     still-image buckets belong here; media with other batch sizes is separate.
+    Rounding costs at most batch_size - 1 slots **per logical epoch**, not once
+    per run. Fixed logical lengths preserve checkpoint offsets and scheduling.
     """
     counts = tuple(counts)
     if batch_size < 1 or epochs < 1 or not counts or any(n < 1 for n in counts):
         raise ValueError("Positive bucket counts, batch size and epochs required")
     original = sum(counts)
     batches = sum((n + batch_size - 1) // batch_size for n in counts)
-    total = (original * epochs + batch_size - 1) // batch_size
+    total = logical_batches(counts, batch_size) * epochs
     full, tail = divmod(total, batches)
     return ExposureBudget(original, batches * batch_size, batch_size, epochs, full, tail)
 

@@ -366,6 +366,7 @@ async function bootOnce() {
   try { S.schema = await api("/api/schema"); } catch (e) { if (e.message === "login") return; throw e; }
   startupTimings.schema = startupClock() - phase;
   const recovery = readDesktopRecoveryState(S.schema.order);
+  prepareTriggerRecovery();
   phase = startupClock();
   // Fizgig was updated while this web UI kept running the old server: some new parts won't work until it restarts
   $("outdatedBanner").style.display = S.schema.outdated ? "" : "none";
@@ -497,12 +498,62 @@ async function chooseFamily(key, fresh = false, startupState = null) {
 // Training tab's auto-recaption box show it; typing in either keeps it for this folder
 let triggerReadRevision=0;
 const triggerEdits=new Map();
+let triggerSaved=null;
+const RECOVERY_TRIGGER_KEY="fizgig.recovery.triggers.v1";
+const RECOVERY_TRIGGER_MAX_AGE=10*60*1000;
+function prepareTriggerRecovery() {
+  // An ordinary launch or refresh is not recovery. Do not carry an old
+  // uncommitted edit into a later recovery after the user has started over.
+  if (!new URLSearchParams(window.location.search).has("_fizgig_recovery")) {
+    try { window.sessionStorage.removeItem(RECOVERY_TRIGGER_KEY); } catch (_) {}
+  }
+}
+function desktopTriggerStore() {
+  return typeof window !== "undefined" && !!window.pywebview?.api;
+}
+function triggerRecoveryEntries() {
+  if (!desktopTriggerStore()) return [];
+  const rows = recoveryStorageRead(RECOVERY_TRIGGER_KEY);
+  return Array.isArray(rows) ? rows.filter(r => r && typeof r.folder === "string" &&
+    typeof r.word === "string" && typeof r.id === "string" && typeof r.base === "string" &&
+    Number.isFinite(r.at) && Date.now()-r.at >= 0 && Date.now()-r.at < RECOVERY_TRIGGER_MAX_AGE) : [];
+}
+function rememberTriggerEdit(folder, entry) {
+  if (!desktopTriggerStore() || typeof entry.base !== "string") return;
+  const rows=triggerRecoveryEntries().filter(r=>r.folder!==folder);
+  rows.push({folder,word:entry.word,id:entry.id,base:entry.base,inFlight:entry.inFlight,at:Date.now()});
+  recoveryStorageWrite(RECOVERY_TRIGGER_KEY,rows.slice(-16));
+}
+function forgetTriggerEdit(folder,id) {
+  if (!desktopTriggerStore()) return;
+  const rows=triggerRecoveryEntries();
+  if (rows.some(r=>r.folder===folder && r.id===id)) {
+    recoveryStorageWrite(RECOVERY_TRIGGER_KEY,rows.filter(r=>r.folder!==folder || r.id!==id));
+  }
+}
 async function loadTrigger() {
   const folder=S.imageFolder||"", revision=++triggerReadRevision;
   const pending=triggerEdits.get(folder);
   if(pending){showTrigger(pending.word);return;}
-  const r=await api("/api/trigger?folder="+encodeURIComponent(folder)).catch(()=>({word:""}));
-  if(revision===triggerReadRevision && (S.imageFolder||"")===folder)showTrigger(r.word||"");
+  const r=await api("/api/trigger?folder="+encodeURIComponent(folder)).catch(()=>null);
+  if(revision!==triggerReadRevision || (S.imageFolder||"")!==folder)return;
+  const word=r?.word||"";
+  triggerSaved=typeof r?.word==="string" ? {folder,word} : null;
+  const recovered=triggerSaved && desktopTriggerStore() &&
+    new URLSearchParams(window.location.search).has("_fizgig_recovery") &&
+    triggerRecoveryEntries().find(row=>row.folder===folder);
+  if (recovered) {
+    if (recovered.word!==word && (recovered.base===word || recovered.inFlight===word)) {
+      // Use the recovered value before the family form overwrites its field
+      // with the folder trigger. Retrying writes follows the normal debounce.
+      showTrigger(recovered.word);
+      saveTriggerSoon(recovered.word);
+      return;
+    }
+    // Already saved, or superseded by a newer edit from another client.
+    forgetTriggerEdit(folder,recovered.id);
+  }
+  showTrigger(word);
 }
 function showTrigger(word) {
   S.trigger = word.replace(/,+$/, "").trim();
@@ -511,12 +562,20 @@ function showTrigger(word) {
 }
 // Bind an edit to its original folder; a later folder switch must not send
 // the old word to the new dataset. Serialize writes within a folder, keeping
-// the existing debounce and independent edits to other folders.
+// the existing debounce and independent edits for different folders.
 async function flushTriggerEdit(folder,entry) {
   if(entry.sending || entry.timer!==null)return;
-  const word=entry.word, revision=entry.revision;
+  const word=entry.word, revision=entry.revision, id=entry.id;
   entry.sending=true;
-  try{await api("/api/trigger",{folder,word});}catch(e){/* preserve existing silent save-error policy */}
+  entry.inFlight=word;
+  rememberTriggerEdit(folder,entry);
+  try{
+    await api("/api/trigger",{folder,word});
+    if((S.imageFolder||"")===folder)triggerSaved={folder,word};
+    entry.base=word;
+    if (entry.id===id) forgetTriggerEdit(folder,id);
+    else rememberTriggerEdit(folder,entry);
+  }catch(e){/* Leave the latest desktop recovery copy pending. */}
   finally{
     entry.sending=false;
     if(entry.revision===revision && entry.timer===null)triggerEdits.delete(folder);
@@ -527,8 +586,13 @@ function saveTriggerSoon(word) {
   const folder=S.imageFolder||"";
   triggerReadRevision++;
   let entry=triggerEdits.get(folder);
-  if(!entry){entry={word,revision:0,timer:null,sending:false};triggerEdits.set(folder,entry);}
+  if(!entry){
+    entry={word,revision:0,timer:null,sending:false,base:triggerSaved?.folder===folder ? triggerSaved.word : null};
+    triggerEdits.set(folder,entry);
+  }
   entry.word=word;entry.revision++;
+  entry.id=Date.now()+"-"+Math.random();
+  rememberTriggerEdit(folder,entry);
   if(entry.timer!==null)clearTimeout(entry.timer);
   entry.timer=setTimeout(()=>{entry.timer=null;void flushTriggerEdit(folder,entry);},500);
 }
@@ -4027,9 +4091,14 @@ function markRetainedMemoryEstimate(panel, views, retained) {
 
 // The form response validates/normalizes settings. After that, poll only
 // the opaque memory job. A changed form or newer request invalidates it.
+function formRequestSnapshot() {
+  return JSON.stringify({family:S.family,values:S.values,image_folder:S.imageFolder,
+    queue_id:S.ctx?.kind==="queue" ? S.ctx.id : undefined,
+    run_context:S.ctx?.kind==="run" ? true : undefined});
+}
 async function pollMemoryEstimate(token, requestId, snapshot) {
   const current = () => requestId === S._formRequestId &&
-    snapshot === JSON.stringify({family:S.family,values:S.values,image_folder:S.imageFolder});
+    snapshot === formRequestSnapshot();
   while (current()) {
     let plan;
     try { plan = await api("/api/form/vram",{token}); }
@@ -4096,7 +4165,7 @@ async function reconcileForm(deferPreview) {
   cancelFormRefresh();
   markVramPending();
   const requestId = S._formRequestId = (S._formRequestId || 0) + 1;
-  const snapshot = JSON.stringify({family:S.family,values:S.values,image_folder:S.imageFolder});
+  const snapshot = formRequestSnapshot();
   let next;
   try {
     const body = JSON.parse(snapshot);
@@ -4104,7 +4173,7 @@ async function reconcileForm(deferPreview) {
     next = await api("/api/form/state", body);
   }
   catch (err) {
-    if (requestId === S._formRequestId && snapshot === JSON.stringify({family:S.family,values:S.values,image_folder:S.imageFolder})) {
+    if (requestId === S._formRequestId && snapshot === formRequestSnapshot()) {
       const failure = {unavailable:true,reason:"Could not refresh training settings: "+err.message};
       if (S.state) S.state.vram_plan = failure;
       const note = $("note_BLOCKS_SWAP");
@@ -4113,7 +4182,7 @@ async function reconcileForm(deferPreview) {
     }
     return;
   }
-  if (requestId !== S._formRequestId || snapshot !== JSON.stringify({family:S.family,values:S.values,image_folder:S.imageFolder})) return;
+  if (requestId !== S._formRequestId || snapshot !== formRequestSnapshot()) return;
   S.state = next;
   if (S.state.poll) scheduleFormRefresh(requestId, 2000);     // a download under way: its note moves on
   const force = Object.keys(S.state.force || {});      // what a setting turns off (automagic3: Adaptive LR...)
@@ -4123,7 +4192,7 @@ async function reconcileForm(deferPreview) {
   renderFolderTable();
   const token = S.state.vram_plan?.preview_token;
   if (token) pollMemoryEstimate(token,requestId,
-    JSON.stringify({family:S.family,values:S.values,image_folder:S.imageFolder}));
+    formRequestSnapshot());
   if (S.state.pending) scheduleFormRefresh(requestId, 2500);   // other notes (e.g. fine-tune)
 }
 

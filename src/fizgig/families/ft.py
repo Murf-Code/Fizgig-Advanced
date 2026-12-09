@@ -654,37 +654,26 @@ STATE_FACTOR = {"adafactor": 0.0, "cmuon": 1.0}
 
 
 def make_optimizer(params, lr, name="adafactor", chunks=None, kind=None):
-    """The fine-tune's optimizer (training/optimizers.FT_OPTIMIZERS, plus CMuon). Adafactor is the
-    default (factored state ~10x smaller than Adam's - what keeps a full fine-tune on the card), falling back to
-    AdamW8bit, then AdamW. name="cmuon": CMuon (fizgig/training/cmuon.py), each fused weight in `chunks`
-    {param: parts} orthogonalised part by part. Returns (optimizer, label)."""
-    if kind is not None:
-        name = kind
-    if str(name or "").strip().lower() == "cmuon":
-        from fizgig.training.cmuon import CMuon
-        return CMuon(params, lr=lr, chunks=chunks), "cmuon"
-    from fizgig.training.optimizers import _bnb, ft_optimizer
-    name = ft_optimizer(name)
-    if name == "cmuon":
-        from fizgig.training.cmuon import CMuon
-        return CMuon(params, lr=lr, chunks=chunks), "cmuon"
-    if name != "adafactor":
+    """Build exactly the selected optimizer; never change the rule or its VRAM budget."""
+    from fizgig.training.optimizers import _bnb
+    from fizgig.training.optimizer_metadata import ft_optimizer
+    name = ft_optimizer(kind if kind is not None else name)
+    try:
+        if name == "cmuon":
+            from fizgig.training.cmuon import CMuon
+            return CMuon(params, lr=lr, chunks=chunks), name
+        if name == "adafactor":
+            from transformers.optimization import Adafactor
+            return Adafactor(params, lr=lr, scale_parameter=False, relative_step=False, warmup_init=False), name
         params = list(params)
         if name == "adamw":
             return torch.optim.AdamW(params, lr=lr, fused=all(p.is_cuda for p in params) or None), name
         cls = {"adamw8bit": "AdamW8bit", "pagedadamw8bit": "PagedAdamW8bit", "ademamix8bit": "AdEMAMix8bit",
                "pagedademamix8bit": "PagedAdEMAMix8bit", "lion8bit": "Lion8bit"}[name]
         return _bnb(cls)(params, lr=lr), name
-    try:
-        from transformers.optimization import Adafactor
-        return Adafactor(params, lr=lr, scale_parameter=False, relative_step=False, warmup_init=False), "adafactor"
-    except Exception:
-        pass
-    try:
-        import bitsandbytes as bnb
-        return bnb.optim.AdamW8bit(params, lr=lr), "adamw8bit"
-    except Exception:
-        return torch.optim.AdamW(params, lr=lr), "adamw"
+    except Exception as exc:
+        raise ValueError(f"Could not create fine-tune optimizer {name}: {exc}. "
+                         "Install or repair its dependency, or explicitly select another fine-tune optimizer.") from exc
 
 
 class FusedSteps:

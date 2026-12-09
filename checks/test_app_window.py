@@ -754,3 +754,111 @@ window.location.search='';assert.equal(readDesktopRecoveryState(['krea2']).draft
 recoveryStorageClear(RECOVERY_DRAFT_KEY,newer);assert.ok(!storage.has(RECOVERY_DRAFT_KEY));
 """
     subprocess.run(["node", "-e", harness + source[start:end] + checks], check=True, timeout=10)
+
+
+def test_recovery_retries_native_after_dispatch_exception_and_ignores_offline_quota(monkeypatch):
+    from fizgig.web import desktop_recovery as dr
+    class Immediate:
+        def __init__(self, target, args=(), daemon=False):
+            self.target, self.args = target, args
+        def start(self):
+            self.target(*self.args)
+    monkeypatch.setattr(dr.threading, "Thread", Immediate)
+    connected, calls = [False], []
+    target = "http://127.0.0.1:8081/"
+    def reload_page(url):
+        calls.append("native")
+        if calls == ["native"]:
+            raise RuntimeError("transient")
+        r.ready(dr.recovery_token(url), True)
+    logs = []
+    r = dr.DesktopRecovery(reload_page, lambda url: calls.append("browser"), lambda url: connected[0],
+                           logs.append, timeout=0)
+    r.set_target(target)
+    r.enabled = True
+    for _ in range(2):
+        assert r.request("RenderProcessExited")
+    assert not calls and not r.attempts
+    connected[0] = True
+    assert r.request("RenderProcessExited")
+    assert calls == ["native", "browser"] and r.navigation is None
+    assert not any("document ready" in x for x in logs)
+    assert r.request("manual", manual=True)
+    assert calls == ["native", "browser", "native"] and r.navigation is None
+    r.close()
+
+
+def test_recovery_untagged_target_switch_clears_only_superseded_returned_navigation(monkeypatch):
+    from fizgig.web import desktop_recovery as dr
+    class Immediate:
+        def __init__(self, target, args=(), daemon=False):
+            self.target, self.args = target, args
+        def start(self):
+            self.target(*self.args)
+    monkeypatch.setattr(dr.threading, "Thread", Immediate)
+    calls, browsers = [], []
+    local = "http://127.0.0.1:8081/"
+    pod = "https://example.invalid/pod/"
+    r = dr.DesktopRecovery(calls.append, browsers.append, lambda _: True, lambda _: None, timeout=0)
+    r.set_target(local)
+    r.enabled = True
+    assert r.request("RenderProcessExited")
+    assert r.navigation and r.navigation["returned"]
+    r.navigation_loaded(local, local)  # stale event on the same target is not enough
+    assert r.navigation is not None
+    r.set_target(pod)  # target assignment alone doesn't prove a switch
+    assert r.navigation is not None
+    r.navigation_loaded(pod, pod)  # completed switch supersedes the old dispatch
+    assert r.navigation is None
+    assert r.request("manual", manual=True)
+    assert list(map(dr.recovery_url, calls)) == [local, pod]
+    r.close()
+
+
+def test_pending_trigger_survives_desktop_recovery_without_overwriting_other_folders_or_newer_values():
+    import shutil
+    import subprocess
+    from pathlib import Path
+    import pytest
+    if not shutil.which("node"):
+        pytest.skip("node unavailable")
+    source = (Path(__file__).resolve().parents[1] / "src/fizgig/web/static/app.js").read_text(encoding="utf-8")
+    trigger = source[source.index("let triggerReadRevision=0;"):source.index("function defaults()")]
+    storage = source[source.index("const RECOVERY_DRAFT_KEY"):source.index("function captureDesktopRecoveryDraft()")]
+    harness = r"""
+const assert=require('node:assert/strict');
+const storage=new Map(), window={pywebview:{api:{}},location:{search:''},
+  sessionStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)}};
+const remote=new Map([['A','old'],['B','other']]), posts=[];
+function create(folder){
+  const S={imageFolder:folder,values:{}}, node={}, timers=new Map(); let id=0;
+  const api=async(path,body)=>{
+    if(body){posts.push(body);remote.set(body.folder,body.word);return {ok:true};}
+    return {word:remote.get(decodeURIComponent(path.split('=').at(-1)))};
+  };
+  const page=hydrate(S,window,api,()=>node,()=>{},fn=>{timers.set(++id,fn);return id;},k=>timers.delete(k));
+  return {S,timers,...page};
+}
+(async()=>{
+  const orig=create('A');await orig.loadTrigger();orig.saveTriggerSoon('new');
+  assert.deepEqual(posts,[]);
+  const ordinary=create('A');ordinary.prepareTriggerRecovery();await ordinary.loadTrigger();
+  assert.equal(ordinary.S.trigger,'old');assert.equal(ordinary.timers.size,0);
+  window.location.search='?_fizgig_recovery=generation';
+  const old=create('A');await old.loadTrigger();assert.equal(old.S.trigger,'old');assert.equal(old.timers.size,0);
+  orig.saveTriggerSoon('new');  // an edit in the document that next crashes
+  const other=create('B');await other.loadTrigger();assert.equal(other.S.trigger,'other');assert.equal(other.timers.size,0);
+  const recovery=create('A');await recovery.loadTrigger();assert.equal(recovery.S.trigger,'new');assert.equal(recovery.timers.size,1);
+  [...recovery.timers.values()][0]();await Promise.resolve();await Promise.resolve();
+  assert.deepEqual(posts,[{folder:'A',word:'new'}]);assert.equal(remote.get('B'),'other');
+  const recoveredAgain=create('A');await recoveredAgain.loadTrigger();assert.equal(recoveredAgain.timers.size,0);
+  recoveredAgain.saveTriggerSoon('local draft');remote.set('A','newer remote edit');
+  const conflict=create('A');await conflict.loadTrigger();
+  assert.equal(conflict.S.trigger,'newer remote edit');assert.equal(conflict.timers.size,0);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+"""
+    factory = (
+        "function hydrate(S,window,api,$,syncInputs,setTimeout,clearTimeout){\n" +
+        trigger + storage + "return {loadTrigger,saveTriggerSoon,prepareTriggerRecovery};}\n"
+    )
+    subprocess.run(["node", "-e", factory + harness], check=True, timeout=10)

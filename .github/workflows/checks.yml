@@ -45,7 +45,7 @@ jobs:
       - name: Durable settings and recovery regressions
         run: python -m pytest -q checks/test_durable_user_data.py
       - name: Refined INT4 download and file discovery regressions
-        run: python -m pytest --durations=10 -q checks/test_model_files.py checks/test_refined_int4_archive.py
+        run: python -m pytest --durations=10 -q checks/test_model_files.py checks/test_refined_int4_archive.py checks/test_web_legacy_resume.py checks/test_startup_offer.py
       - name: Watermark detector installation safety and UI wiring
         run: |
           python -m pytest --durations=10 -q checks/test_watermark_install.py checks/test_detector_import.py checks/test_prep_progress.py checks/test_wm_only_masks.py checks/test_prep_folders.py checks/test_prep_output_places.py
@@ -56,7 +56,7 @@ jobs:
           node checks/test_optimizer_vram_tabs.cjs
           node checks/test_web_polling_order.cjs
           node checks/test_ui_conservative_lifecycle.cjs
-          python -m pytest -q checks/test_console_log.py
+          python -m pytest -q checks/test_console_log.py checks/test_memory_preview_errors.py checks/test_optimizer_preflight.py
           python -m pytest --durations=10 -q checks/test_vram_planner.py -k "optimizer_panel_components or shared_planner_cap_changes or catalog_optimizer_memory_inventory or joint_history or memory_preview or local_memory_calibration_malformed_fields or large_active_clip_metadata or clip_metadata_alternating_large_inventories or incomplete_video_inventory or clip_metadata_incremental or video_reference_frame_grids"
           python -m pytest --durations=10 -q checks/test_refined_int4_launch.py
       - name: Shared GPU memory and phase timing regressions
@@ -126,6 +126,16 @@ jobs:
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -r checks/requirements.txt
           pip install bitsandbytes==0.50.2
+      - name: Desktop recovery bridge, DOM, and caches
+        shell: bash
+        run: |
+          npm install --no-save --package-lock=false jsdom@24.1.3
+          export FIZGIG_JSDOM="$(npm root)"
+          node -e "require('jsdom')"
+          mapfile -t dom < <(git grep -il jsdom -- 'checks/test_*.py')
+          test "${#dom[@]}" -gt 0
+          python -m pytest -q checks/test_image_loss_cache_bounds.py checks/test_step_log_read_cache.py "${dom[@]}"
+          node checks/test_runtime_bridge_singleflight.cjs
       - name: Sample-only NSFW display regression
         run: |
           python -m pytest --durations=10 checks/test_sample_safety.py -q

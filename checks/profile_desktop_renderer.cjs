@@ -17,14 +17,15 @@ const quietSeconds = Number(process.env.FIZGIG_STRESS_QUIET || 60);
 // Leave the original matched profile unchanged unless explicitly selected.
 const steady = process.env.FIZGIG_STRESS_STEADY === "1";
 const warmTicks = 721, cycleTicks = 720;
-assert.ok(["rotating","fixed","graph-only","preview-only","graph-no-log","log-only"].includes(variant));
+assert.ok(["rotating","fixed","graph-only","preview-only","graph-no-log","log-only","graph-fixed-payload"].includes(variant));
 assert.ok(Number.isInteger(ticks) && ticks >= 10 && ticks <= 10000);
 assert.ok(Number.isFinite(quietSeconds) && quietSeconds >= 0 && quietSeconds <= 600);
 if(steady)assert.ok(ticks >= warmTicks+3*cycleTicks && (ticks-warmTicks)%cycleTicks===0,
   "steady test requires at least three complete cycles after warmup");
 const withGraph = !["preview-only","log-only"].includes(variant);
-const withPreview = !["graph-only","graph-no-log","log-only"].includes(variant);
-const withLog = variant !== "graph-no-log";
+const fixedLossPayload = variant === "graph-fixed-payload";
+const withPreview = !["graph-only","graph-no-log","log-only","graph-fixed-payload"].includes(variant);
+const withLog = !["graph-no-log","graph-fixed-payload"].includes(variant);
 const runName = "renderer-profile-fixture";
 const folder = "/tmp/fizgig-renderer-profile";
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -32,6 +33,7 @@ const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAY0lEQVR
 const MiB = n => Math.round(n / 1048576 * 100) / 100;
 let tick = 0;
 const counts = {loss:0,samples:0,checkpoints:0,media:0,logLines:0};
+const memoryTraceCategory = "disabled-by-default-memory-infra";
 const errors = [];
 const samples = [];
 const measurements = {variant,ticks,quietSeconds,steady,warmTicks:steady?warmTicks:null,cycleTicks:steady?cycleTicks:null,counts,errors,samples,
@@ -110,9 +112,11 @@ async function main(){
   const dumpEvents=[];
   let traceDone;
   browserCDP.on("Tracing.dataCollected",event=>{
-    for(const entry of event.value||[]) if(entry.args?.dumps || entry.ph==="M") dumpEvents.push(entry);
+    for(const entry of event.value||[]) {
+      if(entry.args?.dumps || entry.cat===memoryTraceCategory || entry.ph==="M") dumpEvents.push(entry);
+    }
   });
-  browserCDP.on("Tracing.tracingComplete",()=>traceDone?.());
+  browserCDP.on("Tracing.tracingComplete",event=>traceDone?.(event));
   try {
     // No wall-clock polling: the driver below supplies deterministic work.
     // Keep animation and other timers; suppress only the boot's run/stats and
@@ -136,7 +140,10 @@ async function main(){
         lora:runName,family:"klein",history_id:null,started_at:1,output_dir:folder,values:{LORA_NAME:runName},
         progress:{step:2400+tick,total_steps:100000,percent:100*(2400+tick)/100000,epoch:Math.floor(tick/100)+1,total_epochs:100}}});
     });
-    await page.route("**/api/runs/loss?*",r=>{counts.loss++;return r.fulfill({json:lossPayload(tick)});});
+    // Isolation arm: serve a full-sized, identical response at boot and on
+    // every refresh. Normal UI dedup should skip all repeated SVG rebuilds.
+    const fixedLoss = fixedLossPayload ? lossPayload(Math.min(ticks, warmTicks)-1) : null;
+    await page.route("**/api/runs/loss?*",r=>{counts.loss++;return r.fulfill({json:fixedLoss||lossPayload(tick)});});
     await page.route("**/api/samples?*",r=>{
       counts.samples++;
       return r.fulfill({json:!withPreview?{items:[],runs:[runName],prompts:[]}:previews(tick)});
@@ -167,7 +174,18 @@ async function main(){
     // not expose sampled stacks. Detailed memory-infra dumps are independent
     // allocator evidence; retain raw per-process dumps for offline attribution.
     try {
-      await browserCDP.send("Tracing.start",{categories:"disabled-by-default-memory-infra",options:"record-as-much-as-possible",transferMode:"ReportEvents"});
+      await browserCDP.send("Tracing.start",{
+        traceConfig:{
+          includedCategories:[memoryTraceCategory],
+          excludedCategories:["*"],
+          recordMode:"recordUntilFull",
+          traceBufferSizeInKb:32768,
+          // No scheduled dumps; the explicit snapshot calls below sample
+          // identical workload phases in both comparison arms.
+          memoryDumpConfig:{allowed_dump_modes:["detailed"],triggers:[]},
+        },
+        transferMode:"ReportEvents",
+      });
       tracing=true;
     } catch(e){measurements.memoryTracingUnavailable=e.message;}
     const snapshot=async phase=>{
@@ -177,6 +195,9 @@ async function main(){
         browserCDP.send("SystemInfo.getProcessInfo"),page.evaluate(()=>({
           graphCount:S.runtimeGraphPerf?.count||0,graphMeanMs:S.runtimeGraphPerf?.count?S.runtimeGraphPerf.total/S.runtimeGraphPerf.count:0,
           graphMaxMs:S.runtimeGraphPerf?.max||0,logChars:document.getElementById("console")?.textContent.length||0,
+          graphSvgs:document.querySelectorAll("#runLoss svg").length,
+          graphShapeChars:[...document.querySelectorAll("#runLoss svg polyline,#runLoss svg path")]
+            .reduce((n,node)=>n+(node.getAttribute("points")||node.getAttribute("d")||"").length,0),
           images:document.images.length,loadedImages:[...document.images].filter(x=>x.complete&&x.naturalWidth).length,
           loadedPreviews:[...document.querySelectorAll("#gallery img,#trainingLatestPreviews img")].filter(x=>x.complete&&x.naturalWidth===64&&x.naturalHeight===64).length,
           decodedPixelEstimate:[...document.images].reduce((n,x)=>n+x.naturalWidth*x.naturalHeight*4,0)
@@ -203,7 +224,7 @@ async function main(){
     for(tick=0;tick<ticks;tick++){
       const galleryVisit=withPreview && tick%12===6;
       const hidden=tick%60===59;
-      await page.evaluate(async ({i,galleryVisit,hidden,withGraph,withPreview,withLog})=>{
+      counts.logLines += await page.evaluate(async ({i,galleryVisit,hidden,withGraph,withPreview,withLog})=>{
         window.profileHidden=hidden;
         if(galleryVisit){
           showTab("samples");
@@ -222,19 +243,30 @@ async function main(){
           S.lossAt=0;await runLossTick(true);
         }
         const source=window.profileLogSource;
-        if(withLog && source?.onmessage)for(let j=0;j<40;j++){
-          source.onmessage({lastEventId:String(++window.profileLogIndex),
-            data:JSON.stringify("step "+window.profileLogIndex+" loss="+(.2+.01*Math.sin(j)).toFixed(6)+" fixture training update\n")});
+        let accepted=0;
+        if(withLog && typeof source?.onmessage==="function")for(let j=0;j<40;j++){
+          const id=++window.profileLogIndex;
+          source.onmessage({lastEventId:String(id),
+            data:JSON.stringify("step "+id+" loss="+(.2+.01*Math.sin(j)).toFixed(6)+" fixture training update\n")});
+          // S.logSince belongs to the production subscriber, not the fixture.
+          if(S.logSince===id)accepted++;
         }
         window.profileHidden=false;
+        return accepted;
       },{i:tick,galleryVisit,hidden,withGraph,withPreview,withLog});
-      counts.logLines+=withLog?40:0;
       if(tick%6===0)await page.waitForTimeout(55);
       if(steady && tick+1>=warmTicks && (tick+1-warmTicks)%cycleTicks===0){
         await snapshot(tick+1===warmTicks?"warmup-end":"steady-cycle-end");
       } else if([30,90,180,360].includes(tick+1) || tick+1===ticks)await snapshot("workload");
     }
     measurements.workloadWallSeconds=(Date.now()-started)/1000;
+    assert.equal(counts.logLines,withLog?40*ticks:0,"fixture log entries were not accepted by the app");
+    if(withLog){
+      // Receipt and rendering are separate: the app batches rendering and
+      // trims old text. Require the final fixture entry, not every old line.
+      await page.waitForFunction(id=>document.getElementById("console")?.textContent
+        .includes("step "+id+" loss="),40*ticks,{timeout:5000});
+    }
     if(steady){
       const endpoints=samples.filter(s=>s.phase==="warmup-end"||s.phase==="steady-cycle-end");
       const renderers=endpoints.map(s=>s.processes.renderer);
@@ -268,10 +300,13 @@ async function main(){
       showTab("start");
     });
     await wait(2000);await snapshot("disposed");
-    assert.equal(counts.logLines,withLog?40*ticks:0);
     if(withGraph){
       assert.ok(counts.loss>0,"no real loss polling exercised");
       assert.ok(samples.some(s=>s.ui.graphCount>0),"no real graphs rendered");
+    }
+    if(fixedLossPayload){
+      assert.ok(counts.loss >= ticks-Math.ceil(ticks/60),"fixed payload arm did not exercise repeated loss responses");
+      assert.ok(samples.every(s=>s.ui.graphCount<=3),"fixed payload arm repeatedly rebuilt the graph");
     }
     if(withPreview){
       assert.ok(counts.samples>0,"no previews exercised");
@@ -280,16 +315,30 @@ async function main(){
     assert.equal(errors.length,0,"page exceptions during workload: "+JSON.stringify(errors.slice(0,8)));
   } finally {
     if(nativeSampling)await cdp.send("Memory.stopSampling").catch(()=>{});
+    let traceCompletion=null;
     if(tracing){
       let timer;
       try{
         const completed=new Promise(resolve=>{traceDone=resolve;});
         await browserCDP.send("Tracing.end");
-        await Promise.race([completed,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error("trace completion timed out")),15000);})]);
+        traceCompletion=await Promise.race([completed,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error("trace completion timed out")),15000);})]);
       }catch(e){measurements.memoryTracingError=e.message;}finally{clearTimeout(timer);}
-      measurements.memoryDumpEvents=dumpEvents.filter(e=>e.args?.dumps).length;
       fs.writeFileSync(output+".memory-trace.json",JSON.stringify({traceEvents:dumpEvents}));
     }
+    const rendererPids=new Set(samples.flatMap(s=>s.processes.renderer?.pids||[]));
+    const rendererAllocators=dumpEvents.filter(e=>rendererPids.has(e.pid)&&Object.keys(e.args?.dumps?.allocators||{}).length);
+    measurements.memoryDumpEvents=dumpEvents.filter(e=>e.args?.dumps).length;
+    measurements.memoryTrace={
+      requested:samples.filter(s=>s.memoryDump!==null).length,
+      accepted:samples.filter(s=>s.memoryDump?.success===true).length,
+      traceCompleted:traceCompletion!==null,
+      traceDataLost:traceCompletion?.dataLossOccurred??null,
+      rendererAllocatorEvents:rendererAllocators.length,
+      rendererAllocatorPids:[...new Set(rendererAllocators.map(e=>e.pid))],
+      status:!tracing?"unavailable":!traceCompletion||traceCompletion.dataLossOccurred?"incomplete":
+        rendererAllocators.length?"renderer_allocator_data_present":"no_renderer_allocator_data",
+    };
+    console.log("MEMORY TRACE",JSON.stringify(measurements.memoryTrace));
     fs.writeFileSync(output,JSON.stringify(measurements,null,2)+"\n");
     await browser.close();
   }

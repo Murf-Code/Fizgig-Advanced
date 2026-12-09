@@ -1373,36 +1373,22 @@ class _FineTune:
                     f"{plannable_free_vram():.2f} GB free")
         if batch_gb:                   # Batch size: the pictures past the first, planned off the free memory
             logger.info(f"[finetune] {batch_gb:.1f} GB kept for the batch's pictures past the first")
-        # the optimizer (#312): one a fine-tune can use (incl. CMuon), else Adafactor; a backend that
-        # plans its own windows (MiniMax H3's calibration) keeps Adafactor, the state its plan is measured with
+        # Validate the requested implementation before sizing the window.
+        # An optimizer substitution changes both the training and its memory.
         import inspect
+        from fizgig.training.optimizer_metadata import ft_optimizer
         opt = ft_optimizer(optimizer_type)
-        if opt != str(optimizer_type or "").strip().lower() and str(optimizer_type or "").strip().lower() != "cmuon":
-            logger.warning(f"[finetune] {optimizer_type} is a LoRA optimizer - a fine-tune can't use it, so this one "
-                           f"trains with Adafactor")
         can_plan = getattr(self.be, "plans_optimizer_state", False)
         if not can_plan:
             params = inspect.signature(self.be.plan).parameters
             can_plan = "state_factor" in params or "opt_state" in params
         if opt != "adafactor" and not can_plan:
-            logger.warning(f"[finetune] {desc.display_name}'s fine-tune plans its memory for Adafactor - training "
-                           f"with Adafactor, not {opt}")
-            opt = "adafactor"
-        # Resolve the actual implementation BEFORE sizing the window. In
-        # particular Adafactor's dependency fallback may allocate Adam state.
-        try:
-            probe, resolved = ft.make_optimizer([torch.zeros(8, device=device, requires_grad=True)], lr, opt)
-        except Exception as e:
-            if opt == "adafactor":
-                raise
-            logger.warning(f"[finetune] {opt} could not be built ({type(e).__name__}: {e}) - resolving Adafactor fallback")
-            probe, resolved = ft.make_optimizer([torch.zeros(8, device=device, requires_grad=True)], lr, "adafactor")
+            raise ValueError(f"{desc.display_name}'s fine-tune cannot plan memory for {opt}; "
+                             "select Adafactor explicitly or update the backend's optimizer memory model")
+        probe, resolved = ft.make_optimizer([torch.zeros(8, device=device, requires_grad=True)], lr, opt)
         del probe
-        if resolved not in FT_OPTIMIZERS:
-            raise RuntimeError(f"[finetune] optimizer {resolved} has no window memory model")
         if resolved != opt:
-            logger.warning(f"[finetune] requested {opt}; resolved {resolved}. Planning its actual optimizer state.")
-        opt = resolved
+            raise RuntimeError(f"[finetune] requested {opt}; optimizer construction returned {resolved}")
         self.opt = self.opt_kind = opt
         if FT_OPTIMIZERS[opt]:
             logger.info(f"[finetune] {opt}: windows planned with its optimizer state (+{FT_OPTIMIZERS[opt]:g} GB per "
@@ -1427,8 +1413,7 @@ class _FineTune:
         self.streamer = getattr(self.be, "streamer", None) or (True if stream else None)
         driver.ft_cycle(self.cycle, self.epochs_done, self.epochs)
         self.fused = ft.FusedSteps(lr, opt) if fused else None
-        self.opt_label = ("per-parameter " if fused else "") + (
-            opt if opt != "adafactor" else ft.make_optimizer([torch.zeros(1)], lr)[1]) + " (fine-tune)"
+        self.opt_label = ("per-parameter " if fused else "") + opt + " (fine-tune)"
         logger.info(f"[finetune] FULL FINE-TUNE - {self.sched.describe()}")
         logger.info(f"[finetune] {rotations} rotation(s) of {self.cycle} epoch(s) = {self.epochs} epochs; checkpoint"
                     f" + preview every {save_every_rotations} rotation(s) = every {self.save_every} epochs "
@@ -1623,7 +1608,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                  learning_rate=1e-4, max_train_epochs=16, save_every_n_epochs=1, save_until_epoch=0,
                  save_every_n_epochs_after=0, save_state=False,
                  save_state_on_train_end=False, keep_last_n_states=2, seed=42, precision="bf16",
-                 refined_int4_archive=None, refined_int4_on_demand=False,
+                 refined_int4_archive=None, refined_int4_on_demand=False, legacy_krea2_auto_nf4=False,
                  training_adapter=None, training_adapter_strength=1.0,
                  context_lora_path=None, context_lora_strength=1.0, min_timestep=0.0, max_timestep=1.0,
                  speed_lora=None, speed_lora_strength=None, preview_lora=None, preview_lora_strength=1.0,
@@ -1657,7 +1642,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                  recaption_instruction_detailed=None, recaption_task=None, recaption_task_detailed=None,
                  captioner=None, recaption_with=None, finetune=False, ft_rotations=10, ft_save_every_rotations=1, ft_rotate_every=1, ft_max_parts=0,
                  ft_start_window=0,
-                 ft_epochs_done=0, ft_fused_backward=False, ft_optimizer="adafactor", reg_lr_multiplier=0.2, reg_per_epoch=0,
+                 ft_epochs_done=0, ft_fused_backward=False, ft_optimizer=None, reg_lr_multiplier=0.2, reg_per_epoch=0,
                  preview_checkpoint=None,
                  preview_checkpoint_cache="auto", preview_int8=False, family_options=None,
                  dop=False, dop_trigger=None, dop_class="", dop_weight=1.0, dop_every=1, dop_ft_samples=8,
@@ -1677,20 +1662,11 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     _meta_best = [None, None]                  # best validation loss and its epoch, with or without early stop
     _meta_best_seg = None
     validate_output_name(output_name)          # before any model loads, not at the first save an epoch in (#70)
-    # none given: a LoRA trains with AdamW, a fine-tune with Adafactor (#312). Fine-tune > Optimizer
-    # (--ft_optimizer, including CMuon) wins when it is a real fine-tune optimizer other than the
-    # default; otherwise --optimizer_type is used when a fine-tune can run it (AdamW8bit, …).
-    # A leftover LoRA name (PoLoRA, Muon, Prodigy, Automagic) maps to Adafactor.
+    # Only a headless command that omitted the dedicated fine-tune choice
+    # can use the old --optimizer_type spelling for a fine-tune optimizer.
     if finetune:
-        from fizgig.training.optimizers import FT_OPTIMIZERS, ft_optimizer as _ft_name
-        fo = str(ft_optimizer or "").strip().lower() or "adafactor"
-        ot = str(optimizer_type or "").strip().lower()
-        if fo in FT_OPTIMIZERS and fo != "adafactor":
-            ft_optimizer_type = fo
-        elif ot in FT_OPTIMIZERS:
-            ft_optimizer_type = ot
-        else:
-            ft_optimizer_type = _ft_name(ot or fo)
+        from fizgig.training.optimizer_metadata import ft_optimizer as _ft_name
+        ft_optimizer_type = _ft_name(ft_optimizer if ft_optimizer is not None else optimizer_type)
         optimizer_type = optimizer_type or "adamw"
     else:
         ft_optimizer_type, optimizer_type = "adafactor", optimizer_type or "adamw"
@@ -1731,6 +1707,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     selective_global_replay = bool(global_replay and getattr(driver, "selective_global_replay", False))
     from fizgig.krea2.refined_int4_archive import qualification_recipe, require_resume_base, qualify_workload
     requested_precision, requested_swap = precision, blocks_to_swap
+    # Retiring an Auto candidate is independent of permission to fetch model files.
+    retire_krea_nf4 = desc.key == "krea2" and not resume_state_dir and not legacy_krea2_auto_nf4
     saved_base = None
     auto_joint_resolved = False
     if resume_state_dir:
@@ -1971,7 +1949,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         user_config = load_user_config(dataset_config)
         if batch_size_auto:
             _apply_auto_batch(desc, driver, user_config, precision, blocks_to_swap, dict(
-                dit=dit_path, retire_krea_nf4=refined_int4_on_demand,
+                dit=dit_path, retire_krea_nf4=retire_krea_nf4,
                 slider=slider, finetune=finetune, dop=bool(dop), share=share_worker is not None,
                 stage=bool(stage_dataset_config), mask_prior=bool(masked_training and mask_prior),
                 lora=str(network_type).lower() == "lora", accumulation=int(gradient_accumulation_steps or 1) > 1,
@@ -2015,7 +1993,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 if bool(_bucket_state.get("balance_bucket_mode")) != balance_bucket_mode:
                     raise RuntimeError("Balance Buckets checkpoint mode changed; restore the saved mode or start from LoRA weights.")
         _sb.require_resume(saved_layout, smart_bucket_layout)
-    def _validate_krea2_cache(group):
+    cache_model_shas = {}
+
+    def _validate_krea2_cache(group, *, remember=False):
         if desc.key != "krea2":
             return
         from fizgig.families.cache import encoder_stamp, vae_stamp
@@ -2043,10 +2023,15 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                             latent_stamp = stamp
             bm.krea2_text_stamp, bm.krea2_vae_stamp = text_stamp, latent_stamp
         if seen:
+            if remember and text_stamp and latent_stamp:
+                # Keep the verified inputs even when cached stages were skipped
+                # and the web cache plan therefore has no model paths.
+                cache_model_shas.update(latents=latent_stamp.removeprefix("sha256:"),
+                                        text=text_stamp.removeprefix("sha256:"))
             logger.info("[cache] Krea 2 encoder and VAE provenance verified for %d caches", len(seen))
 
     if not slider_prompts:
-        _validate_krea2_cache(group)
+        _validate_krea2_cache(group, remember=True)
     if group.num_train_items == 0:
         raise RuntimeError("No training items - run the cache stages (families/cache.py) first.")
     # Validation hold-out (training/holdout.py): the pictures the run's list sets aside were left out of the dataset
@@ -2441,7 +2426,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         auto_reclaim=auto_reclaim_vram, refined_archive=refined_int4_archive,
         refined_auto=deferred_joint, preview_mp=sample_width*sample_height/1e6,
         estimate_without_archive=bool(deferred_joint and refined_int4_on_demand),
-        retire_krea_nf4=bool(refined_int4_on_demand),
+        retire_krea_nf4=retire_krea_nf4,
         ema_decay=0.98 if str(ema_decay).lower().startswith("short") else ema_decay)
     # Reassess the resolved joint plan against current free memory after caches.
     if auto_joint_resolved:
@@ -4029,6 +4014,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                                        "seg": _meta_best_seg},
                                    **({"refined_int4_base": refined_base} if refined_base is not None else {}),
                                    **({"resolved_krea2_base": resolved_krea2_base} if resolved_krea2_base is not None else {}),
+                                   **({"cache_model_shas": cache_model_shas} if cache_model_shas else {}),
                                    **({"smart_bucket_layout": smart_bucket_layout, "smart_bucket_plans": smart_bucket_plans}
                                       if smart_bucket_layout else {}),
                                    **({"balance_bucket_mode": True, "balance_bucket_layout": balance_bucket_layout}
@@ -4889,17 +4875,32 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             return
         gs0, n0 = global_step, progress.n
         catching[0] = True
+        end_index = scheduler.last_epoch if scheduler is not None else None
+        round_end_lrs = [g["lr"] for g in optimizer.param_groups] if end_index is not None else []
         try:
             for ep in missed:
                 only = _share_split(seed, ep, _share_keys, sn["frac"])
                 logger.info(f"[share] epoch {ep}: training {sn['name']}'s {len(only)} images here")
                 for i, batch in enumerate(loader):
                     if str((batch.get("item_keys") or [""])[0]) in only:
+                        if end_index is not None:
+                            # Reuse the rate for this missed logical window. The last
+                            # microbatch in a local accumulation group determines its
+                            # update rate. Never rewind/advance the scheduler itself;
+                            # its current terminal rate can be zero.
+                            index = max(0, end_index - (sn["last"] - ep + 1) * updates_per_epoch
+                                        + i // accum)
+                            for group, base, schedule in zip(optimizer.param_groups, scheduler.base_lrs,
+                                                             scheduler.lr_lambdas):
+                                group["lr"] = base * schedule(index)
                         yield i, batch, only
                         global_step, progress.n = gs0, n0      # the bar and the epoch shown stay where they are
             if pending:
                 _update()
         finally:
+            if end_index is not None:
+                for group, lr in zip(optimizer.param_groups, round_end_lrs):
+                    group["lr"] = lr
             catching[0] = False
             global_step = gs0              # those steps were counted when they were skipped
             progress.n = n0
@@ -5604,6 +5605,8 @@ def setup_parser():
                    help="base precision: bf16, int8 (8-bit, int8 matmuls), nf4 (4-bit) or auto (fits free VRAM)")
     p.add_argument("--refined_int4_archive", default=None, help="Locked local archive for fixed-recipe qualification")
     p.add_argument("--refined_int4_on_demand", action="store_true", help="Fetch the locked archive only if selected for training")
+    p.add_argument("--legacy_krea2_auto_nf4", action="store_true",
+                   help="Preserve the historical Krea 2 Auto precision policy for a previously queued job")
     p.add_argument("--blocks_to_swap", type=int, default=0,
                    help="blocks streamed between CPU and GPU (not with nf4); -1 = as few as fit free VRAM")
     p.add_argument("--network_dim", type=int, default=32)
@@ -5783,7 +5786,7 @@ def setup_parser():
     p.add_argument("--vram_margin_gb", type=float, default=0.3,
                    help="Auto plan: GB of VRAM left free beyond every estimate (Preferences > Training memory)")
     from fizgig.training.optimizers import FT_OPTIMIZERS as _FT_OPTS
-    p.add_argument("--ft_optimizer", default="adafactor", choices=tuple(_FT_OPTS),
+    p.add_argument("--ft_optimizer", default=None, choices=tuple(_FT_OPTS),
                    help="the fine-tune's optimizer: Adafactor (default), AdamW8bit, AdamW, AdEMAMix8bit, Lion8bit, "
                         "or CMuon - Muon with each fused weight (QKV, gate+up, AdaLN) orthogonalised part by part "
                         "(arXiv 2608.02502). Muon, Prodigy, Automagic and PoLoRA are LoRA-only.")
@@ -5805,7 +5808,7 @@ def setup_parser():
     p.add_argument("--optimizer_type", default=None,
                    help="default: adamw for a LoRA, adafactor for a fine-tune (which takes adafactor, adamw8bit, "
                         "adamw, pagedadamw8bit, ademamix8bit, pagedademamix8bit, lion8bit or cmuon; anything else "
-                        "trains a fine-tune with adafactor). On a fine-tune, --ft_optimizer wins when it is set.")
+                        "must be changed to a supported fine-tune optimizer). On a fine-tune, --ft_optimizer wins when it is set.")
     p.add_argument("--optimizer_args", default="")
     p.add_argument("--lr_scheduler", default="constant",
                    choices=["constant", "constant_with_warmup", "cosine", "cosine_with_restarts", "linear",
@@ -5874,6 +5877,7 @@ def main():
     train_family(
         a.family, a.dit, a.dataset_config, a.output_dir, a.output_name, precision=a.precision,
         refined_int4_archive=a.refined_int4_archive, refined_int4_on_demand=a.refined_int4_on_demand,
+        legacy_krea2_auto_nf4=a.legacy_krea2_auto_nf4,
         blocks_to_swap=a.blocks_to_swap, speed_lora_strength=a.speed_lora_strength, network_type=a.network_type, lokr_factor=a.lokr_factor,
         log_per_image_loss=a.log_per_image_loss, per_image_lr=a.per_image_lr, auto_recaption=a.auto_recaption,
         validation_loss=a.validation_loss, validation_images=a.validation_images,

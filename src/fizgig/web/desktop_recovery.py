@@ -74,7 +74,7 @@ class DesktopRecovery:
         if nav and not self.active and nav["returned"] and nav["loaded"]:
             self.navigation = None
 
-    def navigation_loaded(self, url):
+    def navigation_loaded(self, url, target=None):
         """Native document-load observation is not proof of a usable or painted UI."""
         try:
             token = recovery_token(url)
@@ -82,8 +82,15 @@ class DesktopRecovery:
             return
         with self.lock:
             nav = self.navigation
-            if nav and token == nav["token"]:
+            if nav and (token == nav["token"] or (
+                    token is None and target and target != nav["target"] and nav["returned"])):
+                # A completed, untagged top-level switch to another target
+                # supersedes an already dispatched navigation. Do not infer
+                # this from a target setting alone or release a blocked call.
                 nav["loaded"] = True
+                if token is None:
+                    nav["superseded"] = True
+                    self.ack.set()
                 self._release_navigation_locked()
 
     def ready(self, token=None, usable=False):
@@ -174,7 +181,6 @@ class DesktopRecovery:
             if action == "browser" and self.browser_opened and not manual:
                 return False
             self.active = True
-            self.attempts.append(now)
             target = self.target
             self.ack.clear()
         threading.Thread(target=self._recover, args=(target, action, manual), daemon=True).start()
@@ -189,18 +195,25 @@ class DesktopRecovery:
                 with self.lock:
                     if self.closed.is_set() or target != self.target:
                         return
-                    nav = {"token": uuid.uuid4().hex, "target": target, "returned": False, "loaded": False}
+                    nav = {"token": uuid.uuid4().hex, "target": target, "returned": False,
+                           "loaded": False, "failed": False, "superseded": False}
                     self.navigation = nav
                 self.log("[app] recovering existing interface in place")
                 def navigate():
                     try:
                         with self.lock:
                             proceed = not self.closed.is_set() and target == self.target
-                            if not proceed:
-                                nav["loaded"] = True  # never dispatched
+                            if proceed:
+                                self.attempts.append(self.clock())
+                            else:
+                                nav["loaded"] = nav["failed"] = True  # never dispatched
+                                self.ack.set()
                         if proceed:
                             self.reload_page(recovery_url(target, nav["token"]))
                     except Exception as exc:
+                        with self.lock:
+                            nav["loaded"] = nav["failed"] = True
+                            self.ack.set()  # wake the fallback; this is not a successful load
                         self.log(f"[app] reload unavailable: {type(exc).__name__}")
                     finally:
                         with self.lock:
@@ -209,9 +222,15 @@ class DesktopRecovery:
                 # Native calls may block if the GUI loop is wedged. The
                 # fallback monitor must remain independent of that loop.
                 threading.Thread(target=navigate, daemon=True).start()
-                if self.ack.wait(self.timeout) and not self.closed.is_set():
-                    self.log("[app] interface document ready; presentation not verified")
-                    return
+                if self.ack.wait(self.timeout):
+                    with self.lock:
+                        superseded = nav["superseded"]
+                        success = not nav["failed"] and target == self.target and not self.closed.is_set()
+                    if superseded:
+                        return  # another document already replaced this attempt
+                    if success:
+                        self.log("[app] interface document ready; presentation not verified")
+                        return
             if self.closed.is_set():
                 return
             with self.lock:

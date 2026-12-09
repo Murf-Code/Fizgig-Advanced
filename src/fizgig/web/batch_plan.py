@@ -508,6 +508,8 @@ def preview_plan_result(desc, driver, run, req, shared, *, free, card_gb):
     or launch-planner failures or authorize an otherwise unsupported launch.
     """
     import traceback
+    from fizgig.families.quant import BasePrecisionCompatibilityError
+
     precision, swap, mp, batch = req
     try:
         if run is None:
@@ -551,6 +553,8 @@ def preview_plan_result(desc, driver, run, req, shared, *, free, card_gb):
                 result.update(unavailable=True, reason="No calibrated memory figure for the resolved precision and configuration.")
         if not isinstance(result, dict):
             raise TypeError("Memory planner did not return a dictionary")
+    except BasePrecisionCompatibilityError as exc:
+        result = {"unavailable": True, "reason": exc.public_reason, "card_gb": card_gb, "free_gb": free}
     except Exception:
         traceback.print_exc()
         result = {"unavailable": True, "reason": "Total memory estimate failed. Check the Fizgig server console.",
@@ -606,8 +610,13 @@ def preview(desc, values, env, busy=False, files=None, margin_gb=None, cache_epo
     req = request(desc, values, preview=True)
     if req is None:
         return {"unavailable": True, "reason": "Memory estimate requires a valid target megapixel setting and a supported training mode."}, False
+    from fizgig.training.optimizer_metadata import OptimizerConfigError
+
     auto_batch = launch.batch_auto(desc, values)
-    run = run_for(desc, values, files, margin_gb=margin_gb)
+    try:
+        run = run_for(desc, values, files, margin_gb=margin_gb)
+    except OptimizerConfigError as exc:
+        return {"unavailable": True, "reason": str(exc)}, False
     if run is None:
         dit = desc.model_path("dit", (files or {}).get)
         reason = ("Set the training model file in Preferences; the planner needs its tensor header."

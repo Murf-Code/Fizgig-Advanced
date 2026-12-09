@@ -59,6 +59,8 @@ from fizgig.training.optimizer_metadata import (
     describe,
     parse_optimizer_args,
     puresoap_kwargs,
+    builtin_optimizer_args,
+    is_custom_optimizer,
 )
 
 
@@ -304,41 +306,20 @@ def create_optimizer(name: str, params, lr: float, args_str: str = "",
         label = "PureSOAP(" + " ".join(f"{k}={v}" for k, v in recipe.items()) + ")"
         logger.info("optimizer: %s — %s", label, describe("puresoap"))
         return opt, label
-    if name.lower() not in ("muon", "muon_me", "prodigy") and (args_str or "").strip() in (MUON_DEFAULT_ARGS, PRODIGY_DEFAULT_ARGS):
-        # Muon's / Prodigy's own default args left over from a preset (every picture preset is on Muon): they'd make
-        # this optimizer fail to build and fall back to plain AdamW - they don't belong to it, so they're dropped
-        logger.info("[optimizer] %s: ignoring the Optimizer Args left from Muon / Prodigy (%s)", name, args_str.strip())
-        args_str = ""
-    kwargs = parse_optimizer_args(args_str)
     key = name.lower()
-    is_prodigy = key == "prodigy" or key.endswith(".prodigy")
-    is_muon = key in ("muon", "muon_me") or key.endswith(".muon")
-    if is_prodigy and lr < 0.1:
+    custom = is_custom_optimizer(name)
+    effective_args = str(args_str or "").strip() if custom else builtin_optimizer_args(name, args_str)
+    if effective_args != str(args_str or "").strip():
+        logger.info("[optimizer] %s: removed incompatible legacy preset arguments", name)
+    kwargs = parse_optimizer_args(effective_args)
+    if key == "prodigy" and lr < 0.1:
         logger.info("[optimizer] Prodigy expects lr=1.0 as a multiplier (got %.2e) — using lr=1.0", lr)
         lr = 1.0
     _warn_lr(key, lr)
-
-    if not is_prodigy:
-        for k in PRODIGY_ONLY_KEYS:
-            kwargs.pop(k, None)
-    if not is_muon:
-        for k in MUON_ONLY_KEYS:
-            if k not in _SHARED_MUON_KEYS.get(key, ()):     # PoLoRA / LoRA-TSD read their own ns_steps (momentum)
-                kwargs.pop(k, None)
-    for own, keys in (("polora", POLORA_ONLY_KEYS), ("soap", SOAP_ONLY_KEYS), ("lora_tsd", LORA_TSD_ONLY_KEYS)):
-        if key != own:
-            for k in keys:
-                if k not in SHARED_POLORA_KEYS.get(key, ()):    # LoRA-TSD reads PoLoRA's magnitude_scale too
-                    kwargs.pop(k, None)
-
-    if key not in ("muon_me", "polaris_me"):
-        kwargs.pop("chunk_memory_mib", None)
-    if key != "muon_me":
-        for k in ("auto_memory_budget", "memory_reserve_mib", "memory_growth_steps"):
-            kwargs.pop(k, None)
-
-    if eps_floor_8bit and "8bit" in key and "lion" not in key:
-        kwargs.setdefault("eps", 1e-6)
+    if not custom and eps_floor_8bit and "8bit" in key and "lion" not in key:
+        if "eps" not in kwargs:
+            kwargs["eps"] = 1e-6
+            effective_args = (effective_args + " eps=1e-6").strip()
 
     params_list = list(params)
     try:
@@ -438,6 +419,6 @@ def create_optimizer(name: str, params, lr: float, args_str: str = "",
         raise ValueError(f"could not create {name}: {e}; correct Optimizer Args or install its dependency, "
                          "then restart with the same optimizer or explicitly select another") from e
 
-    label = name + (f"({args_str.strip()})" if args_str.strip() else "")
+    label = name + (f"({effective_args})" if effective_args else "")
     logger.info("optimizer: %s — %s", label, describe(key))
     return opt, label

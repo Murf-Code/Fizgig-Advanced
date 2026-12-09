@@ -645,14 +645,16 @@ class BucketBatchManager:
             logger.info(f"bucket: {reso}, count: {len(self.buckets[reso])}")
         logger.info(f"total batches: {len(self)}")
         if self.balance_buckets:
+            from fizgig.dataset.balance_buckets import exposure_budget
             counts = [len(self.buckets[r]) for r in self.bucket_resos if self.bucket_batch(r) > 1]
-            n = sum(counts)
-            p = sum(math.ceil(c / self.batch_size) * self.batch_size for c in counts)
-            if n:
-                logger.info(f"[balance buckets] {n} original exposures; {p} padded slots per cycle; "
-                            f"{100 * (p/n - 1):.1f}% padding; "
-                            f"{math.ceil(n/self.batch_size)} full photo batches per logical epoch; "
-                            f"{math.ceil(n/self.batch_size)*self.batch_size/p:.4f} padded cycles per logical epoch")
+            if counts:
+                budget = exposure_budget(counts, self.batch_size, 1)
+                logger.info(f"[balance buckets] {budget.original} original exposures; "
+                            f"{budget.padded} padded slots per cycle; "
+                            f"{100 * (budget.padded/budget.original - 1):.1f}% padding; "
+                            f"{budget.batches_per_logical_epoch} full photo batches per logical epoch "
+                            f"({budget.extra_slots} rounding slots); "
+                            f"{float(budget.effective_epochs):.4f} padded cycles per logical epoch")
 
     def add_live_item(self, bucket_reso, item, repeats=1):
         """Add an encoded image to a fixed-size epoch sample pool.

@@ -15,8 +15,11 @@ def cut(tmp_path, monkeypatch):
     monkeypatch.setattr(webqueue, "QUEUE_FILE", str(tmp_path / "queue.json"))
     webqueue._q.update(items=[], held=False, reason="", waiting="")
     out = str(tmp_path / "out")
-    os.makedirs(os.path.join(out, "mine-000004-state"))
-    open(os.path.join(out, "mine-000004-state", "training_state.json"), "w").close()
+    from test_state_safety import write_state
+    from fizgig.training.state_safety import staged_state
+    # Matching production restore discovery requires a complete committed state.
+    with staged_state(os.path.join(out, "mine-000004-state")) as stage:
+        write_state(stage, 4)
     rid = history.start("web", "krea2", "mine", out, str(tmp_path / "data"),
                         {"LORA_NAME": "mine", "LORA_OUTPUT_DIR": out, "MAX_TRAIN_EPOCHS": "10"})
     os.utime(os.path.join(out, "mine-000004-state", "training_state.json"))      # saved after the run started

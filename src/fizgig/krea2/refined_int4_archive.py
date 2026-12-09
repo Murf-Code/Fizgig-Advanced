@@ -96,6 +96,44 @@ PIN_KEY = "__refined_int4_launch"
 MODEL_KEYS = ("krea2_raw_dit", "krea2_refined_int4")
 
 
+LEGACY_NF4_NOTICE = ("Legacy Krea 2 NF4 changed to Auto for this new run. Auto can select Native INT8 "
+                     "or Refined INT4; saved runs keep their original base.")
+
+
+def migrate_fresh_precision(desc, values):
+    """Editable drafts only. Never pass queued jobs or checkpoints through this migration."""
+    if getattr(desc, "key", "") != "krea2":
+        return False
+    from fizgig.families import launch
+    label = str(values.get("FAMILY_PRECISION") or "").strip()
+    if label.lower() != "nf4" and launch.precision_key(desc, label) != "nf4":
+        return False
+    values["FAMILY_PRECISION"] = dict(desc.precision_labels or ()).get("auto", launch.PRECISION_LABELS["auto"])
+    return True
+
+
+def moved_execution_base(reported_precision, checkpoint):
+    """A helper must bind its launch to the checkpoint, not the source's UI pin."""
+    saved = checkpoint.get("resolved_krea2_base")
+    packed = checkpoint.get("refined_int4_base")
+    choices = ("bf16", "int8", "nf4", "refined_int4")
+    if saved is None:
+        if reported_precision not in choices:
+            raise ValueError("The original Krea 2 precision could not be verified; resume on the source computer.")
+        precision, swap = reported_precision, -1
+    else:
+        precision, swap = resolve_saved_base("auto", -1, saved)
+        if reported_precision in choices and reported_precision != precision:
+            raise ValueError("The reported Krea 2 precision differs from the checkpoint.")
+    expected = ({"precision": "refined_int4", "archive_sha256": ARCHIVE_SHA256,
+                 "protocol": ARCHIVE_PROTOCOL} if precision == "refined_int4" else None)
+    try:
+        require_resume_base(packed, expected)
+    except RuntimeError as exc:
+        raise ValueError(str(exc)) from exc
+    return precision, swap
+
+
 def requested_swap(text):
     """Mirror the form's swap parser without importing GUI/dataset dependencies."""
     import re

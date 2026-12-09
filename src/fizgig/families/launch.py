@@ -691,7 +691,9 @@ FT_OPTIMIZERS = (("Adafactor (recommended)", "adafactor"),
 
 
 def ft_optimizer(inputs):
-    return dict(FT_OPTIMIZERS).get(_s(inputs.get("FAMILY_FT_OPTIMIZER")), "adafactor")
+    from fizgig.training.optimizer_metadata import ft_optimizer as resolve
+    value = _s(inputs.get("FAMILY_FT_OPTIMIZER"))
+    return resolve(dict(FT_OPTIMIZERS).get(value, value))
 
 
 # ---------------------------------------------------------------------------------------------------- problems
@@ -1551,6 +1553,8 @@ def train_command(desc, inputs, plan):
                 cmd += ["--refined_int4_archive", os.path.abspath(archive)]
         if desc.key == "krea2" and chosen_precision in ("auto", "refined_int4") and st.get("refined_on_demand"):
             cmd.append("--refined_int4_on_demand")
+        if desc.key == "krea2" and chosen_precision == "auto" and st.get("legacy_krea2_auto_nf4"):
+            cmd.append("--legacy_krea2_auto_nf4")
     if ("int8" in desc.precisions and str(st.get("INT8_ROTATED_BACKWARD", False)).lower() in ("true", "1", "on")
             and precision_key(desc, st.get("FAMILY_PRECISION")) in ("int8", "auto")):
         cmd.append("--int8_rotated_backward")     # experimental, opt-in: the trainer uses it only on an INT8 base
@@ -1563,8 +1567,7 @@ def train_command(desc, inputs, plan):
             cmd += ["--ft_max_parts", str(ft_max_parts(st))]
         if st.get("FAMILY_FT_FUSED", True):
             cmd.append("--ft_fused_backward")
-        if ft_optimizer(st) != "adafactor":
-            cmd += ["--ft_optimizer", ft_optimizer(st)]
+        cmd += ["--ft_optimizer", ft_optimizer(st)]
         if ft_reg_dir(desc, st):
             cmd += ["--reg_lr_multiplier", f"{_ft_reg_mult(st):g}"]
         cont = st.get("FAMILY_FT_CONTINUE") or {}
@@ -2460,6 +2463,16 @@ def start_problems(desc, inputs):
     from fizgig.families import checks
     v = inputs
     out = checks.learning_rate(v)
+    from fizgig.training.optimizer_metadata import OptimizerConfigError, lora_optimizer_problem
+    if ft_on(desc, v):
+        try:
+            ft_optimizer(v)
+        except OptimizerConfigError as exc:
+            out.append(str(exc))
+    elif _s(v.get("OPTIMIZER_TYPE")).lower() != "puresoap":
+        problem = lora_optimizer_problem(v.get("OPTIMIZER_TYPE"), v.get("OPTIMIZER_ARGS"))
+        if problem:
+            out.append(problem)
     from fizgig.training import vesper
     if vesper.is_candidate(v.get("OPTIMIZER_TYPE"), v.get("OPTIMIZER_ARGS")) and not ft_on(desc, v):
         tokens, _ = option_tokens(desc, v)
@@ -2740,14 +2753,8 @@ def plan(desc, inputs):
     inputs["LORA_NAME"] = tidy_name(_s(inputs.get("LORA_NAME")))[0]
     if automagic(inputs) or prodigy(inputs):   # native global rate controller; image loss weights are independent
         inputs["ADAPTIVE_LR"] = False
-    from fizgig.training.optimizers import (
-        MUON_DEFAULT_ARGS, PRODIGY_DEFAULT_ARGS, strip_muon_args, strip_prodigy_args,
-    )
-    raw_oargs = _s(inputs.get("OPTIMIZER_ARGS"))
-    if not prodigy(inputs) and raw_oargs:
-        raw_oargs = strip_prodigy_args(raw_oargs)
-    if not muon(inputs) and raw_oargs:
-        raw_oargs = strip_muon_args(raw_oargs, _s(inputs.get("OPTIMIZER_TYPE")))
+    from fizgig.training.optimizer_metadata import MUON_DEFAULT_ARGS, PRODIGY_DEFAULT_ARGS, builtin_optimizer_args
+    raw_oargs = builtin_optimizer_args(inputs.get("OPTIMIZER_TYPE"), inputs.get("OPTIMIZER_ARGS"))
     if prodigy(inputs):
         try:
             if float(inputs.get("LEARNING_RATE") or 0) < 0.1:

@@ -5,6 +5,7 @@ on:
     branches: [fizgig-wip]
     paths:
       - '.github/workflows/renderer-steady-state.yml'
+      - 'checks/profile_desktop_renderer.cjs'
 jobs:
   steady-state:
     runs-on: ubuntu-24.04
@@ -12,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [rotating, graph-no-log, log-only]
+        variant: [rotating, graph-no-log, log-only, graph-fixed-payload]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4

@@ -1231,9 +1231,10 @@ def main():
                         "e.textContent='*,*::before,*::after{backdrop-filter:none!important;"
                         "-webkit-backdrop-filter:none!important}';document.head.append(e)})()")
                 cur = window.get_current_url() or ""
-                recovery.navigation_loaded(cur)
+                target = url if _is_local(cur, port) else recovery_url(cur)
+                recovery.navigation_loaded(cur, target)
                 cur = recovery_url(cur)
-                recovery.set_target(url if _is_local(cur, port) else cur)
+                recovery.set_target(target)
                 if _is_local(cur, port):
                     window.set_title("Fizgig")
                     if left[0]:

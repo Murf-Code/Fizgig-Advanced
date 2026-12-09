@@ -2073,12 +2073,14 @@ def _send_cache():
 
 
 def _sha(path):
-    """A file's SHA-256, remembered by path, size and time (a text encoder is GBs: hashed once)."""
+    """A file's SHA-256, remembered by file identity (a text encoder is GBs: hashed once)."""
+    def identity(st):
+        return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
     try:
         st = os.stat(path)
     except OSError:
         return ""
-    key = f"{os.path.abspath(path)}|{st.st_size}|{int(st.st_mtime)}"
+    key = repr((os.path.realpath(path), *identity(st)))
     store = _dir("hashes.json")
     with _hash_lock:
         known = _read(store, {}) or {}
@@ -2086,8 +2088,13 @@ def _sha(path):
         return known[key]
     h = hashlib.sha256()
     with open(path, "rb") as f:
+        opened = identity(os.fstat(f.fileno()))
         for b in iter(lambda: f.read(1 << 24), b""):
             h.update(b)
+        with open(path, "rb") as current:
+            if (opened != identity(os.fstat(f.fileno())) or opened != identity(os.fstat(current.fileno()))
+                    or identity(st) != identity(os.stat(path))):
+                raise ValueError("Model file changed while its identity was being checked; retry the move.")
     with _hash_lock:
         known = _read(store, {}) or {}
         known[key] = h.hexdigest()
@@ -3926,13 +3933,23 @@ def move_start(hid, now=False, home=True, batch=False):
     return {"ok": True}
 
 
-def _move_shas(out_dir, name, setup):
-    """The run's model files by hash: the one it trains on, and the VAE and text encoder its cache was made with."""
+def _move_shas(out_dir, name, setup, *, state=""):
+    """Use the trainer's sealed cache hashes when no model-bearing cache stage ran."""
     shas = {}
+    if state:
+        from fizgig.training.state_safety import resolve_state
+        resolved = resolve_state(state)
+        if not resolved:
+            raise ValueError("The original Krea 2 checkpoint did not pass integrity checks.")
+        checkpoint = _read(os.path.join(resolved, "training_state.json"), {}) or {}
+        prov = checkpoint.get("cache_model_shas")
+        if isinstance(prov, dict):
+            shas.update({k: prov[k] for k in ("latents", "text")
+                         if re.fullmatch(r"[0-9a-f]{64}", str(prov.get(k) or ""))})
     plan = _read(os.path.join(out_dir, SHARE_DIR, CACHE_PLAN), {}) or {}
     for st in (plan.get("stages") or []) if plan.get("output_name") == name else []:
         a = st["args"]
-        if "--model" in a[:-1]:
+        if st["stage"] not in shas and "--model" in a[:-1]:
             shas[st["stage"]] = _sha(a[a.index("--model") + 1])
     args = list(setup.get("args") or [])
     if "--dit" in args[:-1]:
@@ -4048,7 +4065,10 @@ def _move_work(h, now):
         setup = setup if setup.get("output_name") == name else {}
         c = _mv_client()
         _mv_say(f"Checking {to} has this run's model files (the first time hashes them)")
-        shas = _move_shas(out_dir, name, setup)
+        shas = _move_shas(out_dir, name, setup, state=state if fam == "krea2" else "")
+        if fam == "krea2" and any(not shas.get(role) for role in ("dit", "latents", "text")):
+            raise ValueError("The original Krea 2 model files could not be identified. Resume and save once locally "
+                             "with this version, then retry the move.")
         while True:
             pr = _again(lambda: c.call("/api/helper/share_probe", {"family": fam, "shas": shas}, timeout=30))
             if not pr.get("checking"):
@@ -4063,9 +4083,13 @@ def _move_work(h, now):
         _mv_say(f"Sending the run to {to} ({size / 2 ** 20:.0f} MB)")
         _send_file(c, tar, f"mv{tag}.tar", lambda f: _mv_say(
             f"Sending the run to {to}: {size * f / 2 ** 20:.0f} of {size / 2 ** 20:.0f} MB", f, log=False))
-        body = {"tag": tag, "family": fam, "values": values, "run": name, "state": os.path.basename(state),
+        transfer_values = dict(values)
+        if fam == "krea2":
+            from fizgig.krea2.refined_int4_archive import PIN_KEY
+            transfer_values.pop(PIN_KEY, None)  # only local history gets the source's path pin
+        body = {"tag": tag, "family": fam, "values": transfer_values, "run": name, "state": os.path.basename(state),
                 "folder": os.path.basename(os.path.normpath(folder)) or "images", "lead": socket.gethostname(),
-                "precision": setup.get("precision") or "", "files": pr.get("files") or {},
+                "precision": setup.get("precision") or "", "files": pr.get("files") or {}, "model_shas": shas,
                 "batch": bool(_mv.get("batch")),
                 "dirs": {k: _dir_name(d) for k, d in _move_extras(values)[0].items()},
                 "extra_files": {k: os.path.basename(f) for k, f in _move_extras(values)[1].items()}}
@@ -4190,6 +4214,39 @@ def _unpack_move(tar, base, folder, out_dir):
                 shutil.copyfileobj(src, dst)
 
 
+def _moved_krea2_models(s, desc, paths, expected_shas, prefs):
+    """Bind and verify destination-local files, even when the probe had to fetch them."""
+    expected_shas = expected_shas if isinstance(expected_shas, dict) else {}
+    checked = {}
+    for stage, role in (("dit", "dit"), ("latents", "vae"), ("text", "text_encoder")):
+        f = next((mf for mf in desc.model_files if mf.role == role), None)
+        want = str(expected_shas.get(stage) or "").lower()
+        local = paths.get(stage) or (s.pref_path(prefs, f.pref_key) if f else "")
+        if not f or not re.fullmatch(r"[0-9a-f]{64}", want) or not local or _sha(local) != want:
+            raise ValueError(f"The helper's {f.label if f else role} does not match the original Krea 2 run.")
+        checked[f.pref_key] = os.path.abspath(local)
+    return checked
+
+
+def _move_in_result(s, rec):
+    """A spawned child is not yet proof of a successful resume."""
+    if rec.get("launch_pending"):
+        with s._lock:
+            status = s._run.get("state")
+            mine = (s._run.get("history_id") == rec.get("history_id")
+                    and s._run.get("output_dir") == rec["output_dir"])
+            ready = mine and (status == "completed" or (status in ("running", "paused")
+                            and s._run.get("training_accepted")))
+        if not ready:
+            if mine and status in ("starting", "running"):
+                return {"starting": True}
+            raise ValueError("The helper did not accept the saved Krea 2 run. Check its training log; "
+                             "the source checkpoint is still paused.")
+        rec.update(started=True, launch_pending=False)
+        _mvin_save()
+    return {"ok": True, "output_dir": rec["output_dir"], "run": rec["run"], "batch": rec.get("batch", 1)}
+
+
 def move_in(body):
     """A run moving here: its model files checked (fetched where they're missing), its file unpacked, and it resumed
     as this computer's own run. Answers {models} while files download, then {ok, output_dir}."""
@@ -4198,8 +4255,8 @@ def move_in(body):
     if not re.match(r"^[a-f0-9]{10}$", tag):
         raise ValueError("Bad tag.")
     rec = _mvin_load().get(tag)
-    if rec and rec.get("started"):
-        return {"ok": True, "output_dir": rec["output_dir"], "run": rec["run"], "batch": rec.get("batch", 1)}
+    if rec and (rec.get("started") or rec.get("launch_pending")):
+        return _move_in_result(s, rec)
     with s._lock:
         busy = s._run["proc"] is not None and s._run["proc"].poll() is None or s._run["state"] in ("starting", "running")
         paused = s._run["state"] == "paused"
@@ -4230,6 +4287,9 @@ def move_in(body):
     if m["missing"]:
         return {"models": m}
     _same_as_dit(desc, body.get("files") or {}, paths)
+    prefs = s.load_prefs()
+    checked_krea2 = (_moved_krea2_models(s, desc, paths, body.get("model_shas"), prefs)
+                     if desc.key == "krea2" else {})
     name = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(body.get("run") or "run")).strip("._")[:80] or "run"
     for old in _glob(_dir("files"), "mv*.tar"):      # an earlier attempt's file that never became a run
         if os.path.basename(old) != f"mv{tag}.tar" and time.time() - os.path.getmtime(old) > 3600:
@@ -4258,7 +4318,32 @@ def move_in(body):
         raise ValueError("The run's saved state didn't arrive whole: move it again.")
     v.update(LORA_OUTPUT_DIR=rec["output_dir"], BLOCKS_SWAP=s.form.DEFAULTS["BLOCKS_SWAP"], RESUME_TRAINING="")
     labels = {**s.launch.PRECISION_LABELS, **dict(desc.precision_labels or ())}
-    if body.get("precision") in labels:          # the precision it trained at there (Auto decided there)
+    if desc.key == "krea2":
+        from fizgig.krea2.refined_int4_archive import (
+            PIN_KEY, moved_execution_base, available_archive, verify_refined_archive,
+        )
+        from fizgig.training.state_safety import resolve_state
+        resolved_state = resolve_state(state)
+        if not resolved_state:
+            raise ValueError("The Krea 2 checkpoint failed integrity checks on the helper.")
+        state = resolved_state
+        header = _read(os.path.join(resolved_state, "training_state.json"), {}) or {}
+        sealed_cache_shas = header.get("cache_model_shas")
+        if isinstance(sealed_cache_shas, dict) and any(
+                sha and sha != body["model_shas"].get(role) for role, sha in sealed_cache_shas.items()
+                if role in ("latents", "text")):
+            raise ValueError("The helper's cache model identities differ from the sealed Krea 2 checkpoint.")
+        precision, swap = moved_execution_base(body.get("precision"), header)
+        v.pop(PIN_KEY, None)
+        v["FAMILY_PRECISION"] = labels[precision]
+        if swap >= 0:
+            v["BLOCKS_SWAP"] = str(swap)
+        if precision == "refined_int4":
+            local = s.pref_path(prefs, "krea2_refined_int4")
+            if not available_archive(local):
+                raise ValueError("The helper needs the locked Refined INT4 archive in Preferences to resume this run.")
+            checked_krea2["krea2_refined_int4"] = str(verify_refined_archive(local))
+    elif body.get("precision") in labels:         # the precision it trained at there (Auto decided there)
         v["FAMILY_PRECISION"] = labels[body["precision"]]
     rec["dirs"] = {}
     for k, n in (body.get("dirs") or {}).items():         # its other folders and files: where they landed here
@@ -4283,9 +4368,9 @@ def move_in(body):
         # Batch size as this card fits at the run's precision with no more swap than one picture a step (the trainer
         # carries the LR schedule on from its epochs; bringing it back resumes at home's own Batch size)
         from fizgig.web import batch_plan
-        prefs = s.load_prefs()
-        sent = {f.pref_key: paths[st] for st, role in (("dit", "dit"), ("latents", "vae"), ("text", "text_encoder"))
-                for f in desc.model_files if f.role == role and paths.get(st)}     # the files the run came with
+        sent = checked_krea2 or {f.pref_key: paths[st] for st, role in (
+            ("dit", "dit"), ("latents", "vae"), ("text", "text_encoder"))
+            for f in desc.model_files if f.role == role and paths.get(st)}
         rec["batch"] = batch_plan.fit(desc, v, s.gpu_env(dict(os.environ, PYTHONPATH=os.path.join(s.BASE_DIR, "src")),
                                                          prefs),
                                       files=batch_plan.models(desc, lambda k: sent.get(k) or s.pref_path(prefs, k)))
@@ -4304,17 +4389,22 @@ def move_in(body):
         f = next((mf for mf in desc.model_files if mf.role == role), None)
         if f is not None and paths.get(stage):
             over[f.pref_key] = paths[stage]
+    over.update(checked_krea2)
     v["__moved_in"] = "1"          # this run came by a move: the start-up question leaves it alone (server.py)
     r = s._start(desc.key, v, rec["folder"], resume=state, models=over,
                  note=f"=== Moved here from {rec.get('lead') or 'another computer'}: carrying on from "
                       f"{os.path.basename(state)} ===")
     if not r.get("ok"):
         raise ValueError(r.get("error") or "; ".join(r.get("problems") or ["it couldn't start"]))
-    rec["started"] = True
+    if desc.key == "krea2":
+        with s._lock:
+            rec.update(launch_pending=True, history_id=s._run.get("history_id"))
+    else:
+        rec["started"] = True
     _mvin_save()
-    logger.info(f"[move] {rec['run']} moved here from {rec.get('lead')}: resuming from {os.path.basename(state)}"
+    logger.info(f"[move] {rec['run']} received from {rec.get('lead')}: resuming from {os.path.basename(state)}"
                 + (f", {rec['batch']} pictures a step" if rec["batch"] > 1 else ""))
-    return {"ok": True, "output_dir": rec["output_dir"], "run": rec["run"], "batch": rec["batch"]}
+    return _move_in_result(s, rec)
 
 
 def move_out(body):

@@ -28,6 +28,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import nullcontext
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -688,7 +689,46 @@ def _draft_values(values):
     from fizgig.krea2.refined_int4_archive import PIN_KEY
     out = dict(values or {})
     out.pop(PIN_KEY, None)
+    out.pop("__continue", None)
     return out
+
+
+def _fresh_precision(family_key, values):
+    """Use only on new launches or their editable drafts, never historical resumes."""
+    from fizgig.krea2.refined_int4_archive import migrate_fresh_precision
+    return (family_key == "krea2" and not str(values.get("RESUME_TRAINING") or "").strip()
+            and migrate_fresh_precision(get_family(family_key), values))
+
+
+def _form_model_inputs(desc, values, queue_id, prefs, *, run_context=False):
+    """Resolve displayed model paths from exactly the identity Start would use."""
+    from fizgig.krea2.refined_int4_archive import preserve_edit_pin, pinned_models
+    values = _draft_values(values)
+    queue_id = str(queue_id or "")
+    queue_item = webqueue.get(queue_id) if queue_id else None
+    if queue_id and queue_item is None:
+        raise ValueError("This run has left the queue; reopen settings for the current run.")
+    migrated = False
+    if queue_item:
+        previous = queue_item.get("values") or {}
+        continuation = previous.get("__continue")
+        rec = history.get(continuation) if continuation else None
+        values = preserve_edit_pin(desc.key, values, previous, history_values=(rec or {}).get("values"))
+        if continuation:
+            values["__continue"] = continuation
+    elif run_context and desc.key == "krea2":
+        with _lock:
+            mode = _run.get("state")
+            current = (dict(_run.get("values") or {}) if _run.get("family") == "krea2"
+                       and mode in ("starting", "running", "paused") else {})
+        if current:
+            values = preserve_edit_pin(desc.key, values, current)
+            if mode == "paused":
+                values["RESUME_TRAINING"] = True
+    elif not run_context:
+        migrated = _fresh_precision(desc.key, values)
+    pinned = pinned_models(desc.key, values)
+    return values, {k: pinned.get(k, pref_path(prefs, k)) for k in form.model_keys(desc)}, migrated
 
 
 def load_state() -> dict:
@@ -1318,6 +1358,7 @@ def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=
         pin = values.get(PIN_KEY)
         inputs["refined_on_demand"] = (pin.get("allow_download") is True if pin is not None else
             not (resume or ft_continue or values.get("__continue") or values.get("RESUME_TRAINING")))
+        inputs["legacy_krea2_auto_nf4"] = bool(pin is not None and not inputs["refined_on_demand"])
     # a helper set to train a share: both halves keep gradient checkpointing, so they train with the same options
     inputs["keep_checkpointing"] = any(h.get("share") for h in (prefs.get("helpers") or []))
     if ft_continue:          # a paused fine-tune: from its checkpoint, for the rotations left (the cache is built)
@@ -1829,6 +1870,12 @@ def _restore_pause():
         return
     if not isinstance(side, dict):
         return
+    # A failed resume attempt may already have updated last_run. The marker
+    # still describes the last accepted settings and the checkpoint they own.
+    web = side.get("web")
+    if isinstance(web, dict) and web.get("family") == lr.get("family"):
+        lr = {**lr, **web}
+        values = lr.get("values") or {}
     path, mode = str(side.get("state_path") or ""), str(side.get("mode") or "state")
     if mode != "ft" and path:
         from fizgig.training.state_safety import resolve_state
@@ -2211,7 +2258,10 @@ def _folder_problem(e, out_dir) -> str:
 def _resumed(result):
     """A resume that started: the queue held for that paused run stops showing as held."""
     if isinstance(result, dict) and not result.get("error") and not result.get("problems"):
-        webqueue.resumed()
+        with _lock:
+            already_rejected = _run.get("state") == "paused" and _run.get("pending_pause_marker")
+        if not already_rejected:
+            webqueue.resumed()
     return result
 
 
@@ -2252,10 +2302,14 @@ def _start_one(family_key, values, image_folder, resume, ft_continue, note, mode
         # Samples tab's tick does: the run picks it up at a preview once it's there
         _look_fetch(desc, values, launch.look_path(desc, {"models": {lk.pref_key: pref_path(load_prefs(), lk.pref_key)}}))
     out_dir = inputs["LORA_OUTPUT_DIR"]
-    # as the desktop's Start clears them; a resume's pause record is used up once its run launches
+    # Keep a genuine pause restore point until resumed training accepts it.
+    marker_path = os.path.join(out_dir, PAUSED_FILE)
+    resuming = bool(resume or ft_continue or inputs.get("RESUME_TRAINING"))
+    pause_marker = _read_json(marker_path) if resuming else None
+    if not isinstance(pause_marker, dict) or pause_marker.get("output_name") != inputs["LORA_NAME"]:
+        pause_marker = None
     for stale in (".pause_requested", ".sample_override.json", ".sample_now", ".save_now", ".reclaim_now",
-                  ".savestop_now", ".savestop_failed") + (
-            (PAUSED_FILE,) if resume or ft_continue else ()):
+                  ".savestop_now", ".savestop_failed"):
         try:
             os.remove(os.path.join(out_dir, stale))
         except OSError:
@@ -2276,14 +2330,14 @@ def _start_one(family_key, values, image_folder, resume, ft_continue, note, mode
             os.remove(os.path.join(out_dir, f))      # an Apply while it loads waits for its first epoch, not deleted
         except OSError:
             pass
-    resuming = bool(resume or ft_continue)
     # a resume that is rebuilding its cache hasn't trained at these settings yet: the record keeps what the last
     # completed pass proved, and takes the new ones when the Training stage starts (in _run_stages)
     recaching = resuming and _rebuilding_cache(plan)
     with _lock:
         _run.update(state="starting", stage="", lora=inputs["LORA_NAME"], output_dir=out_dir, family=family_key,
                     values=dict(values), image_folder=image_folder, pause=False, save_stop=False, save_stop_note="", early_stop="",
-                    resume="", resume_mode="", recaching=recaching)
+                    resume="", resume_mode="", recaching=recaching, pending_pause_marker=pause_marker,
+                    training_accepted=False)
     save_state({"last_run": {"family": family_key, "values": values, "image_folder": image_folder}})
     if _startup["offer"] or load_state().get("interrupted"):
         _startup_done()                              # a run is starting: the start-up question is answered
@@ -2381,6 +2435,34 @@ def _progress_dict(upd):
             "note": "", "lr": upd.get("lr_text") or "", "grad_norm": upd.get("grad_norm_text") or ""}
 
 
+def _consume_resumed_pause(out_dir, *, lock_held=False):
+    """Only remove the particular marker from which this run resumed."""
+    with nullcontext() if lock_held else _lock:
+        marker = _run.get("pending_pause_marker")
+        if not marker:
+            return
+        path = os.path.join(out_dir, PAUSED_FILE)
+        if _read_json(path) == marker:
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                return  # keep it retryable after an intermittent file error
+        _run["pending_pause_marker"] = None
+
+
+def _resume_failed_before_training(out_dir):
+    """Keep a rejected resume retryable and hold its queue just as on restart."""
+    with _lock:
+        marker = _run.get("pending_pause_marker")
+    if not marker or _read_json(os.path.join(out_dir, PAUSED_FILE)) != marker:
+        return False
+    _restore_pause()
+    with _lock:
+        return _run["state"] == "paused"
+
+
 def _run_stages(stages, out_dir):
     from fizgig.training.progress import TrainingProgressTracker, TrainingActivity
     activity = TrainingActivity()
@@ -2397,6 +2479,7 @@ def _run_stages(stages, out_dir):
     for stage in stages:
         with _lock:
             if _run["state"] == "stopped":
+                _consume_resumed_pause(out_dir, lock_held=True)
                 history.end(_run.get("history_id"), "stopped", _run.get("progress"))
                 webqueue.on_run_ended("stopped", _run.get("lora"), _queue_starter)
                 return
@@ -2426,9 +2509,11 @@ def _run_stages(stages, out_dir):
                 _run.update(state="failed", proc=None, ended_at=time.time())
             history.end(_run.get("history_id"), "failed", _run.get("progress"))
             push_notifications.emit("failed", _run.get("lora"))
-            webqueue.on_run_ended("failed", _run.get("lora"), _queue_starter)
+            if not _resume_failed_before_training(out_dir):
+                webqueue.on_run_ended("failed", _run.get("lora"), _queue_starter)
             return
         if skipped:
+            _consume_resumed_pause(out_dir)
             append_log(f"\n■ Stopped before starting {stage.name}.\n")
             with _lock:
                 _run["proc"] = None
@@ -2457,6 +2542,10 @@ def _run_stages(stages, out_dir):
             except Exception:
                 upd = None
             if upd:
+                if stage.name == "Training" and upd.get("kind") in ("epoch_start", "training"):
+                    with _lock:
+                        _run["training_accepted"] = True
+                    _consume_resumed_pause(out_dir)
                 if upd.get("kind") == "preview" and upd.get("phase") == "complete":
                     push_notifications.emit("preview", _run.get("lora"))
                 with _lock:
@@ -2490,6 +2579,7 @@ def _run_stages(stages, out_dir):
             _run["validation_active"] = False
             stopped = _run["state"] == "stopped"
         if stopped:
+            _consume_resumed_pause(out_dir)
             with _lock:
                 _run["proc"] = None              # gone: a stop-and-wait sees it at once
             append_log(f"\n■ Stopped during {stage.name}.\n")
@@ -2506,8 +2596,11 @@ def _run_stages(stages, out_dir):
             if kind and _oom_recover(kind, stage.name, mem.plan):
                 return                           # it carries on by itself: the queue waits for that run
             push_notifications.emit("oom" if kind else "failed", _run.get("lora"))
-            webqueue.on_run_ended("failed", _run.get("lora"), _queue_starter)
+            if not _resume_failed_before_training(out_dir):
+                webqueue.on_run_ended("failed", _run.get("lora"), _queue_starter)
             return
+        if stage.name == "Training":
+            _consume_resumed_pause(out_dir)
         if "cach" in stage.name.lower():
             push_notifications.emit("cache", _run.get("lora"))
     paused = ((os.path.exists(os.path.join(out_dir, ".pause_requested")) or _run["pause"])
@@ -5176,7 +5269,16 @@ class Handler(BaseHTTPRequestHandler):
                 spf = pref_path(prefs, sp.pref_key) if sp is not None and sp.pref_key else ""
                 ck = desc.preview_checkpoint()
                 ckf = pref_path(prefs, ck[0].pref_key) if ck else ""
-                vals = b.get("values") or {}
+                try:
+                    vals, model_inputs, migrated_precision = _form_model_inputs(
+                        desc, b.get("values"), b.get("queue_id"), prefs, run_context=b.get("run_context") is True)
+                except ValueError as exc:
+                    # Keep the existing form usable while the user corrects a rejected pin.
+                    vals = _draft_values(b.get("values"))
+                    model_inputs, migrated_precision = {}, False
+                    pin_error = str(exc)
+                else:
+                    pin_error = ""
                 lk = desc.preview_look()
                 lkf = launch.look_path(desc, {"models": {lk.pref_key: pref_path(prefs, lk.pref_key)}}) if lk else ""
                 dit = next((f.pref_key for f in desc.model_files if f.role == "dit"), "")
@@ -5185,9 +5287,16 @@ class Handler(BaseHTTPRequestHandler):
                                 recaption_with=recaption_with(cap if cap and os.path.isfile(cap) else ""),
                                 speed_file=bool(spf and os.path.isfile(spf)),
                                 checkpoint_file=bool(ckf and os.path.isfile(ckf)),
-                                base_file=pref_path(prefs, dit) if dit else "",
+                                base_file=model_inputs.get(dit, "") if dit else "",
                                 checkpoint_path=ckf if ckf and os.path.isfile(ckf) else "",
                                 look_file=bool(lkf and os.path.isfile(lkf)), look_fetch=_look_fetch(desc, vals, lkf))
+                if migrated_precision:
+                    st["force"]["FAMILY_PRECISION"] = vals["FAMILY_PRECISION"]
+                    st["force"]["__legacy_nf4_migrated"] = True
+                if migrated_precision or (not b.get("queue_id") and vals.get("__legacy_nf4_migrated")
+                                           and launch.precision_key(desc, vals.get("FAMILY_PRECISION")) == "auto"):
+                    from fizgig.krea2.refined_int4_archive import LEGACY_NF4_NOTICE
+                    st["notes"]["FAMILY_PRECISION"] = LEGACY_NF4_NOTICE
                 if getattr(desc, "preview_small_card_option", 0):   # Faster, smaller previews: cards under 20 GB
                     vt = _stats["vram"][1]
                     if vt and vt / 1e9 >= 20.0 and "FAMILY_PREVIEW_SMALL" not in st["hidden"]:
@@ -5212,13 +5321,16 @@ class Handler(BaseHTTPRequestHandler):
                     busy = (_run["proc"] is not None and _run["proc"].poll() is None
                         or _run["state"] in ("starting", "running"))
                     cache_epoch = _run.get("started_at")
-                st["vram_plan"], vpending = batch_plan.preview(
-                    desc, {**vals, **st.get("force", {}), "image_folder": b.get("image_folder") or "",
-                           "cache_root": pref_path(prefs, "cache_dir"),
-                           "vram_reclaim": {k: prefs.get(k, d) for k, d in launch.RECLAIM_PREF_DEFAULTS.items()}},
-                    gpu_env(dict(os.environ, PYTHONPATH=os.path.join(BASE_DIR, "src")), prefs),
-                    busy=busy, files=batch_plan.models(desc, lambda k: pref_path(prefs, k)),
-                    margin_gb=prefs.get("vram_margin_gb"), cache_epoch=cache_epoch)
+                if pin_error:
+                    st["vram_plan"], vpending = {"unavailable": True, "reason": pin_error}, False
+                else:
+                    st["vram_plan"], vpending = batch_plan.preview(
+                        desc, {**vals, **st.get("force", {}), "image_folder": b.get("image_folder") or "",
+                               "cache_root": pref_path(prefs, "cache_dir"),
+                               "vram_reclaim": {k: prefs.get(k, d) for k, d in launch.RECLAIM_PREF_DEFAULTS.items()}},
+                        gpu_env(dict(os.environ, PYTHONPATH=os.path.join(BASE_DIR, "src")), prefs),
+                        busy=busy, files=batch_plan.models(desc, model_inputs.get),
+                        margin_gb=prefs.get("vram_margin_gb"), cache_epoch=cache_epoch)
                 # The memory panel has a dedicated, fast result channel.
                 st["vram_pending"] = vpending
                 if desc.batch_training and desc.key != "krea2" and "BATCH_SIZE" not in st["disabled"]:   # Krea 2 uses the resolved memory graph instead
@@ -5329,7 +5441,13 @@ class Handler(BaseHTTPRequestHandler):
                                                "this as a new one instead."}, 400)
                 from fizgig.krea2.refined_int4_archive import pin_launch, PIN_KEY, preserve_edit_pin
                 was = (existing or {}).get("values") or {}
+                if not editing:
+                    vals = _draft_values(vals)
+                    if _fresh_precision(fam, vals):
+                        vals["__legacy_nf4_migrated"] = True
                 rec = history.get(was["__continue"]) if was.get("__continue") else None
+                vals = {**vals, "__continue": was["__continue"]} if was.get("__continue") else {
+                    k: v for k, v in vals.items() if k != "__continue"}
                 try:
                     vals = preserve_edit_pin(fam, vals, was, history_values=(rec or {}).get("values"))
                 except ValueError as exc:
@@ -5438,11 +5556,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json(r, 400 if r.get("error") else 200)
             if path == "/api/plan":
                 vals = _draft_values(b.get("values"))
+                migrated_precision = _fresh_precision(b.get("family", ""), vals)
                 desc, inputs, plan = _plan(b.get("family", ""), vals, b.get("image_folder") or "")
                 taken = name_taken(vals, inputs) if desc is not None and not plan.problems else ""
                 if taken:
                     plan.problems.append(taken)
                 warn = []
+                if migrated_precision:
+                    from fizgig.krea2.refined_int4_archive import LEGACY_NF4_NOTICE
+                    warn.append(LEGACY_NF4_NOTICE)
                 if desc is not None and isinstance(inputs, dict) and inputs.get("VALIDATION_LOSS") \
                         and str(inputs.get("VALIDATION_LOSS")).lower() not in ("false", "0", "off"):
                     w = launch.stale_validation_picks(desc, inputs)
@@ -5460,6 +5582,7 @@ class Handler(BaseHTTPRequestHandler):
                 # _start_one pins the newly validated selection; internal queue
                 # and resume calls retain their original server-owned pins.
                 fam, vals, folder = b.get("family", ""), _draft_values(b.get("values")), b.get("image_folder") or ""
+                migrated_precision = _fresh_precision(fam, vals)
                 _d0, _in0, _p0 = _plan(fam, vals, folder)
                 taken = name_taken(vals, _in0) if _d0 is not None else ""
                 if taken:                        # a name already used in that output folder: never a second run of it
@@ -5469,6 +5592,9 @@ class Handler(BaseHTTPRequestHandler):
                     fetch = desc is not None and _only_downloads(desc, plan.problems)
                     warn = launch.start_checks(desc, inputs, folder) \
                         if desc is not None and (not plan.problems or fetch) else []
+                    if migrated_precision and (not plan.problems or fetch):
+                        from fizgig.krea2.refined_int4_archive import LEGACY_NF4_NOTICE
+                        warn = [LEGACY_NF4_NOTICE, *warn]
                     if warn:
                         return self.json({"warnings": warn})
                     if fetch:

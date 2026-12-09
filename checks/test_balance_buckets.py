@@ -54,6 +54,17 @@ class BalanceBucketsTests(unittest.TestCase):
         self.assertEqual(b, balanced_window(dict(reversed(list(buckets.items()))), 4, 1, 42, key=str))
         self.assertEqual(buckets[(1, 1)], ['a'])
 
+    def test_multi_epoch_budget_matches_live_windows(self):
+        buckets = {(1, 1): list('ab'), (2, 2): list('cde')}
+        p = exposure_budget([2, 3], 4, 10)
+        self.assertEqual(p.batches_per_logical_epoch, 2)
+        self.assertEqual((p.full_epochs, p.final_batches, p.total_batches, p.extra_slots), (10, 0, 20, 30))
+        self.assertLessEqual(p.extra_slots, (p.batch_size - 1) * p.requested_epochs)
+        live = [row for epoch in range(10) for row in balanced_window(buckets, 4, epoch, 42, key=str)]
+        self.assertEqual(len(live), p.total_batches)
+        self.assertEqual(sum(len(items[start:start+4]) for _, items, start, _ in live),
+                         p.original * p.requested_epochs + p.extra_slots)
+
     def test_no_padding_and_invalid(self):
         p = exposure_budget([4, 8], 4, 3)
         self.assertEqual((p.full_epochs, p.final_batches), (3, 0))

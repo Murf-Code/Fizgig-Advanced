@@ -22,6 +22,14 @@ logger = logging.getLogger(__name__)
 PRECISIONS = ("bf16", "int8", "nf4", "hqq")       # hqq: a family whose driver loads it (H3)
 
 
+class BasePrecisionCompatibilityError(ValueError):
+    """The selected base and precision/placement cannot be used together."""
+
+    def __init__(self, detail, public_reason):
+        super().__init__(detail)
+        self.public_reason = public_reason
+
+
 def _targets(dit, driver):
     names = set(driver.quant_target_names(dit))
     return [(n, m) for n, m in dit.named_modules() if n in names and isinstance(m, torch.nn.Linear)]
@@ -352,8 +360,10 @@ def plan(desc, driver, precision="auto", blocks_to_swap=-1, free_gb=None, margin
         rejected = {p: driver.precision_problem(p, dit_path) for p in offered}
         offered = [p for p in offered if not rejected[p]]
         if not offered:
-            raise ValueError("No compatible base precision for Auto: " +
-                             "; ".join(f"{p}: {why}" for p, why in rejected.items()))
+            raise BasePrecisionCompatibilityError(
+                "No compatible base precision for Auto: " + "; ".join(f"{p}: {why}" for p, why in rejected.items()),
+                "No compatible base precision for Auto with this model file. Choose a supported Base precision "
+                "or select a compatible training model in Preferences.")
     cap = driver.max_blocks_to_swap()
     # Preserve the existing Auto placement until the new swap path has
     # measured GPU peak/throughput qualification. Manual counts are available.
@@ -382,7 +392,9 @@ def plan(desc, driver, precision="auto", blocks_to_swap=-1, free_gb=None, margin
         legal = [p for p in offered if (not n or streams(p))
                  and (not dit_path or not driver.precision_problem(p, dit_path))]
         if not legal:
-            raise ValueError(f"No compatible base precision with Blocks Swap {n}")
+            raise BasePrecisionCompatibilityError(
+                f"No compatible base precision with Blocks Swap {n}",
+                f"No compatible base precision with Blocks Swap {n}. Change Blocks Swap or choose a compatible Base precision.")
         measured = [(p, mem[p][0] - n * mem[p][1]) for p in legal if p in mem]
         for p, need in measured:
             if need <= budget:
