@@ -316,16 +316,26 @@ try {
   assert.ok(allIn(diag).some(n=>n.textContent==="3 stuck · 0 suspect (Loss Watch)"));
   const legend=allIn(diag).find(n=>n.className==="studio-tb-loss-legend");
   assert.equal(legend.hidden,true);
-  assert.ok(allIn(diag).some(n=>n.className==="studio-tb-inline-legend"));
+  const checkKey=key=>{
+    assert.deepEqual(key.children.map(n=>n.children[0].style.borderColor),["var(--danger)","var(--success)","var(--text-muted)"]);
+    assert.deepEqual(key.children.map(n=>n.children[1].textContent),["Higher loss","Lower loss","Similar / limited"]);
+  };
+  checkKey(allIn(diag).find(n=>n.className==="studio-tb-inline-legend"));
   lionNode.handlers.keydown({key:"Enter",preventDefault(){},stopPropagation(){}});
   assert.equal(legend.hidden,false);
   assert.ok(!allIn(diag).some(n=>n.className==="studio-tb-inline-legend"));
+  checkKey(allIn(legend).find(n=>n.className.includes("studio-tb-overview-ring-key")));
+  assert.ok(allIn(diag).some(n=>n.textContent==="6 measured tagged images"));
+  const foxNode=allIn(diag).find(n=>n.attrs["data-tag"]==="fox");
+  assert.ok(allIn(foxNode).some(n=>n.attrs.stroke==="var(--success)"&&n.attrs.opacity==="1"));
   lionNode.handlers.keydown({key:"Enter",preventDefault(){},stopPropagation(){}});
   assert.equal(legend.hidden,true);
   assert.ok(allIn(diag).some(n=>String(n.textContent||"").includes("mean relative loss 2.000 · 3/3 measured")));
   byLabel(diag,"Toggle caption quality warnings").handlers.click();
   assert.ok(allIn(diag).some(n=>n.textContent==="Repeated tag in 1 captions"));
   diag.setLearning(null,false);
+  assert.equal(legend.hidden,true);
+  assert.ok(!allIn(diag).some(n=>n.className==="studio-tb-inline-legend"));
   assert.ok(!allIn(diag).some(n=>n.textContent==="Mean relative loss 2.000 · 3/3 measured"));
   diag.dispose();
 
@@ -1030,7 +1040,9 @@ assert.equal(loss.baseline.measured,3);
 assert.equal(loss.baseline.mean,1/3);
 assert.equal(Viz.lossTone(loss.tags.get("lion"),loss.baseline),"var(--text-muted)");
 assert.equal(Viz.lossTone({measured:3,mean:2},loss.baseline),"var(--danger)");
-assert.equal(Viz.lossTone({measured:3,mean:-1},loss.baseline),"var(--data-teal)");
+assert.equal(Viz.lossTone({measured:3,mean:-1},loss.baseline),"var(--success)");
+assert.equal(Viz.lossTone({measured:3,mean:loss.baseline.mean},loss.baseline),"var(--text-muted)");
+assert.equal(Viz.lossTone({measured:2,mean:-1},loss.baseline),"var(--text-muted)");
 const warningModel=Viz.tagbenchModel([{tags:["blue eyes","blue eyes","blue_eyes","lion"]},{tags:["blue-eyes","lion"]}]);
 assert.equal(warningModel.warnings.get("blue eyes").duplicates,1);
 assert.equal(warningModel.warnings.get("blue eyes").variantCount,2);

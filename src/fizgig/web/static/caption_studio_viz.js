@@ -286,11 +286,18 @@ const CaptionStudioViz = (() => {
     }
     return {tags,communities,baseline:{measured:baseline.measured,mean,deviation}};
   }
+  // Reuse the per-image Stuck/Easy theme colors, but retain the
+  // independent relative-loss interpretation for aggregate tag rings.
+  const LOSS_RING_KEY=[
+    ["var(--danger)","Higher loss"],
+    ["var(--success)","Lower loss"],
+    ["var(--text-muted)","Similar / limited"]
+  ];
   function lossTone(row,baseline){
     if(!row||row.measured<3||baseline?.measured<3||!Number.isFinite(baseline?.mean)||!Number.isFinite(row.mean))
-      return "var(--text-muted)";
+      return LOSS_RING_KEY[2][0];
     const delta=row.mean-baseline.mean,threshold=Math.max(.000001,baseline.deviation*.15);
-    return delta>threshold?"var(--danger)":delta< -threshold?"var(--data-teal)":"var(--text-muted)";
+    return delta>threshold?LOSS_RING_KEY[0][0]:delta< -threshold?LOSS_RING_KEY[1][0]:LOSS_RING_KEY[2][0];
   }
   function tagbenchGraph(items) {
     // Bound pair storage by the visible vocabulary. Search still indexes every tag.
@@ -2165,6 +2172,16 @@ const CaptionStudioViz = (() => {
     const visibilityChanged=()=>syncCoverTimer();
     document.addEventListener?.("visibilitychange",visibilityChanged);
     media?.addEventListener?.("change",visibilityChanged);
+    function addLossRingKey(parent){
+      const key=html("div","studio-tb-inline-legend",undefined,parent);
+      key.setAttribute("aria-label","Outer rings: higher or lower average training loss than the dataset; gray for similar loss or limited measurements");
+      for(const [color,label] of LOSS_RING_KEY){
+        const entry=html("span","",undefined,key),ring=html("i","",undefined,entry);
+        ring.style.borderColor=color;ring.setAttribute("aria-hidden","true");
+        html("span","",label,entry);
+      }
+      return key;
+    }
     function paintLoss(ring,row,total){
       ring.setAttribute("opacity",lossEnabled&&row?.measured?String(.40+.60*Math.min(1,row.measured/Math.max(1,total))):"0");
       ring.setAttribute("stroke",lossTone(row,lossData?.baseline));
@@ -2191,9 +2208,9 @@ const CaptionStudioViz = (() => {
       for(const flag of packedWarnings)flag.setAttribute("opacity",qualityEnabled?1:0);
       lossLegend.hidden=!lossEnabled||!!picked;
       const baseline=lossData?.baseline;
-      lossLegend.textContent=lossPending?"Training loss · updating…":
-        baseline?.measured?"Training loss · "+baseline.measured+" measured tagged images · red above mean / teal below · gray limited or similar":
-          "Training loss · no measured tagged images for this run";
+      const status=lossPending?"Updating…":baseline?.measured?
+        baseline.measured+" measured tagged images":"No measured tagged images for this run";
+      if(lossLegendStatus.textContent!==status)lossLegendStatus.textContent=status;
       qualityButton.setAttribute("aria-pressed",String(qualityEnabled));
     }
     function updateAppearance(){
@@ -2239,14 +2256,9 @@ const CaptionStudioViz = (() => {
         if(row?.stuck||row?.suspect)html("div","studio-tb-pair-count",
           row.stuck+" stuck · "+row.suspect+" suspect (Loss Watch)",spotlight);
         const caveat=html("div","studio-tb-pair-count studio-tb-loss-note","Association only; not a tag-level training verdict.",spotlight);
-        caveat.title=lossLegend.textContent;
-        const legend=html("div","studio-tb-inline-legend",undefined,spotlight);
-        legend.setAttribute("aria-label","Training loss: red above mean, teal below mean, gray limited or similar");
-        for(const [color,label] of [["var(--danger)","Above"],["var(--data-teal)","Below"],["var(--text-secondary)","Similar / limited"]]){
-          const chip=html("span","",undefined,legend),dot=html("i","",undefined,chip);
-          dot.style.background=color;dot.setAttribute("aria-hidden","true");
-          html("span","",label,chip);
-        }
+        caveat.title="Tag rings compare mean loss with the dataset average; they are not per-image learning verdicts.";
+        html("div","studio-tb-loss-key-title","Training loss rings",spotlight);
+        addLossRingKey(spotlight);
       }
       if(qualityEnabled){
         const warning=model.warnings?.get(n.tag);
@@ -2577,9 +2589,14 @@ const CaptionStudioViz = (() => {
     qualityButton.setAttribute("aria-pressed","false");
     const lossLegend=html("div","studio-tb-loss-legend");
     lossLegend.hidden=true;
-    Object.assign(lossLegend.style,{position:"absolute",left:"12px",bottom:"12px",maxWidth:"min(440px,65%)",
+    Object.assign(lossLegend.style,{position:"absolute",left:"12px",bottom:"12px",maxWidth:"min(340px,65%)",
       background:"var(--bg-surface)",color:"var(--text-primary)",border:"1px solid var(--accent-border)",zIndex:"2",
-      padding:"6px 9px",borderRadius:"6px",fontSize:"11px",pointerEvents:"none"});
+      padding:"8px 10px",borderRadius:"6px",fontSize:"11px",pointerEvents:"none"});
+    html("div","studio-tb-loss-key-title","Training loss rings",lossLegend);
+    const lossLegendKey=addLossRingKey(lossLegend);
+    lossLegendKey.className+=" studio-tb-overview-ring-key";
+    const lossLegendStatus=html("div","studio-tb-loss-key-status","",lossLegend);
+    html("div","studio-tb-loss-key-status","Relative to dataset average · no ring = no measurement",lossLegend);
     const searchMatches=()=>{
       matches.replaceChildren();const q=input.value.toLowerCase().trim();if(!q)return;
       const found=model.all.filter(n=>n.tag.includes(q)).sort((a,b)=>(b.tag===q)-(a.tag===q)||b.count-a.count).slice(0,8);
