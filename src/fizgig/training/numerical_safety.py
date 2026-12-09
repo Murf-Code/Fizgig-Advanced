@@ -38,7 +38,7 @@ def checked_clip_grad_norm(parameters, max_norm, where):
     """Use PyTorch's normal clipping unless its reduction overflows."""
     params = [p for p in parameters if p.grad is not None]
     if not params:
-        return torch.tensor(0.0)
+        raise NumericalError(f"[numerical safety] no optimizer gradients ({where}); training stopped")
     if max_norm:
         try:
             return torch.nn.utils.clip_grad_norm_(params, max_norm, error_if_nonfinite=True)
