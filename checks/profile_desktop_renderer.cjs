@@ -10,6 +10,7 @@ const crypto = require("node:crypto");
 const path = require("node:path");
 
 const url = process.env.FIZGIG_STRESS_URL || "http://127.0.0.1:18947/";
+const capture = require("./bounded_playwright_capture.cjs").boundPlaywrightCapture();
 const output = process.env.FIZGIG_STRESS_OUTPUT || "renderer-profile.json";
 const variant = process.env.FIZGIG_STRESS_VARIANT || "rotating";
 const ticks = Number(process.env.FIZGIG_STRESS_TICKS || 721);
@@ -47,7 +48,7 @@ const memoryTraceCategory = "disabled-by-default-memory-infra";
 const errors = [];
 const samples = [];
 const measurements = {variant,ticks,quietSeconds,steady,warmTicks:steady?warmTicks:null,cycleTicks:steady?cycleTicks:null,counts,errors,samples,
-  previewSize,previewFixtureImages:previewImages.length,fullBrowser,withLog,withGraph,withPreview,
+  networkCapture:capture.evidence,previewSize,previewFixtureImages:previewImages.length,fullBrowser,withLog,withGraph,withPreview,
   scope:"reconstructed synthetic browser workload; not original Chromium 158 test, not native Linux or CUDA; Playwright routing disables HTTP cache"};
 
 function lossPayload(i) {
@@ -168,6 +169,7 @@ async function main(){
     await page.route("**/api/stats",r=>r.fulfill({json:{device_name:"Fixture GPU",util:85,temp:71,
       vram:[22*2**30,24*2**30],ram:[24*2**30,64*2**30],jobs:[]}}));
     await page.goto(url);
+    capture.verify();
     await page.waitForSelector("#bootCover.done",{state:"attached",timeout:30000});
     await page.waitForFunction(name=>S.run?.lora===name,runName,{timeout:15000});
     await page.evaluate(()=>{
@@ -326,6 +328,7 @@ async function main(){
       assert.ok(counts.samples>0,"no previews exercised");
       assert.ok(samples.some(s=>s.ui.loadedPreviews>0),"fixture previews were not decoded");
     }
+    capture.verify();
     assert.equal(errors.length,0,"page exceptions during workload: "+JSON.stringify(errors.slice(0,8)));
   } finally {
     if(nativeSampling)await cdp.send("Memory.stopSampling").catch(()=>{});
@@ -361,6 +364,7 @@ async function main(){
         roots:measurements.allocatorAttribution.rows.map(r=>({phase:r.phase,tick:r.tick,roots:r.roots}))
       }));
     }
+    console.log("NETWORK CAPTURE",JSON.stringify(capture.evidence));
     fs.writeFileSync(output,JSON.stringify(measurements,null,2)+"\n");
     await browser.close();
   }

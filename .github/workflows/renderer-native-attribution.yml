@@ -4,8 +4,10 @@ on:
   push:
     branches: [fizgig-wip]
     paths:
+      - 'checks/bounded_playwright_capture.cjs'
       - '.github/workflows/renderer-native-attribution.yml'
       - 'checks/profile_loss_response_native.cjs'
+      - 'checks/profile_desktop_renderer.cjs'
       - 'checks/renderer_memory_trace.cjs'
 jobs:
   response-controls:

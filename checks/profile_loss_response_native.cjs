@@ -7,6 +7,7 @@ const fs=require("node:fs");
 const {chromium}=require("playwright");
 const {summarize}=require("./renderer_memory_trace.cjs");
 const mode=process.env.FIZGIG_RESPONSE_MODE||"json";
+const capture = require("./bounded_playwright_capture.cjs").boundPlaywrightCapture();
 const output=process.env.FIZGIG_STRESS_OUTPUT||"response-native.json";
 assert.ok(["bytes","text","json","local-parse","discard-stream"].includes(mode));
 const pts=Array.from({length:4000},(_,i)=>[i+1,Math.ceil((i+1)/100),
@@ -32,7 +33,7 @@ function osMemory(pid){
 async function main(){
   await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
   let browser,bc,tracing=false,completion=null,traceDone;
-  const samples=[],events=[],result={mode,payloadBytes:payload.length,cycles:4,iterationsPerCycle:180,samples};
+  const samples=[],events=[],result={mode,networkCapture:capture.evidence,payloadBytes:payload.length,cycles:4,iterationsPerCycle:180,samples};
   try{
     // Full Chromium rather than the separate headless shell; allocator
     // instrumentation is build-dependent. Keep GPU disabled for this control.
@@ -40,6 +41,7 @@ async function main(){
     result.browser=browser.version();
     const page=await browser.newPage();
     await page.goto("http://127.0.0.1:"+server.address().port+"/");
+    capture.verify();
     const cdp=await page.context().newCDPSession(page);
     bc=await browser.newBrowserCDPSession();
     bc.on("Tracing.dataCollected",e=>events.push(...(e.value||[]).filter(x=>x.args?.dumps)));
@@ -83,6 +85,7 @@ async function main(){
       assert.equal(count,180);
       await snapshot("cycle-"+(i+1));
     }
+    capture.verify();
     assert.equal(requests,mode==="local-parse"?1:720);
     await page.waitForTimeout(60000);
     await snapshot("quiet");
@@ -96,6 +99,7 @@ async function main(){
     }
     result.requests=requests;result.traceCompletion=completion;
     result.attribution=summarize(events,samples);
+    console.log("NETWORK CAPTURE",JSON.stringify(capture.evidence));
     fs.writeFileSync(output,JSON.stringify(result,null,2));
     fs.writeFileSync(output+".memory-trace.json",JSON.stringify({traceEvents:events}));
     console.log("RESPONSE ATTRIBUTION",JSON.stringify({mode,matched:result.attribution.matchedSamples,samples:samples.length,traceDataLost:completion?.dataLossOccurred,

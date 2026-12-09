@@ -4,6 +4,7 @@ on:
   push:
     branches: [fizgig-wip]
     paths:
+      - 'checks/bounded_playwright_capture.cjs'
       - '.github/workflows/desktop-recovery-audit.yml'
       - 'checks/profile_desktop_renderer.cjs'
       - 'checks/test_runtime_bridge_singleflight.cjs'

@@ -4,6 +4,7 @@ on:
   push:
     branches: [fizgig-wip]
     paths:
+      - 'checks/bounded_playwright_capture.cjs'
       - '.github/workflows/renderer-steady-state.yml'
       - 'checks/profile_desktop_renderer.cjs'
 jobs:
