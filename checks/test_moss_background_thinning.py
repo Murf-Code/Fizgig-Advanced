@@ -136,3 +136,26 @@ def test_single_picture_batch_loss_and_invalid_batch():
     assert info["per"].shape == (1,) and torch.equal(loss, info["per"].mean())
     with pytest.raises(ValueError, match="batch size 1"):
         drv.training_loss_batch(None, lat.expand(2, -1, -1, -1), {"items": [cond, cond]}, gen())
+
+def test_training_form_and_launch(tmp_path):
+    from PIL import Image
+    from fizgig.families import form, launch
+    from fizgig.families.registry import get
+
+    desc = get("moss_image")
+    Image.new("RGB", (32, 32)).save(tmp_path / "subject.png")
+    (tmp_path / "subject.txt").write_text("a subject", encoding="utf-8")
+    key = "MOSS_BACKGROUND_KEPT"
+    vals = {**form.DEFAULTS, "MASKED_TRAINING": True, "BATCH_SIZE": "1", key: "Quarter"}
+    st = form.inputs(desc, vals, models={}, python="python", repo_dir=".",
+                     image_folder=str(tmp_path), cache_root=str(tmp_path / "cache"),
+                     samples_dir=str(tmp_path / "sample"))
+    assert key not in form.state(desc, vals, str(tmp_path))["hidden"]
+    assert launch.background_thinning_problem(desc, st) == ""
+    args, _ = launch.option_tokens(desc, st)
+    assert "background_kept=0.25" in args
+    assert "Batch Size 1" in launch.background_thinning_problem(desc, {**st, "BATCH_SIZE": "2"})
+    assert "Batch Size 1" in launch.background_thinning_problem(desc, {**st, "BATCH_SIZE": "Auto"})
+    args, _ = launch.option_tokens(desc, {**st, "MASKED_TRAINING": False})
+    assert not any(a.startswith("background_kept=") for a in args)
+    assert key in form.state(desc, {**vals, "MASKED_TRAINING": False}, str(tmp_path))["hidden"]
