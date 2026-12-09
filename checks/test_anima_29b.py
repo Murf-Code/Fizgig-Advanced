@@ -51,3 +51,54 @@ def test_description_and_swap_limits():
     assert [m.same_as for m in big.model_files if m.role in ("vae", "text_encoder")] == ["anima_vae", "anima_text_encoder"]
     assert big.load_driver().block_of("blocks.39.mlp.layer1") == "block_39"
     assert small.load_driver().block_of("blocks.39.mlp.layer1") is None
+
+
+def test_official_turbo_preserves_base_and_29b_preview_choices():
+    small, big = get("anima"), get("anima_29b")
+    model, sampling = small.preview_checkpoint()
+    assert model.path.endswith("anima-turbo-v1.2.safetensors")
+    assert model.alt_path.endswith("anima-turbo-v1.2b.safetensors")
+    assert not model.required and not model.bulk_fetch
+    assert sampling.steps == 10 and sampling.cfg == 1
+    assert small.train_preview_checkpoint and not small.preview_checkpoint_on
+    assert small.preview_speed() is not None
+    assert big.preview_checkpoint() is None and big.preview_speed() is None
+
+
+def test_turbo_preview_parks_stream_without_moving_cpu_masters(monkeypatch):
+    from types import SimpleNamespace
+    from fizgig.families import quant
+    from fizgig.training.frozen_block_stream import FrozenBlockStream
+    driver = get("anima").load_driver()
+    stream = FrozenBlockStream.__new__(FrozenBlockStream)
+    moves = []
+    stream.place = lambda device: moves.append(str(device))
+    model = SimpleNamespace(_frozen_block_stream=stream)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    def forbid(*args):
+        raise AssertionError("streamed weights must not move via quant.move")
+    monkeypatch.setattr(quant, "move", forbid)
+    token = driver.park_for_preview(model, "cuda")
+    assert token is stream and moves == ["cpu"]
+    driver.unpark_after_preview(model, "cuda", token)
+    assert moves == ["cpu", "cuda"]
+
+
+@pytest.mark.parametrize("free,force,expected", [(12, False, "bf16"), (5, False, "int8"), (12, True, "int8")])
+def test_turbo_preview_precision_is_independent_of_training(monkeypatch, free, force, expected):
+    from fizgig.families import quant
+    driver = get("anima").load_driver()
+    monkeypatch.setattr(driver, "dit_gb", lambda path: 4.18)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(quant, "free_vram_gb", lambda: free)
+    calls = []
+    model = torch.nn.Linear(2, 2)
+    def load(drv, path, device, precision, swap, supports_backward):
+        calls.append((drv, path, device, precision, swap, supports_backward))
+        return model, 0
+    monkeypatch.setattr(quant, "load_base", load)
+    actual, swapped = driver.load_preview_checkpoint("turbo.safetensors", "cuda", int8=force)
+    assert actual is model and swapped == 0 and not model.training
+    assert all(not p.requires_grad for p in model.parameters())
+    assert calls == [(driver, "turbo.safetensors", "cuda", expected, 0, False)]
