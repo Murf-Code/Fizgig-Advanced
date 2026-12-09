@@ -115,7 +115,8 @@ def test_host_snapshot_unavailable_is_not_zero():
     assert host_memory_snapshot(virtual_memory=unavailable, container_limit=lambda: None) == {
         "host_total_gib": None, "host_available_gib": None}
 
-def test_krea2_locked_projection_storage():
+def test_krea2_locked_projection_storage(monkeypatch):
+    monkeypatch.delenv("FIZGIG_EXPERIMENTAL_STREAM_RING", raising=False)
     from fizgig.families.hardware_plan import krea2_replay_storage
     from fizgig.krea2.refined_int4_archive import PAYLOAD_BYTES
     # Actual public Krea2 main block geometry, no tensors allocated.
@@ -408,3 +409,26 @@ def test_cpu_ema_adds_host_budget_without_unqualified_gpu_discount():
         assert assess(before, budget).status == "fits"
         if max(p.host_gib for p in after.peaks) > max(p.host_gib for p in before.peaks):
             assert assess(after, budget).status == "no_fit"
+
+
+@pytest.mark.parametrize("override,swap,slots", [
+    ("3", 22, 3), ("4", 22, 4), ("4", 25, 3), ("4", 26, 2),
+    ("4", 0, 0), ("5", 22, 2), ("bad", 22, 2), ("1", 22, 2),
+])
+@pytest.mark.parametrize("precision", ["bf16", "int8", "refined_int4"])
+def test_krea2_experimental_ring_storage(monkeypatch, override, swap, slots, precision):
+    from fizgig.families.hardware_plan import krea2_replay_storage
+    names = ("attn.wq", "attn.wk", "attn.wv", "attn.gate", "attn.wo",
+             "mlp.up", "mlp.gate", "mlp.down")
+    inventory = [(f"blocks.{i}.{name}", (64, 64)) for i in range(28) for name in names]
+    monkeypatch.delenv("FIZGIG_EXPERIMENTAL_STREAM_RING", raising=False)
+    baseline = krea2_replay_storage(inventory, precision, swap, 1.0)
+    monkeypatch.setenv("FIZGIG_EXPERIMENTAL_STREAM_RING", override)
+    result = krea2_replay_storage(inventory, precision, swap, 1.0)
+    block = result["main_weights_gib"] / 28
+    assert result["ring_slots"] == slots
+    assert result["streamed_blocks"] == (swap + slots if swap else 0)
+    assert result["gpu_main_weights_gib"] == baseline["gpu_main_weights_gib"]
+    assert result["host_masters_gib"] == result["streamed_blocks"] * block
+    assert result["host_staging_max_gib"] == slots * block
+    assert result["host_replay_modeled_gib"] == baseline["host_replay_modeled_gib"]

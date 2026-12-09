@@ -7,6 +7,7 @@ This module does not generate calibration estimates or enable a precision.
 """
 from dataclasses import dataclass
 import math
+import os
 
 PHASES = ("load", "train", "preview")
 
@@ -171,7 +172,8 @@ def krea2_replay_storage(inventory, precision, swap, megapixels, pictures=1):
     """Exact main-block weight storage plus modeled CPU replay snapshots.
 
     The H2D offloader preserves classic VRAM residency by streaming
-    swap+ring slots, with a two-slot GPU ring. All values are GiB. These are
+    swap+ring slots, normally with a two-slot GPU ring. Experimental ring
+    overrides must also be charged to the host budget. All values are GiB. These are
     component estimates, NOT complete load/train/preview peaks; they omit
     auxiliary weights, allocator and CUDA overhead, dataset and encoder/VAE,
     optimizer tensors and OS/pagefile effects.
@@ -206,7 +208,17 @@ def krea2_replay_storage(inventory, precision, swap, megapixels, pictures=1):
     # All real Krea2 projections have 256-byte-aligned storage. For a
     # synthetic inventory, count padding conservatively in the component.
     block = sum((size(shape) + 255)//256*256 for shape in first.values())
-    ring = min(2, 28-swap) if swap else 0
+    # Match make_block_swap_offloader's training-only environment override.
+    # Extra ring slots replace resident device blocks, but require additional
+    # CPU masters and potentially additional pinned staging allocations.
+    requested_ring = 2
+    try:
+        override = int(os.environ.get("FIZGIG_EXPERIMENTAL_STREAM_RING", "2"))
+        if 2 <= override <= 4:
+            requested_ring = override
+    except ValueError:
+        pass
+    ring = min(requested_ring, 28-swap) if swap else 0
     streamed = min(28, swap+ring) if swap else 0
     master = streamed*block
     # Model snapshots: 28 block inputs + final hidden, padded to 256 tokens.
