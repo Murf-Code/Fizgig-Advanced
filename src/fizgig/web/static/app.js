@@ -2081,12 +2081,13 @@ function renderPlaced(place, host) {
   for (const sec of S.fam.form.sections)
     for (const r of sec.rows) if (r && r.place === place) host.append(renderRow(r));
   const pin=S.values.DATASET_BALANCE_PLAN;
-  if(place==="start_folder"&&pin?.source&&S.values.DATASET_BALANCE_ENABLED&&ctxKind()==="draft"){
+  if(place==="start_folder"&&pin?.source&&ctxKind()==="draft"){
     const normalized=p=>String(p||"").replace(/\\/g,"/").replace(/\/+$/,"");
     if(normalized(S.imageFolder)===normalized(pin.train||pin.root+"/train")){
       const details=Number.isInteger(pin.baseline)&&Number.isInteger(pin.added)?
         " — "+(pin.baseline+pin.added).toLocaleString()+" training images ("+pin.added.toLocaleString()+" repeats), "+S.values.MAX_TRAIN_EPOCHS+" epochs.":" — "+S.values.MAX_TRAIN_EPOCHS+" planned epochs.";
-      host.append(el("p",{class:"balance-applied-confirmation",role:"status",text:"Dataset Balance applied"+details+" Original dataset preserved. "+(jobAlive()?"Ready for queue; current run unchanged.":"Ready for Start.")}));
+      if(S.values.DATASET_BALANCE_ENABLED)host.append(el("p",{class:"balance-applied-confirmation",role:"status",text:"Dataset Balance applied"+details+" Original dataset preserved. "+(jobAlive()?"Ready for queue; current run unchanged.":"Ready for Start.")}));
+      else host.append(el("p",{class:"field-hint",role:"status",text:"Dataset Balance is OFF. Starting now uses ordinary captions, not the prepared schedule."}));
     }
     host.append(el("div",{class:"field-row"},
       el("button",{type:"button",class:"btn btn-sm",text:"Edit original Dataset Balance",onclick:()=>{
@@ -3119,6 +3120,7 @@ function onValue(r, val) {
     syncInputs(["KREA2_SELECTIVE_COMPENSATION"]);
   }
   if (timestepMapKeys.includes(r.key)) updateTimestepMap();
+  if (r.key === "DATASET_BALANCE_ENABLED") renderPlaced("start_folder", $("folderOptions"));
   refreshStateSoon();
   saveStateSoon();
 }
@@ -5651,8 +5653,9 @@ function saveState() {
   S.all[S.family] = S.values;
   const recoveryDraft = captureDesktopRecoveryDraft();
   // only the model on show: another open page (a phone, another tab) keeps the models it changed
+  S.draftSaveInFlight = (S.draftSaveInFlight || 0) + 1;
   api("/api/state", {family: S.family, image_folder: S.imageFolder,
-    model_values: {family: S.family, values: S.values}}).then(() => recoveryStorageClear(RECOVERY_DRAFT_KEY,recoveryDraft), () => {});
+    model_values: {family: S.family, values: S.values}}).then(() => recoveryStorageClear(RECOVERY_DRAFT_KEY,recoveryDraft), () => {}).finally(() => { S.draftSaveInFlight--; });
 }
 const saveStateSoonInner = debounce(() => { S.saveWaiting = false; saveState(); }, 600);
 const saveStateSoon = () => { S.saveWaiting = true; captureDesktopRecoveryDraft(); saveStateSoonInner(); };
@@ -24953,9 +24956,12 @@ function wireLightbox() {
 // back on this page after a while (another tab or a phone may have changed things): take the saved settings of the
 // model on show, unless this page has a change of its own still waiting to save
 async function catchUp() {
-  if (document.visibilityState !== "visible" || S.saveWaiting) return;
+  if (document.visibilityState !== "visible" || S.saveWaiting || S.draftSaveInFlight || ctxKind() !== "draft") return;
+  const before = {ctx:S.ctx, family:S.family, folder:S.imageFolder, values:JSON.stringify(S.values)};
   let st;
   try { st = await api("/api/state"); } catch (e) { return; }
+  if (S.saveWaiting || S.draftSaveInFlight || S.ctx !== before.ctx || S.family !== before.family ||
+      S.imageFolder !== before.folder || JSON.stringify(S.values) !== before.values || ctxKind() !== "draft") return;
   const saved = st && st.values && st.values[S.family];
   if (!saved || JSON.stringify(saved) === JSON.stringify(S.values)) return;
   S.all[S.family] = saved;

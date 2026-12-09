@@ -178,6 +178,16 @@ console.log(JSON.stringify({plan,schedule,legacy}));"""
             ordinary = launch.plan(desc, {**inputs, "DATASET_BALANCE_ENABLED": False})
         assert not ordinary.problems
         assert all("--tcr_prepared" not in stage.cmd for stage in ordinary.stages)
+        with patch.object(launch, "start_problems", return_value=[]):
+            missing = launch.plan(desc, {**inputs, "DATASET_BALANCE_ENABLED": False, "DATASET_BALANCE_PLAN": None})
+        assert missing.problems and not missing.stages
+        assert "no matching schedule" in missing.problems[0]
+        changed = form.apply_preset(desc, values, {"DATASET_BALANCE_ENABLED": False, "DATASET_BALANCE_PLAN": None,
+                  "VALIDATION_HOLDOUT": True, "MAX_TRAIN_EPOCHS": 999, "ENABLE_CACHE": False})
+        for key in ("DATASET_BALANCE_ENABLED", "DATASET_BALANCE_PLAN", "VALIDATION_HOLDOUT", "MAX_TRAIN_EPOCHS", "ENABLE_CACHE"):
+            assert changed.get(key) == values.get(key), key
+        assert "DATASET_BALANCE_PLAN" not in form.to_preset(desc, values)
+        assert "DATASET_BALANCE_ENABLED" not in form.to_preset(desc, values)
         # Serialize the exact selected prepared identity through the real queue file.
         from fizgig.web import queue
         with patch.object(queue,"QUEUE_FILE",str(root/f"queue-{family}.json")):

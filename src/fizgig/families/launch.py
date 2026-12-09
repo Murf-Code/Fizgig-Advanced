@@ -2805,12 +2805,25 @@ def _balance_context(desc, inputs):
     """Validate a queued/draft prepared identity without hashing every image in the UI.
     The actual cache and trainer reverify the complete immutable inventory.
     """
-    if not inputs.get("DATASET_BALANCE_ENABLED"):
-        return
     from pathlib import Path
     import hashlib
     import json
     pin = inputs.get("DATASET_BALANCE_PLAN")
+    if not inputs.get("DATASET_BALANCE_ENABLED"):
+        # A prepared folder without its identity is not an ordinary dataset.
+        # Keep explicit opt-out when the matching pin exists.
+        folder = Path(_s(inputs.get("image_folder")))
+        ready = folder.parent / "READY.json"
+        if folder.name.lower() == "train" and ready.is_file():
+            try:
+                marker = json.loads(ready.read_bytes())
+            except (OSError, ValueError):
+                marker = {}
+            if marker.get("schema") == "tcr-ready-v1" and not (
+                    isinstance(pin, dict) and pin.get("root")
+                    and Path(str(pin["root"])).resolve() == folder.parent.resolve()):
+                raise ValueError("Prepared Dataset Balance folder has no matching schedule selected. Return to the original dataset and Apply Dataset Balance before starting.")
+        return
     if desc.key not in ("anima", "krea2") or not isinstance(pin, dict):
         raise ValueError("Dataset Balance needs a prepared Anima or Krea 2 dataset.")
     root = Path(str(pin.get("root") or "")).resolve(strict=True)
