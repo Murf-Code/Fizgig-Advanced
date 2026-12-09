@@ -2045,6 +2045,35 @@ function updateTimestepMap() {
   });
 }
 
+// DATASET_BALANCE_DRAFT_BEGIN
+// Prepared copies are independent of the active/paused run. Pin only the
+// editable draft, and reject a context/family/folder switch during preparation.
+function balanceDraftAdmission(expected=null){
+  if(ctxKind()!=="draft"||S.ctxBusy)throw Error("Switch to your editable draft before applying Dataset Balance.");
+  if(S.starting)throw Error("Wait for Start or Resume to finish, then Apply again.");
+  if(!["anima","krea2"].includes(S.family))throw Error("Exact Dataset Balance currently supports Anima and Krea 2 experimental training only.");
+  if(expected&&(expected.context!==S.ctx||expected.family!==S.family||expected.folder!==S.imageFolder))
+    throw Error("Your editable draft changed during preparation; no training settings were modified.");
+  return {context:S.ctx,family:S.family,folder:S.imageFolder};
+}
+function activateBalancedDraft(r,admission){
+  balanceDraftAdmission(admission);
+  // Never mutate a shared values object or the live run's captured settings.
+  S.values={...S.values,DATASET_BALANCE_PLAN:{root:r.root,readySha256:r.readySha256,source:r.source,train:r.train,baseline:r.baseline,added:r.added},
+    DATASET_BALANCE_ENABLED:true,MAX_TRAIN_EPOCHS:String(r.epochs),VALIDATION_HOLDOUT:false,ENABLE_CACHE:true};
+  // The independent draft must not auto-switch to a live run on tab entry.
+  S.ctx={kind:"draft"};
+  $("imageFolder").value=r.train;
+  $("imageFolder").dispatchEvent(new Event("change"));
+  renderAll();refreshStateSoon();saveStateSoon();showTab("start");jobPillShow();
+}
+// A paused run may consume changed preview/size settings only from its
+// own form, never from an independent draft or another queued job.
+function balanceResumeUsesForm(r){
+  return r.family===S.family&&((ctxKind()==="run"&&!(S.ctx||{}).ended)||ctxKind()==="draft"&&ctxSetupIsRun());
+}
+// DATASET_BALANCE_DRAFT_END
+
 // Rows the form places outside their card (place): Include sub-folders sits under the Start tab's training folder
 function renderPlaced(place, host) {
   if (!host) return;
@@ -2057,13 +2086,13 @@ function renderPlaced(place, host) {
     if(normalized(S.imageFolder)===normalized(pin.train||pin.root+"/train")){
       const details=Number.isInteger(pin.baseline)&&Number.isInteger(pin.added)?
         " — "+(pin.baseline+pin.added).toLocaleString()+" training images ("+pin.added.toLocaleString()+" repeats), "+S.values.MAX_TRAIN_EPOCHS+" epochs.":" — "+S.values.MAX_TRAIN_EPOCHS+" planned epochs.";
-      host.append(el("p",{class:"balance-applied-confirmation",role:"status",text:"Dataset Balance applied"+details+" Original dataset preserved. Ready for Start."}));
+      host.append(el("p",{class:"balance-applied-confirmation",role:"status",text:"Dataset Balance applied"+details+" Original dataset preserved. "+(jobAlive()?"Ready for queue; current run unchanged.":"Ready for Start.")}));
     }
     host.append(el("div",{class:"field-row"},
       el("button",{type:"button",class:"btn btn-sm",text:"Edit original Dataset Balance",onclick:()=>{
-        if(training()||S.run?.state==="paused")return;
-        S.values.DATASET_BALANCE_ENABLED=false;
-        S.values.DATASET_BALANCE_PLAN=null;
+        if(ctxKind()!=="draft"||S.ctxBusy||S.starting)return;
+        S.values={...S.values,DATASET_BALANCE_ENABLED:false,DATASET_BALANCE_PLAN:null};
+        S.ctx={kind:"draft"};
         $("imageFolder").value=pin.source;
         $("imageFolder").dispatchEvent(new Event("change"));
         renderAll();refreshStateSoon();saveStateSoon();showTab("captions");
@@ -5805,7 +5834,7 @@ const RESUME_KEYS = ["SAMPLE_PROMPT", "SAMPLE_PAIRS", "SAMPLE_PAIRED", "SAMPLE_S
 
 // while this model's run is paused, the rows Resume uses are marked "Applies on Resume"
 function resumeMarks() {
-  const r = S.run || {}, on = r.state === "paused" && r.family === S.family && r.resume_mode !== "ft";
+  const r = S.run || {}, on = r.state === "paused" && balanceResumeUsesForm(r) && r.resume_mode !== "ft";
   const keys = new Set([...RESUME_KEYS, ...Object.keys(SIZE_KEYS)]);
   if(isVesper(r.values)){keys.delete("LEARNING_RATE");for(const k of Object.keys(SIZE_KEYS))keys.delete(k);}
   document.querySelectorAll(".form-row[data-key]").forEach((row) =>
@@ -5816,9 +5845,10 @@ async function resumeClick() {
   const r = S.run || {}, was = r.values || {}, box = $("resumeChoice");
   // the previews as the Samples tab has them now (prompts, seed, size, steps, CFG, Turbo strength, the preview
   // checkpoint tick), block swap, the save schedule and the learning rate go with the resume
-  const samples = r.family === S.family ? Object.fromEntries(RESUME_KEYS
+  const useForm = balanceResumeUsesForm(r);
+  const samples = useForm ? Object.fromEntries(RESUME_KEYS
     .filter((k) => k in S.values && !(isVesper(was)&&k==="LEARNING_RATE")).map((k) => [k, S.values[k]])) : {};
-  const diff = r.family === S.family && !isVesper(was) ? Object.keys(SIZE_KEYS).filter((k) => S.values[k] !== undefined &&
+  const diff = useForm && !isVesper(was) ? Object.keys(SIZE_KEYS).filter((k) => S.values[k] !== undefined &&
     String(S.values[k]).trim() !== "" && Number(S.values[k]) !== Number(was[k])) : [];
   if (!diff.length) { box.style.display = "none"; return start("/api/resume", {samples}); }
   const say = diff.map((k) => `${SIZE_KEYS[k]} ${was[k] || "?"} → ${S.values[k]}`).join(", ");
@@ -21659,24 +21689,11 @@ function renderCaptionStudio(host,items,ext){
     settingsBtn,refreshBtn,editMenu,toolsMenu,waterfallScaleControl);
   if(balanceAllowed){
     const launch=el("button",{type:"button",class:"btn btn-sm studio-balance-launch",title:"Dataset Balance","aria-haspopup":"dialog"},CaptionBalance.icon(),"Dataset Balance");
-    launch.addEventListener("click",()=>CaptionBalance.open({key:balanceKey,folder:capFolder(),ext,launcher:launch,items:()=>S.cap.items,tags:it=>studioTokens(it.caption,studioCaptionMode(it)),valid:()=>String(capFolder()||"")+"|"+capWorkspaceExt()===balanceKey&&!S.cap.lossReview,signature:()=>S.cap.items.map(it=>JSON.stringify([it.path,it.caption])).join("\n"),
+    let admission=null;
+    launch.addEventListener("click",()=>{admission=null;CaptionBalance.open({key:balanceKey,folder:capFolder(),ext,launcher:launch,items:()=>S.cap.items,tags:it=>studioTokens(it.caption,studioCaptionMode(it)),valid:()=>String(capFolder()||"")+"|"+capWorkspaceExt()===balanceKey&&!S.cap.lossReview,signature:()=>S.cap.items.map(it=>JSON.stringify([it.path,it.caption])).join("\n"),
       thumbnail:p=>"/api/thumb?path="+encodeURIComponent(p)+"&size=360&t="+encodeURIComponent(TOKEN),
-      beforeApply:()=>{
-        if(!["anima","krea2"].includes(S.family))throw Error("Exact Dataset Balance currently supports Anima and Krea 2 experimental training only.");
-        if(ctxKind()!=="draft")throw Error("Switch to your editable draft before applying Dataset Balance.");
-        if(training()||S.run?.state==="paused")throw Error("Finish or stop the current run before applying Dataset Balance.");
-      },
-      onPrepared:r=>{
-        if(ctxKind()!=="draft"||training()||S.run?.state==="paused")throw Error("Training state changed during preparation; the current run was not modified.");
-        S.values.DATASET_BALANCE_PLAN={root:r.root,readySha256:r.readySha256,source:r.source,train:r.train,baseline:r.baseline,added:r.added};
-        S.values.DATASET_BALANCE_ENABLED=true;
-        S.values.MAX_TRAIN_EPOCHS=String(r.epochs);
-        S.values.VALIDATION_HOLDOUT=false;
-        S.values.ENABLE_CACHE=true;
-        $("imageFolder").value=r.train;
-        $("imageFolder").dispatchEvent(new Event("change"));
-        renderAll();refreshStateSoon();saveStateSoon();showTab("start");
-      }}));
+      beforeApply:()=>{admission=balanceDraftAdmission();},
+      onPrepared:r=>activateBalancedDraft(r,admission)});});
     actionBar.append(launch);
   }
   actionBar.addEventListener("click",event=>{

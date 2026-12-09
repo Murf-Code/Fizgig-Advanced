@@ -144,4 +144,34 @@ const app=fs.readFileSync(root+"app.js","utf8"),css=fs.readFileSync(root+"captio
 for(const action of ["Reset Balance","Boost Tag","Suppress Tag"])assert.equal(app.split('"'+action+'",()=>balanceAction').length-1,2);
 assert.match(source,/d\.body\.append\(dialog\)/);assert.match(source,/dialog\.showModal\(\)/);
 assert.match(css,/\.dataset-balance-popup\{position:fixed/);
-console.log("Balance actions, dataset isolation, reviewed input, selected target filter and modal contract passed");
+// Exercise the actual draft activation code against active and paused runs,
+// including a values object shared with the live run before the draft diverges.
+const draftCode=app.split("// DATASET_BALANCE_DRAFT_BEGIN")[1].split("// DATASET_BALANCE_DRAFT_END")[0];
+const getDraftOps=new Function("S","$","ctxKind","ctxSetupIsRun","Event","renderAll","refreshStateSoon","saveStateSoon","showTab","jobPillShow",draftCode+"\nreturn {balanceDraftAdmission,activateBalancedDraft,balanceResumeUsesForm};");
+for(const state of ["running","paused","finished"]){
+  const shared={LORA_NAME:"test",MAX_TRAIN_EPOCHS:"99",DATASET_MEGAPIXELS:"1"};
+  const live={state,running:state==="running",family:"krea2",image_folder:"/original",lora:"test",values:shared};
+  const S={run:live,ctx:{kind:"draft",ended:true},family:"krea2",imageFolder:"/original",values:shared};
+  const before=JSON.stringify(live),events=[];
+  const folder={value:S.imageFolder,dispatchEvent:e=>{assert.equal(e.type,"change");S.imageFolder=folder.value;}};
+  const ops=getDraftOps(S,()=>folder,()=>S.ctx.kind,()=>S.imageFolder===S.run.image_folder,class {constructor(type){this.type=type;}},()=>{},()=>{},()=>events.push("save"),t=>events.push(t),()=>{});
+  const admission=ops.balanceDraftAdmission();
+  const r={root:"/balanced",train:"/balanced/train",source:"/original",readySha256:"a".repeat(64),baseline:100,added:20,epochs:5};
+  ops.activateBalancedDraft(r,admission);
+  assert.equal(JSON.stringify(live),before);
+  assert.notEqual(S.values,shared);
+  assert.equal(S.imageFolder,r.train);
+  assert.equal(S.values.DATASET_BALANCE_ENABLED,true);
+  assert.equal(S.values.DATASET_BALANCE_PLAN.readySha256,r.readySha256);
+  assert.equal(S.values.MAX_TRAIN_EPOCHS,"5");
+  assert.equal(S.ctx.kind,"draft");assert.equal(Boolean(S.ctx.ended),false);
+  assert.deepEqual(events,["save","start"]);
+  assert.equal(ops.balanceResumeUsesForm(live),false);
+  assert.throws(()=>ops.activateBalancedDraft(r,admission),/draft changed/);
+  S.ctx={kind:"run"};assert.throws(()=>ops.balanceDraftAdmission(),/editable draft/);
+  assert.equal(ops.balanceResumeUsesForm(live),true);
+  S.ctx={kind:"queue"};assert.throws(()=>ops.balanceDraftAdmission(),/editable draft/);
+  assert.equal(ops.balanceResumeUsesForm(live),false);
+  S.ctx={kind:"draft"};S.starting=true;assert.throws(()=>ops.balanceDraftAdmission(),/Start or Resume/);
+}
+console.log("Balance actions, dataset isolation, reviewed input, selected target filter, modal contract and independent active-run draft activation passed");
