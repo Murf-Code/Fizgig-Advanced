@@ -1,11 +1,17 @@
 # Research job — Caption Uniqueness and conditional memorization
 
 Opened: 2026-12-09
-Status: queued / research only; no experiments or implementation yet.
+Status: CPU-only standalone planning prototype implemented; dataset export, augmentation and learning validation pending.
 Repository: Murf-Code/Fizgig-Advanced
 Research branch: `research/caption-uniqueness`
 Starting source: `c4924faffad394e24d90a7f924b5a30ba3a69435` (fizgig-wip).
 Canonical integration branch: `fizgig-wip`. Explicit user authorization to create this research branch; no PR or integration authorized.
+
+## Binding scope correction — 2026-12-09
+
+The user explicitly defines TCR as a **pre-training dataset tool, not a modification to how training works or is accomplished**. This supersedes earlier proposed virtual-repeat scheduling, training-time caption selection, loss weighting/IMBA integration, sampler, optimizer, bucketing, cache or checkpoint changes for this job. Those are historical hypotheses or out-of-scope comparisons only. The deliverable is a separately prepared, inspectable dataset of normal image files and caption sidecars, with source/variant provenance and an explicit review/export step; originals remain unchanged. Ordinary existing trainer configuration consumes it exactly as any other dataset. Derived images are physical output entries in a separate destination (not duplicate files in the original dataset and not special runtime exposures). Keep holdout/source families isolated and report counts from the prepared dataset, not guarantees about actual trainer exposures. Existing repeats/shuffle/bucketing can change effective exposure and are held constant during comparisons. No special trainer metadata required. Strength slider belongs in dataset preparation, not training settings. Do not change the trainer to consume a plan. Independent review and GPU evaluation use normal training runs on exported datasets.
+
+Initial CPU milestone: [standalone planner](../../scripts/research/tcr/README.md). A reviewed manifest drives deterministic constrained allocation, with explicit and source-tag visual-proxy ceilings, source groups, tracked conjunctions and a strength prefix. It does not materialize images, mutate captions, run OCR or change the trainer. Optional tags require explicit omission permission and eligible sources require explicit approval. Prototype heuristics and limitations are documented in README. Synthetic invariant tests executed in JS isolate: 38/60 additions on 300-source fixture, 1986/3000 on 15,000-source fixture (15029 ms for planner in this isolate). No actual dataset/Node CLI/GPU tests or independent review yet. Next: challenge allocation against exact optimizer on small fixtures, implement read-only manifest adapter and reviewed standalone dataset export, then qualify augmentation and compare prepared datasets with unchanged trainer. Do not start trainer modifications.
 
 ## Motivation and user observation
 

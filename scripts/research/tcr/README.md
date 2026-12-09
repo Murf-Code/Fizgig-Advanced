@@ -1,0 +1,84 @@
+# TCR standalone dataset-preparation prototype
+
+**Scope: offline pre-training dataset preparation only.** No changes to Fizgig's training loop, optimizer, sampling, loss, text caching, or runtime settings. This first CPU milestone produces a JSON review plan, not a prepared dataset. Actual image generation, mask handling, export and review UI are future steps.
+
+Run with Node.js:
+```powershell
+node scripts/research/tcr/test.mjs
+node scripts/research/tcr/cli.mjs reviewed-input.json new-plan.json 30
+```
+Output must not exist. Input is a reviewed manifest, not raw sidecar text:
+```json
+{"images":[{"id":"image1.png","tags":["trigger","wolf","feral","forest"],"optionalTags":["wolf","forest"],"eligible":true,"group":"image1"}],"conjunctions":[["wolf","feral"]]}
+```
+Supply all training sources, mark holdouts with split=holdout and excluded images with split=excluded. IDs must be unique. Use a common group for known duplicates; no duplicate detector is built in. Tags must already be reviewed as atomic tags, not natural-language captions. All tags are required by default; optionalTags are explicit, reviewed omission permissions. The first tag is always retained. eligible must be true for any added exposure. The manifest must not authorize omission of required identity, descriptive or artifact tags. No text detection is implemented; all flip/augmentation plans are disabled. Input never changes. This fixture alone has insufficient support to allocate repeats.
+
+Provisional defaults: maximum extra entries 20% of baseline, strength selects a deterministic prefix of that budget, group cap 2, minimum 3 distinct groups, rare target global or bounded one-tag cohort prevalence <=20%, no discretionary targets at >=80%. Each tag's extra cap is min(maxBudget, max(floor(maxBudget*p), floor(0.5*support*(1-p)) if p<0.5 else 0)). It applies both to explicit caption occurrences and full-source tag visual proxies. This is a heuristic, not a calibrated safety guarantee. Common tags can bind the entire plan, particularly with small cohorts; unused budget is allowed. Relative exposure can still increase if actual allocation is below the max budget. Conjunction caps cover user-listed 2–4 tag groups and automatically registered target/context pairs only. Dynamic lazy-heap greedy scores prioritize residual target deficits, penalize common co-tags and source concentration. Candidates bounded to four targets and two forms per source. Not a global optimum; conditional contrast inference and exact small-fixture optimization comparison remain pending.
+
+Measured in the tool's JS CPU isolate on synthetic fixtures (no GPU or real dataset):
+```json
+{
+  "small": {
+    "baseline": 300,
+    "requested": 60,
+    "allocated": 38,
+    "halfAllocated": 30,
+    "candidates": 147,
+    "tags": [
+      {
+        "tag": "blue eyes",
+        "baseline": 34,
+        "distinctGroups": 34,
+        "cap": 15,
+        "captionAdded": 14,
+        "visualProxyAdded": 15,
+        "beforeFraction": 0.11333333333333333,
+        "afterCaptionFraction": 0.14201183431952663,
+        "afterVisualProxyFraction": 0.14497041420118342
+      },
+      {
+        "tag": "feral",
+        "baseline": 12,
+        "distinctGroups": 12,
+        "cap": 5,
+        "captionAdded": 5,
+        "visualProxyAdded": 5,
+        "beforeFraction": 0.04,
+        "afterCaptionFraction": 0.05029585798816568,
+        "afterVisualProxyFraction": 0.05029585798816568
+      },
+      {
+        "tag": "red fur",
+        "baseline": 24,
+        "distinctGroups": 24,
+        "cap": 11,
+        "captionAdded": 11,
+        "visualProxyAdded": 11,
+        "beforeFraction": 0.08,
+        "afterCaptionFraction": 0.10355029585798817,
+        "afterVisualProxyFraction": 0.10355029585798817
+      },
+      {
+        "tag": "wolf",
+        "baseline": 240,
+        "distinctGroups": 240,
+        "cap": 48,
+        "captionAdded": 0,
+        "visualProxyAdded": 14,
+        "beforeFraction": 0.8,
+        "afterCaptionFraction": 0.7100591715976331,
+        "afterVisualProxyFraction": 0.7514792899408284
+      }
+    ]
+  },
+  "large": {
+    "baseline": 15000,
+    "requested": 3000,
+    "allocated": 1986,
+    "candidates": 7195,
+    "elapsedMs": 15029
+  },
+  "checks": "Invariant suite passed: zero, accounting, strength prefix, determinism, no mutation, singleton, review eligibility, holdout, duplicate group, duplicate id, large bounds"
+}
+```
+Pure planner and invariant tests ran; Node filesystem CLI wrapper and application integration have not run here. No image export, automatic tag omission, OCR, or trainer changes. Next: application-native manifest adapter/export with explicit review, qualified concept-preserving transformations, ordinary image+caption files in a separate folder, and unchanged trainer compatibility tests. Evaluate raw vs targeted prepared datasets through existing training paths; do not modify training to implement TCR.
