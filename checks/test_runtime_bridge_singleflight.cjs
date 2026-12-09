@@ -4,7 +4,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const src = fs.readFileSync(path.join(__dirname, '../src/fizgig/web/static/app.js'), 'utf8');
 const start = src.indexOf('function startRuntimeWatch() {');
-const end = src.indexOf('\nfunction notifyStartupVisible()', start);
+const end = src.indexOf('\nfunction notifyStartupVisible(', start);
 assert.ok(start >= 0 && end > start, 'runtime watch source exists');
 const watch = src.slice(start, end);
 const flush = () => new Promise(resolve => setImmediate(resolve));
