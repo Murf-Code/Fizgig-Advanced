@@ -345,7 +345,7 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
                                global_replay=True, optimizer_growth_gib=0.,
                                selective_host_gib=0., selective_gpu_gib=0.,
                                refined_native_peak=None, history_by_precision=None,
-                               calibrated_replay=False, pictures=1, batch_extra_gib=0.):
+                               calibrated_replay=False, pictures=1, batch_extra_gib=0., ema_host_gib=0.):
     """Provisional joint planner for ordinary replay, including higher rank/MP.
 
     The measured anchor is at 26 swaps, not a zero-swap calibration.
@@ -357,7 +357,7 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
     are not validated peak guarantees on other hardware.
     """
     if (not all(math.isfinite(v) for v in (raw_gib, rank, megapixels, adjustment_gib, history_gib, preview_mp,
-                                                optimizer_growth_gib, selective_host_gib, selective_gpu_gib))
+                                                optimizer_growth_gib, selective_host_gib, selective_gpu_gib, ema_host_gib))
             or raw_gib <= 0 or rank < 1 or megapixels <= 0 or preview_mp <= 0
             or type(pictures) is not int or pictures < 1
             or not math.isfinite(batch_extra_gib) or batch_extra_gib < 0
@@ -415,7 +415,7 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
             preview_gpu = gpu + (1.0 + 4.*preview_growth if previews else 0.)
             host_train = (c["host_masters_gib"] + c["host_staging_max_gib"]
                           + (c["host_replay_modeled_gib"] if global_replay else 0.) + aux
-                          + REPLAY_HOST_ALLOWANCE_GIB + adjustment + max(0., selective_host_gib))
+                          + REPLAY_HOST_ALLOWANCE_GIB + adjustment + max(0., selective_host_gib) + max(0., ema_host_gib))
             # Loader builds a CPU model before moving unswapped blocks.
             # Native can stream RAW on low RAM; include the RAW full-load
             # estimate only when modeling that optional path separately.
@@ -453,7 +453,7 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
                 # Small-card decode may park the DiT and optimizer tensors on
                 # CPU. Charge the full main-weight footprint, not only masters.
                 host_preview = max(host_train, c["main_weights_gib"] + aux
-                                   + REPLAY_HOST_ALLOWANCE_GIB + adjustment + max(0., selective_host_gib))
+                                   + REPLAY_HOST_ALLOWANCE_GIB + adjustment + max(0., selective_host_gib) + max(0., ema_host_gib))
                 host_preview += 1. + 2.*preview_growth
             candidates.append(Candidate(p, n, (
                 PhasePeak(gpu, host_load), PhasePeak(gpu, host_train),
