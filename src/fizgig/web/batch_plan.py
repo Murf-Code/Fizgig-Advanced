@@ -44,7 +44,8 @@ def _cache_key(prefix, desc, req, run, env, cache_epoch):
     if revisions[0] is None:  # the required DiT vanished after run_for
         return None
     from fizgig.families import memory_calibration
-    calibration = _file_revision(memory_calibration.directory()) if run.get("finetune") or run.get("video_reference") else None
+    calibration = _file_revision(memory_calibration.directory()) if (run.get("finetune") or run.get("video_reference")
+        or memory_calibration.still_lora(desc.key, run)) else None
     return (prefix, desc.key, *req, json.dumps(run, sort_keys=True), revisions, gpu, cache_epoch, calibration)
 
 
@@ -824,10 +825,11 @@ if __name__ == "__main__":        # the subprocess: [family, precision, blocks_t
     if previewing:
         result = preview_plan_result(desc, driver, run, (precision, swap, mp, batch),
                                      shared, free=free, card_gb=quant.card_gb())
-        if run and (run.get("finetune") or run.get("video_reference")) and not result.get("unavailable"):
+        if run and not result.get("unavailable"):
             try:
                 from fizgig.families import memory_calibration as mc
-                mc.annotate(result, mc.profile(desc.key, run, result, float(mp), int(batch), mc.hardware()))
+                if run.get("finetune") or run.get("video_reference") or mc.still_lora(desc.key, run):
+                    mc.annotate(result, mc.profile(desc.key, run, result, float(mp), int(batch), mc.hardware()))
             except Exception:
                 pass  # local observations never block the planner
         print(json.dumps(result))
