@@ -1262,7 +1262,7 @@ const CaptionStudioViz = (() => {
     const wheelPause=180,wheelExitDistance=40;
     let closingWheel=null;
     const temporaryTags=new Set(),focusEdges=new Map(),edgeHoles=new Map();
-    let hoveredPeer=null,focusedPeer=null;
+    let hoveredPeer=null,focusedPeer=null,linkedHighlight=null;
     const focusedTags=new Set();
     let typeScale=1,packed=false;
     const activeCovers=new Set();
@@ -1537,11 +1537,18 @@ const CaptionStudioViz = (() => {
     }
     function paintFocusEdges(){
       const isolated=hoveredPeer||focusedPeer;
+      const linked=focusEdges.has(isolated)?isolated:null;
+      if(linkedHighlight!==linked){
+        visual.get(linkedHighlight)?.linkedRing.setAttribute("opacity",0);
+        visual.get(linked)?.linkedRing.setAttribute("opacity",.85);
+        linkedHighlight=linked;
+      }
       for(const [tag,edge] of focusEdges){
         const highlighted=isolated===tag||(!isolated&&activePair===tag);
         const style=focusedLineStyle(focusEdges.size,edge.strength||0,highlighted,!!isolated);
         edge.line.setAttribute("stroke-width",style.width);
         edge.line.setAttribute("stroke-opacity",style.opacity);
+        edge.line.setAttribute("data-glowing",String(linked===tag));
         edge.arrow?.setAttribute("opacity",style.opacity);
         edge.caption.setAttribute("visibility",highlighted&&edge.labelVisible?"visible":"hidden");
       }
@@ -1608,6 +1615,7 @@ const CaptionStudioViz = (() => {
       v.hit.setAttribute("r",Math.max(9/zoom,r));v.core.setAttribute("r",r);v.halo.setAttribute("r",r*1.34);
       v.ring.setAttribute("r",r+3/zoom);
       v.lossRing.setAttribute("r",r+7/zoom);
+      v.linkedRing.setAttribute("r",r+11/zoom);
       v.warning.setAttribute("x",r*.72);v.warning.setAttribute("y",-r*.68);
       v.warning.setAttribute("font-size",13*typeScale/zoom);
       if(v.cover){
@@ -1643,6 +1651,8 @@ const CaptionStudioViz = (() => {
       const ring=make("circle",{fill:"none",stroke:"#efd16e","vector-effect":"non-scaling-stroke","stroke-width":"1.5",opacity:0,"pointer-events":"none"},g);
       const lossRing=make("circle",{fill:"none","stroke-width":3,"vector-effect":"non-scaling-stroke",
         "pointer-events":"none",opacity:0},g);
+      const linkedRing=make("circle",{class:"studio-tb-linked-ring",fill:"none",stroke:n.color,color:n.color,
+        "stroke-width":1.8,"vector-effect":"non-scaling-stroke","pointer-events":"none","aria-hidden":"true",opacity:0},g);
       const core=make("circle",{fill:n.color,class:"studio-tb-orb-core"},g);
       const warning=make("text",{fill:"var(--warning)",stroke:"var(--bg-deep)","paint-order":"stroke",
         "stroke-width":1.5,"font-weight":900,"pointer-events":"none",opacity:0},g);
@@ -1668,7 +1678,7 @@ const CaptionStudioViz = (() => {
       });
       const label=make("text",{fill:"var(--text-primary)","font-family":"system-ui, sans-serif","font-weight":650,stroke:"var(--bg-deep)","paint-order":"stroke","pointer-events":"none"},labelLayer);
       label.textContent=n.tag;
-      visual.set(n.tag,{g,core,halo,ripple,ring,lossRing,warning,hit,artwork,number,label,grad,id,title,hoverTitle});
+      visual.set(n.tag,{g,core,halo,ripple,ring,lossRing,linkedRing,warning,hit,artwork,number,label,grad,id,title,hoverTitle});
       bindEdgeHover(g,n.tag);
       g.addEventListener("pointerdown",e=>{
         if(e.button!==0)return;e.stopPropagation();dismissMenu();cancelMotion();
@@ -2128,6 +2138,7 @@ const CaptionStudioViz = (() => {
     function layoutNeighborhood(){
       focusedTags.clear();focusEdges.clear();edgeLayer.replaceChildren();
       edgeHoles.clear();maskHoles.replaceChildren();hoveredPeer=null;focusedPeer=null;
+      visual.get(linkedHighlight)?.linkedRing.setAttribute("opacity",0);linkedHighlight=null;
       if(!picked){clearTemporaryTags();return;}
       // Focus is a filter over the existing map, not a new layout.
       // Long-tail relationships stay in the panel until explicitly opened.
@@ -2145,7 +2156,7 @@ const CaptionStudioViz = (() => {
         const count=selectedPeer?anchorCount:shared.get(tag);
         const control=make("g",{role:"button",tabindex:0,class:"studio-tb-pair-edge",
           "aria-label":(multiSelecting?branchTrail.join(" + ")+(selectedPeer?"":" + "+tag):picked+" and "+tag)+", "+count+(count===1?" shared image":" shared images")},edgeLayer);
-        const line=make("path",{fill:"none",stroke:n.color,"vector-effect":"non-scaling-stroke","pointer-events":"none"},control);
+        const line=make("path",{fill:"none",stroke:n.color,color:n.color,"vector-effect":"non-scaling-stroke","pointer-events":"none","data-glowing":"false"},control);
         const hit=make("path",{fill:"none",stroke:"transparent","stroke-width":16,
           "vector-effect":"non-scaling-stroke","pointer-events":"stroke"},control);
         const caption=make("text",{"text-anchor":"middle",fill:"var(--text-primary)",stroke:"var(--bg-deep)",

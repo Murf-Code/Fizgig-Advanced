@@ -7006,8 +7006,12 @@ body.caption-glass-ui .studio-image-context-menu .studio-danger-action:not(:disa
 #tab-captions .studio-tb-orb:focus-visible .studio-tb-orb-core{stroke:var(--accent);stroke-width:2;vector-effect:non-scaling-stroke}
 #tab-captions .studio-tb-orb-core{transition:none}
 #tab-captions .studio-tb-pair-edge path{transition:stroke-opacity 120ms ease,opacity 120ms ease}
+/* Only the isolated connection glows; preserve diagnostic ring colors. */
+#tab-captions .studio-tb-pair-edge path[data-glowing="true"]{filter:drop-shadow(0 0 3px currentColor)}
+#tab-captions .studio-tb-linked-ring{transition:opacity 120ms ease;pointer-events:none}
+#tab-captions .studio-tb-linked-ring[opacity="0.85"]{filter:drop-shadow(0 0 3px currentColor)}
 @media(prefers-reduced-motion:reduce){
-  #tab-captions .studio-tb-pair-edge path{transition:none}
+  #tab-captions .studio-tb-pair-edge path,#tab-captions .studio-tb-linked-ring{transition:none}
 }
 /* Hover titles use opacity only: no graph redraw, hitbox or layout change. */
 #tab-captions .studio-tb-orb-hover-title{opacity:0;pointer-events:none;transition:opacity 120ms ease-out}
