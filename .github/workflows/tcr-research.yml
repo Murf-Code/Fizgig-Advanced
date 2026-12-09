@@ -17,6 +17,17 @@ on:
       - src/fizgig/families/launch.py
       - src/fizgig/families/form.py
       - src/fizgig/families/train.py
+      - src/fizgig/families/vram_plan.py
+      - src/fizgig/families/hardware_plan.py
+      - src/fizgig/training/numerical_safety.py
+      - src/fizgig/krea2/**
+      - src/fizgig/web/batch_plan.py
+      - checks/test_vram_planner.py
+      - checks/test_hardware_plan.py
+      - checks/test_numerical_safety.py
+      - checks/test_caption_studio_image.cjs
+      - checks/test_ui_conservative_lifecycle.cjs
+      - checks/requirements.txt
       - .github/workflows/tcr-research.yml
   workflow_dispatch:
 jobs:
@@ -65,3 +76,24 @@ jobs:
       - run: npm install --no-save --package-lock=false playwright@1.51.1
       - run: npx playwright install --with-deps chromium
       - run: node scripts/research/tcr/test_balance_browser.cjs
+
+  replay-planner:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CUDA_VISIBLE_DEVICES: "-1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: |
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -r checks/requirements.txt
+      - run: python -m pytest -q checks/test_vram_planner.py checks/test_hardware_plan.py checks/test_numerical_safety.py
+      - run: node checks/test_caption_studio_image.cjs && node checks/test_ui_conservative_lifecycle.cjs
