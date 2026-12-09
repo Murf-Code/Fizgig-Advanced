@@ -28,7 +28,7 @@ export function captionSchedule(input, plan, options={}) {
     const labels=new Map();
     for(const t of r.tags)if(!labels.has(norm(t)))labels.set(norm(t),t.trim());
     const keys=[...labels.keys()],optional=new Set((r.optionalTags??[]).map(norm));
-    optional.delete(keys[0]);
+    if(keys.length===1||!(plan.options?.releaseFirstTags??[]).map(norm).includes(keys[0]))optional.delete(keys[0]);
     // Retain every initial co-target, not only the designated primary target.
     const core=new Set([...keys.filter(t=>!optional.has(t)),a.target,...a.tags.filter(t=>targets.has(t))]);
     if(!a.tags.every(t=>labels.has(t))||![...core].every(t=>a.tags.includes(t)))throw Error("Invalid initial variant");

@@ -149,3 +149,16 @@
 /* Repeats of a non-target tag are retained incidentally, never a green boost. */
 .dataset-balance-popup .balance-stack-added.balance-stack-incidental{background:#9395a5}
 .dataset-balance-popup .balance-chart-legend i.incidental{background:#9395a5}
+
+/* Native range overlays the actual stacked exposure graph; keyboard and touch work too. */
+.dataset-balance-popup .balance-tag-range{position:absolute;inset:0;width:100%;height:100%;margin:0;appearance:none;background:transparent;border:0;border-radius:0;cursor:ew-resize;z-index:2;opacity:0.8}
+.dataset-balance-popup .balance-tag-range::-webkit-slider-runnable-track{height:100%;background:transparent;border:0}
+.dataset-balance-popup .balance-tag-range::-moz-range-track{height:100%;background:transparent;border:0}
+.dataset-balance-popup .balance-tag-range::-webkit-slider-thumb{appearance:none;width:4px;height:16px;border:0;border-radius:2px;background:#f5f4fc;box-shadow:0 0 2px #000}
+.dataset-balance-popup .balance-tag-range::-moz-range-thumb{width:4px;height:16px;border:0;border-radius:2px;background:#f5f4fc;box-shadow:0 0 2px #000}
+.dataset-balance-popup .balance-tag-range:focus-visible{outline:2px solid #eee;outline-offset:-2px}
+.dataset-balance-popup .balance-tag-range:disabled{opacity:0;pointer-events:none}
+.dataset-balance-popup .balance-tag-target-line{display:flex;justify-content:flex-end;align-items:center;gap:6px;color:var(--muted,#aaa6bc);font-size:12px}
+.dataset-balance-popup .balance-tag-target-line:has(.balance-tag-request:empty):has(.balance-tag-reset[hidden]){display:none}
+.dataset-balance-popup .balance-tag-reset{border:0;background:none;color:inherit;cursor:pointer;font-size:12px;text-decoration:underline;padding:2px 0}
+.dataset-balance-popup .balance-tag-reset[hidden]{display:none}

@@ -28,7 +28,7 @@ export function planTCR(input, options = {}) {
     for(const t of x.tags){const k=norm(t);if(!labels.has(k))labels.set(k,t.trim())}
     const keys=[...labels.keys()],optional=new Set((x.optionalTags??[]).map(norm));
     if([...optional].some(t=>!labels.has(t)))throw Error("Optional tag absent: "+x.id);
-    optional.delete(keys[0]);
+    if(options.budgetMode!=="max-tag"||keys.length===1||!(options.releaseFirstTags??[]).map(norm).includes(keys[0]))optional.delete(keys[0]);
     const group=x.group??x.id;
     if(typeof group!=="string"||!group.trim())throw Error("Invalid source group");
     rows.push({id:x.id,group,labels,keys,optional,eligible:x.eligible===true});
@@ -45,7 +45,12 @@ export function planTCR(input, options = {}) {
     if(!Array.isArray(options.targetTags))throw Error("Explicit boost targets required");
     const targets=new Set(options.targetTags.map(norm));
     const maximumBudget=[...posts.values()].reduce((m,s)=>Math.max(m,s.size),0);
-    const requested=Math.floor(maximumBudget*strength/100);
+    const manual=new Map((options.boostTargets??[]).map(([t,n])=>[norm(t),integer(n,"boost exposure target",0,Number.MAX_SAFE_INTEGER)]));
+    if([...manual].some(([t,n])=>!targets.has(t)||n<count(t)))throw Error("Invalid individual boost target");
+    const globalTargets=new Set([...targets].filter(t=>!manual.has(t)));
+    const globalBudget=Math.floor(maximumBudget*strength/100);
+    const manualBudget=[...manual].reduce((n,[t,v])=>Math.min(maximumBudget,n+v-count(t)),0);
+    const requested=manual.size?Math.min(maximumBudget,(globalTargets.size?globalBudget:0)+manualBudget):globalBudget;
     const eligibleCandidates=rows.filter(r=>r.eligible&&r.keys.some(t=>targets.has(t)));
     // Selected suppression tags that are protected/unreviewed cannot be
     // removed from derivatives. Prefer the lowest unavoidable count for each
@@ -65,10 +70,29 @@ export function planTCR(input, options = {}) {
     const additions=[],explicit=new Map(),visual=new Map(),sourceCounts=new Map();
     const inc=(map,k)=>map.set(k,(map.get(k)??0)+1);
     const referenceTag=[...posts].filter(([,v])=>v.size===maximumBudget).map(([t])=>t).sort(cmp)[0]??null;
+    // Per-target pools are only built for equalizer overrides; the original
+    // global-only round-robin remains unchanged.
+    const pools=new Map(),cursor=new Map();
+    if(manual.size)for(const t of targets){
+      const pool=buckets.map(([g,rs])=>[g,rs.filter(r=>r.keys.includes(t)&&costs.get(r)===minByTarget.get(t))]).filter(([,rs])=>rs.length);
+      if(pool.length)pools.set(t,pool);
+    }
+    let globalUsed=0;
     if(buckets.length)for(let i=0;i<requested;i++){
-      const [group,images]=buckets[i%buckets.length];
-      const r=images[Math.floor(i/buckets.length)%images.length];
-      const target=r.keys.filter(t=>targets.has(t)).sort((a,b)=>(explicit.get(a)??0)-(explicit.get(b)??0)||cmp(a,b))[0];
+      let group,r,target;
+      if(manual.size){
+        const deficit=t=>Math.max(0,(manual.get(t)??0)-count(t)-(explicit.get(t)??0));
+        const pending=[...manual.keys()].filter(t=>pools.has(t)&&deficit(t)>0).sort((a,b)=>deficit(b)-deficit(a)||cmp(a,b));
+        const globals=[...globalTargets].filter(t=>pools.has(t)).sort((a,b)=>(explicit.get(a)??0)-(explicit.get(b)??0)||cmp(a,b));
+        target=pending[0]??(globalUsed<globalBudget?globals[0]:null);
+        if(!target)break;
+        if(!pending.length)globalUsed++;
+        const pool=pools.get(target),j=cursor.get(target)??0;cursor.set(target,j+1);
+        const bucket=pool[j%pool.length];group=bucket[0];r=bucket[1][Math.floor(j/pool.length)%bucket[1].length];
+      }else{
+        const bucket=buckets[i%buckets.length];group=bucket[0];r=bucket[1][Math.floor(i/buckets.length)%bucket[1].length];
+        target=r.keys.filter(t=>targets.has(t)).sort((a,b)=>(explicit.get(a)??0)-(explicit.get(b)??0)||cmp(a,b))[0];
+      }
       const keys=r.keys.filter(t=>!r.optional.has(t)||targets.has(t));
       additions.push({source:r.id,group,target,caption:keys.map(t=>r.labels.get(t)).join(", "),tags:keys,visualProxyTags:r.keys,context:null,contextPrevalence:prevalence(target),augmentation:{status:"not-qualified",flip:false,materialized:false}});
       for(const t of keys)inc(explicit,t);
@@ -81,7 +105,7 @@ export function planTCR(input, options = {}) {
       beforeFraction:prevalence(tag),afterCaptionFraction:(ids.size+(explicit.get(tag)??0))/(n+additions.length),
       afterVisualProxyFraction:(ids.size+(visual.get(tag)??0))/(n+additions.length)
     }));
-    return {schema:"tcr-pretraining-plan-v1",mode:"plan-only",options:{strength,budgetMode:"max-tag"},
+    return {schema:"tcr-pretraining-plan-v1",mode:"plan-only",options:{strength,budgetMode:"max-tag",releaseFirstTags:options.releaseFirstTags??[]},
       baseline:n,maximumBudget,referenceTag,requested,allocated:additions.length,unused:requested-additions.length,
       candidateCount:eligibleCandidates.length,eligibleSources:candidates.length,targets:[...targets].sort(cmp),additions,tags,conjunctions:[],
       sourceCounts:[...sourceCounts].sort(([a],[b])=>cmp(a,b)),

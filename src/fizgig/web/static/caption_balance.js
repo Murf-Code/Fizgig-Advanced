@@ -8,7 +8,7 @@ const CaptionBalance=(()=>{
   const storageKey=key=>"fizgig.datasetBalance.v1:"+key;
   const state=key=>{
     if(!states.has(key)){
-      const s={marks:new Map(),rep:30,sup:25,epochs:20,slots:4,exposure:false,contrast:false,crop:false,rotation:false,jitter:false,flip:false,manifest:null};
+      const s={marks:new Map(),overrides:new Map(),rep:30,sup:25,epochs:20,slots:4,exposure:false,contrast:false,crop:false,rotation:false,jitter:false,flip:false,manifest:null};
       try{
         const saved=savedSettings.has(key)?savedSettings.get(key):JSON.parse(localStorage.getItem(storageKey(key))||"null");
         if(saved){
@@ -18,6 +18,7 @@ const CaptionBalance=(()=>{
           if(Array.isArray(saved.marks))for(const pair of saved.marks)
             if(Array.isArray(pair)&&typeof pair[0]==="string"&&["boost","suppress"].includes(pair[1]))
               s.marks.set(norm(pair[0]),pair[1]);
+          if(Array.isArray(saved.overrides))for(const pair of saved.overrides)if(Array.isArray(pair)&&typeof pair[0]==="string"&&Number.isSafeInteger(pair[1])&&pair[1]>=0&&s.marks.has(norm(pair[0])))s.overrides.set(norm(pair[0]),pair[1]);
         }
       }catch(_){}
       states.set(key,s);
@@ -26,7 +27,7 @@ const CaptionBalance=(()=>{
   };
   function persist(key){
     const s=state(key);
-    const value={marks:[...s.marks],rep:s.rep,sup:s.sup,epochs:s.epochs,slots:s.slots,
+    const value={marks:[...s.marks],overrides:[...s.overrides],rep:s.rep,sup:s.sup,epochs:s.epochs,slots:s.slots,
       exposure:s.exposure,contrast:s.contrast,crop:s.crop,rotation:s.rotation,jitter:s.jitter,flip:s.flip};
     const previous=savedSettings.get(key);
     if(JSON.stringify(previous)===JSON.stringify(value))return;
@@ -63,6 +64,7 @@ const CaptionBalance=(()=>{
   function set(key,tag,mode){
     const s=state(key),t=norm(tag);
     if(!t)return;
+    s.overrides.delete(t);
     if(mode==="reset")s.marks.delete(t);
     else if(mode==="boost"||mode==="suppress")s.marks.set(t,mode);
     else throw Error("Invalid balance action");
@@ -70,9 +72,23 @@ const CaptionBalance=(()=>{
     if(typeof document!=="undefined")document.querySelectorAll("#captionsGrid [data-balance-tag]").forEach(b=>mark(b,b.dataset.balanceTag,key));
     if(active?.key===key){active.invalidate();active.chips();}
   }
+  function setTarget(key,tag,count,baseline){
+    const s=state(key),t=norm(tag);
+    if(!t||!Number.isSafeInteger(count)||count<0||!Number.isSafeInteger(baseline)||baseline<0)throw Error("Invalid exposure target");
+    s.marks.set(t,count>baseline?"boost":"suppress");s.overrides.set(t,count);persist(key);
+    if(typeof document!=="undefined")document.querySelectorAll("#captionsGrid [data-balance-tag]").forEach(b=>mark(b,b.dataset.balanceTag,key));
+    if(active?.key===key){active.invalidate();active.chips();}
+  }
+  function clearTarget(key,tag){
+    const s=state(key);s.overrides.delete(norm(tag));persist(key);
+    if(active?.key===key){active.invalidate();active.chips();}
+  }
   function options(s){
-    return {plan:{strength:s.rep,budgetMode:"max-tag",targetTags:[...s.marks].filter(([,v])=>v==="boost").map(([t])=>t),suppressionTags:s.sup>0?[...s.marks].filter(([,v])=>v==="suppress").map(([t])=>t):[]},
-      suppression:{strength:s.sup,tags:[...s.marks].filter(([,v])=>v==="suppress").map(([t])=>t),scope:"prepared-all",epochs:s.epochs,maxVariants:s.slots,reserveEmpty:false},
+    const targetTags=[...s.marks].filter(([,v])=>v==="boost").map(([t])=>t),tags=[...s.marks].filter(([,v])=>v==="suppress").map(([t])=>t);
+    const overrides=s.overrides??new Map(),boostTargets=targetTags.filter(t=>overrides.has(t)).map(t=>[t,overrides.get(t)]),exposureTargets=tags.filter(t=>overrides.has(t)).map(t=>[t,overrides.get(t)]);
+    const releaseFirstTags=exposureTargets.map(([t])=>t);
+    return {plan:{strength:s.rep,budgetMode:"max-tag",targetTags,suppressionTags:tags.filter(t=>s.sup>0||overrides.has(t)),boostTargets,releaseFirstTags},
+      suppression:{strength:s.sup,tags,exposureTargets,finalExposure:true,releaseFirstTags,scope:"prepared-all",epochs:s.epochs,maxVariants:s.slots,reserveEmpty:false},
       mode:(s.crop||s.rotation||s.jitter||s.flip)?"combined":(s.exposure||s.contrast)?"photometric":"control",photometric:{exposure:!!s.exposure,contrast:!!s.contrast},geometry:{crop:!!s.crop,rotation:!!s.rotation,jitter:!!s.jitter},flip:!!s.flip,epochs:s.epochs};
   }
   // Explicit bulk approval: selected suppression tags are optional, not
@@ -87,14 +103,15 @@ const CaptionBalance=(()=>{
     }
     return tags;
   }
-  function draftReview(items,marks,photo){
+  function draftReview(items,marks,photo,releaseFirstTags=[]){
+    const released=new Set(releaseFirstTags);
     const suppressed=new Set([...marks].filter(([,mode])=>mode==="suppress").map(([tag])=>norm(tag)));
     return {images:items.map(it=>{
       const caption=typeof it.caption==="string"?it.caption.trim():"";
       const tags=captionTags(caption);
       const issue=!tags.length?"Missing or empty caption":tags.length>256?"More than 256 distinct tags":"";
       return {id:it.name,tags,sourceCaption:caption,issue,normalized:!!tags.length&&caption!==tags.join(", "),
-        optionalTags:tags.slice(1).filter(t=>suppressed.has(norm(t))),
+        optionalTags:tags.filter((t,i)=>suppressed.has(norm(t))&&(i>0||tags.length>1&&released.has(norm(t)))),
         eligible:!issue,group:it.name,split:"train",photometricApproved:photo===true,centerSafe:false,mirrorSafe:false};
     })};
   }
@@ -141,7 +158,8 @@ const CaptionBalance=(()=>{
     const boost=new Set(opts.plan.targetTags),suppress=new Set(opts.suppression.tags);
     const reference=[...counts.values()].sort((a,b)=>b.original-a.original||a.tag.localeCompare(b.tag))[0];
     const chosen=new Set([...(reference?[reference.tag]:[]),...boost,...suppress]);
-    const makeRow=r=>({...r,omitted:r.original-r.retained,repeatOmitted:Math.max(0,r.visual-r.original-r.added),mode:boost.has(r.tag)?"boost":suppress.has(r.tag)?"suppress":"reference"});
+    const targets=new Map([...(opts.plan.boostTargets??[]),...(opts.suppression.exposureTargets??[])]);
+    const makeRow=r=>({...r,omitted:r.original-r.retained,repeatOmitted:Math.max(0,r.visual-r.original-r.added),manual:targets.has(r.tag),target:targets.get(r.tag)??(suppress.has(r.tag)&&opts.suppression.finalExposure?r.original-Math.floor(r.original*opts.suppression.strength/100):null),mode:boost.has(r.tag)?"boost":suppress.has(r.tag)?"suppress":"reference"});
     const rows=[...chosen].map(t=>makeRow(get(t)));
     const others=[...counts.values()].filter(r=>!chosen.has(r.tag)&&(r.added||r.retained!==r.original)).sort((a,b)=>b.added-a.added||b.original-a.original||a.tag.localeCompare(b.tag)).map(makeRow);
     const examples=[...groups.values()].filter(g=>g.original&&(g.repeats.length||g.original.variant.tags.length!==g.original.entry.baseTags.length)).sort((a,b)=>b.repeats.length-a.repeats.length||a.source.localeCompare(b.source));
@@ -247,7 +265,7 @@ const CaptionBalance=(()=>{
       text.textContent=count?label:"";
       text.dataset.chars=String(Math.min(12,label.length));
     }
-    function drawExposure(host,view){
+    function drawExposure(host,view,editable=true){
       const old=new Map([...host.children].map(n=>[n.dataset.tag,n]));
       const ordered=[];
       for(const row of view.rows){
@@ -257,7 +275,19 @@ const CaptionBalance=(()=>{
         retained.style.width=100*row.retained/view.max+"%";added.style.width=100*row.added/view.max+"%";
         setSegmentLabel(retained,row.retained);setSegmentLabel(added,row.added,true,incidental);
         omitted.style.width=100*loss/view.max+"%";setSegmentLabel(omitted,loss,false,false,true);
-        const track=e("div",{class:"balance-stack-track",role:"img","aria-label":row.tag+": "+row.retained+" retained originals, "+row.added+(incidental?" incidental repeats":" boosted repeats")+", "+loss+" omitted, "+total+" scheduled captions out of "+(total+loss)+" potential"},retained,added,omitted);
+        const track=e("div",{class:"balance-stack-track","aria-label":row.tag+": "+row.retained+" retained originals, "+row.added+(incidental?" incidental repeats":" boosted repeats")+", "+loss+" omitted, "+total+" scheduled captions out of "+(total+loss)+" potential"},retained,added,omitted);
+        const target=row.target??total;
+        const handle=e("input",{class:"balance-tag-range",type:"range",min:"0",max:String(view.max),step:"1",value:String(Math.min(view.max,target)),"aria-label":"Exposure target for "+row.tag,title:"Drag to set an individual exposure target. Double-click to reset to global strength."});
+        handle.disabled=!editable;
+        const requested=e("span",{class:"balance-tag-request",text:row.manual?"Target "+fmt(target):""});
+        const updateTarget=()=>{requested.textContent="Target "+fmt(Number(handle.value));handle.setAttribute("aria-valuetext",fmt(Number(handle.value))+" requested exposures");};
+        handle.oninput=()=>{updateTarget();prepareBtn.disabled=true;result=null;};
+        const commitTarget=()=>{if(!editable||preparing||previewingImages)return;const wasPreview=config.hidden;setTarget(c.key,row.tag,Number(handle.value),row.original);if(wasPreview)run();};
+        handle.onchange=commitTarget;
+        handle.ondblclick=ev=>{ev.preventDefault();if(!editable||preparing||previewingImages)return;const wasPreview=config.hidden;clearTarget(c.key,row.tag);if(wasPreview)run();};
+        track.append(handle);
+        const reset=btn("Reset",()=>{const wasPreview=config.hidden;clearTarget(c.key,row.tag);if(wasPreview)run();},"balance-tag-reset");
+        reset.hidden=!row.manual;reset.disabled=!editable;reset.title="Use global strength for "+row.tag;
         const number=fmt(row.original)+" → "+fmt(total);
         const tagLabel=row.tag+(row.mode==="boost"?" · Boost":row.mode==="suppress"?" · Suppress":"");
         let node=old.get(row.tag);
@@ -266,6 +296,16 @@ const CaptionBalance=(()=>{
           node.querySelector(".balance-stack-name").textContent=tagLabel;
           const bar=node.querySelector(".balance-stack-track");
           bar.setAttribute("aria-label",track.getAttribute("aria-label"));
+          // Keep the focused native slider in place during live recalculation.
+          const existing=bar.querySelector(".balance-tag-range");
+          if(existing&&d.activeElement!==existing){existing.max=handle.max;existing.value=handle.value;}
+          if(existing){existing.disabled=!editable;existing.setAttribute("aria-valuetext",fmt(target)+" requested exposures");
+            existing.oninput=()=>{node.querySelector(".balance-tag-request").textContent="Target "+fmt(Number(existing.value));existing.setAttribute("aria-valuetext",fmt(Number(existing.value))+" requested exposures");prepareBtn.disabled=true;result=null;};
+            existing.onchange=()=>{if(!editable||preparing||previewingImages)return;const wasPreview=config.hidden;setTarget(c.key,row.tag,Number(existing.value),row.original);if(wasPreview)run();};
+            existing.ondblclick=handle.ondblclick;
+          }
+          node.querySelector(".balance-tag-request").textContent=requested.textContent;
+          const oldReset=node.querySelector(".balance-tag-reset");oldReset.hidden=!row.manual;oldReset.disabled=!editable;
           bar.querySelector(".balance-stack-original").style.width=retained.style.width;
           bar.querySelector(".balance-stack-added").style.width=added.style.width;
           setSegmentLabel(bar.querySelector(".balance-stack-original"),row.retained);
@@ -274,8 +314,9 @@ const CaptionBalance=(()=>{
           const red=bar.querySelector(".balance-stack-omitted");
           red.style.width=omitted.style.width;setSegmentLabel(red,loss,false,false,true);
           node.querySelectorAll(".balance-tag-detail").forEach(n=>n.remove());
-        }else node=e("div",{class:"balance-stack-row","data-tag":row.tag},e("div",{class:"balance-line"},e("span",{class:"balance-stack-name",text:tagLabel}),e("span",{class:"balance-stack-count",text:number})),track);
+        }else node=e("div",{class:"balance-stack-row","data-tag":row.tag},e("div",{class:"balance-line"},e("span",{class:"balance-stack-name",text:tagLabel}),e("span",{class:"balance-stack-count",text:number})),track,e("div",{class:"balance-tag-target-line"},requested,reset));
         node.dataset.mode=row.mode;
+        if(row.target!==null&&total!==row.target)node.append(e("div",{class:"balance-muted balance-tag-detail",text:"Requested "+fmt(row.target)+" · achievable "+fmt(total)+" ("+fmt(Math.abs(total-row.target))+(total>row.target?" above":" below")+" target)"}));
         if(row.mode==="suppress"){
           const delta=net===0?"No net change":fmt(Math.abs(net))+" net "+(net>0?"increase":"decrease");
           node.append(e("div",{class:"balance-muted balance-tag-detail",text:fmt(row.omitted)+" original omissions · "+fmt(row.repeatOmitted)+" repeat omissions · "+fmt(row.added)+" incidental repeats · "+delta+(net>0?" (protected or unreviewed tags remain)":"")}));
@@ -294,10 +335,10 @@ const CaptionBalance=(()=>{
       if(host.children.length!==3)host.replaceChildren(metric("Training exposures per epoch",values[0]),metric("Additional workload",values[1]),repeatMetric(values[2]));
       else for(const [i,v] of values.entries())host.children[i].querySelector("strong").textContent=v;
     }
-    function drawOther(details,summary,graph,view){
+    function drawOther(details,summary,graph,view,editable=true){
       details.hidden=!view.others.length;
       summary.textContent="Other affected tags ("+fmt(view.others.length)+")";
-      drawExposure(graph,{...view,rows:view.others});
+      drawExposure(graph,{...view,rows:view.others},editable);
     }
     function cancelLive(){
       liveSerial++;clearTimeout(liveTimer);liveTimer=null;liveWorker?.terminate();liveWorker=null;
@@ -333,7 +374,7 @@ const CaptionBalance=(()=>{
       },250);
     }
     config.append(e("div",{class:"balance-section balance-exposure-panel balance-config-panel"},
-      e("h3",{text:"Targeted Concept Repetition"}),slider("Repetition Strength","rep"),
+      e("h3",{text:"Targeted Concept Repetition"}),slider("Repetition Strength","rep"),e("p",{class:"balance-muted",text:"Drag a tag bar to set its individual exposure target. Double-click or Reset to use global strength."}),
       e("div",{class:"balance-chart-divider"}),liveGraph,legend(),liveOther,
       e("div",{class:"balance-chart-divider"}),liveTotals,liveNote),
       e("div",{class:"balance-section balance-tag-controls"},e("strong",{text:"Target concepts"}),boost,addTag("boost"),
@@ -355,11 +396,21 @@ const CaptionBalance=(()=>{
     config.append(advanced);
     const reviewList=e("div"),reviewNote=e("p",{class:"balance-muted"});
     let page=0;
-    const reviewKey=()=>JSON.stringify([c.signature(),[...s.marks].sort(),s.exposure,s.contrast]);
+    const reviewKey=()=>JSON.stringify([c.signature(),[...s.marks].sort(),options(s).suppression.releaseFirstTags.slice().sort(),s.exposure,s.contrast]);
     function ensureReview(){
       if(!s.manifest||s.reviewKey!==reviewKey()){
-        s.manifest=draftReview(c.items(),s.marks,s.exposure||s.contrast);
-        s.reviewKey=reviewKey();page=0;
+        const next=draftReview(c.items(),s.marks,s.exposure||s.contrast,options(s).suppression.releaseFirstTags);
+        // Keep review edits when only the tag targets change.
+        const prior=s.manifest&&s.reviewSignature===c.signature()?new Map(s.manifest.images.map(r=>[r.id,r])):null;
+        const oldAuto=s.reviewAuto??new Map();
+        if(prior)for(const r of next.images){const old=prior.get(r.id);if(!old)continue;
+          const before=new Set((oldAuto.get(r.id)??[]).map(norm)),after=new Set(r.optionalTags.map(norm)),manual=new Set(old.optionalTags.map(norm));
+          const merged=r.tags.filter(t=>{const k=norm(t);return before.has(k)===after.has(k)?manual.has(k):after.has(k);});
+          for(const k of ["group","split","eligible","photometricApproved","centerSafe","mirrorSafe"])r[k]=old[k];
+          r.optionalTags=merged;
+        }
+        s.reviewAuto=new Map(draftReview(c.items(),s.marks,s.exposure||s.contrast,options(s).suppression.releaseFirstTags).images.map(r=>[r.id,r.optionalTags]));
+        s.manifest=next;s.reviewSignature=c.signature();s.reviewKey=reviewKey();page=0;
       }
     }
     function reviewRows(){
@@ -422,14 +473,14 @@ const CaptionBalance=(()=>{
     const approve=btn("Approve selected tags and sources",()=>{
       try{
         if(!c.valid())throw Error("Dataset changed. Reopen Dataset Balance.");
-        const draft=draftReview(c.items(),s.marks,s.exposure||s.contrast);
+        const draft=draftReview(c.items(),s.marks,s.exposure||s.contrast,options(s).suppression.releaseFirstTags);
         reviewedInput(draft,c.items(),c.folder,c.ext,s.exposure||s.contrast);
-        s.manifest=draft;s.reviewKey=reviewKey();page=0;invalidate();reviewRows();
+        s.manifest=draft;s.reviewSignature=c.signature();s.reviewAuto=new Map(draft.images.map(r=>[r.id,[...r.optionalTags]]));s.reviewKey=reviewKey();page=0;invalidate();reviewRows();
         status.textContent="Review created. Correct groups, splits and source permissions as needed, then preview.";
       }catch(err){status.textContent=err.message;}
     });
     review.append(e("div",{class:"balance-section"},e("strong",{text:"Optional source review"}),
-      e("p",{class:"balance-muted",text:"Preview treats your selected suppressed tags as optional, except the first tag. Each image initially has its own source group. Use this review only to correct eligibility, group near-duplicates, or exclude pictures."}),
+      e("p",{class:"balance-muted",text:"Preview treats selected suppressed tags as optional. The first tag is protected unless you explicitly set its individual suppression target; single-tag captions remain protected. Each image initially has its own source group. Use this review only to correct eligibility, group near-duplicates, or exclude pictures."}),
       approve,reviewNote,reviewList,report));
     reviewRows();
     preview.append(out);
@@ -495,7 +546,7 @@ const CaptionBalance=(()=>{
           let sourceChoice="";
           function draw(){
             const view=exposureView(plan,schedule,opts,Number(epochSelect.value)||1,axisMax);
-            drawExposure(graph,view);drawOther(other,otherSummary,otherGraph,view);
+            drawExposure(graph,view,opts.mode==="control");drawOther(other,otherSummary,otherGraph,view,opts.mode==="control");
             comparison.replaceChildren();
             if(!view.examples.length){comparison.append(e("p",{class:"balance-muted",text:"No repeated or changed captions in this epoch. The current allocation has not produced a caption comparison."}));return;}
             const group=view.examples.find(g=>g.source===sourceChoice)||view.examples[0];sourceChoice=group.source;
@@ -616,5 +667,5 @@ const CaptionBalance=(()=>{
     dialog.addEventListener("keydown",ev=>{if(ev.key!=="Escape")ev.stopPropagation();});
     invalidate();chips();show("Configure");dialog.showModal();queueLive();
   }
-  return {state,restore,persist,flush,set,mark,options,captionTags,exposureView,draftReview,reviewedInput,icon,open,isOpen:()=>!!active?.dialog.open};
+  return {state,restore,persist,flush,set,setTarget,clearTarget,mark,options,captionTags,exposureView,draftReview,reviewedInput,icon,open,isOpen:()=>!!active?.dialog.open};
 })();

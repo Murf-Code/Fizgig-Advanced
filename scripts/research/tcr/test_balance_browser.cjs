@@ -39,10 +39,10 @@ const server=http.createServer((req,res)=>{if(req.url==="/"){res.setHeader("Cont
   const red=suppressionRow.locator(".balance-stack-omitted");
   assert.equal(await red.evaluate(el=>getComputedStyle(el).backgroundColor),"rgb(214, 92, 101)");
   assert.equal(await red.evaluate(el=>getComputedStyle(el).height),"16px");
-  assert.equal(await red.locator(".balance-segment-label").textContent(),"−303");
-  assert.match(await suppressionRow.innerText(),/Suppress[\s\S]*30 → 27[\s\S]*300 repeat omissions[\s\S]*0 incidental repeats[\s\S]*net decrease/);
-  const fullWidth=await suppressionRow.locator(".balance-stack-track").evaluate(el=>[...el.children].reduce((n,c)=>n+parseFloat(c.style.width),0));
-  assert.equal(fullWidth,55);
+  assert.equal(await red.locator(".balance-segment-label").textContent(),"−307");
+  assert.match(await suppressionRow.innerText(),/Suppress[\s\S]*30 → 23[\s\S]*300 repeat omissions[\s\S]*0 incidental repeats[\s\S]*net decrease/);
+  const fullWidth=await suppressionRow.locator(".balance-stack-track").evaluate(el=>[...el.children].filter(c=>c.tagName==="SPAN").reduce((n,c)=>n+parseFloat(c.style.width),0));
+  assert.ok(Math.abs(fullWidth-55)<0.001);
   assert.equal(await live.locator(".balance-stack-row[data-tag=trigger] .balance-stack-incidental").count(),1);
   assert.equal(await live.locator(".balance-stack-row[data-tag=feral] .balance-stack-incidental").count(),0);
   assert.match(await live.locator(".balance-chart-legend").innerText(),/Boosted repeats[\s\S]*Incidental repeats/);
@@ -72,6 +72,14 @@ const server=http.createServer((req,res)=>{if(req.url==="/"){res.setHeader("Cont
   await live.getByRole("slider",{name:"Repetition Strength",exact:true}).focus();
   await page.keyboard.press("End");
   await page.waitForFunction(()=>{const graph=document.querySelector(".balance-live-graph");return !graph.classList.contains("balance-graph-pending")&&parseFloat(graph.querySelector('[data-tag=feral] .balance-stack-added').style.width)>0;});
+  const individual=live.getByRole("slider",{name:"Exposure target for context",exact:true});
+  await individual.evaluate(el=>{el.value="10";el.dispatchEvent(new Event("input",{bubbles:true}));el.dispatchEvent(new Event("change",{bubbles:true}));});
+  await page.waitForFunction(()=>!document.querySelector(".balance-live-graph").classList.contains("balance-graph-pending"));
+  assert.match(await suppressionRow.innerText(),/30 → 10/);
+  assert.match(await suppressionRow.innerText(),/Target 10/);
+  await suppressionRow.getByRole("button",{name:"Reset",exact:true}).click();
+  await page.waitForFunction(()=>!document.querySelector(".balance-live-graph").classList.contains("balance-graph-pending"));
+  assert.match(await suppressionRow.innerText(),/30 → 23/);
   await dialog.getByRole("button",{name:"Preview Changes",exact:true}).click();
   const preview=dialog.locator(".balance-exposure-panel:not(.balance-config-panel)");
   await preview.locator(".balance-stack-row").first().waitFor();
@@ -79,7 +87,7 @@ const server=http.createServer((req,res)=>{if(req.url==="/"){res.setHeader("Cont
   assert.equal(await preview.locator(".balance-stack-row:visible").count(),3);
   assert.ok(await preview.locator(".balance-stack-row[data-tag=feral] .balance-stack-added").isVisible());
   assert.equal(await preview.locator(".balance-stack-row[data-tag=context] .balance-stack-incidental").isVisible(),false);
-  assert.equal(await preview.locator(".balance-stack-row[data-tag=context] .balance-stack-omitted .balance-segment-label").textContent(),"−303");
+  assert.equal(await preview.locator(".balance-stack-row[data-tag=context] .balance-stack-omitted .balance-segment-label").textContent(),"−307");
   assert.match(await preview.locator(".balance-stack-row[data-tag=context]").innerText(),/net decrease/);
   assert.match(await preview.locator(".balance-exposure-totals").innerText(),/Training exposures per epoch/);
   assert.equal(await preview.locator(".balance-preview-slider output").first().innerText(),"100%");

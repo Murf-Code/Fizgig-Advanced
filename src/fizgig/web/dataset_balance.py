@@ -53,6 +53,16 @@ def validated_settings(key, value):
             raise ValueError("Tag is too long")
         pairs[tag]=pair[1]
     clean["marks"]=[list(p) for p in pairs.items()]
+    overrides=value.get("overrides",[])
+    if not isinstance(overrides,list) or len(overrides)>10000:
+        raise ValueError("Invalid exposure overrides")
+    manual={}
+    for pair in overrides:
+        if (not isinstance(pair,list) or len(pair)!=2 or type(pair[1]) is not int or
+                not 0<=pair[1]<=9007199254740991 or _norm(pair[0]) not in pairs):
+            raise ValueError("Invalid exposure override")
+        manual[_norm(pair[0])]=pair[1]
+    clean["overrides"]=[list(p) for p in manual.items()]
     return key,clean
 
 
@@ -180,7 +190,7 @@ def _inventory(source, rows):
             optional = {_norm(t) for t in r.get("optionalTags", [])}
             if len(set(keys)) != len(keys) or not optional <= set(keys):
                 raise ValueError("Invalid optional tags: " + n)
-            rec.update(keys=keys, labels=dict(zip(keys, tags)), core=set(keys)-optional | {keys[0]})
+            rec.update(keys=keys, labels=dict(zip(keys, tags)), optional=optional, core=set(keys)-optional | {keys[0]})
         a, b = index.get(_mask(n).lower()), mask_index.get(_mask(n).lower())
         if a and b:
             raise ValueError("Ambiguous mask: " + n)
@@ -208,15 +218,38 @@ def _validate(records, opts, plan, legacy, pool):
     suppressed = {_norm(t) for t in opts["suppression"]["tags"]}
     if target & suppressed or opts["suppression"].get("scope") != "prepared-all" or opts["suppression"].get("reserveEmpty"):
         raise ValueError("Invalid Dataset Balance tag assignment")
+    def exposure_map(raw, allowed):
+        if not isinstance(raw,list) or len(raw)>10000:
+            raise ValueError("Invalid exposure targets")
+        result={}
+        for pair in raw:
+            if (not isinstance(pair,list) or len(pair)!=2 or type(pair[1]) is not int or
+                    not 0<=pair[1]<=9007199254740991 or _norm(pair[0]) not in allowed):
+                raise ValueError("Invalid exposure target")
+            result[_norm(pair[0])]=pair[1]
+        return result
+    boosts=exposure_map(opts["plan"].get("boostTargets",[]),target)
+    suppress_targets=exposure_map(opts["suppression"].get("exposureTargets",[]),suppressed)
+    released=set(opts["suppression"].get("releaseFirstTags",[]))
+    if released != set(opts["plan"].get("releaseFirstTags",[])) or not released <= set(suppress_targets):
+        raise ValueError("Invalid first-tag override")
+    for r in train.values():
+        if len(r["keys"])>1 and r["keys"][0] in released and r["keys"][0] in r.get("optional",set()):
+            r["core"]=r["core"]-{r["keys"][0]}
     adds = plan["additions"]
     max_tag_mode=opts["plan"].get("budgetMode")=="max-tag"
     if max_tag_mode:
         counts=Counter(t for r in train.values() for t in r["keys"])
         maximum=max(counts.values(),default=0)
         requested=maximum*strength//100
+        if any(v<counts[t] for t,v in boosts.items()) or any(v>counts[t] for t,v in suppress_targets.items()):
+            raise ValueError("Exposure target does not match selected action")
+        if boosts:
+            requested=min(maximum,(requested if target-set(boosts) else 0)+sum(v-counts[t] for t,v in boosts.items()))
         eligible=any(r["row"].get("eligible") is True and target.intersection(r["keys"]) for r in train.values())
         if (plan.get("maximumBudget")!=maximum or plan.get("requested")!=requested or
-                len(adds)!=(requested if eligible else 0)):
+                (not boosts and len(adds)!=(requested if eligible else 0)) or
+                (boosts and (len(adds)>requested or not eligible and len(adds)))):
             raise ValueError("Invalid maximum-tag repetition budget")
     else:
         requested=(n*20//100)*strength//100

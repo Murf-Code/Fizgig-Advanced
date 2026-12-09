@@ -96,6 +96,24 @@ const unavoidable=planTCR({images:[conflictData.images[0]]},{budgetMode:"max-tag
 assert.equal(unavoidable.allocated,1);assert.ok(unavoidable.additions[0].tags.includes("context"));
 const off=planTCR(conflictData,{budgetMode:"max-tag",strength:100,targetTags:["rare"],suppressionTags:[]});
 assert.ok(off.additions.some(a=>a.source==="a"));
+// Equalizer overrides are absolute, survive reload, and share the repeat ceiling.
+b.setTarget("equalizer","rare",5,3);b.setTarget("equalizer","context",1,3);
+const eq=b.state("equalizer");eq.rep=0;
+const eqOptions=b.options(eq);
+assert.equal(JSON.stringify(eqOptions.plan.boostTargets),JSON.stringify([["rare",5]]));
+assert.equal(JSON.stringify(eqOptions.suppression.exposureTargets),JSON.stringify([["context",1]]));
+const equalized=planTCR(conflictData,eqOptions.plan);
+assert.equal(equalized.allocated,2);assert.ok(equalized.allocated<=equalized.maximumBudget);
+const eqlSchedule=unifiedSchedule(conflictData,equalized,{...eqOptions.suppression,epochs:3});
+for(const ep of eqlSchedule.snapshots){
+  const view=b.exposureView(equalized,eqlSchedule,eqOptions,ep.epoch);
+  const rare=view.rows.find(r=>r.tag==="rare"),ctx=view.rows.find(r=>r.tag==="context");
+  assert.equal(rare.target,5);assert.equal(rare.retained+rare.added,5);
+  assert.equal(ctx.target,1);assert.ok(ctx.retained+ctx.added>=1);
+}
+const reloadEqualizer={localStorage:context.localStorage};vm.runInNewContext(source+"\nthis.balance=CaptionBalance",reloadEqualizer);
+assert.equal(reloadEqualizer.balance.state("equalizer").overrides.get("context"),1);
+b.clearTarget("equalizer","context");assert.equal(eq.overrides.has("context"),false);
 const p=planTCR(data,{strength:100,targetTags:["feral"]});assert(p.targets.every(t=>t==="feral")&&p.additions.every(a=>a.target==="feral"));
 const opts={plan:{targetTags:["feral"]},suppression:{tags:["anthro"]}};
 const schedule=unifiedSchedule(data,p,{tags:["anthro"],scope:"prepared-all",strength:30,epochs:3});

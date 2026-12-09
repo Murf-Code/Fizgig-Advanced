@@ -14,7 +14,8 @@ export function unifiedSchedule(input,plan,options={}){
     const labels=new Map();
     for(const t of r.tags){const k=norm(t);if(!labels.has(k))labels.set(k,t.trim())}
     const keys=[...labels.keys()],optional=new Set((r.optionalTags??[]).map(norm));
-    const core=new Set([...keys.filter(t=>!optional.has(t)),...keys.slice(0,keepFirst),...keys.filter(t=>protectedGlobal.has(t))]);
+    const released=new Set((options.releaseFirstTags??[]).map(norm));
+    const core=new Set([...keys.filter(t=>!optional.has(t)),...keys.slice(0,keepFirst).filter((t,i)=>i>0||keys.length===1||!released.has(t)||!tagSet.has(t)),...keys.filter(t=>protectedGlobal.has(t))]);
     return {labels,keys,core};
   }
   for(const r of input.images){
@@ -47,7 +48,14 @@ export function unifiedSchedule(input,plan,options={}){
     totals.set(t,totals.get(t)+1);
     if(e.reviewed&&!e.core.has(t)&&e.base.length>1)eligible.get(t).push(i);
   }
-  const quotas=new Map(tags.map(t=>[t,Math.floor(eligible.get(t).length*strength/100)]));
+  const finalTargets=new Map((options.exposureTargets??[]).map(([t,n])=>[norm(t),integer(n,0,Number.MAX_SAFE_INTEGER,"exposure target")]));
+  if([...finalTargets.keys()].some(t=>!tagSet.has(t)))throw Error("Unknown suppression target");
+  const baseline=new Map(plan.tags.map(t=>[t.tag,t.baseline]));
+  const quotas=new Map(tags.map(t=>{
+    if(!options.finalExposure&&!finalTargets.has(t))return [t,Math.floor(eligible.get(t).length*strength/100)];
+    const b=baseline.get(t)??0,desired=finalTargets.get(t)??(b-Math.floor(b*strength/100));
+    return [t,Math.max(0,totals.get(t)-desired)];
+  }));
   const caps=new Map(plan.tags.map(t=>[t.tag,t.cap])),conjs=plan.conjunctions;
   const hit=keys=>{const set=new Set(keys);return conjs.filter(c=>c.tags.every(t=>set.has(t))).map(c=>c.key)};
   const pairCaps=new Map(conjs.map(c=>[c.key,c.cap]));
