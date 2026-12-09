@@ -3,7 +3,7 @@ const {chromium}=require("playwright");
 const assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path"),http=require("node:http");
 const root=path.resolve(__dirname,"../../.."),staticDir=path.join(root,"src/fizgig/web/static");
 const read=f=>fs.readFileSync(f,"utf8");
-const fixture=`<!doctype html><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/caption_balance.css">
+const fixture=`<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/caption_balance.css">
 <main id="fixture" style="position:fixed;top:10px;left:10px;width:200px;height:100px"><button id="launch">Dataset Balance</button></main>
 <script src="/caption_balance.js"></script><script>
 const items=Array.from({length:300},(_,i)=>({name:"img"+i+".png",path:"/fixture/img"+i+".png",caption:(i<30?["trigger","feral","context"]:["trigger","anthro"]).join(", ")}));
@@ -13,7 +13,7 @@ CaptionBalance.state(key).rep=100;CaptionBalance.state(key).epochs=3;
 document.getElementById("launch").onclick=()=>CaptionBalance.open({key,folder:"/fixture",ext:".txt",launcher:document.getElementById("launch"),items:()=>items,tags:i=>i.caption.split(", "),valid:()=>true,signature:()=>JSON.stringify(items)});
 </script>`;
 const files={"/style.css":path.join(staticDir,"style.css"),"/caption_balance.css":path.join(staticDir,"caption_balance.css"),"/caption_balance.js":path.join(staticDir,"caption_balance.js"),"/caption_balance_worker.js":path.join(staticDir,"caption_balance_worker.js"),"/tcr-planner.js":path.join(__dirname,"planner.mjs"),"/tcr-unified.js":path.join(__dirname,"unified.mjs"),"/tcr-schedule.js":path.join(__dirname,"schedule.mjs")};
-const server=http.createServer((req,res)=>{if(req.url==="/"){res.setHeader("Content-Type","text/html");return res.end(fixture);}const file=files[req.url];if(!file){res.statusCode=404;return res.end();}res.setHeader("Content-Type",req.url.endsWith(".css")?"text/css":"text/javascript");res.end(read(file));});
+const server=http.createServer((req,res)=>{if(req.url==="/"){res.setHeader("Content-Type","text/html; charset=utf-8");return res.end(fixture);}const file=files[req.url];if(!file){res.statusCode=404;return res.end();}res.setHeader("Content-Type",req.url.endsWith(".css")?"text/css; charset=utf-8":"text/javascript; charset=utf-8");res.end(read(file));});
 (async()=>{
  await new Promise(r=>server.listen(0,"127.0.0.1",r));
  const browser=await chromium.launch({headless:true});
@@ -29,7 +29,8 @@ const server=http.createServer((req,res)=>{if(req.url==="/"){res.setHeader("Cont
   await live.locator(".balance-stack-row[data-tag=feral]").waitFor();
   assert.ok(await live.locator(".balance-stack-row[data-tag=feral] .balance-stack-added").isVisible());
   assert.match(await live.locator(".balance-exposure-totals").innerText(),/Additional workload/);
-  assert.match(await live.locator("output").innerText(),/100% · 300 \/ 300 repeats/);
+  assert.equal(await live.locator("output").innerText(),"100%");
+  assert.equal(await live.locator(".balance-repeat-total strong").innerText(),"300 / 300");
   const bar=live.locator(".balance-stack-row[data-tag=feral] .balance-stack-added");
   const baselineBar=live.locator(".balance-stack-row[data-tag=trigger] .balance-stack-original");
   const originalWidth=await baselineBar.evaluate(el=>el.style.width);
@@ -42,7 +43,8 @@ const server=http.createServer((req,res)=>{if(req.url==="/"){res.setHeader("Cont
     await page.waitForFunction(()=>!document.querySelector(".balance-live-graph").classList.contains("balance-graph-pending"));
     assert.equal(await baselineBar.evaluate(el=>el.style.width),originalWidth);
     assert.ok(Math.abs(await bar.evaluate(el=>parseFloat(el.style.width))-maxWidth*strength/100)<0.001);
-    assert.match(await live.locator("output").innerText(),new RegExp(strength+"% · "+(3*strength)+" / 300 repeats"));
+    assert.equal(await live.locator("output").innerText(),strength+"%");
+    assert.equal(await live.locator(".balance-repeat-total strong").innerText(),(3*strength)+" / 300");
   }
   await live.getByRole("slider",{name:"Repetition Strength",exact:true}).focus();
   await page.keyboard.press("Home");
@@ -57,6 +59,8 @@ const server=http.createServer((req,res)=>{if(req.url==="/"){res.setHeader("Cont
   assert.equal(await preview.locator(".balance-stack-row:visible").count(),3);
   assert.ok(await preview.locator(".balance-stack-row[data-tag=feral] .balance-stack-added").isVisible());
   assert.match(await preview.locator(".balance-exposure-totals").innerText(),/Training exposures per epoch/);
+  assert.equal(await preview.locator(".balance-preview-slider output").first().innerText(),"100%");
+  assert.equal(await preview.locator(".balance-repeat-total strong").innerText(),"300 / 300");
   assert.match(await dialog.locator(".balance-caption-panel").innerText(),/Traditional repetition[\s\S]*Targeted repetition[\s\S]*Resulting additional caption exposures/);
   await dialog.getByRole("combobox",{name:"Preview epoch"}).selectOption("2");
   assert.equal(await dialog.getByRole("combobox",{name:"Preview epoch"}).inputValue(),"2");
@@ -64,6 +68,7 @@ const server=http.createServer((req,res)=>{if(req.url==="/"){res.setHeader("Cont
   await page.keyboard.press("Home");
   await page.waitForFunction(()=>document.querySelector(".balance-exposure-panel:not(.balance-config-panel) .balance-preview-slider output")?.textContent.startsWith("0%")&&!Array.from(document.querySelectorAll(".balance-footer button")).find(b=>b.textContent==="Apply").disabled);
   assert.match(await preview.locator(".balance-exposure-totals").innerText(),/300[\s\S]*\+0%/);
+  assert.equal(await preview.locator(".balance-repeat-total strong").innerText(),"0 / 300");
   // The real preview UI must request only one sample initially and only
   // request another after a click. CPU integration tests cover actual image transforms.
   await page.evaluate(()=>{

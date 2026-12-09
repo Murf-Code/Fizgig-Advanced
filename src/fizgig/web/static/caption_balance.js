@@ -216,14 +216,11 @@ const CaptionBalance=(()=>{
       }
     }
     const vocabulary=()=>new Set(c.items().flatMap(it=>c.tags(it).map(norm)));
-    const repeatOutputs=[];
-    let livePlan=null;
-    const repeatLabel=(percent,allocated,maximum)=>percent+"% · "+fmt(allocated)+" / "+fmt(maximum)+" repeats";
+
     function slider(label,prop){
       const val=e("output",{text:s[prop]+"%"});
-      if(prop==="rep")repeatOutputs.push(val);
       const r=e("input",{type:"range",min:"0",max:"100",value:String(s[prop]),"aria-label":label});
-      r.addEventListener("input",()=>{s[prop]=Number(r.value);val.textContent=prop==="rep"&&livePlan?repeatLabel(s.rep,livePlan.candidateCount?Math.floor(livePlan.maximumBudget*s.rep/100):0,livePlan.maximumBudget):r.value+"%";invalidate();});
+      r.addEventListener("input",()=>{s[prop]=Number(r.value);val.textContent=r.value+"%";invalidate();});
       return e("div",{class:"balance-slider balance-preview-slider"},e("div",{class:"balance-line"},e("strong",{text:label}),val),r,e("div",{class:"balance-scale-axis"},e("span",{text:"Off"}),e("span",{text:"Moderate"}),e("span",{text:"Maximum"})));
     }
     function addTag(mode){
@@ -270,12 +267,12 @@ const CaptionBalance=(()=>{
       for(const [i,node] of ordered.entries())if(host.children[i]!==node)host.insertBefore(node,host.children[i]||null);
       if(!ordered.length)host.append(e("p",{class:"balance-muted",text:"No tags to display."}));
     }
+    function repeatMetric(value){return e("div",{class:"balance-repeat-total"},e("span",{class:"balance-muted",text:"Additional repeats"}),e("strong",{text:value}));}
     function drawTotals(host,plan){
       const pct=plan.baseline?100*plan.allocated/plan.baseline:0;
-      const values=[fmt(plan.baseline+plan.allocated),"+"+pct.toFixed(1).replace(/\.0$/,"")+"%"];
-      if(host.children.length!==2)host.replaceChildren(metric("Training exposures per epoch",values[0]),metric("Additional workload",values[1]));
+      const values=[fmt(plan.baseline+plan.allocated),"+"+pct.toFixed(1).replace(/\.0$/,"")+"%",fmt(plan.allocated)+" / "+fmt(plan.maximumBudget)];
+      if(host.children.length!==3)host.replaceChildren(metric("Training exposures per epoch",values[0]),metric("Additional workload",values[1]),repeatMetric(values[2]));
       else for(const [i,v] of values.entries())host.children[i].querySelector("strong").textContent=v;
-      for(const val of repeatOutputs)val.textContent=repeatLabel(s.rep,plan.allocated,plan.maximumBudget);
     }
     function drawOther(details,summary,graph,view){
       details.hidden=!view.others.length;
@@ -306,7 +303,6 @@ const CaptionBalance=(()=>{
             current.terminate();liveWorker=null;
             if(data.error)return fail(data.error);
             if(!c.valid()||signature!==c.signature())return fail("Dataset changed. Reopen Dataset Balance.");
-            livePlan=data.plan;
             const view=exposureView(data.plan,data.schedule,opts,1,data.axisMax);
             drawExposure(liveGraph,view);drawOther(liveOther,liveOtherSummary,liveOtherGraph,view);drawTotals(liveTotals,data.plan);
             liveGraph.classList.remove("balance-graph-pending");
@@ -449,9 +445,9 @@ const CaptionBalance=(()=>{
           const pct=plan.baseline?100*plan.allocated/plan.baseline:0;
           const metric=(label,value)=>e("div",{},e("span",{class:"balance-muted",text:label}),e("strong",{text:value}));
           function strengthControl(label,prop){
-            const value=e("output",{text:prop==="rep"?repeatLabel(s.rep,plan.allocated,plan.maximumBudget):s[prop]+"%"});
+            const value=e("output",{text:s[prop]+"%"});
             const r=e("input",{type:"range",min:"0",max:"100",value:String(s[prop]),"aria-label":label+" preview"});
-            r.addEventListener("input",()=>{value.textContent=prop==="rep"?repeatLabel(Number(r.value),plan.candidateCount?Math.floor(plan.maximumBudget*Number(r.value)/100):0,plan.maximumBudget):r.value+"%";prepareBtn.disabled=true;result=null;});
+            r.addEventListener("input",()=>{value.textContent=r.value+"%";prepareBtn.disabled=true;result=null;});
             r.addEventListener("change",()=>{
               s[prop]=Number(r.value);
               const original=config.querySelector('input[aria-label="'+label+'"]');
@@ -469,7 +465,7 @@ const CaptionBalance=(()=>{
               e("span",{},e("i",{class:"original"}),"Original exposure"),e("span",{},e("i",{class:"added"}),"Targeted repeats"),
               e("span",{},e("i",{class:"omitted"}),"Suppressed occurrences")),
             other,e("div",{class:"balance-chart-divider"}),
-            e("div",{class:"balance-exposure-totals"},metric("Training exposures per epoch",fmt(total)),metric("Additional workload","+"+pct.toFixed(1).replace(/\.0$/,"")+"%")),
+            e("div",{class:"balance-exposure-totals"},metric("Training exposures per epoch",fmt(total)),metric("Additional workload","+"+pct.toFixed(1).replace(/\.0$/,"")+"%"),repeatMetric(fmt(plan.allocated)+" / "+fmt(plan.maximumBudget))),
             e("p",{class:"balance-muted",text:fmt(plan.baseline)+" originals · "+fmt(plan.allocated)+" repeats · "+fmt(slots)+" caption slots · "+fmt(plan.unused)+" unused repeats · maximum based on "+(plan.referenceTag||"highest tag count")+". Counts are planned, not learned strength."}));
           const tagChips=(caption,baseTags=null)=>{
             const container=e("div",{class:"balance-caption-tags"}),tags=captionTags(caption),present=new Set(tags.map(norm));
