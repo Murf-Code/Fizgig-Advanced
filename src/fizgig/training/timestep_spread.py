@@ -75,7 +75,7 @@ def even(u, preset="default"):
 # bucket; a real run may mix different aspect ratios, sizes and stages.
 def preview_spec(family, bucket_step=16, window=True, finetune_label=""):
     """JSON-safe sampler description for the live, read-only Timestep Map."""
-    fixed = {"anima": 1.0, "zimage": 3.0, "zimage_base": 3.0, "flux3": 6.93}
+    fixed = {"anima": 1.0, "anima_29b": 1.0, "zimage": 3.0, "zimage_base": 3.0, "flux3": 6.93}
     dynamic = {"krea2": (6400, 1.15), "klein": (4096, 1.15),
                "qwen_image21": (8192, 0.9)}
     spec = {"family": family, "window": bool(window), "bucket_step": int(bucket_step),
