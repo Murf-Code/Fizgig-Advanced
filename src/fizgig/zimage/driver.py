@@ -159,15 +159,62 @@ class ZImageDriver(FamilyDriver):
         s = P.DEFAULT_SHIFT * s / (1 + (P.DEFAULT_SHIFT - 1) * s)
         return min_t + (max_t - min_t) * s
 
+    @staticmethod
+    def _rows(x):
+        """Single still: (B,C,H,W) -> original patch rows (tokens,4,C)."""
+        _, c, h, w = x.shape
+        return x[0].reshape(c, h // 2, 2, w // 2, 2).permute(1, 3, 2, 4, 0).reshape(-1, 4, c)
+
+    def _kept_loss(self, dit, xt, target, sig, cap, loss_mask, selection, prior, frac, generator):
+        import logging
+        from fizgig.families.thinning import select_tokens
+        # Caption and image padding are multiples of 32; round kept image rows
+        # independently so retained-token savings survive the model's repadding.
+        keep, total = select_tokens(selection.to(xt.device), 2, 0, generator, frac)
+        steps = self._background_steps = getattr(self, "_background_steps", 0) + 1
+        if steps in (1, 10) or steps % 100 == 0:
+            logging.getLogger(__name__).info("[masks] Z-Image background kept %.0f%%, step %d: %d/%d image tokens",
+                frac * 100, steps, total if keep is None else keep.numel(), total)
+        if keep is None:
+            return None
+        tgt = self._rows(target).index_select(0, keep)
+        w = self._rows(loss_mask.float().to(xt.device)).index_select(0, keep)[..., 0].reshape(1, -1)
+        t = (1.0 - sig).to(xt.device, torch.float32)
+
+        def run():
+            rows = dit([xt[0].unsqueeze(1).to(DTYPE)], t, [cap.to(xt.device, DTYPE)], token_keep=keep)
+            # Z-Image predicts x0 - noise, unlike the training target.
+            return -rows.float().reshape_as(tgt)
+
+        base = prior_base(prior, loss_mask, run)
+        pred = run()
+        loss = weighted_loss((pred - tgt).square().mean(-1).reshape(1, -1), w)
+        if base is not None:
+            loss = with_prior(loss, prior, base, (pred - base).square().mean(-1).reshape(1, -1), w)
+        return loss, {"t": float(sig.mean())}
+
     # ---- training -------------------------------------------------------------------------------
     def training_loss(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, refs=None, diff_ref=None,
-                      diff_weight=0.0, loss_mask=None, prior=None):
+                      diff_weight=0.0, loss_mask=None, prior=None, thinning_mask=None):
+        from fizgig.families.thinning import parse_background_kept
+        frac = parse_background_kept(getattr(self, "options", {}).get("background_kept"))
+        thin = frac < 1 and torch.is_grad_enabled()
+        if thin and (latents.shape[0] != 1 or refs or diff_ref is not None or diff_weight):
+            raise ValueError("Z-Image background thinning requires one unpaired training image.")
         x0 = latents.float()
         n = x0.shape[0]
         sig = self._sample_sigma(n, generator, min_t, max_t, self.timestep_spread).to(x0.device)
         noise = torch.randn(x0.shape, generator=generator).to(x0.device)
         sb = sig.view(-1, 1, 1, 1)
         xt = (1 - sb) * x0 + sb * noise
+        if thin and loss_mask is not None:
+            if cond.get("mask") is not None:
+                raise ValueError("Z-Image background thinning requires a plain caption, not prompt travel.")
+            selection = loss_mask if thinning_mask is None else thinning_mask
+            result = self._kept_loss(dit, xt, noise - x0, sig, _cap(cond)[0], loss_mask,
+                                     selection, prior, frac, generator)
+            if result is not None:
+                return result
         base = prior_base(prior, loss_mask, lambda: self._velocity(dit, xt, sig, [_cap(cond, i) for i in range(n)]))
         pred = self._velocity(dit, xt, sig, [_cap(cond, i) for i in range(n)])
         target = noise - x0
@@ -196,6 +243,13 @@ class ZImageDriver(FamilyDriver):
     def training_loss_batch(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, loss_mask=None):
         """Batch Size above 1: each picture's sigma and noise drawn as training_loss draws them, picture by picture,
         one DiT call over the list of captions; the MSE (and a mask's per-picture weights) is the pictures' mean."""
+        from fizgig.families.thinning import parse_background_kept
+        if parse_background_kept(getattr(self, "options", {}).get("background_kept")) < 1 and torch.is_grad_enabled():
+            if latents.shape[0] != 1:
+                raise ValueError("Z-Image background thinning requires training batch size 1.")
+            loss, info = self.training_loss(dit, latents, cond["items"][0], generator,
+                                            min_t=min_t, max_t=max_t, loss_mask=loss_mask)
+            return loss, {**info, "per": loss.reshape(1), "ts": [info["t"]]}
         x0 = latents.float()
         sigs, noises = [], []
         for i in range(x0.shape[0]):
