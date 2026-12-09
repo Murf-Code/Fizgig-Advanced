@@ -249,11 +249,14 @@ class MOSSImageDiT(nn.Module):
         dt = lin.weight.dtype
         return dt if dt.is_floating_point else torch.bfloat16
 
-    def forward(self, hidden_states, timestep, encoder_hidden_states, encoder_attention_mask=None, skip_layers=()):
+    def forward(self, hidden_states, timestep, encoder_hidden_states, encoder_attention_mask=None, skip_layers=(), token_keep=None):
         """hidden_states [B, 128, h, w] (normalised packed latents), timestep [B] or scalar on the reference's
         0-1000 scale (1000 * sigma), encoder_hidden_states [B, L, 4096], mask [B, L] (True = real token; padded tokens
         are dropped, as the reference does). skip_layers: block indices left out (the negative branch's layer 22).
-        Returns the velocity [B, 128, h, w]."""
+        Returns the velocity [B, 128, h, w]. With token_keep, returns [1, k, C] at the original positions.
+        Kept-token forwarding adapted from upstream Fizgig 6366cd07 (Apache-2.0)."""
+        if token_keep is not None and hidden_states.shape[0] != 1:
+            raise ValueError("Kept-token forward requires one image.")
         skip = frozenset(skip_layers or ())
         batch, _, height, width = hidden_states.shape
         mask = encoder_attention_mask
@@ -279,6 +282,10 @@ class MOSSImageDiT(nn.Module):
             video = self.video_embedder(video.to(self._io_dtype(self.video_embedder)).contiguous())
             rope = self.rope(height, width, context.shape[1], hidden_states.device).to(video.dtype)
             text = self.text_embedder(context, rope[:, height * width:])
+            if token_keep is not None:
+                keep = token_keep.to(video.device)
+                video = video.index_select(1, keep)
+                rope = torch.cat((rope[:, :height * width].index_select(1, keep), rope[:, height * width:]), 1)
             x = torch.cat((video, text), 1)
             attn_probe.layout((0, video.shape[1]), video.shape[1], x.shape[1])
             m = mod[index:index + 1]
@@ -296,9 +303,11 @@ class MOSSImageDiT(nn.Module):
                     offloader.wait_for_block(i)  # skipped blocks still advance residency
                 if self.blocks_to_swap:
                     self.offloader.submit_move_blocks_forward(layers, i)
-            x = self.final_norm_video(x[:, :height * width].to(self.final_norm_video.weight.dtype))
+            x = self.final_norm_video(x[:, :video.shape[1]].to(self.final_norm_video.weight.dtype))
             x = x * (1 + head[index:index + 1, 1, None]) + head[index:index + 1, 0, None]
             x = self.final_linear_video(x.to(self._io_dtype(self.final_linear_video)))
+            if token_keep is not None:
+                return x
             outputs.append(x.transpose(1, 2).reshape(1, -1, height, width))
         return torch.cat(outputs)
 
