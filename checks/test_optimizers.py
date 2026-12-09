@@ -284,13 +284,15 @@ def test_prodigy_steps_adapt_d_and_steplog_records_effective_lr(tmp_path):
     assert data["points"][-1][3] == pytest.approx(lrs[-1], rel=1e-3)
 
 
-def test_fallback_to_adamw_clamps_high_lr(caplog):
+def test_unknown_optimizer_at_high_lr_fails_closed(monkeypatch):
     p = [nn.Parameter(torch.randn(4, 4))]
-    with caplog.at_level(logging.WARNING):
-        opt, label = create_optimizer("nonexistent_optimizer", p, 1.0)
-    assert label == "adamw (fallback)"
-    assert opt.param_groups[0]["lr"] == pytest.approx(1e-4)
-    assert "clamped from 1" in caplog.text
+    before = p[0].detach().clone()
+    def forbidden(*args, **kwargs):
+        pytest.fail("unknown optimizer must never substitute AdamW, even at a clamped rate")
+    monkeypatch.setattr(torch.optim, "AdamW", forbidden)
+    with pytest.raises(ValueError, match="could not create nonexistent_optimizer"):
+        create_optimizer("nonexistent_optimizer", p, 1.0)
+    assert torch.equal(p[0], before)
 
 
 def test_non_prodigy_and_non_muon_strip_foreign_kwargs():
