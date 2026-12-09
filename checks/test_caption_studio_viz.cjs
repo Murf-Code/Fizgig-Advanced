@@ -951,6 +951,26 @@ for(const fit of [.2,.35,.7,1,1.6]){
   assert.equal(Viz.coverZoomOpacity(next.end,fit,true),1);
 }
 console.log("Consistent zoom-gated image previews and opacity fade passed");
+for(const fit of [.2,.35,.7,1,1.6]){
+  const {start,end}=Viz.coverZoomLevels(fit);
+  assert.deepEqual(Viz.nebulaStyle(start,fit),{intensity:1,contours:1});
+  assert.deepEqual(Viz.nebulaStyle(end,fit),{intensity:.25,contours:.25});
+  assert.deepEqual(Viz.nebulaStyle(start,fit,true),{intensity:.15,contours:.25});
+  let previous=1;
+  for(let i=0;i<=100;i++){
+    const style=Viz.nebulaStyle(start+(end-start)*i/100,fit);
+    assert.ok(style.intensity<=previous+1e-9&&style.intensity>=.25);
+    previous=style.intensity;
+  }
+}
+const nebulaAnchor={x:400,y:300},nebulaPoint={x:560,y:190};
+for(const factor of [1,1.1,1.25,1.45]){
+  const expanded={x:nebulaAnchor.x+(nebulaPoint.x-nebulaAnchor.x)*factor,
+    y:nebulaAnchor.y+(nebulaPoint.y-nebulaAnchor.y)*factor};
+  const fixed=Viz.nebulaFocusPoint(expanded,nebulaAnchor,factor);
+  assert.ok(Math.hypot(fixed.x-nebulaPoint.x,fixed.y-nebulaPoint.y)<1e-9);
+}
+console.log("Nebula intensity and fixed-layout texture coordinates passed");
 
 assert.equal(Viz.coverResolution(80),128);
 assert.equal(Viz.coverResolution(180),256);

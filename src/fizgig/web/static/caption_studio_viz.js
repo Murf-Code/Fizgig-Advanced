@@ -1172,6 +1172,18 @@ const CaptionStudioViz = (() => {
     const t=Math.max(0,Math.min(1,(zoom-start)/(end-start)));
     return t*t*(3-2*t);
   }
+  // Keep the overview's existing nebula strength. As image previews
+  // appear, fade the fill and soften the contours independently.
+  function nebulaStyle(zoom,overview,focused=false){
+    if(focused)return {intensity:.15,contours:.25};
+    const fade=coverZoomOpacity(zoom,overview);
+    return {intensity:1-.75*fade,contours:1-.75*fade};
+  }
+  // Express a focused field in fixed-layout coordinates so changing
+  // camera zoom only scales its cached texture, not its density grid.
+  function nebulaFocusPoint(point,anchor,factor){
+    return {x:anchor.x+(point.x-anchor.x)/factor,y:anchor.y+(point.y-anchor.y)/factor};
+  }
   // The overview uses the actual graph disks, not a second layout.
   // The padded convex envelope is intentionally lightweight and only
   // updated when the underlying positions change.
@@ -1443,7 +1455,24 @@ const CaptionStudioViz = (() => {
       const field=original.length===c.tags.length?c:auraDensity(original,maxCount);
       auraStates.set(c.id,{nodes:original,field,update:auraCache(field,original,maxCount)});
     }
-    let mergedPaint=null,mergedInputs=null,colorProbe=null,mergedAt=-Infinity;
+    const overviewAuraPaint={},focusAuraPaint={};
+    let focusAuraStates=new Map(),focusAuraKey=null,colorProbe=null;
+    function focusedAuraGroups(){
+      const key=JSON.stringify([picked,[...focusedTags]]);
+      if(key===focusAuraKey)return focusAuraStates;
+      focusAuraKey=key;focusAuraStates=new Map();
+      // A selection uses only the displayed neighbors, never hidden
+      // communities. Same-hue peers share a faint background pigment.
+      for(const tag of focusedTags){
+        const n=at.get(tag);if(!n)continue;
+        const hue=tagHueKey(n.color);
+        if(!focusAuraStates.has(hue))focusAuraStates.set(hue,{nodes:[]});
+        focusAuraStates.get(hue).nodes.push(n);
+      }
+      focusAuraPaint.inputs=null;focusAuraPaint.paint=null;
+      focusAuraPaint.at=-Infinity;
+      return focusAuraStates;
+    }
     function pigmentRGB(color){
       if(!colorProbe){
         const probe=document.createElement("canvas");probe.width=probe.height=1;
@@ -1454,13 +1483,13 @@ const CaptionStudioViz = (() => {
       colorProbe.fillRect(0,0,1,1);
       return Array.from(colorProbe.getImageData(0,0,1,1).data.slice(0,3));
     }
-    function mergedAuraPaint(regions,now,moving){
-      if(mergedInputs&&regions.length===mergedInputs.length&&regions.every((r,i)=>
-        r.field===mergedInputs[i].field&&r.color===mergedInputs[i].color))return mergedPaint;
-      if(mergedPaint&&moving&&now-mergedAt<500)return mergedPaint;
-      mergedAt=now;
-      mergedInputs=regions.map(({field,color})=>({field,color}));
-      mergedPaint=mergeAuraFields(regions.map(({state,field,color})=>{
+    function mergedAuraPaint(regions,now,moving,cache){
+      if(cache.inputs&&regions.length===cache.inputs.length&&regions.every((r,i)=>
+        r.field===cache.inputs[i].field&&r.color===cache.inputs[i].color))return cache.paint;
+      if(cache.paint&&moving&&now-cache.at<500)return cache.paint;
+      cache.at=now;
+      cache.inputs=regions.map(({field,color})=>({field,color}));
+      cache.paint=mergeAuraFields(regions.map(({state,field,color})=>{
         if(state.rgbColor!==color){state.rgbColor=color;state.rgb=pigmentRGB(color);}
         return {density:field.density,rgb:state.rgb};
       })).map(surface=>{
@@ -1490,7 +1519,7 @@ const CaptionStudioViz = (() => {
         });
         return {surface,texture,strokes};
       }).filter(Boolean);
-      return mergedPaint;
+      return cache.paint;
     }
     function drawStrands(){
       const width=svg.clientWidth,height=svg.clientHeight;
@@ -1503,28 +1532,39 @@ const CaptionStudioViz = (() => {
       ctx.setTransform(scale,0,0,scale,w/2-(500+pan.x)*scale,h/2-(350+pan.y)*scale);
       if(atlasOpacity>=.999)return;
       // Auras join into a single density body, like liquid droplets.
-      if(!picked&&prefs.celestial){
+      if(prefs.celestial){
+        const style=nebulaStyle(zoom,overviewZoom,!!picked);
         const moving=!!((drag?.kind==="node"&&drag.moved)||settling||focusMotion);
         const now=performance.now(),regions=[];
-        for(const c of atlas.clusters){
-          if(c.unmapped)continue;
-          const anchor=visual.get(c.tags[0]),state=auraStates.get(c.id);
-          if(!anchor||!state)continue;
-          const rows=state.nodes.map(n=>({tag:n.tag,count:n.count,...position(n)}));
-          state.field=state.update(rows,now,moving);
-          if(!state.color)state.color=getComputedStyle(anchor.halo).fill;
+        const anchor=picked&&at.get(picked)?position(at.get(picked)):null;
+        const factor=anchor?focusSpacingFactor(zoom,overviewZoom):1;
+        const states=anchor?focusedAuraGroups():auraStates;
+        for(const state of states.values()){
+          const visualAnchor=visual.get(state.nodes[0]?.tag);
+          if(!visualAnchor||!state.nodes.length)continue;
+          const rows=state.nodes.map(n=>{
+            const p=position(n);
+            return {tag:n.tag,count:n.count,...(anchor?nebulaFocusPoint(p,anchor,factor):p)};
+          });
+          if(!state.update){
+            state.field=auraDensity(rows,maxCount);
+            state.update=auraCache(state.field,rows,maxCount);
+          }else state.field=state.update(rows,now,moving);
+          if(!state.color)state.color=getComputedStyle(visualAnchor.halo).fill;
           regions.push({state,field:state.field,color:state.color});
         }
-        const surfaces=mergedAuraPaint(regions,now,moving);
+        const surfaces=mergedAuraPaint(regions,now,moving,anchor?focusAuraPaint:overviewAuraPaint);
         ctx.save();
+        if(anchor)ctx.setTransform(scale*factor,0,0,scale*factor,
+          w/2-(500+pan.x+anchor.x*(factor-1))*scale,
+          h/2-(350+pan.y+anchor.y*(factor-1))*scale);
         ctx.globalCompositeOperation="source-over";
-        ctx.globalAlpha=.30;ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality="medium";
+        ctx.globalAlpha=.30*style.intensity;ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality="medium";
         for(const {surface:d,texture} of surfaces)
           ctx.drawImage(texture,d.left-d.step/2,d.top-d.step/2,d.nx*d.step,d.ny*d.step);
-        ctx.restore();
-        ctx.lineWidth=ratio/scale;
+        ctx.lineWidth=ratio/(scale*factor);
         for(const {strokes} of surfaces)strokes.forEach((batches,i)=>{
-          ctx.globalAlpha=.19+i*.085;
+          ctx.globalAlpha=(.19+i*.085)*style.intensity*style.contours;
           for(const batch of batches){
             ctx.strokeStyle=batch.color;
             if(batch.path){ctx.stroke(batch.path);continue;}
@@ -1533,6 +1573,7 @@ const CaptionStudioViz = (() => {
             ctx.stroke();
           }
         });
+        ctx.restore();
       }
     }
     function paintFocusEdges(){
@@ -2454,7 +2495,10 @@ const CaptionStudioViz = (() => {
       if(scale>0){typeScale=Math.max(.8,Math.min(1.7,1/scale));updateGeometry();}
     });
     resize.observe(stage);
-    const theme=new MutationObserver(()=>{for(const state of auraStates.values())state.color=null;drawStrands();});
+    const theme=new MutationObserver(()=>{
+      for(const state of [...auraStates.values(),...focusAuraStates.values()])state.color=null;
+      drawStrands();
+    });
     theme.observe(document.documentElement,{attributes:true,attributeFilter:["class","data-theme","style"]});
     stage.dispose=()=>{disposed=true;stopCoverTimer();document.removeEventListener?.("visibilitychange",visibilityChanged);
       media?.removeEventListener?.("change",visibilityChanged);removeCollection(false);resize.disconnect();theme.disconnect();
@@ -2521,7 +2565,7 @@ const CaptionStudioViz = (() => {
     return stage;
   }
 
-  return Object.freeze({buildGraph,waterfall,constellation,colorForTag,setTagbenchPalette,tagbenchModel,tagbenchWaterfall,tagbenchConstellation,waterfallScale,waterfallColumns,constellationPrefs,elasticOffset,constellationAtlas,summarizeAtlasLoss,lossTone,captionWarnings,tagDirection,tagArrow,tagHueKey,bundledEdgeRoute,routeArrow,focusedLineStyle,auraDensity,auraCache,auraPaintAlpha,mergeAuraFields,coverZoomLevels,coverZoomOpacity,countRadius,communityEnvelope,overviewBlend,coverResolution,coverLabelLines,coverSlideClock,scopedCoverSamples,focusSpacingFactor,focusSpreadOffset,separateFocusPeers,focusLayoutOffsets,scaleFocusLayout,focusSpreadSpring});
+  return Object.freeze({buildGraph,waterfall,constellation,colorForTag,setTagbenchPalette,tagbenchModel,tagbenchWaterfall,tagbenchConstellation,waterfallScale,waterfallColumns,constellationPrefs,elasticOffset,constellationAtlas,summarizeAtlasLoss,lossTone,captionWarnings,tagDirection,tagArrow,tagHueKey,bundledEdgeRoute,routeArrow,focusedLineStyle,auraDensity,auraCache,auraPaintAlpha,mergeAuraFields,coverZoomLevels,coverZoomOpacity,nebulaStyle,nebulaFocusPoint,countRadius,communityEnvelope,overviewBlend,coverResolution,coverLabelLines,coverSlideClock,scopedCoverSamples,focusSpacingFactor,focusSpreadOffset,separateFocusPeers,focusLayoutOffsets,scaleFocusLayout,focusSpreadSpring});
 })();
 // A classic WebWorker can import this existing pure graph implementation
 // without maintaining a second constellation algorithm.
