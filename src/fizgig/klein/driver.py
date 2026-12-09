@@ -273,15 +273,14 @@ class KleinDriver(FamilyDriver):
                             loss_mask=loss_mask, prior=prior, **extra)
         return loss, {"t": float(t.mean())}
 
-    def training_loss_batch(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, loss_mask=None):
+    def training_loss_batch(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, loss_mask=None,
+                            thinning_mask=None):
         """Batch Size above 1: each picture's noise and t drawn as training_loss draws them, picture by picture, then
         one loss_at over the batch (its MSE, and a mask's per-picture weights, are the pictures' mean)."""
-        from fizgig.families.thinning import parse_background_kept
+        from fizgig.families.thinning import parse_background_kept, thinned_batch_loss
         if parse_background_kept(getattr(self, "options", {}).get("background_kept")) < 1 and torch.is_grad_enabled():
-            if latents.shape[0] != 1:
-                raise ValueError("Klein background thinning requires training batch size 1.")
-            loss, info = self.training_loss(dit, latents, cond, generator, min_t=min_t, max_t=max_t, loss_mask=loss_mask)
-            return loss, {**info, "per": loss.reshape(1), "ts": [info["t"]]}
+            return thinned_batch_loss(self, dit, latents, cond, generator, min_t=min_t, max_t=max_t,
+                                      loss_mask=loss_mask, thinning_mask=thinning_mask)
         h, w = latents.shape[-2:]
         noises, ts = [], []
         for i in range(latents.shape[0]):

@@ -275,18 +275,14 @@ class QwenImage21Driver(FamilyDriver):
         return {"hidden_states": torch.stack([torch.cat([h, h.new_zeros(L - h.shape[0], h.shape[1])]) for h in hs]),
                 "mask": torch.stack([torch.arange(L, device=h.device) < h.shape[0] for h in hs])}
 
-    def training_loss_batch(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, loss_mask=None):
+    def training_loss_batch(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, loss_mask=None,
+                            thinning_mask=None):
         """Batch Size above 1: each picture's noise and t drawn as training_loss draws them, picture by picture, one
         DiT call over the padded captions; the MSE (and a mask's per-picture weights) is the pictures' mean."""
-        from fizgig.families.thinning import parse_background_kept
+        from fizgig.families.thinning import parse_background_kept, thinned_batch_loss
         if parse_background_kept(getattr(self, "options", {}).get("background_kept")) < 1 and torch.is_grad_enabled():
-            if latents.shape[0] != 1:
-                raise ValueError("Qwen background thinning requires training batch size 1.")
-            # Remove batch-only text padding to match the single-picture training path.
-            text = cond["hidden_states"][:, cond["mask"][0].bool()]
-            loss, info = self.training_loss(dit, latents, {"hidden_states": text}, generator,
-                                            min_t=min_t, max_t=max_t, loss_mask=loss_mask)
-            return loss, {**info, "per": loss.reshape(1), "ts": [info["t"]]}
+            return thinned_batch_loss(self, dit, latents, cond, generator, min_t=min_t, max_t=max_t,
+                                      loss_mask=loss_mask, thinning_mask=thinning_mask)
         device = latents.device
         h, w = latents.shape[-2:]
         n = h * w

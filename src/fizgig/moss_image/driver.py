@@ -357,19 +357,17 @@ class MOSSImageDriver(FamilyDriver):
         padding, no attention mask, each picture's pass exactly its batch-1 pass."""
         return {"items": conds}
 
-    def training_loss_batch(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, loss_mask=None):
+    def training_loss_batch(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, loss_mask=None,
+                            thinning_mask=None):
         """Batch Size above 1: each picture's noise and t drawn as training_loss draws them, picture by picture, then
         each picture through the DiT alone (its own caption length, no padding or mask) and ONE backward over the
         pictures' mean MSE (a mask weighs each picture on its own). OneTrainer's MOSS forward loops the same way; with
         a padded batch the masked attention fell back to PyTorch's slow kernel and every picture paid for the longest
         caption (#221)."""
-        from fizgig.families.thinning import parse_background_kept
-        if parse_background_kept(self.options.get("background_kept")) < 1 and torch.is_grad_enabled():
-            if latents.shape[0] != 1:
-                raise ValueError("MOSS-Image background thinning requires training batch size 1.")
-            loss, info = self.training_loss(dit, latents, cond["items"][0], generator,
-                                           min_t=min_t, max_t=max_t, loss_mask=loss_mask)
-            return loss, {**info, "per": loss.reshape(1), "ts": [info["t"]]}
+        from fizgig.families.thinning import parse_background_kept, thinned_batch_loss
+        if parse_background_kept(getattr(self, "options", {}).get("background_kept")) < 1 and torch.is_grad_enabled():
+            return thinned_batch_loss(self, dit, latents, cond, generator, min_t=min_t, max_t=max_t,
+                                      loss_mask=loss_mask, thinning_mask=thinning_mask)
         x0 = latents.float()
         mu = self._t_mu()
         noises, ts = [], []

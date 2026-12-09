@@ -397,15 +397,14 @@ class MiniMaxH3ImageDriver(FamilyDriver):
             return None
         return {"items": conds}
 
-    def training_loss_batch(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, loss_mask=None):
+    def training_loss_batch(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, loss_mask=None,
+                            thinning_mask=None):
         """Each picture's level and noise drawn as training_loss draws them, picture by picture, then one
         forward_packed (each picture through its own head); the loss is the pictures' mean."""
-        from fizgig.families.thinning import parse_background_kept
+        from fizgig.families.thinning import parse_background_kept, thinned_batch_loss
         if parse_background_kept(getattr(self, "options", {}).get("background_kept")) < 1 and torch.is_grad_enabled():
-            if latents.shape[0] != 1:
-                raise ValueError("MiniMax H3 Image background thinning requires training batch size 1.")
-            loss, info = self.training_loss(dit, latents, cond["items"][0], generator, min_t=min_t, max_t=max_t, loss_mask=loss_mask)
-            return loss, {**info, "per": loss.reshape(1), "ts": [info["t"]]}
+            return thinned_batch_loss(self, dit, latents, cond, generator, min_t=min_t, max_t=max_t,
+                                      loss_mask=loss_mask, thinning_mask=thinning_mask)
         items, parts = [], []
         for i, c in enumerate(cond["items"]):
             x0, noise, s = self._noised(latents[i:i + 1], generator, min_t, max_t)

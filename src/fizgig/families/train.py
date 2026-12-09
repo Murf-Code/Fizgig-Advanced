@@ -1720,7 +1720,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 (("", "standard", "global_replay", "selective_global_replay", "selective_global_replay_h2d")
                  if desc.key == "krea2" else ("", "standard"))):
         mode = "LoRA" if desc.key == "krea2" else "Standard LoRA"
-        batch_label = "fixed batch size" if desc.key == "krea2" else "fixed Batch Size 1"
+        batch_label = "fixed batch size"
         raise RuntimeError(f"Background thinning needs masked {desc.display_name} {mode}, {batch_label}, "
                            "without Face Boost, DOP, shared training or slider data. Choose All to use these settings.")
     driver = desc.load_driver()
@@ -2144,6 +2144,13 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             if uncond is not None and random.Random((global_step * 7919 + 17) * 31 + i).random() < caption_dropout:
                 c = {**c, **{k: v.to(device) for k, v in uncond.items()}}
             conds.append(c)
+        # Preserve original conditioning and picture order for variable-token
+        # thinning. Krea 2 has its own packed batch/replay implementation.
+        if background_kept < 1 and desc.key != "krea2":
+            from fizgig.families.thinning import thinned_batch_loss
+            return thinned_batch_loss(driver, dit, latents, {"items": conds}, gen,
+                                      min_t=min_timestep, max_t=max_timestep,
+                                      loss_mask=_loss_mask(batch), thinning_mask=batch.get("loss_mask"))
         groups, whole = [], driver.stack_conds(conds)
         if whole is not None:
             groups = [(list(range(n)), whole)]
@@ -2264,10 +2271,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             if _header.get("architecture") == state_arch or (desc.resumes_untagged_states and
                                                              "architecture" not in _header):
                 _reg_meta = _header
-    if background_kept < 1 and bsz != 1 and desc.key != "krea2":
-        raise RuntimeError("Background thinning needs fixed Batch Size 1; choose All to use a larger batch.")
     if background_kept < 1:
         logger.info(f"[masks] background thinning: keeping {background_kept:.0%} of non-border background")
+        if bsz > 1 and desc.key != "krea2":
+            logger.info("[masks] variable-token batch: individual forwards, shared weighted backward and optimizer update")
     _reg_staged = bool(stage_dataset_config and not slider and not finetune and share_worker is None)
     _reg_mode = _reg_resume.prepare(group, reg_per_epoch, _reg_meta, bsz, staged=_reg_staged, log=logger.info)
     _reg_capped = bool(_reg_resume.capped(group, reg_per_epoch))

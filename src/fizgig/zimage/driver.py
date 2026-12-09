@@ -240,16 +240,14 @@ class ZImageDriver(FamilyDriver):
         lengths (_velocity), so a batch never pads one."""
         return {"items": conds}
 
-    def training_loss_batch(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, loss_mask=None):
+    def training_loss_batch(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, loss_mask=None,
+                            thinning_mask=None):
         """Batch Size above 1: each picture's sigma and noise drawn as training_loss draws them, picture by picture,
         one DiT call over the list of captions; the MSE (and a mask's per-picture weights) is the pictures' mean."""
-        from fizgig.families.thinning import parse_background_kept
+        from fizgig.families.thinning import parse_background_kept, thinned_batch_loss
         if parse_background_kept(getattr(self, "options", {}).get("background_kept")) < 1 and torch.is_grad_enabled():
-            if latents.shape[0] != 1:
-                raise ValueError("Z-Image background thinning requires training batch size 1.")
-            loss, info = self.training_loss(dit, latents, cond["items"][0], generator,
-                                            min_t=min_t, max_t=max_t, loss_mask=loss_mask)
-            return loss, {**info, "per": loss.reshape(1), "ts": [info["t"]]}
+            return thinned_batch_loss(self, dit, latents, cond, generator, min_t=min_t, max_t=max_t,
+                                      loss_mask=loss_mask, thinning_mask=thinning_mask)
         x0 = latents.float()
         sigs, noises = [], []
         for i in range(x0.shape[0]):

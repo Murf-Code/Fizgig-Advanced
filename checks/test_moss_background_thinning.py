@@ -134,8 +134,24 @@ def test_single_picture_batch_loss_and_invalid_batch():
     lat, cond, raw = data()
     loss, info = drv.training_loss_batch(tiny(), lat, {"items": [cond]}, gen(), loss_mask=raw)
     assert info["per"].shape == (1,) and torch.equal(loss, info["per"].mean())
-    with pytest.raises(ValueError, match="batch size 1"):
-        drv.training_loss_batch(None, lat.expand(2, -1, -1, -1), {"items": [cond, cond]}, gen())
+    # The same diffusion draws and per-image weighted objectives as two
+    # independent forwards, with original coverage (before loss flooring).
+    model_batch = tiny()
+    xs = torch.cat((lat, lat.flip(-1)), dim=0)
+    masks = torch.cat((raw, raw.flip(-1)), dim=0)
+    weights = masks.clamp_min(.3)
+    a, b = gen(), gen()
+    expected = torch.stack([drv.training_loss(model_batch, xs[i:i+1], cond, a,
+                                               loss_mask=weights[i:i+1], thinning_mask=masks[i:i+1])[0]
+                            for i in range(2)])
+    actual, details = drv.training_loss_batch(model_batch, xs, {"items": [cond, cond]}, b,
+                                              loss_mask=weights, thinning_mask=masks)
+    assert details["per"].shape == (2,) and len(details["ts"]) == 2
+    assert torch.equal(a.get_state(), b.get_state())
+    torch.testing.assert_close(details["per"], expected, rtol=2e-3, atol=2e-3)
+    torch.testing.assert_close(actual, expected.mean(), rtol=2e-3, atol=2e-3)
+    with pytest.raises(ValueError, match="masks must match"):
+        drv.training_loss_batch(model_batch, xs, {"items": [cond, cond]}, gen(), loss_mask=raw)
 
 def test_training_form_and_launch(tmp_path):
     from PIL import Image
@@ -154,8 +170,8 @@ def test_training_form_and_launch(tmp_path):
     assert launch.background_thinning_problem(desc, st) == ""
     args, _ = launch.option_tokens(desc, st)
     assert "background_kept=0.25" in args
-    assert "Batch Size 1" in launch.background_thinning_problem(desc, {**st, "BATCH_SIZE": "2"})
-    assert "Batch Size 1" in launch.background_thinning_problem(desc, {**st, "BATCH_SIZE": "Auto"})
+    assert launch.background_thinning_problem(desc, {**st, "BATCH_SIZE": "2"}) == ""
+    assert "fixed batch size" in launch.background_thinning_problem(desc, {**st, "BATCH_SIZE": "Auto"})
     args, _ = launch.option_tokens(desc, {**st, "MASKED_TRAINING": False})
     assert not any(a.startswith("background_kept=") for a in args)
     assert key in form.state(desc, {**vals, "MASKED_TRAINING": False}, str(tmp_path))["hidden"]

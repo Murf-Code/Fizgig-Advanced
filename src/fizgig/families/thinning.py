@@ -105,3 +105,47 @@ def equalize_token_counts(selections, total, device):
             s = torch.cat((s, extra)).sort().values
         rows.append(s.to(device))
     return torch.stack(rows)
+
+
+def thinned_batch_loss(driver, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0,
+                       loss_mask=None, thinning_mask=None, prior=None):
+    """Exact per-picture thinning in one logical optimizer batch.
+
+    Different captions and protected image regions need not share a token
+    count or positional layout. Keep each model's proven single-picture
+    forward, stack its differentiable losses, and let the existing trainer
+    apply per-image weights and accumulation before one optimizer update.
+    This is not a fused forward; all forward graphs remain live until backward.
+    """
+    import torch
+
+    n = latents.shape[0]
+    if n < 1:
+        raise ValueError("Background thinning needs a nonempty batch.")
+    for mask in (loss_mask, thinning_mask):
+        if mask is not None and (not torch.is_tensor(mask) or mask.ndim < 1 or mask.shape[0] != n):
+            raise ValueError("Background thinning masks must match the training batch.")
+    items = cond.get("items")
+    if items is None:
+        # Direct driver callers may supply ordinary stacked conditioning.
+        # The trainer instead passes the original dicts, before padding.
+        if any(not torch.is_tensor(v) or v.ndim < 1 or v.shape[0] != n for v in cond.values()):
+            raise ValueError("Background thinning conditioning must match the training batch.")
+        items = [{k: v[i:i+1] for k, v in cond.items()} for i in range(n)]
+        # Qwen stack_conds pads caption rows. Its single-picture path must
+        # receive the original text, not batch-only padding.
+        if "hidden_states" in cond and "mask" in cond:
+            items = [{"hidden_states": c["hidden_states"][:, c["mask"][0].bool()]} for c in items]
+    if len(items) != n:
+        raise ValueError("Background thinning conditioning must match the training batch.")
+    losses, ts = [], []
+    for i, c in enumerate(items):
+        weights = None if loss_mask is None else loss_mask[i:i+1]
+        coverage = None if thinning_mask is None else thinning_mask[i:i+1]
+        loss, info = driver.training_loss(dit, latents[i:i+1], c, generator,
+                                         min_t=min_t, max_t=max_t, loss_mask=weights,
+                                         thinning_mask=coverage, prior=prior)
+        losses.append(loss.reshape(()))
+        ts.append(float(info["t"]))
+    per = torch.stack(losses)
+    return per.mean(), {"t": sum(ts) / n, "per": per, "ts": ts}

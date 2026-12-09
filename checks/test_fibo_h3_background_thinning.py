@@ -133,5 +133,21 @@ def test_prior_and_batch_guard(setup,monkeypatch):
     batch=cond if desc.key=="fibo2" else drv.stack_conds([cond])
     loss,info=drv.training_loss_batch(dit,x,batch,gen(),loss_mask=raw)
     assert info["per"].shape==(1,) and torch.equal(info["per"].mean(),loss)
-    with pytest.raises(ValueError,match="batch size 1"):
-        drv.training_loss_batch(dit,x.expand(2,-1,-1,-1),batch,gen())
+    # The same diffusion draws and per-image weighted objectives as two
+    # independent forwards, with original coverage (before loss flooring).
+    model_batch = dit
+    xs = torch.cat((x, x.flip(-1)), dim=0)
+    masks = torch.cat((raw, raw.flip(-1)), dim=0)
+    weights = masks.clamp_min(.3)
+    a, b = gen(), gen()
+    expected = torch.stack([drv.training_loss(model_batch, xs[i:i+1], cond, a,
+                                               loss_mask=weights[i:i+1], thinning_mask=masks[i:i+1])[0]
+                            for i in range(2)])
+    actual, details = drv.training_loss_batch(model_batch, xs, {"items": [cond, cond]}, b,
+                                              loss_mask=weights, thinning_mask=masks)
+    assert details["per"].shape == (2,) and len(details["ts"]) == 2
+    assert torch.equal(a.get_state(), b.get_state())
+    torch.testing.assert_close(details["per"], expected, rtol=2e-3, atol=2e-3)
+    torch.testing.assert_close(actual, expected.mean(), rtol=2e-3, atol=2e-3)
+    with pytest.raises(ValueError, match="masks must match"):
+        drv.training_loss_batch(model_batch, xs, {"items": [cond, cond]}, gen(), loss_mask=raw)
