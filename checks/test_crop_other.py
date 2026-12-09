@@ -288,7 +288,9 @@ def test_page_test_button_words_and_hover():
 def test_test_button_one_source_of_truth():
     html = open(os.path.join(STATIC, "index.html"), encoding="utf-8").read()
     js = open(os.path.join(STATIC, "app.js"), encoding="utf-8").read()
-    assert 'id="prepTest">Test the crop on one photo…</button>' in html and "Test face detection" not in html
+    assert html.count('id="prepTest"') == 1 and "Test face detection" not in html
+    assert 'id="prepTest" title="Preview a crop without saving any changes">Test crop…</button>' in html
+    assert '"Test the crop on one photo…"' in js
     assert js.count('$("prepTest").disabled =') == 1                   # only prepFindShow sets it
     assert '$("prepRun").title = S.prep.running ? "" : prepBlocked();' in js
 
