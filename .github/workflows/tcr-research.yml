@@ -23,3 +23,4 @@ jobs:
       - run: node scripts/research/tcr/test.mjs
       - run: node scripts/research/tcr/test_schedule.mjs
       - run: node scripts/research/tcr/test_prepare.mjs
+      - run: node scripts/research/tcr/test_research.mjs
