@@ -448,7 +448,7 @@ class Fibo2Driver(FamilyDriver):
         from fizgig.fibo2.model import PROMPT_TEMPLATE
         return PROMPT_TEMPLATE.replace("{}", caption, 1), ""
 
-    def predict(self, dit, state, cond):
+    def predict(self, dit, state, cond, keep=None):
         """The velocity as a tensor (the trainer's loss paths take it apart as one). The cached latents and the text
         bundles are fp32 on the CPU; they go to the model's device and compute dtype (the first parameter that is
         not INT8). The timestep stays fp32 as the pipeline passes it - the DiT embeds it in fp32 and casts the
@@ -459,8 +459,9 @@ class Fibo2Driver(FamilyDriver):
         ctx = cond.get("context_latents")
         if ctx is not None:
             ctx = [c.to(device, dtype) for c in ctx]
+        extra = {"token_keep": keep} if keep is not None else {}
         return dit(state["hidden_states"].to(device, dtype), state["timestep"].to(device, torch.float32),
-                   cond["tokens"].squeeze(1).to(device, dtype), cond["mask"].squeeze(1).to(device), ctx)
+                   cond["tokens"].squeeze(1).to(device, dtype), cond["mask"].squeeze(1).to(device), ctx, **extra)
 
     @staticmethod
     def _as4(latents):
@@ -571,11 +572,40 @@ class Fibo2Driver(FamilyDriver):
         return {"hidden_states": x_t, "timestep": sigma, "noise": noise, "t": t}
 
     def training_loss(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, refs=None,
-                      diff_ref=None, diff_weight=0.0, loss_mask=None, prior=None):
+                      diff_ref=None, diff_weight=0.0, loss_mask=None, prior=None, thinning_mask=None):
+        from fizgig.families.thinning import parse_background_kept, select_tokens
+        frac = parse_background_kept(getattr(self, "options", {}).get("background_kept"))
+        thin = frac < 1 and torch.is_grad_enabled()
         latents = self._as4(latents)
+        if thin and (latents.shape[0] != 1 or refs or diff_ref is not None or diff_weight or cond.get("context_latents")):
+            raise ValueError("Fibo 2 background thinning requires one unpaired training image.")
         state = self.noise_latents(latents, generator, min_t=min_t, max_t=max_t)
         if refs is not None:                           # edit pairs: the references are the DiT's clean context
             cond = {**cond, "context_latents": [self._as4(r) for r in refs]}
+        if thin and loss_mask is not None:
+            p = dit.config.patch_size
+            selection = loss_mask if thinning_mask is None else thinning_mask
+            selection = selection.to(latents.device).reshape(1, 1, *latents.shape[-2:])
+            keep, total = select_tokens(selection, p, 0, generator, frac)
+            steps = self._background_steps = getattr(self, "_background_steps", 0) + 1
+            if steps in (1, 10) or steps % 100 == 0:
+                logger.info("[masks] Fibo 2 background kept %.0f%%: %d/%d image tokens",
+                    frac * 100, total if keep is None else keep.numel(), total)
+            if keep is not None:
+                def rows(x):
+                    _, c, h, w = x.shape
+                    return x[0].reshape(c, h//p, p, w//p, p).permute(1, 3, 0, 2, 4).reshape(-1, c, p*p)
+                target = rows((state["noise"] - latents).float()).index_select(0, keep)
+                mw = loss_mask.float().to(latents.device).reshape_as(selection)
+                weights = rows(mw).index_select(0, keep)[:, 0].reshape(1, -1)
+                def run():
+                    return self.predict(dit, state, cond, keep=keep).float().reshape_as(target)
+                base = prior_base(prior, loss_mask, run)
+                pred = run()
+                loss = weighted_loss((pred - target).square().mean(1).reshape(1, -1), weights)
+                if base is not None:
+                    loss = with_prior(loss, prior, base, (pred - base).square().mean(1).reshape(1, -1), weights)
+                return loss, {"t": state["t"]}
         base = prior_base(prior, loss_mask, lambda: self.predict(dit, state, cond))
         pred = self.predict(dit, state, cond).float()
         target = (state["noise"] - latents).float()
@@ -611,6 +641,12 @@ class Fibo2Driver(FamilyDriver):
     def training_loss_batch(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, loss_mask=None):
         """Batch Size above 1: each picture's sigma and noise drawn as training_loss draws them, picture by picture,
         then one forward over the batch. The loss is the pictures' mean: a mask weighs each picture on its own."""
+        from fizgig.families.thinning import parse_background_kept
+        if parse_background_kept(getattr(self, "options", {}).get("background_kept")) < 1 and torch.is_grad_enabled():
+            if latents.shape[0] != 1:
+                raise ValueError("Fibo 2 background thinning requires training batch size 1.")
+            loss, info = self.training_loss(dit, latents, cond, generator, min_t=min_t, max_t=max_t, loss_mask=loss_mask)
+            return loss, {**info, "per": loss.reshape(1), "ts": [info["t"]]}
         latents = self._as4(latents)
         states = [self.noise_latents(latents[i:i + 1], generator, min_t=min_t, max_t=max_t)
                   for i in range(latents.shape[0])]
