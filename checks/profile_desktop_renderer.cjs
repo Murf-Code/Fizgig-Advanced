@@ -12,9 +12,12 @@ const output = process.env.FIZGIG_STRESS_OUTPUT || "renderer-profile.json";
 const variant = process.env.FIZGIG_STRESS_VARIANT || "rotating";
 const ticks = Number(process.env.FIZGIG_STRESS_TICKS || 721);
 const quietSeconds = Number(process.env.FIZGIG_STRESS_QUIET || 60);
-assert.ok(["rotating","fixed","graph-only","preview-only"].includes(variant));
+assert.ok(["rotating","fixed","graph-only","preview-only","graph-no-log","log-only"].includes(variant));
 assert.ok(Number.isInteger(ticks) && ticks >= 10 && ticks <= 10000);
 assert.ok(Number.isFinite(quietSeconds) && quietSeconds >= 0 && quietSeconds <= 600);
+const withGraph = !["preview-only","log-only"].includes(variant);
+const withPreview = !["graph-only","graph-no-log","log-only"].includes(variant);
+const withLog = variant !== "graph-no-log";
 const runName = "renderer-profile-fixture";
 const folder = "/tmp/fizgig-renderer-profile";
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -95,7 +98,13 @@ async function main(){
   const page=await browser.newPage({viewport:{width:1440,height:1000},reducedMotion:"reduce"});
   page.on("pageerror",e=>{const entry={tick,message:e.message,stack:e.stack};errors.push(entry);console.error("PROFILE PAGE EXCEPTION",JSON.stringify(entry));});
   const cdp=await page.context().newCDPSession(page), browserCDP=await browser.newBrowserCDPSession();
-  let nativeSampling=false;
+  let nativeSampling=false, tracing=false;
+  const dumpEvents=[];
+  let traceDone;
+  browserCDP.on("Tracing.dataCollected",event=>{
+    for(const entry of event.value||[]) if(entry.args?.dumps || entry.ph==="M") dumpEvents.push(entry);
+  });
+  browserCDP.on("Tracing.tracingComplete",()=>traceDone?.());
   try {
     // No wall-clock polling: the driver below supplies deterministic work.
     // Keep animation and other timers; suppress only the boot's run/stats and
@@ -117,12 +126,12 @@ async function main(){
       const run=await response.json();
       await route.fulfill({response,json:{...run,state:"running",running:true,stage:"Training",
         lora:runName,family:"klein",history_id:null,started_at:1,output_dir:folder,values:{LORA_NAME:runName},
-        progress:{step:2400+tick,total_steps:100000,epoch:Math.floor(tick/100)+1,total_epochs:100}}});
+        progress:{step:2400+tick,total_steps:100000,percent:100*(2400+tick)/100000,epoch:Math.floor(tick/100)+1,total_epochs:100}}});
     });
     await page.route("**/api/runs/loss?*",r=>{counts.loss++;return r.fulfill({json:lossPayload(tick)});});
     await page.route("**/api/samples?*",r=>{
       counts.samples++;
-      return r.fulfill({json:variant==="graph-only"?{items:[],runs:[runName],prompts:[]}:previews(tick)});
+      return r.fulfill({json:!withPreview?{items:[],runs:[runName],prompts:[]}:previews(tick)});
     });
     await page.route("**/api/checkpoints?*",r=>{counts.checkpoints++;return r.fulfill({json:{items:[]}});});
     await page.route("**/api/media?*",r=>{counts.media++;return r.fulfill({body:png,contentType:"image/png",
@@ -146,6 +155,13 @@ async function main(){
     await page.waitForFunction(()=>!S.lossRequest && !!S.trainingLossData,{timeout:15000});
     try {await cdp.send("Memory.startSampling",{samplingInterval:65536});nativeSampling=true;}
     catch(e){measurements.nativeSamplingUnavailable=e.message;}
+    // Native heap sampling can be empty on Chromium builds/allocators that do
+    // not expose sampled stacks. Detailed memory-infra dumps are independent
+    // allocator evidence; retain raw per-process dumps for offline attribution.
+    try {
+      await browserCDP.send("Tracing.start",{categories:"disabled-by-default-memory-infra",options:"record-as-much-as-possible",transferMode:"ReportEvents"});
+      tracing=true;
+    } catch(e){measurements.memoryTracingUnavailable=e.message;}
     const snapshot=async phase=>{
       await cdp.send("HeapProfiler.collectGarbage");
       const [dom,heap,procs,ui]=await Promise.all([
@@ -161,9 +177,13 @@ async function main(){
       let native=null;
       if(nativeSampling)try{
         const {profile}=await cdp.send("Memory.getSamplingProfile");
-        native={samples:profile.samples.length,totalMiB:MiB(profile.samples.reduce((n,x)=>n+x.total,0))};
+        native={samples:profile.samples.length,totalMiB:MiB(profile.samples.reduce((n,x)=>n+x.total,0)),usable:profile.samples.length>0};
+        if(!native.usable) native.note="No sampled allocations; not evidence of zero native usage";
       }catch(e){native={unavailable:e.message};}
-      const row={phase,tick,heapMiB:MiB(heap.usedSize),heapCapacityMiB:MiB(heap.totalSize),dom,ui,
+      let memoryDump=null;
+      if(tracing)try{memoryDump=await browserCDP.send("Tracing.requestMemoryDump",{deterministic:false,levelOfDetail:"detailed"});}
+      catch(e){memoryDump={success:false,error:e.message};}
+      const row={phase,tick,memoryDump,heapMiB:MiB(heap.usedSize),heapCapacityMiB:MiB(heap.totalSize),dom,ui,
         processes:summarizeProcesses(procs.processInfo),native,counts:{...counts}};
       samples.push(row);console.log(JSON.stringify(row));
     };
@@ -173,9 +193,9 @@ async function main(){
     // records. We measure actual requests and renders rather than forcing a
     // particular count; tab transitions and the candidate's skip logic differ.
     for(tick=0;tick<ticks;tick++){
-      const galleryVisit=variant!=="graph-only" && tick%12===6;
+      const galleryVisit=withPreview && tick%12===6;
       const hidden=tick%60===59;
-      await page.evaluate(async ({i,galleryVisit,hidden,variant})=>{
+      await page.evaluate(async ({i,galleryVisit,hidden,withGraph,withPreview,withLog})=>{
         window.profileHidden=hidden;
         if(galleryVisit){
           showTab("samples");
@@ -184,23 +204,23 @@ async function main(){
           showTab("training");
           trainingLeaf("training",{restore:false});
         }
-        if(i%6===0 && variant!=="graph-only"){
+        if(i%6===0 && withPreview){
           const host=document.getElementById("trainingMonitorSecondary");
           if(host.dataset.openDetail!=="trainingPreviewsDetail")trainingMonitorSelect(host,"trainingPreviewsDetail");
           await loadTrainingLatestPreviews();
         }
         // Explicit refresh, including hidden calls to exercise skip behavior.
-        if(variant!=="preview-only"){
+        if(withGraph){
           S.lossAt=0;await runLossTick(true);
         }
         const source=window.profileLogSource;
-        if(source?.onmessage)for(let j=0;j<40;j++){
+        if(withLog && source?.onmessage)for(let j=0;j<40;j++){
           source.onmessage({lastEventId:String(++window.profileLogIndex),
             data:JSON.stringify("step "+window.profileLogIndex+" loss="+(.2+.01*Math.sin(j)).toFixed(6)+" fixture training update\n")});
         }
         window.profileHidden=false;
-      },{i:tick,galleryVisit,hidden,variant});
-      counts.logLines+=40;
+      },{i:tick,galleryVisit,hidden,withGraph,withPreview,withLog});
+      counts.logLines+=withLog?40:0;
       if(tick%6===0)await page.waitForTimeout(55);
       if([30,90,180,360].includes(tick+1) || tick+1===ticks)await snapshot("workload");
     }
@@ -221,18 +241,28 @@ async function main(){
       showTab("start");
     });
     await wait(2000);await snapshot("disposed");
-    assert.ok(counts.logLines===40*ticks);
-    if(variant!=="preview-only"){
+    assert.equal(counts.logLines,withLog?40*ticks:0);
+    if(withGraph){
       assert.ok(counts.loss>0,"no real loss polling exercised");
       assert.ok(samples.some(s=>s.ui.graphCount>0),"no real graphs rendered");
     }
-    if(variant!=="graph-only"){
+    if(withPreview){
       assert.ok(counts.samples>0,"no previews exercised");
       assert.ok(samples.some(s=>s.ui.loadedPreviews>0),"fixture previews were not decoded");
     }
     assert.equal(errors.length,0,"page exceptions during workload: "+JSON.stringify(errors.slice(0,8)));
   } finally {
     if(nativeSampling)await cdp.send("Memory.stopSampling").catch(()=>{});
+    if(tracing){
+      let timer;
+      try{
+        const completed=new Promise(resolve=>{traceDone=resolve;});
+        await browserCDP.send("Tracing.end");
+        await Promise.race([completed,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error("trace completion timed out")),15000);})]);
+      }catch(e){measurements.memoryTracingError=e.message;}finally{clearTimeout(timer);}
+      measurements.memoryDumpEvents=dumpEvents.filter(e=>e.args?.dumps).length;
+      fs.writeFileSync(output+".memory-trace.json",JSON.stringify({traceEvents:dumpEvents}));
+    }
     fs.writeFileSync(output,JSON.stringify(measurements,null,2)+"\n");
     await browser.close();
   }
