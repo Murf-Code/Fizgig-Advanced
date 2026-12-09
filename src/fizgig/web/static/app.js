@@ -7633,9 +7633,8 @@ function promptHash(t) {        // FNV-1a over UTF-8, the same as sample_pairs.p
   for (const b of new TextEncoder().encode(String(t || "").trim())) h = Math.imul(h ^ b, 0x01000193) >>> 0;
   return h.toString(16).padStart(8, "0");
 }
-function trainerPrompts(raw) {  // the lines the trainer reads (launch.py's rule)
-  return String(raw || "").split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#"))
-    .map((l) => l.split(" --")[0].trim()).filter(Boolean);
+function trainerPrompts(raw) {  // the texts the trainer encodes (no per-line seed metadata)
+  return CaptionStudioTrainingPicks.eligibleLines(raw).map((line) => line.p);
 }
 function samplePairs() { try { const v = JSON.parse(S.values.SAMPLE_PAIRS || "[]"); return Array.isArray(v) ? v : []; } catch (e) { return []; } }
 function resolvePairs(raw) {    // sample_pairs.resolve: same index+hash, else moved hash, else edited in place / caption match, else stale
@@ -7745,14 +7744,13 @@ async function pairCaptions() {        // the training captions, read once per f
   return S.pairCaps;
 }
 function pairReplacePrompt(host, i, image, cap) {
-  const all = String(S.values.SAMPLE_PROMPT || "").split(/\r?\n/);
-  let n = -1, at = -1;
-  all.forEach((l, k) => { const t = l.trim(); if (at < 0 && t && !t.startsWith("#") && t.split(" --")[0].trim() && ++n === i) at = k; });
-  if (at < 0) return;
+  const raw = String(S.values.SAMPLE_PROMPT || "");
+  const all = raw.split(/\r?\n/);
+  const line = CaptionStudioTrainingPicks.eligibleLines(raw)[i];
+  if (!line) return;
   const clean = String(cap || "").replace(/\r?\n/g, " ").trim();
   if (!clean) return;
-  const tail = all[at].includes(" --") ? " --" + all[at].split(" --").slice(1).join(" --") : "";
-  all[at] = clean + tail;
+  all[line.rawIndex] = clean + line.suffix;
   S.values.SAMPLE_PROMPT = all.join("\n");
   const boxes = $("f_SAMPLE_PROMPT");             // the numbered prompt boxes redraw from the value
   if (boxes && boxes._sync) boxes._sync();

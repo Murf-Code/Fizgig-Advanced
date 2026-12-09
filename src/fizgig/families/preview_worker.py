@@ -131,7 +131,7 @@ class Worker:
             files = _render_previews(self.driver, self.dit, self.net, self.vae, conds, job["out"], int(job["epoch"]),
                                      output_name=job["output_name"], steps=int(job["steps"]), cfg=float(job["cfg"]),
                                      neg=neg, width=int(job["width"]), height=int(job["height"]),
-                                     seed=int(job["seed"]), speed=settings, swapped=bool(self.swapped))
+                                     seed=job.get("prompt_seeds") or int(job["seed"]), speed=settings, swapped=bool(self.swapped))
         return {"ok": True, "files": [os.path.basename(p) for p in files], "seconds": round(time.time() - t0, 1),
                 "precision": self.precision}
 
@@ -175,7 +175,7 @@ class Worker:
             files = _render_previews(self.driver, self.dit, self.net, self.vae, conds, job["out"], int(job["epoch"]),
                                      output_name=job["output_name"], steps=int(job["steps"]), cfg=float(job["cfg"]),
                                      neg=neg, width=int(job["width"]), height=int(job["height"]),
-                                     seed=int(job["seed"]), speed=speed, lowmem=self.lowmem,
+                                     seed=job.get("prompt_seeds") or int(job["seed"]), speed=speed, lowmem=self.lowmem,
                                      swapped=bool(self.swapped), strengths=tuple(job.get("strengths") or ()),
                                      look=look)
         return {"ok": True, "files": [os.path.basename(p) for p in files], "seconds": round(time.time() - t0, 1),

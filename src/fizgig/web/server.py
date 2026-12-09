@@ -2878,7 +2878,8 @@ def run_prompts(out_dir, name) -> list:
     for r in history.runs():
         if (r.get("lora") or "") == name and norm(r.get("output_dir")) == norm(out_dir):
             text = str((r.get("values") or {}).get("SAMPLE_PROMPT") or "")
-            return [ln.strip() for ln in text.splitlines() if ln.strip()]
+            from fizgig.families.sample_prompts import prompt_entries
+            return [text for text, _ in prompt_entries(text)]
     return []
 
 

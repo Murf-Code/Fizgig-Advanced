@@ -969,11 +969,11 @@ def form(desc):
         _row("SAMPLE_ENABLED", "Make previews while training", "check"),
         _row("_prompts_note", " ".join(t for k, t in desc.samples_text if k == "prompts"), "note")
         if any(k == "prompts" for k, _t in desc.samples_text) else None,
-        _row("SAMPLE_PROMPT", "Prompts", "text", default=desc.sample_prompt or None, hint=" ".join(
+        _row("SAMPLE_PROMPT", "Prompts", "text", default=desc.sample_prompt or None, hint=(" ".join(
              t for k, t in desc.samples_text if k == "banner") or
              "One prompt per line: Enter starts the next. Write them as your captions are, trigger word first, e.g. "
              "\"zwxem, a woman in a garden\" or \"zwxem, a harbour at dusk\". The numbers are the gallery's Prompt "
-             "1, 2, 3…",
+             "1, 2, 3…") + " End a prompt with --seed 77 to reuse that seed each round.",
              lines=True),
         _row("_overtrain_tip", "Tip - catch overtraining early: give one prompt something your dataset doesn't have, "
              "a pose, angle, setting or subject none of your pictures show. Early epochs follow it. When the LoRA starts to "

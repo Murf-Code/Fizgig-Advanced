@@ -320,12 +320,14 @@ def test_resolve_pairs_updates_on_manual_or_copied_prompt_edit():
     js = _app_js()
     fn = (js[js.index("function promptHash"):js.index("function setPairs")]
           + "\n" + js[js.index("function captionMatch"):js.index("async function pairCaptions")])
-    script = fn + r"""
+    picks = os.path.join(os.path.dirname(__file__), "..", "src", "fizgig", "web", "static",
+                         "caption_studio_training_picks.js")
+    script = f"const CaptionStudioTrainingPicks = require({json.dumps(os.path.abspath(picks))});\n" + fn + r"""
 const S = {values: {SAMPLE_PAIRS: JSON.stringify([{index: 0, hash: promptHash("old prompt"), image: "1.png"}])},
            pairCaps: {"1.png": "a red fox in snow"}};
 const r1 = resolvePairs("a red fox in snow\nsecond prompt");
 S.values.SAMPLE_PAIRS = JSON.stringify([{index: 2, hash: promptHash("gone"), image: "1.png"}]);
-const r2 = resolvePairs("first\na red fox in snow");
+const r2 = resolvePairs("first\na red fox in snow --seed 77");
 console.log(JSON.stringify({r1, r2, match: captionMatch("a red fox in snow", S.pairCaps["1.png"])}));
 """
     out = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)

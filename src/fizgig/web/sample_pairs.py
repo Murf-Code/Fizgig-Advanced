@@ -30,16 +30,9 @@ def prompt_hash(text) -> str:
 
 
 def prompt_lines(raw):
-    """The lines the trainer reads, in order (launch.py's rule: blank and # lines out, inline ' --' flags off)."""
-    lines = raw.splitlines() if isinstance(raw, str) else list(raw or [])
-    out = []
-    for ln in lines:
-        ln = str(ln).strip()
-        if ln and not ln.startswith("#"):
-            ln = ln.split(" --")[0].strip()
-            if ln:
-                out.append(ln)
-    return out
+    """The training preview's conditioning text, not its seed annotation."""
+    from fizgig.families.sample_prompts import prompt_entries
+    return [text for text, _ in prompt_entries(raw, legacy_flags=True)]
 
 
 def parse(value):

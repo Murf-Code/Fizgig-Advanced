@@ -1721,6 +1721,7 @@ def _preview_flags(desc, st, plan, cmd):
                 out += ["--speed_lora", speed_path, "--speed_lora_strength", "0"]
     samples_dir = st.get("samples_dir") or os.path.join(_s(st.get("LORA_OUTPUT_DIR")), "sample")
     prompts = None
+    prompt_seeds = []
     if edit_on(desc, st):              # edit previews: the edit instruction, not the Samples-tab prompts
         instr = edit_instructions(st)
         if instr:
@@ -1734,14 +1735,10 @@ def _preview_flags(desc, st, plan, cmd):
         plan.dirs.append(samples_dir)
         plan.files.append((prompts, (str(own or "").strip() or "a photo") + "\n"))   # the trainer reads the captions
     else:
-        lines = []
-        for raw in sm.get("prompts") or []:
-            ln = raw.strip()
-            if not ln or ln.startswith("#"):
-                continue
-            ln = ln.split(" --")[0].strip()      # drop Klein-style inline flags
-            if ln:
-                lines.append(ln)
+        from fizgig.families.sample_prompts import prompt_entries
+        entries = prompt_entries(sm.get("prompts"), legacy_flags=True)
+        lines = [text for text, _ in entries]
+        prompt_seeds = [seed for _, seed in entries]
         if multi_person_on(desc, st):            # the previews read the prompts fused, as training reads the captions
             from fizgig.families import multi_person as mp
             rules = [r for _f, s, _w, _x in multi_person_subjects(desc, st) if s for r in s["rules"]]
@@ -1772,6 +1769,8 @@ def _preview_flags(desc, st, plan, cmd):
         later = [str(sm.get(k) or "").strip() for k in ("until", "after")] if sm.get("later") else []
         if later and all(x.isdigit() and int(x) > 0 for x in later):   # Then preview less often (off = nothing)
             out += ["--sample_until_epoch", later[0], "--sample_every_n_epochs_after", later[1]]
+        if any(seed is not None for seed in prompt_seeds):
+            out += ["--sample_prompt_seeds", ",".join("" if seed is None else str(seed) for seed in prompt_seeds)]
         out += ["--sample_prompts", prompts, "--sample_every_n_epochs", every,
                 "--vae", _model(st, desc, "vae"),
                 "--text_encoder", _model(st, desc, "text_encoder"),

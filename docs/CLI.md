@@ -970,7 +970,7 @@ How to caption for it: [People in group pictures](MULTI_PERSON.md).
 
 ## Sample previews during training
 
-`--sample_prompts` takes a text file, one plain prompt per line, `#` lines are comments; geometry and seed come from `--sample_width` / `--sample_height` / `--sample_seed`.
+`--sample_prompts` takes a text file, one plain prompt per line, `#` lines are comments; geometry and seed come from `--sample_width` / `--sample_height` / `--sample_seed`. The first prompt uses that seed, the next uses seed + 1, and so on. Seed 0 randomizes the starting seed once per round. In the Samples tab, end a prompt with `--seed 77` to keep just that prompt's seed fixed, even when the main seed is 0. To do the same with a CLI prompt file, give `--sample_prompt_seeds 77,,77` for three prompts; the empty entry follows the normal Seed setting. Keep the prompt file itself plain when using this CLI option.
 
 **Klein** renders previews on the Distilled model (4-step, fast, matches ComfyUI) with `--preview_checkpoint <distilled>`; without it they render on the training Base, where `--sample_cfg_scale` (4.5 by default; 1.0 disables CFG) and `--sample_negative` steer them. `--sample_reference FILE` makes every preview an edit of that photo.
 

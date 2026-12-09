@@ -44,6 +44,7 @@ from fizgig.families.registry import get as get_family  # noqa: E402
 from fizgig.training.adaptive_lr import AdaptiveLR  # noqa: E402
 from fizgig.training.best_checkpoint import DEFAULT_WINDOW as BEST_CHECKPOINT_DEFAULT_WINDOW  # noqa: E402
 from fizgig.training.resume_lr import resume_lr  # noqa: E402
+from fizgig.families.sample_prompts import prompt_entries, round_seeds, seed_at  # noqa: E402
 from fizgig.training.metadata import (build_metadata, training_metadata, bucket_resolutions, latest_sample_image, refresh_checkpoint_thumbnail,  # noqa: E402
                                       resolve_title, sample_for_epoch, thumbnail_data_uri)
 from fizgig.training.numerical_safety import (NumericalError, checked_clip_grad_norm, require_finite,  # noqa: E402
@@ -561,7 +562,9 @@ def _read_sample_override(output_dir):
         with open(path, encoding="utf-8") as f:
             d = json.load(f)
         prompts = d.get("prompts") if isinstance(d.get("prompts"), list) else [d.get("prompt", "")]
-        prompts = [str(p).strip() for p in prompts if str(p or "").strip() and not str(p).strip().startswith("#")]
+        entries = prompt_entries([p for p in prompts if p])
+        prompts = [text for text, _ in entries]
+        seeds = [seed for _, seed in entries]
         if prompts:
             def num(k, kind):            # one bad value drops only itself, never the prompts
                 try:
@@ -574,6 +577,7 @@ def _read_sample_override(output_dir):
             # model, None = not sent (the run keeps what it started with)
             ck = d.get("checkpoint") if isinstance(d.get("checkpoint"), str) else None
             return {"prompts": prompts, "prompt": prompts[0], "seed": int(d.get("seed", 1234)), "checkpoint": ck,
+                    "prompt_seeds": seeds if any(seed is not None for seed in seeds) else None,
                     "width": int(d.get("width", 1024)), "height": int(d.get("height", 1024)),
                     "steps": steps if steps and steps > 0 else None, "cfg": cfg if cfg and cfg > 0 else None,
                     "turbo": turbo if turbo is not None and turbo >= 0 else None,
@@ -1169,11 +1173,11 @@ def _render_previews(driver, dit, net, vae, encoded, out_dir, epoch, *, output_n
                 if speed is not None:
                     # the speed LoRA's own CFG, unless the Samples tab asks for more (then the negative applies too)
                     _cfg = cfg if cfg and cfg > 1.0 else speed.cfg
-                    lats.append(driver.generate(dit, cond, width, height, steps=steps, seed=seed + i, cfg=_cfg,
+                    lats.append(driver.generate(dit, cond, width, height, steps=steps, seed=seed_at(seed, i), cfg=_cfg,
                                                 neg_cond=neg if _cfg > 1.0 else None,
                                                 sigmas=speed.sigmas, options=speed.options, **ref_kw))
                 else:
-                    lats.append(driver.generate(dit, cond, width, height, steps=steps, seed=seed + i, cfg=cfg,
+                    lats.append(driver.generate(dit, cond, width, height, steps=steps, seed=seed_at(seed, i), cfg=cfg,
                                                 neg_cond=neg, **ref_kw))
         from fizgig.training.epoch_safety import StateRestorationError
         try:
@@ -1191,7 +1195,7 @@ def _render_previews(driver, dit, net, vae, encoded, out_dir, epoch, *, output_n
             _preview_vram("DiT parked for the decode")
         per = len(mults)
         for i in range(len(lats) // per):
-            p = os.path.join(out_dir, f"{output_name}_e{epoch:06d}_{i:02d}_{ts}_{seed + i}.png")
+            p = os.path.join(out_dir, f"{output_name}_e{epoch:06d}_{i:02d}_{ts}_{seed_at(seed, i)}.png")
             if slider:
                 frames = [driver.decode(vae, lat, width, height) for lat in lats[i * per:(i + 1) * per]]
                 strip = driver.slider_preview(frames, SLIDER_PREVIEW_MULTIPLIERS)
@@ -1615,7 +1619,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                  vae_path=None, te_path=None, sample_prompts=None, sample_every_n_epochs=0, sample_until_epoch=0,
                  sample_every_n_epochs_after=0, sample_width=None,
                  sample_height=None, sample_steps=None, sample_cfg_scale=None, sample_negative=None,
-                 sample_at_first=False, sample_seed=42, sample_reference=None, sample_image=None,
+                 sample_at_first=False, sample_seed=42, sample_prompt_seeds=None, sample_reference=None, sample_image=None,
                  sample_strengths=(), slider_pairs=False, slider_diff_weight=1.0, slider_prompts=None, slider_guidance=3.0,
                  slider_anchors=(), slider_anchor_weight=1.0,
                  train_blocks=None,
@@ -3680,6 +3684,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
 
     def _previews(epoch):
         conds, w, h, sd, prompts = encoded, sample_width, sample_height, sample_seed, sample_prompts
+        own_seeds = sample_prompt_seeds
         steps_now, cfg_now, ask_steps, ask_cfg = sample_steps, sample_cfg_scale, asked_steps, asked_cfg
         speed_now = speed_desc.settings if (speed_lora and speed_desc) else None
         base_strength = (speed_desc.strength if speed_lora_strength is None else speed_lora_strength) \
@@ -3699,7 +3704,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                                                          parkable=not swapped, references=ref_imgs,
                                                                          image=pic)]
                 conds = ov_cache[1]
-                sd, prompts = ov["seed"], list(ov["prompts"])
+                sd, prompts, own_seeds = ov["seed"], list(ov["prompts"]), ov["prompt_seeds"]
                 if ov.get("steps"):
                     steps_now = ask_steps = ov["steps"]
                 if ov.get("cfg") is not None:
@@ -3718,9 +3723,12 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 raise
             except Exception:
                 logger.exception("[sample override] could not encode the override prompt - using the configured ones")
-                conds = encoded
+                conds, w, h, sd, prompts = encoded, sample_width, sample_height, sample_seed, sample_prompts
+                own_seeds = sample_prompt_seeds
         if not sd:          # seed 0 = a fresh random seed every preview round, as on the other trainers
             sd = random.randint(1, 2 ** 31 - 1)
+        render_seed = round_seeds(sd, own_seeds, len(prompts or ())) if not slider else sd
+        seed_fields = {"seed": sd, **({"prompt_seeds": render_seed} if isinstance(render_seed, list) else {})}
         if cfg_now and cfg_now > 1.0 and neg is None:
             # CFG asked for mid-run on a run that has no negative encoded (a CFG-free family): render without it
             logger.warning(f"[sample] CFG {cfg_now:g} needs a negative prompt this run did not encode - this preview "
@@ -3782,7 +3790,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     torch.save({"conds": cpu(conds), "neg": cpu(neg)}, os.path.join(rd, "conds.pt"))
                     job = {"family": desc.key, "epoch": epoch, "output_name": output_name, "prompts": list(prompts),
                            "conds": "conds.pt", "negative": (sample_negative or "") if neg is not None else None,
-                           "seed": sd, "width": w, "height": h, "steps": ck_steps, "cfg": ck_cfg,
+                           **seed_fields, "width": w, "height": h, "steps": ck_steps, "cfg": ck_cfg,
                            "turbo": strength_now if turbo_ck else 0.0, "look": 0.0, "strengths": [],
                            "checkpoint": {"pref_key": pcf[0].pref_key, "name": os.path.basename(ckpt_previews.path),
                                           "int8": bool(ckpt_previews.int8), "turbo": bool(turbo_ck)},
@@ -3817,7 +3825,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     fl.set_strength(SPEED, strength_now if turbo_ck else 0.0)
                 return _render_previews(
                     driver, m, fl, vae, conds, sample_dir, epoch, output_name=output_name, steps=ck_steps, cfg=ck_cfg,
-                    neg=neg, width=w, height=h, seed=sd,
+                    neg=neg, width=w, height=h, seed=render_seed,
                     # the asked CFG, not the checkpoint's own: _render_previews reads CFG 1 as "the recipe's"
                     speed=speed_desc.settings if turbo_ck else dataclasses.replace(ck, cfg=ck_cfg),
                     swapped=bool(swp), refs=ref_latents)
@@ -3857,7 +3865,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 torch.save({"conds": cpu(conds), "neg": cpu(neg)}, os.path.join(rd, "conds.pt"))
                 job = {"family": desc.key, "epoch": epoch, "output_name": output_name, "prompts": list(prompts),
                        "conds": "conds.pt",
-                       "negative": (sample_negative or "") if neg is not None else None, "seed": sd,
+                       "negative": (sample_negative or "") if neg is not None else None, **seed_fields,
                        "width": w, "height": h, "steps": steps_now, "cfg": cfg_now,
                        "turbo": strength_now if speed_now is not None else 0.0,
                        "look": (ls or preview_lora_strength) if look_on else 0.0,
@@ -3893,7 +3901,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 shutil.rmtree(rd, ignore_errors=True)
         local = _render_previews(driver, dit, net, vae, conds, sample_dir, epoch, output_name=output_name,
                          steps=steps_now, cfg=cfg_now, neg=neg, width=w, height=h,
-                         seed=sd, ema=ema,
+                         seed=render_seed, ema=ema,
                          speed=speed_now, lowmem=lowmem,
                          swapped=bool(swapped), refs=ref_latents, slider=slider,
                          strengths=sample_strengths if epoch > 0 else (),   # before training the LoRA is all zero
@@ -5729,6 +5737,8 @@ def setup_parser():
     p.add_argument("--sample_negative", default=None)
     p.add_argument("--sample_at_first", action="store_true")
     p.add_argument("--sample_seed", type=int, default=42)
+    p.add_argument("--sample_prompt_seeds", default=None,
+                   help="Comma-separated fixed seeds in prompt order; an empty entry keeps --sample_seed plus its index.")
     p.add_argument("--sample_strengths", default="",
                    help="Also render each preview at these LoRA strengths, comma-separated (e.g. 0.5)")
     p.add_argument("--family_option", action="append", default=[], metavar="KEY=VALUE",
@@ -5867,13 +5877,19 @@ def main():
     os.environ.setdefault("KMP_BLOCKTIME", "0")
     os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")
     logging.basicConfig(level=logging.INFO)
-    a = setup_parser().parse_args()
+    parser = setup_parser()
+    a = parser.parse_args()
     prompts = None
     if a.sample_prompts and os.path.exists(a.sample_prompts):
         with open(a.sample_prompts, encoding="utf-8") as f:
             prompts = [ln.strip() for ln in f if ln.strip() and not ln.lstrip().startswith("#")]
     if not prompts and a.sample_image and a.sample_prompts:
         prompts = [""]          # a reference alone: 'generate from this picture'
+    from fizgig.families.sample_prompts import parse_seed_list
+    try:
+        prompt_seeds = parse_seed_list(a.sample_prompt_seeds, len(prompts or ()))
+    except ValueError as exc:
+        parser.error(str(exc))
     train_family(
         a.family, a.dit, a.dataset_config, a.output_dir, a.output_name, precision=a.precision,
         refined_int4_archive=a.refined_int4_archive, refined_int4_on_demand=a.refined_int4_on_demand,
@@ -5917,6 +5933,7 @@ def main():
         sample_width=a.sample_width,
         sample_height=a.sample_height, sample_steps=a.sample_steps, sample_cfg_scale=a.sample_cfg_scale,
         sample_negative=a.sample_negative, sample_at_first=a.sample_at_first, sample_seed=a.sample_seed,
+        sample_prompt_seeds=prompt_seeds,
         sample_strengths=tuple(float(x) for x in a.sample_strengths.split(",") if x.strip()),
         sample_reference=list(a.sample_reference) if a.sample_reference else None, sample_image=a.sample_image,
         slider_pairs=a.slider_pairs, slider_diff_weight=a.slider_diff_weight, slider_prompts=a.slider_prompts,
