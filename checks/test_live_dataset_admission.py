@@ -191,3 +191,36 @@ def test_live_admission_does_not_train_mask_as_image(tmp_path):
     watch._admit_new_images(1, None, torch.device("cpu"), False)
     assert "old-masklabel" not in {item.item_key for pool in ds.batch_manager.live_pools.values()
                                     for item in pool}
+
+
+def test_recovered_caption_queue_cannot_override_newer_disk_text(tmp_path):
+    import json
+    from safetensors import safe_open
+    root, ds, watch = live_setup(tmp_path)
+    path = tmp_path / "run" / "loss_log" / "caption_updates.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"old": "obsolete queued text"}))
+    (root / "old.txt").write_text("newer disk text")
+    # Simulate a scan which already consumed the file's new timestamp.
+    watch._source_snapshot = watch._source_state()
+    assert watch._scan_sources() == ({}, {})
+    watch._captions(2, None, torch.device("cpu"), False)
+    item = ds.batch_manager.buckets[(256, 256)][0]
+    assert item.caption == "newer disk text"
+    assert "old" not in watch.stale_caption_keys
+    assert not path.exists()
+    with safe_open(item.text_encoder_output_cache_path, framework="pt") as f:
+        assert f.metadata()["caption1"] == "newer disk text"
+
+
+def test_recovered_image_removal_does_not_hide_restored_source(tmp_path):
+    import json
+    root, ds, watch = live_setup(tmp_path)
+    path = tmp_path / "run" / "loss_log" / "image_updates.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"old": "removed"}))
+    watch.removed_keys.add("old")
+    watch._images(2, None, torch.device("cpu"), False)
+    assert "old" not in watch.removed_keys
+    assert "old" not in watch.stale_image_keys
+    assert not path.exists()

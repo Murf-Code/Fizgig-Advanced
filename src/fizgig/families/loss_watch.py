@@ -1020,7 +1020,8 @@ class Watch:
                     updates = json.load(f)
             if not isinstance(updates, dict):
                 raise ValueError("Image queue must be a mapping")
-            updates = {**(detected or {}), **updates}
+            updates = {**updates, **(detected or {})}
+            # Recovered queue entries may predate a newer on-disk edit.
         except Exception:
             logger.warning("[image-fix] could not read queued images; queue preserved", exc_info=True)
             raise
@@ -1045,11 +1046,11 @@ class Watch:
             if not folder:
                 folder = self.image_dir or ""
             source = self._source_for_key(str(k), listings)
-            if action == "removed" or not source:
+            if not source:
                 self.removed_keys.add(str(k))
                 self.stale_image_keys.discard(str(k))
                 logger.info("[image-fix] %s excluded from subsequent epochs", k)
-            elif action == "updated":
+            elif action in ("updated", "removed"):
                 # Never train on stale cache while the edited source is waiting to refresh.
                 self.removed_keys.add(str(k))
                 self.stale_image_keys.add(str(k))
@@ -1193,7 +1194,7 @@ class Watch:
             except Exception:
                 logger.warning("[caption-fix] could not read caption_updates.json - skipping", exc_info=True)
                 raise
-        updates = {**getattr(self, "_pending_reference_text", {}), **(detected or {}), **updates}
+        updates = {**getattr(self, "_pending_reference_text", {}), **updates, **(detected or {})}
         if not hasattr(self, "stale_caption_keys"):
             self.stale_caption_keys = set()
         self.stale_caption_keys.update(updates)
@@ -1215,6 +1216,25 @@ class Watch:
             _requeue(path, processing, updates)
             return
         items = _items(self.group)
+        # UI saves persist the caption before queueing it. A retry can carry
+        # obsolete text even when the source scan has already seen the edit.
+        # Read the authoritative current caption before each manual encode.
+        from fizgig.dataset.caption_file import read_caption
+        for k in list(updates):
+            if k not in items:
+                continue
+            source = self._source_for_key(k)
+            if source:
+                ds = self._owner_dataset(k)
+                ext = getattr(ds, "caption_extension", None) or self.caption_ext
+                try:
+                    updates[k] = read_caption(os.path.splitext(source)[0] + ext)
+                except FileNotFoundError:
+                    updates[k] = ""
+                except OSError:
+                    # Leave this item pending; an unreadable source is not
+                    # equivalent to an intentionally empty caption.
+                    continue
         todo = [(k, items[k], c, 0) for k, c in updates.items() if k in items]
         for k in updates:
             if k not in items:
@@ -1265,7 +1285,7 @@ class Watch:
                 from fizgig.dataset.caption_file import read_caption
                 try:
                     latest = read_caption(cap_file)
-                except OSError:
+                except FileNotFoundError:
                     latest = ""
                 if latest.strip() != str(cap).strip():
                     raise ValueError(f"Caption of {k} changed while being encoded; will retry with the new text")
