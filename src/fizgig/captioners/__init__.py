@@ -61,6 +61,13 @@ class CaptionerDescription:
     prompt_extras: tuple = ()        # ((label, sentence, ticked by default), ...) added to any instruction; "{name}"
                                      # in a sentence is the trigger word (that sentence left out when there is none)
 
+    frames: int = 1                  # maximum ordered clip frames accepted by caption(); 1 takes a single image
+
+
+def clip_frame_count(desc, value) -> int:
+    """Normalize saved/HTTP/RUN values without opting old or unsupported jobs in."""
+    return next((n for n in (4, 8) if str(value) == str(n) and n <= getattr(desc, "frames", 1)), 1)
+
 
 @dataclass
 class CaptionRequest:

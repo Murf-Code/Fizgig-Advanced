@@ -16649,13 +16649,14 @@ function capSettings() {
     tokens: $("capTokens").value, overwrite: $("capOverwrite").checked, songWords: $("capSongWords").value,
     skipCjk: $("capSkipCjk").checked, perPage: $("capPerPage").value, concept: $("capConcept").value.trim(),
     tagMin: S.cap.tagMin, tagChar: S.cap.tagChar, tagMax: $("capTagMax").value, tagStyle: $("capTagStyle").value,
-    tagRatings: $("capTagRatings").checked,
+    tagRatings: $("capTagRatings").checked, frames: $("capFrames").value,
     threshold: $("capThreshold").value, leaveOut: $("capLeaveOut").value, underscores: $("capUnderscores").checked,
     extras: (S.capSaved || {}).extras || {}, studioAi: S.cap.studioAi || (S.capSaved || {}).studioAi || {}};
 }
 const saveCapSoon = debounce(() => { S.capSaved = capSettings(); api("/api/state", {captions: S.capSaved}).catch(() => {}); }, 600);
 // the chosen captioner's description (fizgig/captioners/registry.py), and whether it follows an instruction
 const capDesc = () => ((S.cap.opts && S.cap.opts.captioners) || []).find((c) => c.label === $("capModel").value);
+const capClipLimit = () => S.cap.opts?.clips ? Number(capDesc()?.frames) || 1 : 1;
 const qwenOn = () => !!(capDesc() || {}).instruction;
 const qwenTask = () => (S.cap.opts?.instruction_tasks || []).find((t) => t.label === $("capTask").value);
 // the chosen captioner's own caption type (JoyCaption's Straightforward...), when one is picked in the task menu
@@ -16730,6 +16731,7 @@ async function loadCaptionOptions(signal, family=capFamily()) {
   if (saved.perPage) { $("capPerPage").value = saved.perPage; CAP_PAGE = Number(saved.perPage) || 12; }
   fillTasks(saved.task);
   if (saved.tokens) $("capTokens").value = saved.tokens;
+  $("capFrames").value = ["4", "8"].includes(String(saved.frames)) ? String(saved.frames) : "1";
   S.cap.tagMin = {...(saved.tagMin || {})}; S.cap.tagChar = {...(saved.tagChar || {})};
   $("capTagMax").value = saved.tagMax || o.tag_max || 255;
   $("capTagStyle").value = saved.tagStyle === "underscores" ? "underscores" : "spaces";
@@ -16762,6 +16764,7 @@ function capKindRows() {
   const pictures = media.includes("photo") || media.includes("clip");
   const t = capTagger();
   const show = (id, on) => { const row = $(id) && $(id).closest(".field-row"); if (row) row.style.display = pictures && on ? "" : "none"; };
+  show("capFrames", capClipLimit() > 1);
   if (t) {
     show("capTask", false);
     show("capTokens", false);
@@ -16927,9 +16930,11 @@ const capExt = () => {                    // Training > Other Options > Caption 
 };
 
 function capJobBody(extra = {}) {
+  const frames = Number($("capFrames").value);
   return {family: capFamily(), folder: capFolder(), model: $("capModel").value, task: $("capTask").value, ext: capWorkspaceExt(),
     instruction: capInstruction(),
     max_tokens: Number($("capTokens").value) || 120,
+    ...([4, 8].includes(frames) && frames <= capClipLimit() ? {clip_frames: frames} : {}),
     threshold: Number($("capThreshold").value) || 0.35, leave_out: $("capLeaveOut").value,
     underscores: $("capUnderscores").checked,
     trigger: $("capTrigger").value, overwrite: $("capOverwrite").checked, ...capTagBody(), ...extra};
@@ -21551,7 +21556,7 @@ function wireCaptions() {
   $("capTask").addEventListener("change", onCapTask);
   $("capConcept").addEventListener("input", saveCapSoon);
   for (const id of ["capTrigger", "capTokens", "capOverwrite", "capSongWords", "capSkipCjk", "capTagMax", "capTagStyle",
-    "capTagRatings", "capThreshold", "capLeaveOut", "capUnderscores"])
+    "capTagRatings", "capThreshold", "capLeaveOut", "capUnderscores", "capFrames"])
     $(id).addEventListener("change", saveCapSoon);
   // a trigger word typed here fills auto-recaption's on the Training tab (an empty one leaves it alone)
   $("capTrigger").addEventListener("input", () => {

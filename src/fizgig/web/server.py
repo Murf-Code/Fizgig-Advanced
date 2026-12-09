@@ -4132,6 +4132,7 @@ class Handler(BaseHTTPRequestHandler):
             desc = get_family((qs.get("family") or [""])[0])
             return self.json({**captions.options(p, cap if cap and os.path.isfile(cap) else "",
                                                  cap if cap and cap == sec else ""),
+                              "clips": "clip" in getattr(desc, "media", ()),
                               "song_words": getattr(desc, "song_captions", "") if desc is not None else ""})
         if path == "/api/presets":               # a model's presets: the built-in ones, then the ones you saved
             desc = _preset_family((qs.get("family") or [""])[0])
@@ -5881,7 +5882,7 @@ class Handler(BaseHTTPRequestHandler):
                     leave_out=str(b.get("leave_out") or ""), underscores=bool(b.get("underscores")),
                     append=bool(b.get("append")), output_format=str(b.get("output_format") or ""),
                     system_prompt=str(b.get("system_prompt") or ""), delimiter=str(b.get("delimiter") or ","),
-                    existing_formats=b.get("existing_formats")))
+                    existing_formats=b.get("existing_formats"), clip_frames=b.get("clip_frames")))
             if path.startswith("/api/studio/"):
                 try:
                     return self.json(_studio_post(path[len("/api/studio/"):], b))

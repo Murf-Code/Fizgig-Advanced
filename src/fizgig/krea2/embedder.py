@@ -423,15 +423,16 @@ def generate_caption(conditioner: "Qwen3VLConditioner", image_path, *,
     confidence.) Sampling uses the global torch RNG, so the state is saved and restored around
     the call: caption generation must never perturb the training noise stream."""
     import random as _random
-    from PIL import Image
 
-    proc = conditioner._get_image_processor()
-    # image_path is a path OR an already-opened PIL image. The second form exists because a
-    # MiniMax H3 training item can be a video clip, and what gets captioned is a frame decoded
-    # from it — there is no file on disk to hand over.
+    # Auto-recaption still hands us a path or a single frame. The workbench can also supply
+    # ordered frames as separate visual inputs to one generation, sharing one pixel budget.
+    srcs = image_path if isinstance(image_path, (list, tuple)) else [image_path]
+    if not 1 <= len(srcs) <= 8:
+        raise ValueError("Qwen3-VL needs between 1 and 8 caption images.")
     from fizgig.utils.upright import open_upright
-    src = open_upright(image_path) if isinstance(image_path, (str, os.PathLike)) else image_path
-    im = conditioner._cap_image(src, megapixels)
+    images = [conditioner._cap_image(open_upright(src) if isinstance(src, (str, os.PathLike)) else src,
+                                     megapixels / len(srcs)) for src in srcs]
+    proc = conditioner._get_image_processor()
     # An explicit instruction wins (the Captions tab's task menu, or a user-edited one); otherwise
     # the historical detailed/standard pair, so existing callers are unaffected.
     if instruction is None:
@@ -441,10 +442,10 @@ def generate_caption(conditioner: "Qwen3VLConditioner", image_path, *,
     messages = []
     if system_prompt:
         messages.append({"role": "system", "content": [{"type": "text", "text": system_prompt}]})
-    messages.append({"role": "user", "content": [{"type": "image"},
-                                             {"type": "text", "text": instruction}]})
+    messages.append({"role": "user", "content": [{"type": "image"} for _ in images] +
+                     [{"type": "text", "text": instruction}]})
     prompt = proc.apply_chat_template(messages, add_generation_prompt=True, tokenize=False)
-    inputs = proc(text=[prompt], images=[im], return_tensors="pt").to(conditioner.qwen.device)
+    inputs = proc(text=[prompt], images=images, return_tensors="pt").to(conditioner.qwen.device)
 
     cpu_state = torch.random.get_rng_state()
     cuda_states = torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None

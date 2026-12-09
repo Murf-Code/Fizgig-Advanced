@@ -258,7 +258,7 @@ const fn = (name) => { const i = src.indexOf("function " + name + "("); const a 
   return src.slice(a, src.indexOf("\n}\n", i) + 3); };
 const line = (re) => src.match(re)[0];
 const code = line(/const \$ = \(id\)[^\n]*\n/) + line(/const el = \(tag[\s\S]*?\n};\n/) +
-  line(/const capDesc = [^\n]*\n/) + line(/const qwenOn = [^\n]*\n/) + line(/const qwenTask = [^\n]*\n/) + line(/const capType = [^\n]*\n/) + line(/const capTagger = [^\n]*\n/) +
+  line(/const capDesc = [^\n]*\n/) + line(/const capClipLimit = [^\n]*\n/) + line(/const qwenOn = [^\n]*\n/) + line(/const qwenTask = [^\n]*\n/) + line(/const capType = [^\n]*\n/) + line(/const capTagger = [^\n]*\n/) +
   line(/const CAP_MODEL_HINT = [\s\S]*?\n};\n/) + line(/const capExt = [\s\S]*?\n};\n/) +
   line(/const capFamily=[^\n]*\n/) + line(/const capWorkspaceExt=[^\n]*\n/) +
   fn("capShowModel") + fn("capTagState") + fn("capTagRefresh") + fn("capTagBody") + fn("capJobBody") + fn("capSettings") +
@@ -291,6 +291,14 @@ $("capModel").value = WD; capShowModel(); out.backWd = look();
 $("capModel").value = JTP; capShowModel(); out.back = look();
 S.cap.lossReview = {browseFolder:"/older-set", family:"anima", ext:".caption"};
 out.review = capJobBody();
+delete S.cap.lossReview;
+S.fam = {media:["photo","clip"]}; S.cap.opts.clips = true;
+$("capModel").value = opts.captioners.find(c=>c.key==="qwen3vl").label;
+fillTasks(); capShowModel();
+$("capFrames").value = "8";
+out.clip = {shown:shown("capFrames"), sent:capJobBody().clip_frames, saved:capSettings().frames};
+$("capModel").value = WD; fillTasks(); capShowModel();
+out.clipTagger = {shown:shown("capFrames"), sent:capJobBody().clip_frames};
 setTimeout(() => { out.posted = posted; console.log(JSON.stringify(out)); }, 20);
 """
 
@@ -302,11 +310,13 @@ def test_page_dropdown_wiring(tmp_path):
     d = next((p for p in JSDOM_DIRS if os.path.isdir(os.path.join(p, "jsdom"))), None)
     if d is None:
         pytest.skip("jsdom not installed")
-    opts = C.options({}, "", models_dir=str(tmp_path))
+    opts = C.options({}, "qwen.safetensors", models_dir=str(tmp_path))
     assert "WD EVA02 Large v3 (booru tags)" in opts["models"]
     assert T.JTP3_MODEL in opts["taggers"] and len(opts["taggers"]) == 1
     out = json.loads(subprocess.check_output(["node", "-e", JS], text=True, env={
         **os.environ, "NODE_PATH": d, "STATIC": os.path.abspath(STATIC), "CAPTION_OPTIONS": json.dumps(opts)}))
+    assert out["clip"] == {"shown": True, "sent": 8, "saved": "8"}
+    assert out["clipTagger"] == {"shown": False}
     assert out["review"]["folder"] == "/older-set"
     assert out["review"]["family"] == "anima"
     assert out["review"]["ext"] == ".caption"

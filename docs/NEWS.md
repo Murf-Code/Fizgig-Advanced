@@ -2,6 +2,8 @@
 
 ## Fizgig Advanced development (unreleased)
 
+**Video captions from multiple frames.** For video-capable families using Qwen3-VL, choose **4** or **8** under **Frames per clip** to caption motion and changes. **1** still uses the middle frame, and still images and other captioners work as before. Adapted from Peter Neill ([@shootthesound](https://github.com/shootthesound)) in [upstream Fizgig](https://github.com/shootthesound/Fizgig/commit/b9bb03b5), with thanks to [CognitiveDiffusion for #351](https://github.com/shootthesound/Fizgig/issues/351).
+
 **CAME optimizer.** Select CAME explicitly to try its confidence-guided updates and factored state. It uses the configured learning rate and can use Adaptive LR or a scheduler; existing presets are unchanged. Official MIT implementation by [Yang Luo](https://github.com/yangluo7/CAME), adapted from [Peter Neill’s Fizgig integration](https://github.com/shootthesound/Fizgig/commit/e647523b), with thanks to [sam00778 for #416](https://github.com/shootthesound/Fizgig/issues/416). [Prodigy + Schedule-Free remains under evaluation](PRODIGY_SCHEDULE_FREE_EVALUATION.md).
 
 **Vimoo preview recovery.** Clip previews still decode in one pass when they fit. An out-of-memory decode now retries in overlapping tiles. Ported from [Hell-Bent-Fox’s upstream Fizgig PR #425](https://github.com/shootthesound/Fizgig/pull/425), with the ComfyUI tiling attribution and GPL-3.0 notice preserved.

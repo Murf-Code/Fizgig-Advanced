@@ -853,6 +853,13 @@
                   <button class="btn" id="capInstrReset">Back to the shipped text</button>
                   <span class="field-hint" id="capInstrStatus"></span></div>
               </div>
+              <div class="field-row" id="capFramesRow" style="display:none">
+                <label class="field-label" for="capFrames">Frames per clip:</label>
+                <select id="capFrames" class="w-combo">
+                  <option value="1">1 (middle frame)</option><option value="4">4</option><option value="8">8</option>
+                </select>
+                <span class="field-hint">Multiple frames help describe motion and changes. Still pictures are unchanged.</span>
+              </div>
               <div class="field-row"><span class="field-label">Max tokens:</span>
                 <input type="number" id="capTokens" class="w-num" value="120">
                 <span class="field-hint">How long a caption may be.</span></div>

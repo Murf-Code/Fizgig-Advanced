@@ -82,6 +82,49 @@ def picture(path: str):
     return flatten(_open_training_frame(path))
 
 
+_CLIP_INSTRUCTION = (
+    "These {count} pictures show one video clip in chronological order. Write one caption for the whole "
+    "clip, covering the visible motion, actions and changes, not a description of each frame."
+)
+
+
+def clip_frames(path: str, count: int):
+    """Sample the middle of each equal segment. Never keep full-resolution frames or decode an entire clip."""
+    import cv2
+    from PIL import Image
+
+    if count not in (4, 8):
+        raise ValueError("Choose 4 or 8 frames per clip.")
+    cap = cv2.VideoCapture(path)
+    frames = []
+    try:
+        if not cap.isOpened():
+            raise RuntimeError("could not open video")
+        import math
+        reported = cap.get(cv2.CAP_PROP_FRAME_COUNT)
+        total = int(reported) if math.isfinite(reported) and reported > 0 else 1
+        indexes = sorted({min(total - 1, int((i + 0.5) * total / count)) for i in range(count)})
+        pixel_budget = 1024 * 1024 // count
+        for index in indexes:
+            if index and not cap.set(cv2.CAP_PROP_POS_FRAMES, index):
+                continue
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                continue
+            h, w = frame.shape[:2]
+            if w * h > pixel_budget:
+                scale = math.sqrt(pixel_budget / (w * h))
+                width = max(1, min(pixel_budget, int(w * scale)))
+                height = max(1, min(pixel_budget // width, int(h * scale)))
+                frame = cv2.resize(frame, (width, height), interpolation=cv2.INTER_AREA)
+            frames.append(Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)))
+    finally:
+        cap.release()
+    if not frames:
+        raise RuntimeError("could not sample video frames; try the 1-frame mode")
+    return frames
+
+
 def _load_image_list(list_file: str) -> list[str]:
     out: list[str] = []
     with open(list_file, encoding="utf-8") as f:
@@ -281,10 +324,22 @@ def caption_file(state: CaptionState, path: str, request, job: dict) -> str:
             raise RuntimeError("no tag scored at least the min score")
         return captioners.with_trigger(text, job.get("trigger") or "")
     from fizgig import captioners
-    text = captioners.finish(state.captioner.caption(picture(path), request),
+    instr = getattr(request, "instruction", "") or ""
+    count = captioners.clip_frame_count(state.desc, job.get("clip_frames")) if state.include_video else 1
+    if count > 1 and os.path.splitext(path)[1].lower() in VIDEO_EXTENSIONS:
+        from dataclasses import replace
+        frames = clip_frames(path, count)
+        if len(frames) > 1:
+            media = frames
+            request = replace(request, instruction=_CLIP_INSTRUCTION.format(count=len(frames)) +
+                              "\n\n" + instr)
+        else:
+            media = frames[0]
+    else:
+        media = picture(path)
+    text = captioners.finish(state.captioner.caption(media, request),
                              threshold=float(job.get("threshold") or 0.35), leave_out=job.get("leave_out") or (),
                              underscores=bool(job.get("underscores")))
-    instr = getattr(request, "instruction", "") or ""
     if job.get("clean") == "e621" or captioners.is_e621_instruction(instr):
         text = captioners.clean_e621_tags(text)
     elif job.get("output_format") == "tags":
@@ -400,6 +455,8 @@ def setup_parser() -> argparse.ArgumentParser:
     p.add_argument("--max_new_tokens", type=int, default=120)
     p.add_argument("--stop_file", default="")
     p.add_argument("--include_video", action="store_true")
+    p.add_argument("--clip_frames", type=int, choices=(1, 4, 8), default=1,
+                   help="Frames per clip for Qwen3-VL with --include_video (default: middle frame)")
     p.add_argument("--device", default=None)
     p.add_argument("--task", default="", help="One of the captioner's tasks (Florence: <DETAILED_CAPTION>...)")
     p.add_argument("--instruction_file", default="", help="The instruction, for a captioner that follows one")
@@ -446,7 +503,7 @@ def main() -> int:
         return 1
     _run_job(state, {"list_file": args.list_file, "trigger": args.trigger, "max_new_tokens": args.max_new_tokens,
                      "stop_file": args.stop_file, "task": args.task, "instruction_file": args.instruction_file,
-                     "caption_ext": args.caption_ext})
+                     "caption_ext": args.caption_ext, "clip_frames": args.clip_frames})
     free(state)
     return 0
 
