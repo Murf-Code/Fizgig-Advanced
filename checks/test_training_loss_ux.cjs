@@ -118,7 +118,7 @@ assert.ok(css.includes('.lg-summary-row { display:flex; align-items:center; just
   assert.equal(nodes.trainingLogLatest.hidden,true);
   S.run.state="failed";f.trainingLogStatus();assert.equal(nodes.trainingLogBadge.dataset.state,"failed");
 }
-for(const anchor of ['fetch("/pigeon-frames.json")','S.lossRequest!==request','trainingGraphKey(S.run)!==key','trainingStartupRun(r)','trainingOpenLog(true)','S.logFollowing=trainingLogAtEnd'])assert.ok(app.includes(anchor),anchor);
+for(const anchor of ['fetch("/pigeon-frames.json")','trainingGraphKey(S.run)!==key','trainingStartupRun(r)','trainingOpenLog(true)','S.logFollowing=trainingLogAtEnd'])assert.ok(app.includes(anchor),anchor);
 assert.ok(css.includes(".fg-wait-pigeon"));assert.ok(css.includes(".fg-log-badge[data-state=failed]"));
 console.log("Startup placeholder, real run stages, run identity and log-follow regressions passed.");
 
@@ -132,15 +132,21 @@ console.log("Startup placeholder, real run stages, run identity and log-follow r
   const S={run:{history_id:"old",lora:"old",started_at:1}};
   const pending=[],rendered=[],sparks=[];
   const begin=app.indexOf("function trainingGraphKey("),end=app.indexOf("function trainingHasLoss(",begin);
-  const from=app.indexOf("async function runLossTick("),to=app.indexOf("// a form value",from);
-  const tick=new Function("S","api","drawTrainingLoss","sideSpark","document","activeTab","sideSparkVisible",app.slice(begin,end)+app.slice(from,to)+"\nreturn runLossTick;")(S,()=>new Promise(resolve=>pending.push(resolve)),d=>rendered.push(d),d=>sparks.push(d),{hidden:false},()=>"training",()=>true);
+  const from=app.indexOf("function applyLiveLossResponse("),to=app.indexOf("// a form value",from);
+  const tick=new Function("S","api","drawTrainingLoss","sideSpark","document","activeTab","sideSparkVisible",app.slice(begin,end)+app.slice(from,to)+"\nreturn runLossTick;")(S,(url,_options,signal)=>new Promise(resolve=>pending.push({url,signal,resolve})),d=>rendered.push(d),d=>sparks.push(d),{hidden:false},()=>"training",()=>true);
   const old=tick(true);
   S.run={history_id:"new",lora:"new",started_at:2};
   const fresh=tick(true);
-  pending[0]({points:[[1,1,.9],[2,1,.8]]});await old;
+  assert.equal(pending[0].signal.aborted,true,"Switching runs cancels the old request");
+  assert.equal(pending[1].signal.aborted,false,"The new run owns its own live request");
+  pending[0].resolve({loss_protocol:1,revision:"a".repeat(64),data:{points:[[1,1,.9],[2,1,.8]]}});await old;
   assert.equal(S.trainingLossData,null,"Old request cannot overwrite a new run");
   const data={points:[[1,1,.2],[2,1,.1]]};
-  pending[1](data);await fresh;
+  assert.equal(S.lossRequest?.controller.signal,pending[1].signal,"Old completion must not clear the active request");
+  const revision="b".repeat(64);
+  pending[1].resolve({loss_protocol:1,revision,data});await fresh;
+  assert.equal(S.trainingLossRevision,revision);
+  assert.equal(S.lossRequest,null);
   assert.equal(S.trainingLossData,data);assert.equal(rendered.at(-1),data);
   assert.equal(sparks.at(-1),data);
   console.log("In-flight previous-run loss cannot overwrite fresh-run graphs.");
