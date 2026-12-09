@@ -2413,6 +2413,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     _vram_mp = (_res[0] * _res[1] if isinstance(_res, (list, tuple)) else _res * _res) / 1e6
     if bucket_areas:
         _vram_mp = max(_vram_mp, max(bucket_areas))
+    if not finetune:
+        _vram_mp = driver.shared_plan_megapixels(group, _vram_mp)
+        if low_group is not None:
+            _vram_mp = driver.shared_plan_megapixels(low_group, _vram_mp)
     # this run's LoRA rank and optimizer past the figures' recipe, and what past runs measured (vram_plan); a
     # fine-tune trains no LoRA and plans its windows itself
     _vram_learn = not finetune and bool(getattr(desc, "train_memory", None))
@@ -2514,6 +2518,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                 "spillover, severe slowdown or CUDA OOM are possible.", logging.WARNING)
                 if auto_joint_resolved and not (planned.get("provisional") and planned.get("fits")):
                     raise RuntimeError("Memory preflight: resolved Auto plan cannot be confirmed on current budgets")
+            if desc.key == "vimoo" and not finetune and (requested_precision == "auto" or requested_swap == -1):
+                from fizgig.families.hardware_plan import enforce_launch_assessment
+                enforce_launch_assessment(planned, require_auto_budget=True)
             if planned.get("fits") and planned.get("peak_gb") is not None and planned.get("free_gb") is not None:
                 headroom = planned["free_gb"] - planned["peak_gb"]
                 if headroom < 0.5:

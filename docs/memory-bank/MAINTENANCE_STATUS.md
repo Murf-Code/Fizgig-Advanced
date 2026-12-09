@@ -7,6 +7,10 @@ The user clarified that the feature-preservation rule applies to current bug tes
 
 ## Integrated work and evidence
 
+### Vimoo memory launch and decode alignment — 2026-12-09
+Use the same shared adapter, optimizer, EMA, and margin budget as the VRAM graph at launch. Use header geometry from actual selected cache paths (including staging), not directory leftovers; the pre-cache graph still extrapolates from clip metadata. Auto rejects known shortfalls before loading weights and does not change pinned manual settings. Preview transfers decoded pixels before float32 conversion and stitches overlapping tiles on the CPU after a decode or output conversion OOM. Existing default VAE decode output and upstream tiling attribution remain intact. CPU coverage includes BF16 blend parity, simulated output-cast OOM, and CAME vs Adafactor placement. Native CUDA peak and latency remain unmeasured.
+
+
 ### Anima and SDXL frozen block streaming — 2026-12-07
 Integrated directly on fizgig-wip at `eacf6429`. Manual counts: Anima 0–26 uniform transformer blocks; SDXL 0–58 deep transformer blocks (60 candidates, distinct from the 11 LoRA attention groups). Synchronous H2D-only baseline uses immutable CPU Linear masters and fresh device tensors inside non-reentrant checkpointing, not the shared asynchronous Krea 2 ring. BF16/INT8 only; no new rotating full-fine-tune support, NF4 unchanged. Memory savings are conservative storage estimates, not GPU peak measurements; Auto remains unqualified and chooses no swapping. Initial dedicated CPU CI: 11 passed, 1 CUDA test skipped ([run](https://github.com/Murf-Code/Fizgig-Advanced/actions/runs/47816571189)). A separate Balance Buckets cache test failed on source-path vs cache-stem fixture keys and is corrected alongside expanded INT8 tests. Native Windows/Linux CUDA, full model gradient parity, preview/resume, peak and speed measurements and independent review remain required before Auto or asynchronous streaming qualification.
 

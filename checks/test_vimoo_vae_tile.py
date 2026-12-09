@@ -114,3 +114,53 @@ def test_tiled_oom_surfaces_and_releases_cached_features(tiny, monkeypatch):
         vae.decode(tiny, torch.zeros(1, 48, 1, 2, 5))
     assert calls == [5, 4]
     assert all(item is None for item in tiny._feat_map)
+
+
+def test_output_conversion_oom_releases_full_output_and_retries(tiny, monkeypatch):
+    import weakref
+    monkeypatch.setattr(tiles, "_TILE_PX", 64)
+    monkeypatch.setattr(tiles, "_TILE_OVERLAP", 16)
+    calls, failed = [], []
+    class FailedConversion:
+        def float(self):
+            raise torch.OutOfMemoryError("output cast")
+    def decode(z, scale):
+        calls.append(z.shape[-2:])
+        if len(calls) == 1:
+            out = FailedConversion()
+            failed.append(weakref.ref(out))
+            return out
+        assert failed[0]() is None
+        return torch.zeros(*z.shape[:1], 3, z.shape[2], *(n * 16 for n in z.shape[-2:]))
+    monkeypatch.setattr(tiny, "decode", decode)
+    out = vae.decode(tiny, torch.zeros(1, 48, 1, 2, 5))
+    assert calls[0] == (2, 5) and len(calls) > 1
+    assert out.shape == (1, 3, 1, 32, 80) and torch.count_nonzero(out) == 0
+
+
+def test_cpu_stitched_bfloat16_tiles_preserve_original_blending(tiny, monkeypatch):
+    monkeypatch.setattr(tiles, "_TILE_PX", 64)
+    monkeypatch.setattr(tiles, "_TILE_OVERLAP", 16)
+    def decode(z, scale):
+        frame = z[:, :3].float().repeat_interleave(16, -2).repeat_interleave(16, -1)
+        return frame.to(torch.bfloat16)
+    monkeypatch.setattr(tiny, "decode", decode)
+    z = torch.randn(1, 48, 2, 5, 7)
+    expected = tiles._tiled_decode(tiny, z, None).float()
+    out = tiles._tiled_decode(tiny, z, None, output_device="cpu", output_dtype=torch.float32)
+    assert out.dtype == torch.float32 and out.device.type == "cpu"
+    assert torch.equal(expected, out)
+
+
+def test_driver_requests_host_frames_without_changing_preview_contract(tiny, monkeypatch):
+    from fizgig.families.registry import get
+    driver = get("vimoo").load_driver()
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    def decoded(_vae, z, *, output_device):
+        assert output_device == "cpu"
+        return torch.zeros(1, 3, z.shape[2], 16, 32)
+    monkeypatch.setattr(vae, "decode", decoded)
+    result = driver.decode(tiny, torch.zeros(1, 48, 3, 1, 2), 32, 16)
+    assert result["frames"].shape == (3, 3, 16, 32)
+    assert result["image"].size == (32, 16) and result["frames"].mean() == 0.5
+    assert driver.decode(tiny, torch.zeros(1, 48, 1, 1, 2), 32, 16).size == (32, 16)

@@ -558,6 +558,10 @@ class FamilyDriver:
                               fullgraph=self.description.compile_fullgraph,
                               stream_swap=stream_swap and self.compile_send_only_swap)
 
+    def shared_plan_megapixels(self, group, spatial_mp: float) -> float:
+        """Activation load for shared planning; ordinary images use their spatial area."""
+        return spatial_mp
+
     def plan_run(self, precision: str, blocks_to_swap: int, *, group, run: dict) -> Optional[tuple]:
         """The family's own Auto plan, or None for the shared one (quant.plan over the description's train_memory).
         Called when the precision is "auto" or the swap is -1; `run` carries what the plan may weigh (dit_path,

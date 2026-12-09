@@ -53,14 +53,17 @@ def _blend(a, b, extent, dim):
     return blended
 
 
-def _tiled_decode(vae, z, scale):
+def _tiled_decode(vae, z, scale, *, output_device=None, output_dtype=None):
     """Decode the clip in overlapping tiles onto a canvas. Collapses to the single pass (no seams
     to blend) whenever the clip already fits one tile."""
     height, width = z.shape[-2] * RATIO, z.shape[-1] * RATIO
     y_idx, y_len, y_ov = _split_tiles(height)
     x_idx, x_len, x_ov = _split_tiles(width)
     if len(y_idx) == 1 and len(x_idx) == 1:
-        return vae.decode(z, scale)
+        single = vae.decode(z, scale)
+        if output_device is not None:
+            single = single.to(device=output_device)
+        return single.to(dtype=output_dtype) if output_dtype is not None else single
     canvas, row_tails, out_y = None, [], 0
     for i, (ip, il) in enumerate(zip(y_idx, y_len)):
         zi, zl = ip // RATIO, il // RATIO
@@ -68,6 +71,10 @@ def _tiled_decode(vae, z, scale):
         for j, (jp, jl) in enumerate(zip(x_idx, x_len)):
             zj, zw = jp // RATIO, jl // RATIO
             tile = vae.decode(z[..., zi:zi + zl, zj:zj + zw], scale)
+            # Transfer before blending or allocating the full canvas; keep
+            # the blend dtype identical to the original tiled decoder.
+            if output_device is not None:
+                tile = tile.to(device=output_device)
             if i < len(y_idx) - 1:
                 new_tails.append(tile[..., -y_ov[i]:, :].clone())
             next_left = tile[..., :, -x_ov[j]:].clone() if j < len(x_idx) - 1 else None
@@ -83,7 +90,7 @@ def _tiled_decode(vae, z, scale):
                 tile = tile[..., :, :-x_ov[j]]
             if canvas is None:
                 canvas = torch.empty(*tile.shape[:-2], height, width,
-                                      dtype=tile.dtype, device=tile.device)
+                                      dtype=output_dtype or tile.dtype, device=tile.device)
             canvas[..., out_y:out_y + tile.shape[-2], out_x:out_x + tile.shape[-1]].copy_(tile)
             out_x += tile.shape[-1]
             row_height = tile.shape[-2]
