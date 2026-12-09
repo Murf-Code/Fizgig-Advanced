@@ -103,6 +103,7 @@ class ImageDatasetParams(BaseDatasetParams):
     mask_directory: Optional[str] = None
     # The pictures' training-key prefix (ImageDataset.item_prefix): a sub-folder's path, or another folder's tag
     item_prefix: str = ""
+    default_caption: Optional[str] = None  # fallback for missing or empty caption files
     # words always kept, first, when tags are shuffled or dropped (the folder's trigger word)
     keep_words: Optional[list] = None
     # Per-folder training weight (a loss scale on backward only; 1.0 = unchanged)
@@ -182,6 +183,7 @@ class ConfigSanitizer:
         "photos_only": bool,
         "mask_directory": str,
         "item_prefix": str,
+        "default_caption": str,
         "keep_words": [str],
         "loss_weight": Any(int, float),
         "smart_bucket_plan": str,
