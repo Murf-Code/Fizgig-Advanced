@@ -1302,7 +1302,14 @@ def apply_preset(desc, values, preset, whole=False):
         return out
     if "OPTIMIZER_ARGS" not in p:
         from fizgig.training.optimizer_metadata import builtin_optimizer_args
-        out["OPTIMIZER_ARGS"] = builtin_optimizer_args(out.get("OPTIMIZER_TYPE"), out.get("OPTIMIZER_ARGS"))
+        # A preset changing optimizer must not inherit the prior optimizer's
+        # explicit arguments. A historical run with saved args stays exact.
+        previous = str(values.get("OPTIMIZER_TYPE") or "").strip()
+        selected = str(out.get("OPTIMIZER_TYPE") or "").strip()
+        if "OPTIMIZER_TYPE" in p and selected != previous:
+            out["OPTIMIZER_ARGS"] = ""
+        else:
+            out["OPTIMIZER_ARGS"] = builtin_optimizer_args(selected, out.get("OPTIMIZER_ARGS"))
     return out
 
 
