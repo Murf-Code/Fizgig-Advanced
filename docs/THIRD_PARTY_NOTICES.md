@@ -206,6 +206,11 @@ Apache-2.0, and each carries a header saying so:
   decoder settings and its encode / decode steps, ported from
   `comfy/ldm/minimax/vae.py` (`split_tiles`, `blend`, `tiled_encode`,
   `tiled_decode`, `H3ImageVAE`, `MiniMaxH3ImageVAE`).
+- `src/fizgig/vimoo/vae_tiles.py` — spatial tiling and overlap blending from
+  `comfy/ldm/minimax/vae.py` via Fizgig's MiniMax H3 VAE, adapted to the Wan 2.2
+  VAE by Hell-Bent-Fox in [Fizgig PR #425](https://github.com/shootthesound/Fizgig/pull/425).
+  The tiling helper stays GPL-3.0; the Wan 2.2 decoder in `vimoo/vae.py`
+  retains its original Apache-2.0 notice.
 
 Fizgig's SAM 3.1 masks (Image Prep's Make masks from words) are ported from
 ComfyUI's SAM 3 support at commit 2035799. These files are **GPL-3.0** too, each

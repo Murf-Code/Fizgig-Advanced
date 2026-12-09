@@ -42,6 +42,8 @@ jobs:
         run: |
           python -m pytest --durations=10 -q checks/test_smart_bucketing.py checks/test_balance_buckets.py checks/test_balance_integration.py
           node checks/test_bucket_modes.cjs
+      - name: Vimoo preview decode and low-memory retry
+        run: python -m pytest -q checks/test_vimoo.py checks/test_vimoo_vae_tile.py
       - name: Fixed sample seeds and live preview overrides
         run: python -m pytest -q checks/test_preview_prompt_seeds.py checks/test_live_previews.py checks/test_sample_prompts.py
       - name: Durable settings and recovery regressions

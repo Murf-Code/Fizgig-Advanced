@@ -2,6 +2,8 @@
 
 ## Fizgig Advanced development (unreleased)
 
+**Vimoo preview recovery.** Clip previews still decode in one pass when they fit. An out-of-memory decode now retries in overlapping tiles. Ported from [Hell-Bent-Fox’s upstream Fizgig PR #425](https://github.com/shootthesound/Fizgig/pull/425), with the ComfyUI tiling attribution and GPL-3.0 notice preserved.
+
 **Optional model-specific updates.** Set `FIZGIG_UPDATE_MY_MODELS_ONLY=1` before updating to fetch default preview LoRAs and training adapters only for configured model families. Normal updates and existing files are unchanged. Adapted from Peter Neill ([@shootthesound](https://github.com/shootthesound)) in [upstream Fizgig](https://github.com/shootthesound/Fizgig/commit/45d4fdaf), with thanks to [Elzoz92 for #430](https://github.com/shootthesound/Fizgig/issues/430).
 
 **Studio: All blocks + / −.** Nudge all unlocked, applicable primary strengths by 0.05 with one undo step. The donor and each block’s enabled/disabled setting stay as they are. Adapted from Peter Neill ([@shootthesound](https://github.com/shootthesound)) in [upstream Fizgig](https://github.com/shootthesound/Fizgig/commit/8ae69af2), with thanks to [DarkAlchy for #441](https://github.com/shootthesound/Fizgig/issues/441).
