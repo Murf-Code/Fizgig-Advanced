@@ -15394,7 +15394,7 @@ function renderCaptionStudio(host,items,ext){
   // context menus and the existing category manager.
   const index=el("ul",{class:"studio-tag-index studio-tag-list is-windowed",role:"list","aria-label":"All Tags"});
   const indexSearch=el("input",{type:"search",class:"studio-tag-search w-path",
-    placeholder:"Search Tags","aria-label":"Search Tags"});
+    placeholder:"Search All Tags","aria-label":"Search All Tags"});
   indexSearch.value=S.cap.studioIndexSearch||"";
   tintTagField(indexSearch);
   indexSearch.addEventListener("input",()=>tintTagField(indexSearch));
