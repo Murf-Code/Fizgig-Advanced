@@ -4344,7 +4344,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         driver.after_optimizer_step()
         if ftr is None:
             require_finite_tensors(enumerate(params), f"adapter after optimizer at step {global_step + 1}")
-        if scheduler is not None and not catching[0]:
+        # Shared runs use the full dataset's logical accumulation clock, not
+        # this device's independent optimizer update count.
+        if scheduler is not None and not catching[0] and share_now[0] is None:
             scheduler.step()
         if ema is not None:
             ema.update()                   # after the clipped step, so the average tracks what was applied
@@ -4807,9 +4809,30 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             _validate(epoch_no)
             step_clock["dirty"] = True
 
-    share_skip = [0]
     share_off_said = [False]
     catching = [False]       # training a round's images the helper didn't bring back (counted once already)
+
+    def _shared_scheduler_boundary(i):
+        """Advance the full-dataset clock once per logical accumulation window.
+
+        Each device still accumulates its own gradients and takes its own optimizer
+        steps. The last local partial window must use the epoch's final LR before
+        advancing the clock. Missing-helper catch-up is already counted and must
+        never advance it a second time.
+        """
+        if scheduler is None or share_now[0] is None or catching[0]:
+            return
+        last = i + 1 == steps_per_epoch
+        if not last and (i + 1) % accum:
+            return
+        if last and pending:
+            _update()
+        # A virtual boundary can precede this device's first actual optimizer
+        # step when the other device owns the first window. That is intentional.
+        import warnings
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message=r"Detected call of `lr_scheduler\.step\(\)` before")
+            scheduler.step()
 
     def _epoch_batches(epoch):
         """This epoch's batches as (i, batch, only): its own pass (only None), then - when it closes a round whose
@@ -5100,21 +5123,23 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     recorder.drop(step=i)
                     global_step += 1
                     progress.update(1)
-                    share_skip[0] += 1
-                    if scheduler is not None and share_skip[0] % accum == 0:
-                        scheduler.step()       # the schedule stays where one GPU's would be
+                    _shared_scheduler_boundary(i)
                     continue
                 share_now[0]["steps"] += 1
             if watch.excluded(batch):          # two failed AI recaptions and still stuck: no forward, no loss
                 recorder.drop(step=i)
                 global_step += 1
                 progress.update(1)
+                if _only is None:
+                    _shared_scheduler_boundary(i)
                 continue
             _skip, _lrm = driver.step_policy(batch, epoch + 1 + (ftr.epochs_done if ftr is not None else 0))
             if _skip:                          # a retired category ("stop"): no forward, no loss, no record
                 recorder.drop(step=i)
                 global_step += 1
                 progress.update(1)
+                if _only is None:
+                    _shared_scheduler_boundary(i)
                 continue
             if lr_boost:             # experimental: items whose name holds a pattern train at a multiple of the LR
                 _ik = " ".join(str(k) for k in batch.get("item_keys") or [])
@@ -5296,6 +5321,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 _update()
                 if phase is not None:
                     phase.mark("update")
+            if _only is None:
+                _shared_scheduler_boundary(i)
             if phase is not None:
                 phase_timing.finish(phase, global_step + 1)
             step_clock["t"] += time.time() - _t_step
