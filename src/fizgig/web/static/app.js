@@ -10957,10 +10957,39 @@ function drawTrainingLoss(d) {
     perf.count++; perf.total += ms; perf.max = Math.max(perf.max,ms);
   }
 }
+// The wire protocol patches the exact server-downsampled series, not raw
+// training steps. Reject a mismatched base or malformed delta atomically.
+function applyLiveLossResponse(response, revision, previous) {
+  if (!response || typeof response !== "object" || Array.isArray(response)) return null;
+  if (response.loss_protocol !== 1) {
+    return Array.isArray(response.points) ? {data:response,revision:""} : null; // older server
+  }
+  if (typeof response.revision !== "string" || !/^[0-9a-f]{64}$/.test(response.revision)) return null;
+  if (response.unchanged === true) {
+    return previous && revision === response.revision ? {data:previous,revision} : null;
+  }
+  if (response.data && Array.isArray(response.data.points)) return {data:response.data,revision:response.revision};
+  if (!previous || !revision || response.base !== revision || !response.tails || !response.meta ||
+      typeof response.tails !== "object" || Array.isArray(response.tails) ||
+      typeof response.meta !== "object" || Array.isArray(response.meta)) return null;
+  const fields = new Set(["points","epochs","epoch_mean","running_avg","val","val_groups","polora"]);
+  const data = {...response.meta};
+  for (const [name,patch] of Object.entries(response.tails)) {
+    if (!fields.has(name) || Object.prototype.hasOwnProperty.call(response.meta,name) ||
+        !Array.isArray(patch) || patch.length!==2 || !Number.isSafeInteger(patch[0]) ||
+        patch[0]<0 || !Array.isArray(patch[1])) return null;
+    const old = previous[name];
+    if (patch[0] > (Array.isArray(old) ? old.length : 0)) return null;
+    data[name]=(Array.isArray(old)?old.slice(0,patch[0]):[]).concat(patch[1]);
+  }
+  if (!Array.isArray(data.points)) return null;
+  return {data,revision:response.revision};
+}
 async function runLossTick(training) {
   const now = Date.now(), key=trainingGraphKey(S.run);
   if(S.trainingLossKey!==key) {
-    S.trainingLossKey=key;S.trainingLossData=null;S.lossAt=0;S.lossDone=false;S.lossRequest=null;
+    S.lossRequest?.controller?.abort();
+    S.trainingLossKey=key;S.trainingLossData=null;S.trainingLossRevision="";S.lossAt=0;S.lossDone=false;S.lossRequest=null;
   }
   // Restore the latest cached sparkline when its sidebar becomes visible.
   sideSpark(S.trainingLossData);
@@ -10968,15 +10997,24 @@ async function runLossTick(training) {
   drawTrainingLoss(S.trainingLossData);
   if (document.hidden || (activeTab() !== "training" && !sideSparkVisible())) return;
   if(S.lossRequest || (!training&&S.lossDone) || (training&&now-(S.lossAt||0)<10000))return;
-  const request={key};S.lossRequest=request;S.lossAt=now;
-  const d=await api("/api/runs/loss?live=1").catch(()=>null);
-  if(S.lossRequest!==request || trainingGraphKey(S.run)!==key)return;
-  S.lossRequest=null;
-  if(!d)return; // retry a failed fetch; keep the last valid chart
+  const controller=new AbortController(), request={key,controller};S.lossRequest=request;S.lossAt=now;
+  const revision=S.trainingLossData ? (S.trainingLossRevision||"") : "";
+  const timer=setTimeout(()=>controller.abort(),30000);
+  let response;
+  try {response=await api("/api/runs/loss?live=1&loss_protocol=1"+(revision?"&revision="+encodeURIComponent(revision):""),undefined,controller.signal);}
+  catch (_) {return;}
+  finally {clearTimeout(timer);if(S.lossRequest===request)S.lossRequest=null;}
+  if(controller.signal.aborted || S.trainingLossKey!==key || trainingGraphKey(S.run)!==key || S.lossRequest)return;
+  const next=applyLiveLossResponse(response,revision,S.trainingLossData);
+  if(!next){
+    // Preserve the last good chart; the next poll requests a complete snapshot.
+    S.trainingLossRevision="";S.lossAt=0;return;
+  }
   S.lossDone=!training;
-  S.trainingLossData=d;
-  sideSpark(d);
-  drawTrainingLoss(d);
+  if(next.data===S.trainingLossData && next.revision===S.trainingLossRevision)return;
+  S.trainingLossData=next.data;S.trainingLossRevision=next.revision;
+  sideSpark(next.data);
+  drawTrainingLoss(next.data);
 }
 
 // a form value as the tab shows it: the row's default while it's never been set
