@@ -2492,9 +2492,9 @@ def start_problems(desc, inputs):
                 or dop_on(desc, v)):
             out.append("Bounded ME candidate: use standard Krea 2 LoRA, explicit BF16/INT8, fixed block swap 0–26, compile off, no auto batch, staged data, replay, custom blocks or auto-recaption.")
     if not ft_on(desc, v) and _s(v.get("OPTIMIZER_TYPE")).lower() == "puresoap":
-        from fizgig.training.optimizers import puresoap_kwargs
-        if getattr(desc, "trainable_dtype", "fp32") != "fp32":
-            out.append("PureSOAP requires FP32 trainable LoRA factors; this model family uses a different dtype.")
+        from fizgig.training.optimizer_metadata import puresoap_kwargs
+        if getattr(desc, "trainable_dtype", "fp32") not in ("fp32", "bf16"):
+            out.append("PureSOAP requires FP32 or BF16 trainable LoRA matrix factors.")
         if ("lokr" in desc.network_types and str(v.get("NETWORK_TYPE", "")).startswith("LoKR")
                 and not slider_on(desc, v)):
             out.append("PureSOAP currently supports standard LoRA only (not LoKR).")
