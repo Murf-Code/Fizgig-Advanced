@@ -15198,7 +15198,7 @@ function renderCaptionStudio(host,items,ext){
     el("div",{class:"studio-preview"},captionStageMediaFor(current)),
     ta,word,
     pictureActions,note);
-  const newTag=el("input",{placeholder:"Add tag · Enter to save",type:"text",
+  const newTag=el("input",{placeholder:"Add Tag",type:"text",
     class:"w-path",autocomplete:"off","aria-label":"Add image tag"});
   newTag.disabled=captionMode==="prose"||locked;
   // TagBench 1.2: freeform description follows tags on the first line.
