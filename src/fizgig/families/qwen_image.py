@@ -6,7 +6,7 @@ the family is trained through its driver (qwen_image21/driver.py) by the generic
 """
 from fizgig.training.optimizer_metadata import MUON_DEFAULT_ARGS
 from fizgig.families.description import (
-    GENERAL_NEGATIVE, FamilyDescription, LoRAFormat, ModelFile, SamplingSettings, SpeedLoRA,
+    GENERAL_NEGATIVE, FamilyDescription, FamilyOption, LoRAFormat, ModelFile, SamplingSettings, SpeedLoRA,
 )
 from fizgig.training import timestep_spread
 
@@ -46,6 +46,14 @@ QWEN_IMAGE_21 = FamilyDescription(
     trigger_attention=True,           # training maps' trigger-word map (an experiment)
     start_lr_bands=(("lora", 3e-5, 4.5e-4), ("slider", 7e-5, 6e-4)),
     masked_training=True,
+    options=(FamilyOption(
+        key="QWEN_BACKGROUND_KEPT", label="Background sent through the model (experimental)",
+        choices=(("All", ""), ("Half", "background_kept=0.5"), ("Quarter", "background_kept=0.25")),
+        default="All", section="masks", mode="lora",
+        hint="Keep the subject and its border every step, and sample the outside background. "
+             "With masks, Standard LoRA and fixed batch 1.",
+        summary="Background: {}",
+    ),),
     timestep_spread=timestep_spread.FLOW,     # Timestep focus presets (the shift's multiple / the curve's width)
     batch_training=True,              # Batch size (Other Options): training_loss_batch, exact per picture
     batch_gb=(0.55, 1.35),          # GB each extra picture takes: fixed, per MP (batch 1 vs 3)
