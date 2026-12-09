@@ -147,11 +147,11 @@ assert.match(css,/\.dataset-balance-popup\{position:fixed/);
 // Exercise the actual draft activation code against active and paused runs,
 // including a values object shared with the live run before the draft diverges.
 const draftCode=app.split("// DATASET_BALANCE_DRAFT_BEGIN")[1].split("// DATASET_BALANCE_DRAFT_END")[0];
-const getDraftOps=new Function("S","$","ctxKind","ctxSetupIsRun","Event","renderAll","refreshStateSoon","saveStateSoon","showTab","jobPillShow",draftCode+"\nreturn {balanceDraftAdmission,activateBalancedDraft,balanceResumeUsesForm};");
+const getDraftOps=new Function("S","$","ctxKind","ctxSetupIsRun","Event","renderAll","refreshStateSoon","saveStateSoon","showTab","jobPillShow",draftCode+"\nreturn {balanceDraftAdmission,activateBalancedDraft,balanceResumeUsesForm,balancePreparedCopy,returnToBalanceSource};");
 for(const state of ["running","paused","finished"]){
   const shared={LORA_NAME:"test",MAX_TRAIN_EPOCHS:"99",DATASET_MEGAPIXELS:"1"};
   const live={state,running:state==="running",family:"krea2",image_folder:"/original",lora:"test",values:shared};
-  const S={run:live,ctx:{kind:"draft",ended:true},family:"krea2",imageFolder:"/original",values:shared};
+  const S={run:live,ctx:{kind:"draft",ended:true},family:"krea2",imageFolder:"/original",values:shared,cap:{}};
   const before=JSON.stringify(live),events=[];
   const folder={value:S.imageFolder,dispatchEvent:e=>{assert.equal(e.type,"change");S.imageFolder=folder.value;}};
   const ops=getDraftOps(S,()=>folder,()=>S.ctx.kind,()=>S.imageFolder===S.run.image_folder,class {constructor(type){this.type=type;}},()=>{},()=>{},()=>events.push("save"),t=>events.push(t),()=>{});
@@ -168,6 +168,19 @@ for(const state of ["running","paused","finished"]){
   assert.deepEqual(events,["save","start"]);
   assert.equal(ops.balanceResumeUsesForm(live),false);
   assert.throws(()=>ops.activateBalancedDraft(r,admission),/draft changed/);
+  const copy=ops.balancePreparedCopy(r.train,S.values.DATASET_BALANCE_PLAN);
+  assert.equal(copy.source,"/original");
+  assert.equal(ops.balancePreparedCopy("/other",S.values.DATASET_BALANCE_PLAN),null);
+  const sep=String.fromCharCode(92);
+  assert.equal(ops.balancePreparedCopy(["H:","data","balanced-0123456789abcdef0123456789abcdef","train"].join(sep),null).source,null);
+  assert.equal(ops.balancePreparedCopy("H:/Data/train",{train:["h:","data","train"].join(sep),source:"H:/original"}).source,"H:/original");
+  assert.throws(()=>ops.returnToBalanceSource({source:null}),/Original dataset path/);
+  ops.returnToBalanceSource(copy);
+  assert.equal(S.imageFolder,"/original");
+  assert.equal(S.values.DATASET_BALANCE_PLAN,null);
+  assert.equal(S.cap.balanceOpenAfterLoad.folder,"/original");
+  assert.equal(JSON.stringify(live),before);
+  assert.deepEqual(events,["save","start","save","captions"]);
   S.ctx={kind:"run"};assert.throws(()=>ops.balanceDraftAdmission(),/editable draft/);
   assert.equal(ops.balanceResumeUsesForm(live),true);
   S.ctx={kind:"queue"};assert.throws(()=>ops.balanceDraftAdmission(),/editable draft/);

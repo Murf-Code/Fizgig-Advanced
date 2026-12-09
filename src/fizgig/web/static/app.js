@@ -2056,10 +2056,35 @@ function balanceDraftAdmission(expected=null){
     throw Error("Your editable draft changed during preparation; no training settings were modified.");
   return {context:S.ctx,family:S.family,folder:S.imageFolder};
 }
+function balanceFolderKey(path){
+  const s=String(path||"").replace(/\\/g,"/").replace(/\/+$/,"");
+  return /^[a-z]:\//i.test(s)||s.startsWith("//")?s.toLowerCase():s;
+}
+function balancePreparedCopy(folder,pin){
+  const key=balanceFolderKey(folder), train=balanceFolderKey(pin?.train||(pin?.root?pin.root+"/train":""));
+  if(key&&train===key){
+    const source=pin?.sourceSelection||pin?.source;
+    return {source:source&&balanceFolderKey(source)!==key?source:null};
+  }
+  // Recognize our generated directory name even if an old draft lost its
+  // pin. Do not guess the source from sibling folder names.
+  return /(?:^|\/)balanced-[0-9a-f]{32}\/train$/i.test(key)?{source:null}:null;
+}
+function returnToBalanceSource(copy){
+  balanceDraftAdmission();
+  if(!copy?.source)throw Error("Original dataset path is unavailable. Select the original folder on Start before opening Dataset Balance.");
+  S.values={...S.values,DATASET_BALANCE_ENABLED:false,DATASET_BALANCE_PLAN:null};
+  S.ctx={kind:"draft"};
+  $("imageFolder").value=copy.source;
+  $("imageFolder").dispatchEvent(new Event("change"));
+  renderAll();refreshStateSoon();saveStateSoon();
+  S.cap.balanceOpenAfterLoad={folder:S.imageFolder,family:S.family};
+  showTab("captions");jobPillShow();
+}
 function activateBalancedDraft(r,admission){
   balanceDraftAdmission(admission);
   // Never mutate a shared values object or the live run's captured settings.
-  S.values={...S.values,DATASET_BALANCE_PLAN:{root:r.root,readySha256:r.readySha256,source:r.source,train:r.train,baseline:r.baseline,added:r.added},
+  S.values={...S.values,DATASET_BALANCE_PLAN:{root:r.root,readySha256:r.readySha256,source:r.source,sourceSelection:admission.folder,train:r.train,baseline:r.baseline,added:r.added},
     DATASET_BALANCE_ENABLED:true,MAX_TRAIN_EPOCHS:String(r.epochs),VALIDATION_HOLDOUT:false,ENABLE_CACHE:true};
   // The independent draft must not auto-switch to a live run on tab entry.
   S.ctx={kind:"draft"};
@@ -2092,11 +2117,8 @@ function renderPlaced(place, host) {
     host.append(el("div",{class:"field-row"},
       el("button",{type:"button",class:"btn btn-sm",text:"Edit original Dataset Balance",onclick:()=>{
         if(ctxKind()!=="draft"||S.ctxBusy||S.starting)return;
-        S.values={...S.values,DATASET_BALANCE_ENABLED:false,DATASET_BALANCE_PLAN:null};
-        S.ctx={kind:"draft"};
-        $("imageFolder").value=pin.source;
-        $("imageFolder").dispatchEvent(new Event("change"));
-        renderAll();refreshStateSoon();saveStateSoon();showTab("captions");
+        try{returnToBalanceSource(balancePreparedCopy(S.imageFolder,pin));}
+        catch(err){showProblems([err.message]);}
       }}),
       el("span",{class:"field-hint",text:"Return to the original folder. Previously prepared and queued runs stay unchanged."})));
   }
@@ -17551,6 +17573,13 @@ async function loadCaptions() {
   finally{S.cap.studioMounting=false;}
   S.cap.studioMountedDataset=datasetKey;
   captionInitialState("ready");
+  const openBalance=S.cap.balanceOpenAfterLoad;
+  if(openBalance){
+    S.cap.balanceOpenAfterLoad=null;
+    if(ctxKind()==="draft"&&openBalance.family===S.family&&balanceFolderKey(openBalance.folder)===balanceFolderKey(capFolder())&&
+       !balancePreparedCopy(capFolder(),S.values.DATASET_BALANCE_PLAN)&&activeTab()==="captions")
+      $("captionsGrid").querySelector(".studio-balance-launch")?.click();
+  }
   // Optional training diagnostics must not gate the editor mount.
   void captionLoadRequest("Live training status",10000,signal=>api(
     "/api/captions/live_status?folder="+encodeURIComponent(folderAtRequest),undefined,signal))
@@ -19219,7 +19248,8 @@ function renderCaptionStudio(host,items,ext){
     return {wrap,sync};
   };
   const balanceKey=String(capFolder()||"")+"|"+ext;
-  const balanceAllowed=!S.cap.lossReview;
+  const preparedBalanceCopy=balancePreparedCopy(capFolder(),S.values.DATASET_BALANCE_PLAN);
+  const balanceAllowed=!S.cap.lossReview&&!preparedBalanceCopy;
   const balanceAction=(tag,mode)=>CaptionBalance.set(balanceKey,tag,mode);
   const categoryState=studioCategories();
   // Never build Constellation while showing Tags or Waterfall.
@@ -21690,7 +21720,15 @@ function renderCaptionStudio(host,items,ext){
   scaleInput.addEventListener("dblclick",event=>{event.preventDefault();updateScale(100,true);});
   const actionBar=el("nav",{class:"studio-top-actions","aria-label":"Caption Workbench tools"},
     settingsBtn,refreshBtn,editMenu,toolsMenu,waterfallScaleControl);
-  if(balanceAllowed){
+  if(!S.cap.lossReview&&preparedBalanceCopy){
+    const notice=el("span",{class:"field-hint",role:"status"});
+    const launch=el("button",{type:"button",class:"btn btn-sm studio-balance-launch",title:"Edit the original dataset rather than repeating a prepared copy"},CaptionBalance.icon(),"Edit original Dataset Balance");
+    launch.addEventListener("click",()=>{
+      try{returnToBalanceSource(preparedBalanceCopy);}
+      catch(err){notice.textContent=err.message;}
+    });
+    actionBar.append(launch,notice);
+  }else if(balanceAllowed){
     const launch=el("button",{type:"button",class:"btn btn-sm studio-balance-launch",title:"Dataset Balance","aria-haspopup":"dialog"},CaptionBalance.icon(),"Dataset Balance");
     let admission=null;
     launch.addEventListener("click",()=>{admission=null;CaptionBalance.open({key:balanceKey,folder:capFolder(),ext,launcher:launch,items:()=>S.cap.items,tags:it=>studioTokens(it.caption,studioCaptionMode(it)),valid:()=>String(capFolder()||"")+"|"+capWorkspaceExt()===balanceKey&&!S.cap.lossReview,signature:()=>S.cap.items.map(it=>JSON.stringify([it.path,it.caption])).join("\n"),
@@ -24193,7 +24231,10 @@ function restoreTabScroll(name,pane,py,wy) {
 }
 function showTab(name,{forcePreview=false}={}) {
   if(name!==activeTab())closeChoicePicker({immediate:true});
-  if(name!=="captions")S.cap?.studioStatusClose?.();
+  if(name!=="captions"){
+    S.cap?.studioStatusClose?.();
+    if(S.cap)S.cap.balanceOpenAfterLoad=null;
+  }
   if(name!=="prep"&&meDialogVisible()){
     if(meDialogDismissing)return;
     void meDialogDismiss().then(ok=>{if(ok)showTab(name,{forcePreview});});
