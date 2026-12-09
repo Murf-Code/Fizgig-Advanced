@@ -541,7 +541,27 @@ try {
   assert.ok(coversIn().every(n=>Number(n.parent.attrs.opacity)===0));
   previews.dispose();
 
-  // One pending timer, independent deadlines, actual href advancement,
+  // Exact intersection pools must be rebuilt from the full matching rows,
+  // not from a tag's pre-existing eight global samples.
+  const scopedRows=[
+    ...Array.from({length:20},(_,i)=>({tags:["male"],coverIndex:i})),
+    {tags:["male","pink nose"],coverIndex:20},
+    {tags:new Set(["male","pink nose","blue eyes"]),coverIndex:21},
+    {tags:["pink nose","blue eyes"],coverIndex:22},
+    {tags:["male","pink nose"]}, // missing image
+    {tags:["male","pink nose extra"],coverIndex:23},
+    {tags:["MALE"," Pink Nose "],coverIndex:24}
+  ];
+  const pink=Viz.scopedCoverSamples(scopedRows,["pink nose"]);
+  assert.deepEqual(pink.get("male"),[20,21,24]);
+  assert.deepEqual(pink.get("pink nose"),[20,21,22,24]);
+  assert.deepEqual(pink.get("blue eyes"),[21,22]);
+  const pair=Viz.scopedCoverSamples(scopedRows,["pink nose","male"]);
+  assert.deepEqual(pair.get("blue eyes"),[21]);
+  assert.equal(Viz.scopedCoverSamples(scopedRows,["absent"]).size,0);
+  assert.equal(Viz.scopedCoverSamples(scopedRows).get("male").length,8);
+
+  // One pending timer, capped random batches, actual href advancement,
   // pause while Waterfall is open, and cleanup when the map is disposed.
   const oldTimeout=global.setTimeout,oldClear=global.clearTimeout,oldMatch=global.matchMedia,oldPerformance=global.performance;
   let slideTick=null,starts=0,stops=0,waterfallState=null,clock=0,scheduled=null;
@@ -555,16 +575,24 @@ try {
       return starts;
     };
     global.clearTimeout=()=>{slideTick=null;scheduled=null;stops++;};
-    const choices=[0,.5,.999,.75,.25,.125];
+    const choices=[0,.5,.999,0,.5,.2,.7,.3,0];
     const advanced=[];
-    const staggered=Viz.coverSlideClock(tag=>advanced.push([tag,clock]),()=>clock,()=>choices.shift()??.5);
-    staggered.sync(["first","second","third"]);
+    const staggered=Viz.coverSlideClock(tag=>advanced.push([tag,clock]),()=>choices.shift()??.5);
+    const eligible=Array.from({length:10},(_,i)=>"orb-"+i);
+    staggered.sync(eligible);
     assert.equal(scheduled,1200);
-    slideTick();assert.deepEqual(advanced,[["first",1200]]);
-    slideTick();assert.deepEqual(advanced,[["first",1200],["second",2000]]);
-    slideTick();assert.deepEqual(advanced,[["first",1200],["second",2000],["third",2799]]);
-    staggered.sync(["second"]); // leaving view cancels the other deadlines
+    slideTick();
+    assert.equal(advanced.length,3);
+    assert.equal(new Set(advanced.map(row=>row[0])).size,3);
+    assert.ok(advanced.every(row=>eligible.includes(row[0])));
+    const previousBatch=advanced.map(row=>row[0]);
+    slideTick();
+    assert.equal(advanced.length,6);
+    assert.equal(new Set(advanced.slice(3).map(row=>row[0])).size,3);
+    assert.ok(advanced.slice(3).some(row=>!previousBatch.includes(row[0])));
+    staggered.sync(["second"]); // leaving view removes all other candidates
     slideTick();assert.equal(advanced.at(-1)[0],"second");
+    staggered.sync([]);assert.equal(slideTick,null);
     staggered.stop();assert.equal(slideTick,null);
     clock=0;starts=0;stops=0;
     global.matchMedia=()=>({matches:false});
