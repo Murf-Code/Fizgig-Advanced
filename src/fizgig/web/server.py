@@ -5310,6 +5310,7 @@ class Handler(BaseHTTPRequestHandler):
                                 captioner=cap if cap and os.path.isfile(cap) else "",
                                 recaption_with=recaption_with(cap if cap and os.path.isfile(cap) else ""),
                                 speed_file=bool(spf and os.path.isfile(spf)),
+                                speed_missing=spf if spf and not os.path.isfile(spf) else "",
                                 checkpoint_file=bool(ckf and os.path.isfile(ckf)),
                                 base_file=model_inputs.get(dit, "") if dit else "",
                                 checkpoint_path=ckf if ckf and os.path.isfile(ckf) else "",
