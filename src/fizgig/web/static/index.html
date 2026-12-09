@@ -1514,6 +1514,11 @@
               <div class="field-row"><span class="field-label">Save as:</span>
                 <input type="text" id="stOut" class="w-path" placeholder="the repaired LoRA's file (.safetensors)">
                 <button class="btn btn-primary" id="stSave">Save repaired LoRA</button></div>
+              <label class="checkbox-label">
+                <input type="checkbox" id="stCompactMix"> Compact eligible epoch and LoRA mixes
+              </label>
+              <div class="field-hint">Off keeps the existing export. On can take longer, but reduces eligible
+                mix ranks while retaining at least 99.9% of the weight update’s energy before export rounding.</div>
               <div id="stSaveMsg"></div>
             </div>
           </div>

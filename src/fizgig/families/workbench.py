@@ -1109,7 +1109,7 @@ class WorkbenchEngine:
         return out
 
     # ---- bake ---------------------------------------------------------------------------------------
-    def save_repaired(self, out_path, state, include_donor=True):
+    def save_repaired(self, out_path, state, include_donor=True, *, compact_mix=False):
         """Write the primary (and the donor's enabled blocks) as one LoRA in the family's format, block sliders
         folded in. Primary only: the load strength is left out (the file is used at it, as previewed). With a donor
         contributing, the two share one file, so each is baked at its own load strength and the file is used at
@@ -1127,10 +1127,16 @@ class WorkbenchEngine:
         use_at = 1.0 if blended else float(getattr(state, "primary_scale", 1.0))
         self._sync_epochs()
         self.apply_state(flat)
+        compact_report = {}
         try:
-            names = [n for n, w in self._role_names(PRIMARY) if w] + \
-                ([n for n, w in self._role_names(DONOR) if w] if use_donor else [])
-            sd, ranks = self.net.bake(names)
+            groups = [[n for n, w in self._role_names(PRIMARY) if w]]
+            if use_donor:
+                groups.append([n for n, w in self._role_names(DONOR) if w])
+            names = [n for group in groups for n in group]
+            if compact_mix:
+                sd, ranks = self.net.bake(names, compact_groups=groups, compact_report=compact_report)
+            else:
+                sd, ranks = self.net.bake(names)
         finally:
             self.apply_state(state)
         try:
@@ -1145,6 +1151,9 @@ class WorkbenchEngine:
             metadata["ss_network_alpha"] = str(float(max(ranks.values())))
         metadata["ss_repair_studio_config"] = json.dumps(state.to_json(), separators=(",", ":"))
         metadata["ss_repair_studio_use_at"] = f"{use_at:g}"
+        metadata.pop("ss_repair_studio_compact_mix", None)
+        if compact_report:
+            metadata["ss_repair_studio_compact_mix"] = json.dumps(compact_report, separators=(",", ":"))
         for role, who in ((PRIMARY, ""), (DONOR, "donor_")):
             rec = self.blend_record(role)
             if rec and (role == PRIMARY or use_donor):
@@ -1168,7 +1177,8 @@ class WorkbenchEngine:
                 "keys_in": 3 * len(self.net._frozen[PRIMARY]["alpha_rank"]), "keys_out": len(sd),
                 "donor_path": self.donor_path if use_donor else None, "format_out": "standard",
                 "lycoris_converted": 0, "use_at": use_at,
-                "strengths_baked": bool(blended)}
+                "strengths_baked": bool(blended),
+                **({"mix_rank": compact_report} if compact_mix else {})}
 
     # ---- teardown -----------------------------------------------------------------------------------
     MAP_LEVELS = (0.25, 0.5, 0.75)

@@ -1054,7 +1054,7 @@ def _studio_post(what, b):
             raise ValueError("That folder isn't there.")
         if os.path.exists(out) and not b.get("overwrite"):
             return {"exists": True}
-        studio.save(out, b.get("state") or {}, b.get("include_donor"))
+        studio.save(out, b.get("state") or {}, b.get("include_donor"), compact_mix=b.get("compact_mix") is True)
         return {"ok": True}
     if what == "frank_export":
         # Export a new H3 Image base checkpoint, never over either source.

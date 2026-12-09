@@ -49,10 +49,18 @@ const {chromium}=require("playwright");
     const order=page.getByRole("button",{name:"Worst first",exact:true});
     const thumbs=page.locator(".studio-thumb-rail [data-path]");
     const paths=()=>thumbs.evaluateAll(rows=>rows.map(r=>r.dataset.path.split("/").at(-1)));
+    const expectOrder=async expected=>{
+      // The virtual rail mounts on animation frames after sort or refilter.
+      await page.waitForFunction(expected=>{
+        const rows=[...document.querySelectorAll(".studio-thumb-rail [data-path]")];
+        return JSON.stringify(rows.map(r=>r.dataset.path.split("/").at(-1)))===JSON.stringify(expected);
+      },expected);
+      assert.deepEqual(await paths(),expected);
+    };
     await editor.waitFor();
     assert.equal(await loss.isChecked(),true);
     assert.equal(await filter.inputValue(),"all");
-    assert.deepEqual(await paths(),names);
+    await expectOrder(names);
     assert.equal(scans.at(-1).folder,live);
 
     // A chart tile uses the same navigation helper with its status and path.
@@ -60,16 +68,16 @@ const {chromium}=require("playwright");
     await editor.waitFor();
     assert.deepEqual(scans.at(-1),{folder:old,ext:".cap",family:"anima"});
     assert.equal(await filter.inputValue(),"stuck");
-    assert.deepEqual(await paths(),["b.jpg","d.jpg"]);
+    await expectOrder(["b.jpg","d.jpg"]);
     assert.equal(await page.evaluate(()=>S.cap.studioPath),old+"/b.jpg");
     await order.click();
     assert.equal(await order.getAttribute("aria-pressed"),"true");
-    assert.deepEqual(await paths(),["d.jpg","b.jpg"]);
+    await expectOrder(["d.jpg","b.jpg"]);
     assert.equal(await page.evaluate(()=>S.cap.studioPath),old+"/b.jpg","sorting retains the selected image");
     await filter.selectOption("all");
-    assert.deepEqual(await paths(),["d.jpg","b.jpg","c.jpg","a.jpg"]);
+    await expectOrder(["d.jpg","b.jpg","c.jpg","a.jpg"]);
     await order.click();
-    assert.deepEqual(await paths(),names);
+    await expectOrder(names);
     assert.deepEqual(await page.evaluate(()=>[S.imageFolder,S.values.DATASET_CAPTION_EXT]),[start,".txt"]);
     await page.getByRole("button",{name:"Back to Start dataset"}).click();
     await editor.waitFor();

@@ -215,7 +215,7 @@ def _event(ev):
             _S.update(frank_exported=ev.get("out", ""), frank_saving=None, frank_error="",
                       status="Saved blended base model.")
         elif kind == "saved":
-            _S["saved"] = {"out": ev.get("out"), "summary": ev.get("summary")}
+            _S["saved"] = {"out": ev.get("out"), "summary": ev.get("summary"), "n": ev.get("n")}
             _S["status"] = "Saved."
         elif kind == "reset":
             _S.update(state="idle", primary="", donor="", primary_blocks=[], donor_blocks=[], hash="", profile=None,
@@ -572,11 +572,12 @@ def keep_tweaked():
     return out
 
 
-def save(out, state, include_donor):
+def save(out, state, include_donor, *, compact_mix=False):
     with _lock:
         _S["saved"] = _S["save_error"] = None
-        _S["save_n"] = _S.get("save_n", 0) + 1
-    _send({"cmd": "save", "out": out, "state": state, "include_donor": bool(include_donor)})
+        n = _S["save_n"] = _S.get("save_n", 0) + 1
+    _send({"cmd": "save", "out": out, "state": state, "include_donor": bool(include_donor),
+           "compact_mix": compact_mix is True, "n": n})
 
 
 def frank_export(out, state):

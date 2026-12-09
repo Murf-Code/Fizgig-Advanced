@@ -1009,8 +1009,9 @@ def cmd_save(c):
         eng = S["engine"]
         if eng is None or eng.primary_network is None:
             raise ValueError("Load a LoRA first.")
-        summary = eng.save_repaired(c["out"], _state(c["state"]), include_donor=bool(c.get("include_donor")))
-    emit(ev="saved", out=c["out"], summary=summary)
+        summary = eng.save_repaired(c["out"], _state(c["state"]), include_donor=bool(c.get("include_donor")),
+                                    compact_mix=c.get("compact_mix") is True)
+    emit(ev="saved", out=c["out"], summary=summary, n=c.get("n"))
 
 
 def cmd_frank_export(c):

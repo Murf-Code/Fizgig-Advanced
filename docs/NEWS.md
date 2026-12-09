@@ -2,6 +2,8 @@
 
 ## Fizgig Advanced development (unreleased)
 
+**Optional compact Studio exports.** Use **Compact eligible epoch and LoRA mixes** when saving. This can reduce rank and file size while targeting at least 99.9% retained weight-update energy before export rounding. Leave it off to keep the existing exact export. Adapted from Peter Neill ([@shootthesound](https://github.com/shootthesound)) in [upstream Fizgig](https://github.com/shootthesound/Fizgig/commit/f7f0bc41), with thanks to [CognitiveDiffusion for #411](https://github.com/shootthesound/Fizgig/issues/411).
+
 **AVIF in Image Prep.** Mask making, Detail Crops, and Resize/Convert now include AVIF images. They preserve the existing mask/caption and source-file rules. Adapted from Peter Neill ([@shootthesound](https://github.com/shootthesound)) in upstream Fizgig: [masks](https://github.com/shootthesound/Fizgig/commit/74c337df), [detail crops](https://github.com/shootthesound/Fizgig/commit/05a73a51), and [resize/convert](https://github.com/shootthesound/Fizgig/commit/3c3e95c8).
 
 ## 17 Nov 2026: Royale renders part of a run, and Gizmo's crop box follows the mouse

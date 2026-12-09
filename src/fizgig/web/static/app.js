@@ -16112,7 +16112,8 @@ async function studioPoll() {
     $("stReport").style.display = pr.report ? "" : "none";
     $("stReport").href = `/api/studio/report?t=${encodeURIComponent(TOKEN)}`;
   }
-  if (st.saved && st.saved.out !== S.st.savedShown) { S.st.savedShown = st.saved.out; studioSavedSay(st.saved); }
+  const savedKey = st.saved && (st.saved.n ?? st.saved.out);
+  if (st.saved && savedKey !== S.st.savedShown) { S.st.savedShown = savedKey; studioSavedSay(st.saved); }
   const se = st.save_error; // Upstream #413: failed save belongs in the card as well as status.
   if (se && se.n !== S.st.saveErrShown) {
     S.st.saveErrShown = se.n;
@@ -16167,6 +16168,12 @@ function studioSavedSay(sv) {
   if (s.keys_in != null) lines.push(`Keys: ${s.keys_in} → ${s.keys_out}`);
   for (const [k, t] of [["dropped_blocks", "Dropped blocks"], ["rescaled_blocks", "Rescaled blocks"], ["blended_blocks", "Donor-blended blocks"]])
     if (s[k] && s[k].length) lines.push(`${t} (${s[k].length}): ${s[k].join(", ")}`);
+  if (s.mix_rank?.groups) {
+    const m = s.mix_rank;
+    lines.push(`Compacted ${m.groups} mix groups. Max group rank: ${m.from_max} → ${m.to_max}. Minimum retained weight-update energy: ${(100 * m.min_energy).toFixed(3)}% (before export rounding).`);
+  } else if (s.mix_rank) {
+    lines.push("No eligible mix rank was reduced. Saved with the existing export.");
+  }
   if (s.use_at != null) lines.push(`Use it at strength ${s.use_at}.`);
   $("stSaveMsg").replaceChildren(el("pre", {class: "field-hint st-saved", text: lines.join("\n")}));
 }
@@ -16175,7 +16182,8 @@ async function studioSave(overwrite) {
   const st = studioState();
   const includeDonor = S.st.donor && Object.values(S.st.blocks).some((b) => b.de);
   try {
-    const r = await api("/api/studio/save", {studio_session: studioSession(), out: $("stOut").value.trim(), state: st, include_donor: includeDonor, overwrite: !!overwrite});
+    const r = await api("/api/studio/save", {studio_session: studioSession(), out: $("stOut").value.trim(),
+      state: st, include_donor: includeDonor, compact_mix: $("stCompactMix").checked, overwrite: !!overwrite});
     if (r.exists) {
       $("stSaveMsg").replaceChildren(el("div", {class: "field-row"}, el("span", {class: "field-hint", text: "That file is there already."}),
         el("button", {class: "btn btn-sm btn-danger", text: "Replace it", onclick: () => studioSave(true)})));
