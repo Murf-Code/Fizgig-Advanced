@@ -3104,7 +3104,7 @@ _thumb_prune_lock = threading.Lock()
 
 def _thumb_disk_path(key):
     # Hashed names avoid leaking external image paths into the cache directory.
-    digest = hashlib.sha256(("thumb-v3|" + repr(key)).encode("utf-8")).hexdigest()
+    digest = hashlib.sha256(("thumb-v4|" + repr(key)).encode("utf-8")).hexdigest()
     return os.path.join(user_file("thumb_cache"), digest + ".bin")
 
 
@@ -3173,8 +3173,8 @@ def _thumb(path, size=320):
                 if data is None:
                     with Image.open(path) as im:
                         im.draft("RGB", (size * 2, size * 2))
-                        from fizgig.utils.upright import upright
-                        im = upright(im)
+                        from fizgig.utils.upright import eight_bit, srgb, upright
+                        im = srgb(eight_bit(upright(im)))
                         im.thumbnail((size, size))
                         buf = io.BytesIO()
                         if im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info:

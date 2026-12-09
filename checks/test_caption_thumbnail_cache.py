@@ -64,3 +64,42 @@ def test_thumbnail_ram_cache_evicts_old_previews(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "_THUMB_RAM_LIMIT", 1000)
     assert server._thumb(str(image_path), 320)
     assert not server._thumbs or sum(map(len, server._thumbs.values())) <= 1000
+
+
+def test_thumbnail_normalizes_16bit_grayscale_like_training(tmp_path, monkeypatch):
+    import numpy as np
+
+    path = tmp_path / "gray.png"
+    # The two halves should remain distinct after conversion, instead of
+    # clipping both 16-bit values to white.
+    array = np.full((64, 128), 8192, dtype=np.uint16)
+    array[:, 64:] = 49152
+    Image.fromarray(array).save(path)
+    monkeypatch.setattr(server, "user_file", lambda name: str(tmp_path / name))
+    server._thumbs.clear()
+    encoded = server._thumb(str(path), 64)
+    assert encoded
+    with Image.open(io.BytesIO(encoded)) as thumb:
+        thumb = thumb.convert("L")
+        assert thumb.size == (64, 32)
+        assert abs(thumb.getpixel((8, 16)) - 32) <= 4
+        assert abs(thumb.getpixel((56, 16)) - 191) <= 4
+
+
+def test_thumbnail_keeps_transparency_and_upright_avif(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "user_file", lambda name: str(tmp_path / name))
+    server._thumbs.clear()
+    path = tmp_path / "alpha.png"
+    Image.new("RGBA", (80, 40), (10, 20, 30, 100)).save(path)
+    with Image.open(io.BytesIO(server._thumb(str(path), 64))) as thumb:
+        assert thumb.mode == "RGBA"
+        assert thumb.getpixel((10, 10))[3] == 100
+    path = tmp_path / "oriented.avif"
+    image = Image.new("RGB", (80, 40), (20, 60, 120))
+    exif = image.getexif()
+    exif[274] = 6
+    image.save(path, exif=exif)
+    from fizgig.utils.upright import open_upright
+    expected = open_upright(path)
+    expected.thumbnail((64, 64))
+    assert _size(server._thumb(str(path), 64)) == expected.size

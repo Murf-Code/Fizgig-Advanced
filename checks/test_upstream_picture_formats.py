@@ -127,3 +127,13 @@ def test_write_all_captions_uses_training_formats(tmp_path, monkeypatch):
     assert all((tmp_path / (stem + ".txt")).read_text() == "test caption" for stem in stems)
     assert server.write_all_captions("new caption", str(tmp_path), ".txt") == {
         "exists": len(stems), "total": len(stems)}
+
+
+def test_detail_crop_listing_matches_training_extensions(tmp_path):
+    for i, suffix in enumerate(training_extensions()):
+        (tmp_path / (str(i) + suffix)).touch()
+    (tmp_path / "extra.gif").touch()
+    (tmp_path / "0-masklabel.png").touch()
+    assert set(detail_crops.pictures(str(tmp_path))) == {
+        str(i) + suffix for i, suffix in enumerate(training_extensions())
+    }
