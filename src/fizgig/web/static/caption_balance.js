@@ -136,10 +136,6 @@ const CaptionBalance=(()=>{
         c.onPrepared(r);
         dialog.close();
       }catch(err){status.textContent=err.message;}
-          },"btn btn-accent");
-          preparedBox.append(e("p",{class:"balance-muted",text:"Selects the prepared copy, enables exact scheduled captions, sets the planned epochs, and turns on cache preparation. The normal validation holdout is disabled for this fixed research dataset."}),use);
-        }
-      }catch(err){status.textContent=err.message;}
       finally{
         preparing=false;prepareBtn.disabled=!result;previewBtn.disabled=false;close.disabled=false;
         config.inert=false;review.inert=false;tabs.inert=false;
