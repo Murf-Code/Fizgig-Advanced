@@ -127,7 +127,7 @@ const CaptionBalance=(()=>{
   }
   // All charts use the same actual epoch assignment that the trainer consumes.
   // A repeat is not another caption slot, and an omitted tag is not a removed image.
-  function exposureView(plan,schedule,opts,epoch=1){
+  function exposureView(plan,schedule,opts,epoch=1,axisMax=0){
     const snap=schedule.snapshots[epoch-1], counts=new Map(),groups=new Map();
     const get=t=>{if(!counts.has(t))counts.set(t,{tag:t,original:0,retained:0,added:0,visual:0});return counts.get(t);};
     for(const stat of plan.tags){const r=get(stat.tag);r.original=stat.baseline;r.visual=stat.baseline+stat.visualProxyAdded;}
@@ -139,10 +139,13 @@ const CaptionBalance=(()=>{
       for(const t of variant.tags)get(t)[entry.kind==="original"?"retained":"added"]++;
     }
     const boost=new Set(opts.plan.targetTags),suppress=new Set(opts.suppression.tags);
-    const reference=[...counts.values()].filter(r=>!boost.has(r.tag)&&!suppress.has(r.tag)).sort((a,b)=>b.original-a.original||a.tag.localeCompare(b.tag)).slice(0,1);
-    const rows=[...reference,...[...boost,...suppress].map(get)].map(r=>({...r,omitted:r.original-r.retained,mode:boost.has(r.tag)?"boost":suppress.has(r.tag)?"suppress":"reference"}));
+    const reference=[...counts.values()].sort((a,b)=>b.original-a.original||a.tag.localeCompare(b.tag))[0];
+    const chosen=new Set([...(reference?[reference.tag]:[]),...boost,...suppress]);
+    const makeRow=r=>({...r,omitted:r.original-r.retained,mode:boost.has(r.tag)?"boost":suppress.has(r.tag)?"suppress":"reference"});
+    const rows=[...chosen].map(t=>makeRow(get(t)));
+    const others=[...counts.values()].filter(r=>!chosen.has(r.tag)&&(r.added||r.retained!==r.original)).sort((a,b)=>b.added-a.added||b.original-a.original||a.tag.localeCompare(b.tag)).map(makeRow);
     const examples=[...groups.values()].filter(g=>g.original&&(g.repeats.length||g.original.variant.tags.length!==g.original.entry.baseTags.length)).sort((a,b)=>b.repeats.length-a.repeats.length||a.source.localeCompare(b.source));
-    return {rows,examples,total:plan.baseline+plan.allocated,max:Math.max(1,...rows.map(r=>Math.max(r.original,r.retained+r.added))),epoch};
+    return {rows,others,examples,total:plan.baseline+plan.allocated,max:Math.max(1,axisMax,...[...counts.values()].map(r=>Math.max(r.original,r.retained+r.added))),epoch};
   }
   function open(c){
     if(active?.dialog.open)active.dialog.close();
@@ -214,11 +217,13 @@ const CaptionBalance=(()=>{
     }
     const vocabulary=()=>new Set(c.items().flatMap(it=>c.tags(it).map(norm)));
     const repeatOutputs=[];
+    let livePlan=null;
+    const repeatLabel=(percent,allocated,maximum)=>percent+"% · "+fmt(allocated)+" / "+fmt(maximum)+" repeats";
     function slider(label,prop){
       const val=e("output",{text:s[prop]+"%"});
       if(prop==="rep")repeatOutputs.push(val);
       const r=e("input",{type:"range",min:"0",max:"100",value:String(s[prop]),"aria-label":label});
-      r.addEventListener("input",()=>{s[prop]=Number(r.value);val.textContent=r.value+"%";invalidate();});
+      r.addEventListener("input",()=>{s[prop]=Number(r.value);val.textContent=prop==="rep"&&livePlan?repeatLabel(s.rep,livePlan.candidateCount?Math.floor(livePlan.maximumBudget*s.rep/100):0,livePlan.maximumBudget):r.value+"%";invalidate();});
       return e("div",{class:"balance-slider balance-preview-slider"},e("div",{class:"balance-line"},e("strong",{text:label}),val),r,e("div",{class:"balance-scale-axis"},e("span",{text:"Off"}),e("span",{text:"Moderate"}),e("span",{text:"Maximum"})));
     }
     function addTag(mode){
@@ -229,6 +234,8 @@ const CaptionBalance=(()=>{
     }
     const liveGraph=e("div",{class:"balance-live-graph","aria-live":"polite"});
     const liveTotals=e("div",{class:"balance-exposure-totals"});
+    const liveOther=e("details",{class:"balance-other-tags",hidden:""}),liveOtherSummary=e("summary"),liveOtherGraph=e("div");
+    liveOther.append(liveOtherSummary,liveOtherGraph);
     const liveNote=e("p",{class:"balance-muted",text:"Calculating actual exposure counts…"});
     const legend=()=>e("div",{class:"balance-chart-legend"},
       e("span",{},e("i",{class:"original"}),"Original exposure"),e("span",{},e("i",{class:"added"}),"Targeted repeats"),
@@ -236,7 +243,8 @@ const CaptionBalance=(()=>{
     const fmt=n=>n.toLocaleString();
     function metric(label,value){return e("div",{},e("span",{class:"balance-muted",text:label}),e("strong",{text:value}));}
     function drawExposure(host,view){
-      host.replaceChildren();
+      const old=new Map([...host.children].map(n=>[n.dataset.tag,n]));
+      const ordered=[];
       for(const row of view.rows){
         const retained=e("span",{class:"balance-stack-original"}),added=e("span",{class:"balance-stack-added"}),omitted=e("span",{class:"balance-stack-omitted"});
         retained.style.width=100*row.retained/view.max+"%";added.style.width=100*row.added/view.max+"%";
@@ -244,15 +252,35 @@ const CaptionBalance=(()=>{
         const track=e("div",{class:"balance-stack-track",role:"img","aria-label":row.tag+": "+row.retained+" original, "+row.added+" added, "+row.omitted+" omitted"},retained,added);
         if(row.omitted)track.append(e("span",{class:"balance-stack-loss"},omitted));
         const number=fmt(row.original)+(row.omitted?" − "+fmt(row.omitted):"")+(row.added?" + "+fmt(row.added):"");
-        host.append(e("div",{class:"balance-stack-row","data-tag":row.tag},e("div",{class:"balance-line"},e("span",{text:row.tag}),e("span",{class:"balance-stack-count",text:number})),track,
-          ...(row.mode==="suppress"?[e("div",{class:"balance-muted",text:fmt(row.retained+row.added)+" scheduled captions · "+fmt(row.visual)+" images with source tag (estimate)"})]:[])));
+        let node=old.get(row.tag);
+        if(node){
+          node.querySelector(".balance-stack-count").textContent=number;
+          const bar=node.querySelector(".balance-stack-track");
+          bar.setAttribute("aria-label",track.getAttribute("aria-label"));
+          bar.querySelector(".balance-stack-original").style.width=retained.style.width;
+          bar.querySelector(".balance-stack-added").style.width=added.style.width;
+          bar.querySelector(".balance-stack-loss")?.remove();
+          if(row.omitted)bar.append(track.lastElementChild);
+          node.querySelector(".balance-tag-detail")?.remove();
+        }else node=e("div",{class:"balance-stack-row","data-tag":row.tag},e("div",{class:"balance-line"},e("span",{text:row.tag}),e("span",{class:"balance-stack-count",text:number})),track);
+        if(row.mode==="suppress")node.append(e("div",{class:"balance-muted balance-tag-detail",text:fmt(row.retained+row.added)+" scheduled captions · "+fmt(row.visual)+" images with source tag (estimate)"}));
+        ordered.push(node);
       }
-      if(!view.rows.length)host.append(e("p",{class:"balance-muted",text:"No tags to display."}));
+      for(const node of [...host.children])if(!ordered.includes(node))node.remove();
+      for(const [i,node] of ordered.entries())if(host.children[i]!==node)host.insertBefore(node,host.children[i]||null);
+      if(!ordered.length)host.append(e("p",{class:"balance-muted",text:"No tags to display."}));
     }
     function drawTotals(host,plan){
       const pct=plan.baseline?100*plan.allocated/plan.baseline:0;
-      host.replaceChildren(metric("Training exposures per epoch",fmt(plan.baseline+plan.allocated)),metric("Additional image workload","+"+pct.toFixed(1).replace(/\.0$/,"")+"%"),metric("Additional repeats",fmt(plan.allocated)+" / "+fmt(plan.maximumBudget)),metric("Requested repeats",fmt(plan.requested)));
-      for(const val of repeatOutputs)val.textContent=s.rep+"% · "+fmt(plan.allocated)+" repeats";
+      const values=[fmt(plan.baseline+plan.allocated),"+"+pct.toFixed(1).replace(/\.0$/,"")+"%"];
+      if(host.children.length!==2)host.replaceChildren(metric("Training exposures per epoch",values[0]),metric("Additional workload",values[1]));
+      else for(const [i,v] of values.entries())host.children[i].querySelector("strong").textContent=v;
+      for(const val of repeatOutputs)val.textContent=repeatLabel(s.rep,plan.allocated,plan.maximumBudget);
+    }
+    function drawOther(details,summary,graph,view){
+      details.hidden=!view.others.length;
+      summary.textContent="Other affected tags ("+fmt(view.others.length)+")";
+      drawExposure(graph,{...view,rows:view.others});
     }
     function cancelLive(){
       liveSerial++;clearTimeout(liveTimer);liveTimer=null;liveWorker?.terminate();liveWorker=null;
@@ -278,18 +306,22 @@ const CaptionBalance=(()=>{
             current.terminate();liveWorker=null;
             if(data.error)return fail(data.error);
             if(!c.valid()||signature!==c.signature())return fail("Dataset changed. Reopen Dataset Balance.");
-            drawExposure(liveGraph,exposureView(data.plan,data.schedule,opts,1));drawTotals(liveTotals,data.plan);
+            livePlan=data.plan;
+            const view=exposureView(data.plan,data.schedule,opts,1,data.axisMax);
+            drawExposure(liveGraph,view);drawOther(liveOther,liveOtherSummary,liveOtherGraph,view);drawTotals(liveTotals,data.plan);
             liveGraph.classList.remove("balance-graph-pending");
-            liveNote.textContent="Maximum: "+fmt(data.plan.maximumBudget)+" repeats"+(data.plan.referenceTag?" ("+data.plan.referenceTag+")":"")+". "+(data.plan.diagnostics?.reason||"")+" Preview Changes shows caption examples and actual augmentations.";
+            liveNote.textContent="Maximum based on "+(data.plan.referenceTag||"highest tag count")+" ("+fmt(data.plan.maximumBudget)+"). "+(data.plan.unused?fmt(data.plan.requested)+" requested · "+fmt(data.plan.unused)+" unallocated. ":"")+(data.plan.diagnostics?.reason||"");
           };
-          current.postMessage({input,options:opts});
+          current.postMessage({input,options:opts,live:true});
         }catch(err){liveGraph.replaceChildren();liveTotals.replaceChildren();liveGraph.classList.remove("balance-graph-pending");liveNote.textContent=err.message;}
       },250);
     }
     config.append(e("div",{class:"balance-section balance-exposure-panel balance-config-panel"},
-      e("h3",{text:"Targeted Concept Repetition"}),slider("Repetition Strength","rep"),e("strong",{text:"Target concepts"}),boost,addTag("boost"),
-      e("div",{class:"balance-chart-divider"}),slider("Suppression Strength","sup"),e("strong",{text:"Suppressed tags"}),sup,addTag("suppress"),
-      e("div",{class:"balance-chart-divider"}),liveGraph,legend(),e("div",{class:"balance-chart-divider"}),liveTotals,liveNote));
+      e("h3",{text:"Targeted Concept Repetition"}),slider("Repetition Strength","rep"),
+      e("div",{class:"balance-chart-divider"}),liveGraph,legend(),liveOther,
+      e("div",{class:"balance-chart-divider"}),liveTotals,liveNote),
+      e("div",{class:"balance-section balance-tag-controls"},e("strong",{text:"Target concepts"}),boost,addTag("boost"),
+        e("div",{class:"balance-chart-divider"}),slider("Suppression Strength","sup"),e("strong",{text:"Suppressed tags"}),sup,addTag("suppress")));
     const photoBox=e("div",{class:"balance-augment-options"});
     for(const [prop,label] of [["exposure","Exposure"],["contrast","Contrast"],["crop","Crop / zoom"],["rotation","Rotation"],["jitter","Crop jitter"],["flip","Horizontal flip"]]){
       const check=e("input",{type:"checkbox","aria-label":label});check.checked=s[prop];
@@ -404,21 +436,22 @@ const CaptionBalance=(()=>{
           current.terminate();worker=null;
           if(data.error){status.textContent=data.error;return;}
           if(!c.valid()||signature!==c.signature()){status.textContent="Dataset changed; preview again.";return;}
-          const {plan,schedule,legacy}=data;
+          const {plan,schedule,legacy,axisMax}=data;
           const pending={input,opts,signature,plan,schedule,legacy,previewProofs:{}};
           const total=plan.baseline+plan.allocated,slots=schedule.entries.reduce((n,x)=>n+x.variants.length,0);
           const chart=e("div",{class:"balance-section balance-exposure-panel"});
           const details=e("div",{class:"balance-section balance-caption-panel"});
           const epochSelect=e("select",{"aria-label":"Preview epoch"},...schedule.snapshots.map(ep=>e("option",{value:String(ep.epoch),text:"Epoch "+ep.epoch})));
           const graph=e("div"),comparison=e("div");
+          const other=e("details",{class:"balance-other-tags",hidden:""}),otherSummary=e("summary"),otherGraph=e("div");other.append(otherSummary,otherGraph);
           const selectedBoost=new Set(opts.plan.targetTags),selectedSuppress=new Set(opts.suppression.tags);
           const fmt=n=>n.toLocaleString();
           const pct=plan.baseline?100*plan.allocated/plan.baseline:0;
           const metric=(label,value)=>e("div",{},e("span",{class:"balance-muted",text:label}),e("strong",{text:value}));
           function strengthControl(label,prop){
-            const value=e("output",{text:s[prop]+(prop==="rep"?"% · "+fmt(plan.allocated)+" repeats":"%")});
+            const value=e("output",{text:prop==="rep"?repeatLabel(s.rep,plan.allocated,plan.maximumBudget):s[prop]+"%"});
             const r=e("input",{type:"range",min:"0",max:"100",value:String(s[prop]),"aria-label":label+" preview"});
-            r.addEventListener("input",()=>{value.textContent=r.value+"%";prepareBtn.disabled=true;result=null;});
+            r.addEventListener("input",()=>{value.textContent=prop==="rep"?repeatLabel(Number(r.value),plan.candidateCount?Math.floor(plan.maximumBudget*Number(r.value)/100):0,plan.maximumBudget):r.value+"%";prepareBtn.disabled=true;result=null;});
             r.addEventListener("change",()=>{
               s[prop]=Number(r.value);
               const original=config.querySelector('input[aria-label="'+label+'"]');
@@ -435,8 +468,8 @@ const CaptionBalance=(()=>{
             e("div",{class:"balance-chart-legend"},
               e("span",{},e("i",{class:"original"}),"Original exposure"),e("span",{},e("i",{class:"added"}),"Targeted repeats"),
               e("span",{},e("i",{class:"omitted"}),"Suppressed occurrences")),
-            e("div",{class:"balance-chart-divider"}),
-            e("div",{class:"balance-exposure-totals"},metric("Training exposures per epoch",fmt(total)),metric("Additional image workload","+"+pct.toFixed(1).replace(/\.0$/,"")+"%"),metric("Additional repeats",fmt(plan.allocated)+" / "+fmt(plan.maximumBudget)),metric("Requested repeats",fmt(plan.requested))),
+            other,e("div",{class:"balance-chart-divider"}),
+            e("div",{class:"balance-exposure-totals"},metric("Training exposures per epoch",fmt(total)),metric("Additional workload","+"+pct.toFixed(1).replace(/\.0$/,"")+"%")),
             e("p",{class:"balance-muted",text:fmt(plan.baseline)+" originals · "+fmt(plan.allocated)+" repeats · "+fmt(slots)+" caption slots · "+fmt(plan.unused)+" unused repeats · maximum based on "+(plan.referenceTag||"highest tag count")+". Counts are planned, not learned strength."}));
           const tagChips=(caption,baseTags=null)=>{
             const container=e("div",{class:"balance-caption-tags"}),tags=captionTags(caption),present=new Set(tags.map(norm));
@@ -447,8 +480,8 @@ const CaptionBalance=(()=>{
           const captionRow=(label,caption,omitted=null)=>e("div",{class:"balance-caption-row"},e("span",{class:"balance-caption-label",text:label}),tagChips(caption,omitted));
           let sourceChoice="";
           function draw(){
-            const view=exposureView(plan,schedule,opts,Number(epochSelect.value)||1);
-            drawExposure(graph,view);
+            const view=exposureView(plan,schedule,opts,Number(epochSelect.value)||1,axisMax);
+            drawExposure(graph,view);drawOther(other,otherSummary,otherGraph,view);
             comparison.replaceChildren();
             if(!view.examples.length){comparison.append(e("p",{class:"balance-muted",text:"No repeated or changed captions in this epoch. The current allocation has not produced a caption comparison."}));return;}
             const group=view.examples.find(g=>g.source===sourceChoice)||view.examples[0];sourceChoice=group.source;

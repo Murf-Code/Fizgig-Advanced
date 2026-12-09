@@ -28,8 +28,22 @@ const server=http.createServer((req,res)=>{if(req.url==="/"){res.setHeader("Cont
   const live=dialog.locator(".balance-config-panel");
   await live.locator(".balance-stack-row[data-tag=feral]").waitFor();
   assert.ok(await live.locator(".balance-stack-row[data-tag=feral] .balance-stack-added").isVisible());
-  assert.match(await live.locator(".balance-exposure-totals").innerText(),/Additional image workload/);
-  assert.match(await live.locator(".balance-exposure-totals").innerText(),/Additional repeats[\s\S]*300 \/ 300/);
+  assert.match(await live.locator(".balance-exposure-totals").innerText(),/Additional workload/);
+  assert.match(await live.locator("output").innerText(),/100% · 300 \/ 300 repeats/);
+  const bar=live.locator(".balance-stack-row[data-tag=feral] .balance-stack-added");
+  const baselineBar=live.locator(".balance-stack-row[data-tag=trigger] .balance-stack-original");
+  const originalWidth=await baselineBar.evaluate(el=>el.style.width);
+  const maxWidth=await bar.evaluate(el=>parseFloat(el.style.width));
+  assert.equal(await live.locator(".balance-stack-track").first().evaluate(el=>getComputedStyle(el).height),"16px");
+  assert.equal(await live.getByRole("slider",{name:"Repetition Strength",exact:true}).evaluate(el=>getComputedStyle(el).height),"24px");
+  assert.equal(await live.locator(".balance-preview-slider").evaluate(el=>!!(el.compareDocumentPosition(el.parentElement.querySelector(".balance-live-graph"))&Node.DOCUMENT_POSITION_FOLLOWING)),true);
+  for(const strength of [25,90]){
+    await live.getByRole("slider",{name:"Repetition Strength",exact:true}).evaluate((el,v)=>{el.value=v;el.dispatchEvent(new Event("input",{bubbles:true}));},String(strength));
+    await page.waitForFunction(()=>!document.querySelector(".balance-live-graph").classList.contains("balance-graph-pending"));
+    assert.equal(await baselineBar.evaluate(el=>el.style.width),originalWidth);
+    assert.ok(Math.abs(await bar.evaluate(el=>parseFloat(el.style.width))-maxWidth*strength/100)<0.001);
+    assert.match(await live.locator("output").innerText(),new RegExp(strength+"% · "+(3*strength)+" / 300 repeats"));
+  }
   await live.getByRole("slider",{name:"Repetition Strength",exact:true}).focus();
   await page.keyboard.press("Home");
   await page.waitForFunction(()=>document.querySelector(".balance-config-panel .balance-exposure-totals")?.textContent.includes("+0%")&&!document.querySelector(".balance-live-graph").classList.contains("balance-graph-pending"));
@@ -40,7 +54,7 @@ const server=http.createServer((req,res)=>{if(req.url==="/"){res.setHeader("Cont
   const preview=dialog.locator(".balance-exposure-panel:not(.balance-config-panel)");
   await preview.locator(".balance-stack-row").first().waitFor();
   await page.waitForFunction(()=>!Array.from(document.querySelectorAll(".balance-footer button")).find(b=>b.textContent==="Apply").disabled);
-  assert.equal(await preview.locator(".balance-stack-row").count(),3);
+  assert.equal(await preview.locator(".balance-stack-row:visible").count(),3);
   assert.ok(await preview.locator(".balance-stack-row[data-tag=feral] .balance-stack-added").isVisible());
   assert.match(await preview.locator(".balance-exposure-totals").innerText(),/Training exposures per epoch/);
   assert.match(await dialog.locator(".balance-caption-panel").innerText(),/Traditional repetition[\s\S]*Targeted repetition[\s\S]*Resulting additional caption exposures/);

@@ -62,6 +62,15 @@ for(const strength of [0,25,60,100]){
 }
 assert.equal(planTCR(manual,{budgetMode:"max-tag",strength:100,targetTags:[]}).allocated,0);
 assert.equal(planTCR(manual,{budgetMode:"max-tag",strength:60,targetTags:["fox","feral"]}).allocated,120);
+const full=planTCR(manual,{budgetMode:"max-tag",strength:100,targetTags:["fox"]});
+const axis=full.tags.reduce((m,t)=>Math.max(m,t.baseline+t.visualProxyAdded),1);
+for(const strength of [25,90]){
+  const plan=planTCR(manual,{budgetMode:"max-tag",strength,targetTags:["fox"]});
+  const schedule=unifiedSchedule(manual,plan,{strength:0,epochs:2});
+  const view=b.exposureView(plan,schedule,{plan:{targetTags:["fox"]},suppression:{tags:[]}},1,axis);
+  assert.equal(view.max,axis);assert.equal(view.rows[0].tag,"anthro");
+  assert.equal(view.rows.find(r=>r.tag==="fox").added,2*strength);
+}
 const p=planTCR(data,{strength:100,targetTags:["feral"]});assert(p.targets.every(t=>t==="feral")&&p.additions.every(a=>a.target==="feral"));
 const opts={plan:{targetTags:["feral"]},suppression:{tags:["anthro"]}};
 const schedule=unifiedSchedule(data,p,{tags:["anthro"],scope:"prepared-all",strength:30,epochs:3});
