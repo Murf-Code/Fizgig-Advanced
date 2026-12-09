@@ -1,0 +1,113 @@
+name: Caption Studio integration rehearsal
+
+on:
+  push:
+    branches: [experiment/constellation-revamp]
+    paths: ['.github/workflows/caption-integration-rehearsal.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  reconcile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Reconcile caption-only changes against pinned WIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          export BASE=e9e6de7546dbdf2e3ac522a4dccf24e788fef895
+          export WIP=bbe98d095fd72be6c89e4866114897df056c6fc6
+          export EXP=2f41498ca986e2ec825dca99db52562c75a414f6
+          export REPORT="$RUNNER_TEMP/caption-integration"
+          mkdir -p "$REPORT/conflicts"
+          git checkout --detach "$WIP"
+          python - <<'PY'
+          import os, pathlib, subprocess, tempfile, json
+          base, wip, exp = [os.environ[k] for k in ("BASE", "WIP", "EXP")]
+          report = pathlib.Path(os.environ["REPORT"])
+          def git(*args):
+              return subprocess.check_output(["git", *args])
+          def blob(ref, path):
+              p = subprocess.run(["git", "show", f"{ref}:{path}"], capture_output=True)
+              return p.stdout if p.returncode == 0 else None
+          excluded = {".github/workflows/checks.yml", "src/fizgig/families/lora.py",
+                      "src/fizgig/krea2/offloading.py", "src/fizgig/modules/offloading.py",
+                      "checks/test_parked_adapters_advanced.py", "src/fizgig/families/trigger_check.py"}
+          paths = git("diff", "--name-only", "-z", base, exp).decode().rstrip("\0").split("\0")
+          results = {}
+          for path in paths:
+              a, b, c = [blob(ref, path) for ref in (base, wip, exp)]
+              if b == c:
+                  results[path] = "already identical"
+                  continue
+              if path in excluded:
+                  results[path] = "retain WIP; unrelated or CI handled separately"
+                  continue
+              out = pathlib.Path(path)
+              if b == a:
+                  result = c
+                  results[path] = "clean experiment change"
+              elif a is None or b is None or c is None:
+                  result = None
+                  results[path] = "CONFLICT: add/delete"
+              else:
+                  with tempfile.TemporaryDirectory() as td:
+                      files = [pathlib.Path(td) / n for n in ("wip", "base", "caption")]
+                      for f, data in zip(files, (b, a, c)):
+                          f.write_bytes(data)
+                      p = subprocess.run(["git", "merge-file", "-p", "--diff3", "-L", "WIP", "-L", "BASE", "-L", "CAPTION", *map(str, files)], capture_output=True)
+                  result = p.stdout
+                  results[path] = "clean three-way merge" if p.returncode == 0 else "CONFLICT: overlapping edits"
+              if results[path].startswith("CONFLICT"):
+                  target = report / "conflicts" / path
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  for suffix, data in ((".wip", b), (".base", a), (".caption", c), (".merge", result)):
+                      if data is not None:
+                          target.with_name(target.name + suffix).write_bytes(data)
+                  continue
+              if result is None:
+                  out.unlink(missing_ok=True)
+              else:
+                  out.parent.mkdir(parents=True, exist_ok=True)
+                  out.write_bytes(result)
+          (report / "results.json").write_text(json.dumps(results, indent=2))
+          for path, state in results.items():
+              print(f"{state}: {path}")
+          PY
+          git add -A
+          git diff --cached --binary > "$REPORT/clean-candidate.patch"
+          git diff --cached --check
+          python - <<'PY'
+          import json, os, pathlib
+          results = json.loads((pathlib.Path(os.environ["REPORT"]) / "results.json").read_text())
+          conflicts = [p for p, s in results.items() if s.startswith("CONFLICT")]
+          print("Unresolved files:", len(conflicts))
+          if conflicts:
+              raise SystemExit(1)
+          PY
+      - name: Preserve integration candidate and conflicts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: caption-integration-rehearsal
+          path: ${{ runner.temp }}/caption-integration/
+          retention-days: 7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Test reconciled caption implementation
+        run: |
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -r checks/requirements.txt
+          for f in src/fizgig/web/static/*.js; do node --check "$f"; done
+          for f in checks/test_caption*.cjs; do node "$f"; done
+          python -m pytest -q checks/test_caption*.py
