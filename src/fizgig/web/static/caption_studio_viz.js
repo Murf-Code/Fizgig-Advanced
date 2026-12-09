@@ -1061,8 +1061,11 @@ const CaptionStudioViz = (() => {
     return pools;
   }
   function coverZoomLevels(overview){
-    const start=Math.max(1.1,Math.min(2.2,overview*1.45));
-    return {start,end:Math.min(3.2,Math.max(start+.6,overview*2))};
+    const previousStart=Math.max(1.1,Math.min(2.2,overview*1.45));
+    // Start the crossfade 40% sooner from the fitted overview, without
+    // changing its full-opacity endpoint or the focus-spacing curve.
+    const start=overview+.6*(previousStart-overview);
+    return {start,end:Math.min(3.2,Math.max(previousStart+.6,overview*2))};
   }
   function coverZoomOpacity(zoom,overview){
     const {start,end}=coverZoomLevels(overview);

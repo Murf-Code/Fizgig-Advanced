@@ -814,7 +814,15 @@ assert.equal(Viz.coverZoomOpacity(levels.start,1),0);
 assert.ok(Math.abs(Viz.coverZoomOpacity((levels.start+levels.end)/2,1)-.5)<1e-9);
 assert.equal(Viz.coverZoomOpacity(levels.end,1),1);
 assert.equal(Viz.coverZoomOpacity(5,1),1);
-for(const fit of [.35,.7,1,1.6])assert.equal(Viz.coverZoomOpacity(fit,fit),0);
+for(const fit of [.2,.35,.7,1,1.6]){
+  const prior=Math.max(1.1,Math.min(2.2,fit*1.45));
+  const next=Viz.coverZoomLevels(fit);
+  assert.ok(Math.abs(next.start-fit-.6*(prior-fit))<1e-9);
+  assert.equal(next.end,Math.min(3.2,Math.max(prior+.6,fit*2)));
+  assert.equal(Viz.coverZoomOpacity(fit,fit),0);
+  assert.ok(Viz.coverZoomOpacity(prior,fit)>0);
+  assert.equal(Viz.coverZoomOpacity(next.end,fit),1);
+}
 console.log("Consistent zoom-gated image previews and opacity fade passed");
 
 assert.equal(Viz.coverResolution(80),128);
