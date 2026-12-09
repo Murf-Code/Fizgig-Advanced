@@ -352,7 +352,7 @@ def plan(desc, driver, precision="auto", blocks_to_swap=-1, free_gb=None, margin
         rejected = {p: driver.precision_problem(p, dit_path) for p in offered}
         offered = [p for p in offered if not rejected[p]]
         if not offered:
-            raise ValueError("No compatible automatic base precision: " +
+            raise ValueError("No compatible base precision for Auto: " +
                              "; ".join(f"{p}: {why}" for p, why in rejected.items()))
     cap = driver.max_blocks_to_swap()
     # Preserve the existing Auto placement until the new swap path has
