@@ -5,8 +5,8 @@ export function planTCR(input, options = {}) {
   const norm=x=>{if(typeof x!=="string"||!x.trim()||/[\r\n,]/.test(x))throw Error("Expected nonempty single tag");return x.trim().toLowerCase().replace(/_/g," ").replace(/\s+/g," ")};
   const integer=(x,name,min,max)=>{if(!Number.isSafeInteger(x)||x<min||x>max)throw Error("Invalid "+name);return x};
   const strength=integer(options.strength??30,"strength",0,100),maxPercent=integer(options.maxExtraPercent??20,"maxExtraPercent",0,100),perSource=integer(options.perSource??2,"perSource",1,10),minSupport=integer(options.minSupport??3,"minSupport",2,100);
-  const scoring=options.scoring??"hybrid",relativeGuard=options.relativeGuard??true;
-  if(!["legacy","cabs","hybrid"].includes(scoring)||typeof relativeGuard!=="boolean")throw Error("Invalid research scoring");
+  const scoring=options.scoring??"hybrid",relativeGuard=options.relativeGuard??true,complementary=options.complementary??true;
+  if(!["legacy","cabs","hybrid"].includes(scoring)||typeof relativeGuard!=="boolean"||typeof complementary!=="boolean")throw Error("Invalid research scoring");
   if(!Array.isArray(input.images))throw Error("images array required");
   // A known duplicate/source family must never straddle training and holdout.
   const splits=new Map();
@@ -118,7 +118,18 @@ export function planTCR(input, options = {}) {
   }
   for(const c of candidates){c.expPairs=present(c.keys);c.visPairs=present(c.r.keys)}
   const explicit=new Map(),visual=new Map(),ep=new Map(),vp=new Map(),source=new Map(),selected=[];
-  const get=(m,k)=>m.get(k)??0,inc=(m,k)=>m.set(k,get(m,k)+1);
+  const get=(m,k)=>m.get(k)??0,adjust=(m,k,d)=>m.set(k,get(m,k)+d);
+  const account=(c,d)=>{
+    for(const t of c.keys)adjust(explicit,t,d);
+    for(const t of c.r.keys)adjust(visual,t,d);
+    for(const k of c.expPairs)adjust(ep,k,d);
+    for(const k of c.visPairs)adjust(vp,k,d);
+    adjust(source,c.r.group,d);
+  };
+  const toAddition=c=>({source:c.r.id,group:c.r.group,target:c.target,caption:c.keys.map(t=>c.r.labels.get(t)).join(", "),tags:c.keys,visualProxyTags:c.r.keys,context:c.cohort,contextPrevalence:c.cp,augmentation:{status:"not-qualified",flip:false,materialized:false}});
+  const chosen=[];
+  const append=c=>{account(c,1);chosen.push(c);selected.push(toAddition(c))};
+  const undo=()=>{account(chosen.pop(),-1);selected.pop()};
   const feasible=c=>get(source,c.r.group)<perSource&&c.keys.every(t=>get(explicit,t)<caps.get(t))
     &&c.r.keys.every(t=>get(visual,t)<caps.get(t))
     &&c.expPairs.every(k=>get(ep,k)<conjunctions.get(k).cap)
@@ -146,29 +157,105 @@ export function planTCR(input, options = {}) {
   const safePrefix=k=>!relativeGuard||(
     dominant.every(([t,b])=>get(explicit,t)*n<=b*k&&get(visual,t)*n<=b*k)&&
     dominantPairs.every(c=>get(ep,c.key)*n<=c.baseline*k&&get(vp,c.key)*n<=c.baseline*k));
-  let lastSafe=0;
-  if(limit)for(const c of candidates)if(feasible(c))push({c,s:score(c)});
-  while(selected.length<limit&&heap.length){
+  // Compute a canonical maximum-strength plan; lower strengths cut only at
+  // safe boundaries. Zero strength never runs selection or repair.
+  const planningLimit=limit?(complementary?budget:limit):0;
+  let lastSafe=0, safeBoundaries=[0];
+  if(planningLimit)for(const c of candidates)if(feasible(c))push({c,s:score(c)});
+  while(selected.length<planningLimit&&heap.length){
     const {c}=pop();if(!feasible(c))continue;
     const s=score(c);if(heap.length&&better(heap[0],{c,s})){push({c,s});continue}
     if(s<=0)continue;
-    for(const t of c.keys)inc(explicit,t);for(const t of c.r.keys)inc(visual,t);
-    for(const k of c.expPairs)inc(ep,k);for(const k of c.visPairs)inc(vp,k);
-    inc(source,c.r.group);
-    selected.push({source:c.r.id,group:c.r.group,target:c.target,caption:c.keys.map(t=>c.r.labels.get(t)).join(", "),tags:c.keys,visualProxyTags:c.r.keys,context:c.cohort,contextPrevalence:c.cp,augmentation:{status:"not-qualified",flip:false,materialized:false}});
-    if(safePrefix(selected.length))lastSafe=selected.length;
+    append(c);
+    if(safePrefix(selected.length)){lastSafe=selected.length;safeBoundaries.push(lastSafe)}
   }
   const beforeGuard=selected.length;
-  // Roll back to the longest feasible prefix. Prefix semantics retain monotonic strength,
-  // although a feasible non-prefix solution could exist (not a global optimum).
-  while(selected.length>lastSafe){
-    const a=selected.pop();
-    for(const t of a.tags)explicit.set(t,get(explicit,t)-1);
-    for(const t of a.visualProxyTags)visual.set(t,get(visual,t)-1);
-    for(const k of present(a.tags))ep.set(k,get(ep,k)-1);
-    for(const k of present(a.visualProxyTags))vp.set(k,get(vp,k)-1);
-    source.set(a.group,get(source,a.group)-1);
+  // Retain the last safe greedy prefix, then search jointly feasible additions.
+  while(selected.length>lastSafe)undo();
+  const greedyRetained=selected.length;
+  let repairGroups=0,repairAdded=0,repairEvaluations=0,repairStop="not-needed";
+  const relativeDebt=k=>{
+    if(!relativeGuard)return 0;
+    let debt=0;
+    for(const [t,b] of dominant)debt+=Math.max(0,get(explicit,t)*n-b*k)+Math.max(0,get(visual,t)*n-b*k);
+    for(const c of dominantPairs)debt+=Math.max(0,get(ep,c.key)*n-c.baseline*k)+Math.max(0,get(vp,c.key)*n-c.baseline*k);
+    return debt;
+  };
+  // Bounded deterministic beam search. Candidate groups are provisional until
+  // every absolute and relative constraint is satisfied. No unbalanced group
+  // is committed. A diverse shortlist avoids filling the beam with near-
+  // identical dominant-tag signatures. This is a heuristic, not exact.
+  const shortlistSize=32,beamWidth=16,maxDepth=6,maxRepairs=32;
+  const signature=c=>JSON.stringify([
+    dominant.filter(([t])=>c.keys.includes(t)).map(([t])=>t),
+    dominant.filter(([t])=>c.r.keys.includes(t)).map(([t])=>t),
+    dominantPairs.filter(x=>c.expPairs.includes(x.key)).map(x=>x.key),
+    dominantPairs.filter(x=>c.visPairs.includes(x.key)).map(x=>x.key)]);
+  const signatures=new Map();
+  const sig=c=>{if(!signatures.has(c.order))signatures.set(c.order,signature(c));return signatures.get(c.order)};
+  if(complementary&&relativeGuard&&planningLimit>selected.length){
+    repairStop="no-feasible-group";
+    for(let attempt=0;attempt<maxRepairs&&selected.length<planningLimit;attempt++){
+      const ranked=candidates.filter(feasible).map(c=>({c,s:score(c)})).filter(x=>x.s>0)
+        .sort((a,b)=>b.s-a.s||a.c.order-b.c.order);
+      if(!ranked.length){repairStop="no-absolute-feasible-candidate";break}
+      const pool=[],used=new Set(),seenSig=new Set();
+      for(const x of ranked){
+        const k=sig(x.c);
+        if(seenSig.has(k))continue;
+        seenSig.add(k);used.add(x.c.order);pool.push(x.c);
+        if(pool.length===shortlistSize)break;
+      }
+      for(const x of ranked){if(pool.length===shortlistSize)break;if(!used.has(x.c.order)){used.add(x.c.order);pool.push(x.c)}}
+      pool.sort((a,b)=>a.order-b.order);
+      const baseSize=selected.length;
+      const baseCoverage=new Set([...targets.keys()].filter(t=>get(explicit,t)>0));
+      const baseGroups=new Set([...source].filter(([,v])=>v>0).map(([g])=>g));
+      // Compare lexicographically with exact reference: coverage, target
+      // occurrences, distinct groups, additions. Score is a stable tie-break.
+      function objective(ids){
+        const ts=new Set(),gs=new Set();let occ=0,weight=0;
+        for(const i of ids){const c=pool[i];if(!baseGroups.has(c.r.group))gs.add(c.r.group);
+          for(const t of c.keys)if(targets.has(t)){occ++;if(!baseCoverage.has(t))ts.add(t)}
+          weight+=c.cp;
+        }
+        return [ts.size,occ,gs.size,ids.length,-weight];
+      }
+      function cmpObj(a,b){for(let i=0;i<a.length;i++)if(a[i]!==b[i])return b[i]-a[i];return 0}
+      const tie=(a,b)=>{for(let i=0;i<Math.min(a.ids.length,b.ids.length);i++)if(a.ids[i]!==b.ids[i])return a.ids[i]-b.ids[i];return a.ids.length-b.ids.length};
+      let beam=[{ids:[],debt:0,o:[0,0,0,0,0]}],best=null;
+      for(let depth=1;depth<=Math.min(maxDepth,planningLimit-baseSize);depth++){
+        const next=[];
+        for(const state of beam){
+          for(const i of state.ids)account(pool[i],1);
+          // Nondecreasing indices enumerate multisets; repeated source caps
+          // still apply even for the exact same candidate.
+          for(let i=state.ids.at(-1)??0;i<pool.length;i++){
+            const c=pool[i];if(!feasible(c))continue;
+            account(c,1);repairEvaluations++;
+            const ids=[...state.ids,i],debt=relativeDebt(baseSize+ids.length),o=objective(ids);
+            const node={ids,debt,o};
+            if(debt===0&&(!best||cmpObj(o,best.o)<0||(cmpObj(o,best.o)===0&&tie(node,best)<0)))best=node;
+            next.push(node);account(c,-1);
+          }
+          for(let j=state.ids.length-1;j>=0;j--)account(pool[state.ids[j]],-1);
+        }
+        next.sort((a,b)=>a.debt-b.debt||cmpObj(a.o,b.o)||tie(a,b));
+        beam=next.slice(0,beamWidth);
+        if(!beam.length)break;
+      }
+      if(!best)break;
+      // Commit the complete complementary group, recording only safe prefixes.
+      for(const i of best.ids){const c=pool[i];if(!feasible(c))throw Error("Complementary group absolute constraint");append(c);if(safePrefix(selected.length))safeBoundaries.push(selected.length)}
+      if(!safePrefix(selected.length))throw Error("Complementary group relative constraint");
+      repairGroups++;repairAdded+=best.ids.length;
+      repairStop=selected.length===planningLimit?"budget-filled":"search-limit";
+    }
   }
+  const canonicalAllocated=selected.length;
+  const requestedBoundary=safeBoundaries.reduce((m,k)=>k<=limit?Math.max(m,k):m,0);
+  while(selected.length>requestedBoundary)undo();
+  if(!safePrefix(selected.length))throw Error("Final allocation relative constraint");
   const stats=[...posts].sort(([a],[b])=>cmp(a,b)).map(([tag,ids])=>({tag,baseline:ids.size,distinctGroups:groups.get(tag).size,cap:relativeGuard&&ids.size*2>=n?Math.min(caps.get(tag),Math.floor(ids.size*selected.length/n)):caps.get(tag),rawScumble:rawByTag.get(tag)/ids.size,adjustedConcurrence:adjustedByTag.get(tag)/ids.size,captionAdded:get(explicit,tag),visualProxyAdded:get(visual,tag),beforeFraction:prevalence(tag),afterCaptionFraction:(ids.size+get(explicit,tag))/(n+selected.length),afterVisualProxyFraction:(ids.size+get(visual,tag))/(n+selected.length)}));
-  return {schema:"tcr-pretraining-plan-v1",mode:"plan-only",...(options.exactAudit===true?{exactModel:{baseline:n,budget:limit,perSource,relativeGuard,targets:[...targets.keys()].sort(cmp),tagCaps:[...caps].map(([tag,cap])=>({tag,cap,baseline:count(tag)})),conjunctions:[...conjunctions.values()],candidates:candidates.map(c=>({source:c.r.id,group:c.r.group,target:c.target,tags:c.keys,visualProxyTags:c.r.keys,explicitPairs:c.expPairs,visualPairs:c.visPairs}))}}:{}),options:{strength,maxExtraPercent:maxPercent,perSource,minSupport,scoring,relativeGuard},diagnostics:{beforeGuard,guardRemoved:beforeGuard-selected.length,meanScumble:n?rows.reduce((a,r)=>a+r.scumble,0)/n:0,meanAdjustedConcurrence:n?rows.reduce((a,r)=>a+r.adjusted,0)/n:0},baseline:n,maximumBudget:budget,requested:limit,allocated:selected.length,unused:limit-selected.length,candidateCount:candidates.length,eligibleSources:rows.filter(r=>r.eligible&&r.optional.size).length,targets:[...targets.keys()].sort(cmp),additions:selected,tags:stats,conjunctions:[...conjunctions.values()].sort((a,b)=>cmp(a.key,b.key)).map(x=>({...x,cap:relativeGuard&&x.baseline*2>=n?Math.min(x.cap,Math.floor(x.baseline*selected.length/n)):x.cap,captionAdded:get(ep,x.key),visualProxyAdded:get(vp,x.key)})),sourceCounts:[...source].filter(([,n])=>n>0).sort(([a],[b])=>cmp(a,b)),limitations:["Counts are per prepared entry, not trainer sampling or learned weights.","Visual exposure is a proxy from reviewed source tags, not measured pixels.","Only reviewed optional tags may be omitted; only explicitly eligible sources may be repeated.","Only supplied and candidate-context conjunctions are tracked.","No image operations or export; flips disabled pending qualified text detection and review.","All ceilings and rarity rules are provisional CPU research settings."]};
+  return {schema:"tcr-pretraining-plan-v1",mode:"plan-only",...(options.exactAudit===true?{exactModel:{baseline:n,budget:limit,perSource,relativeGuard,targets:[...targets.keys()].sort(cmp),tagCaps:[...caps].map(([tag,cap])=>({tag,cap,baseline:count(tag)})),conjunctions:[...conjunctions.values()],candidates:candidates.map(c=>({source:c.r.id,group:c.r.group,target:c.target,tags:c.keys,visualProxyTags:c.r.keys,explicitPairs:c.expPairs,visualPairs:c.visPairs}))}}:{}),options:{strength,maxExtraPercent:maxPercent,perSource,minSupport,scoring,relativeGuard,complementary},diagnostics:{beforeGuard,guardRemoved:beforeGuard-greedyRetained,greedyRetained,canonicalAllocated,repairGroups,repairAdded,repairEvaluations,repairStop,meanScumble:n?rows.reduce((a,r)=>a+r.scumble,0)/n:0,meanAdjustedConcurrence:n?rows.reduce((a,r)=>a+r.adjusted,0)/n:0},baseline:n,maximumBudget:budget,requested:limit,allocated:selected.length,unused:limit-selected.length,candidateCount:candidates.length,eligibleSources:rows.filter(r=>r.eligible&&r.optional.size).length,targets:[...targets.keys()].sort(cmp),additions:selected,tags:stats,conjunctions:[...conjunctions.values()].sort((a,b)=>cmp(a.key,b.key)).map(x=>({...x,cap:relativeGuard&&x.baseline*2>=n?Math.min(x.cap,Math.floor(x.baseline*selected.length/n)):x.cap,captionAdded:get(ep,x.key),visualProxyAdded:get(vp,x.key)})),sourceCounts:[...source].filter(([,n])=>n>0).sort(([a],[b])=>cmp(a,b)),limitations:["Counts are per prepared entry, not trainer sampling or learned weights.","Visual exposure is a proxy from reviewed source tags, not measured pixels.","Only reviewed optional tags may be omitted; only explicitly eligible sources may be repeated.","Only supplied and candidate-context conjunctions are tracked.","No image operations or export; flips disabled pending qualified text detection and review.","All ceilings and rarity rules are provisional CPU research settings."]};
 }
