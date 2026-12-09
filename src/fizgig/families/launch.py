@@ -1294,6 +1294,7 @@ def cache_command(desc, inputs, stage, config=""):
     cmd = [inputs["python"], os.path.join(inputs["repo_dir"], desc.cache_script), "--family", desc.key,
            "--stage", stage, "--dataset_config", config or inputs["DATASET_CONFIG"], "--model", model]
     cmd += option_tokens(desc, inputs)[1]
+    cmd += _balance_flags(inputs)
     # latents: validated against the current bucket; text: against the caption it was encoded from (an edited
     # caption is encoded again)
     cmd.append("--skip_existing")
@@ -1439,6 +1440,7 @@ def train_command(desc, inputs, plan):
            "--network_dim", str(st["NETWORK_DIM"]), "--network_alpha", str(st["NETWORK_ALPHA"]),
            "--learning_rate", str(st["LEARNING_RATE"]), "--max_train_epochs", str(st["MAX_TRAIN_EPOCHS"]),
            "--save_every_n_epochs", str(st["SAVE_EVERY_N_EPOCHS"]), "--seed", str(st["SEED"])]
+    cmd += _balance_flags(st)
     # How often to save, switched on (a fine-tune saves at whole rotations)
     later = [_s(st.get(k)) for k in ("SAVE_UNTIL_EPOCH", "SAVE_EVERY_AFTER")] \
         if st.get("SAVE_LATER") and not ft_on(desc, st) else []
@@ -2160,10 +2162,12 @@ def dataset_toml(desc, inputs, cache_suffix=""):
     if cmp_ > 0 and "clip" in desc.media and any("clip" in dataset_media(f) for f in active_dataset_folders(desc, inputs, subs=subs)):
         lines.append(f"clip_megapixels = {cmp_:g}")      # clips cache and train at their own size
     tags = _tag_lines(desc, inputs)
+    if inputs.get("_tcr_root"):
+        tags = [f"caption_variants = {inputs['_tcr_slots']}", f"caption_variant_cap = {inputs['_tcr_slots']}"]
     lines += tags
     if inputs.get("_holdout_file"):      # the validation hold-out (training/holdout.py): left out of every block
         lines.append(f'holdout_file = "{_toml_str(inputs["_holdout_file"].replace(chr(92), "/"))}"')
-    trig = (lambda w: _keep_words_line(w)) if tags else (lambda w: [])
+    trig = (lambda w: _keep_words_line(w)) if tags and not inputs.get("_tcr_root") else (lambda w: [])
     reps = _balance_repeats([folder] + extra) if extra and inputs.get("concept_balance") else {}
     sched = folder_schedule(desc, inputs)
     mp = {f: (s, w) for f, s, _why, w in multi_person_subjects(desc, inputs) if s} \
@@ -2188,7 +2192,9 @@ def dataset_toml(desc, inputs, cache_suffix=""):
     elif slider_on(desc, inputs, "pairs"):
         lines.append(f'control_directory = "{_s(inputs.get("FAMILY_SLIDER_DIR")).replace(chr(92), "/")}"')
     root = _s(inputs.get("cache_root"))
-    if root and folder:
+    if inputs.get("_tcr_root"):
+        lines.append(f'cache_directory = "{_toml_str(os.path.join(inputs["_tcr_root"], "cache").replace(chr(92), "/"))}"')
+    elif root and folder:
         lines.append(f'cache_directory = "{(cache_dir_for(root, folder) + cache_suffix).replace(chr(92), "/")}"')
     if subs and not _media_count(folder):     # everything is in the sub-folders: the training folder has no block
         del lines[head:]
@@ -2789,6 +2795,62 @@ def holdout_pick(desc, st, toml_text):
                       groups=validation_groups(st))
 
 
+def _balance_flags(inputs):
+    if not inputs.get("_tcr_root"):
+        return []
+    return ["--tcr_prepared", inputs["_tcr_root"], "--tcr_ready_sha256", inputs["_tcr_sha"]]
+
+
+def _balance_context(desc, inputs):
+    """Validate a queued/draft prepared identity without hashing every image in the UI.
+    The actual cache and trainer reverify the complete immutable inventory.
+    """
+    if not inputs.get("DATASET_BALANCE_ENABLED"):
+        return
+    from pathlib import Path
+    import hashlib
+    import json
+    pin = inputs.get("DATASET_BALANCE_PLAN")
+    if desc.key not in ("anima", "krea2") or not isinstance(pin, dict):
+        raise ValueError("Dataset Balance needs a prepared Anima or Krea 2 dataset.")
+    root = Path(str(pin.get("root") or "")).resolve(strict=True)
+    if Path(_s(inputs.get("image_folder"))).resolve() != root / "train":
+        raise ValueError("Dataset Balance is bound to a different prepared folder. Apply it again or turn it off.")
+    ready_bytes = (root / "READY.json").read_bytes()
+    digest = hashlib.sha256(ready_bytes).hexdigest()
+    ready = json.loads(ready_bytes)
+    if digest != pin.get("readySha256") or ready.get("schema") != "tcr-ready-v1":
+        raise ValueError("Prepared Dataset Balance identity changed.")
+    pool_bytes = (root / "tcr" / "unified-pool.json").read_bytes()
+    if hashlib.sha256(pool_bytes).hexdigest() != ready.get("unifiedSha256"):
+        raise ValueError("Prepared caption pool changed.")
+    pool = json.loads(pool_bytes)
+    slots, epochs = pool["maxVariants"], pool["epochs"]
+    if (pool.get("schema") != "tcr-unified-pool-v1" or pool.get("reserveEmpty") or
+            type(slots) is not int or not 1 <= slots <= 32 or type(epochs) is not int or
+            not 1 <= int(inputs.get("MAX_TRAIN_EPOCHS")) <= epochs):
+        raise ValueError("Training epochs or caption slots exceed the prepared Dataset Balance schedule.")
+    incompatible = []
+    for on, label in (
+        (edit_on(desc, inputs) or slider_on(desc, inputs) or ft_on(desc, inputs), "non-standard training"),
+        (multi_person_on(desc, inputs) or inputs.get("multiconcept") or reg_folder(desc, inputs), "subjects / regularisation"),
+        (inputs.get("subfolders") or inputs.get("smart_bucketing") or inputs.get("balance_buckets"), "subfolders / Smart or Balance Buckets"),
+        (stage_mp(desc, inputs) or detail_crops_on(desc, inputs), "staged resolutions / detail crops"),
+        (inputs.get("TAG_SHUFFLE") or _pct(inputs.get("TAG_DROPOUT")) or _cd_share(inputs.get("CAPTION_DROPOUT")), "independent caption shuffle/dropout"),
+        (any((inputs.get("loss_watch") or {}).get(k) for k in ("per_image_lr", "warmup", "recaption")), "dynamic image weighting / recaptioning"),
+        (dop_on(desc, inputs), "DOP"), (holdout_on(inputs), "validation holdout"),
+        (batch_auto(desc, inputs), "automatic batch size"), (inputs.get("keep_checkpointing"), "shared training"),
+        (not inputs.get("enable_cache", True), "disabled cache preparation"),
+        (inputs.get("caption_ext") != ".txt", "non-.txt captions"),
+        (bool(option_tokens(desc, inputs)[1]), "custom auxiliary caches"),
+    ):
+        if on:
+            incompatible.append(label)
+    if incompatible:
+        raise ValueError("Dataset Balance: turn off " + ", ".join(incompatible) + " for this fixed-schedule research mode.")
+    inputs.update(_tcr_root=str(root), _tcr_sha=digest, _tcr_slots=slots, recache=True)
+
+
 def plan(desc, inputs):
     """The whole launch: problems first (a plan with problems must not start), then the stages in order."""
     from fizgig.families.checks import tidy_name
@@ -2834,7 +2896,13 @@ def plan(desc, inputs):
             inputs["LEARNING_RATE"] = PURESOAP_DEFAULT_LR
     else:
         inputs["OPTIMIZER_ARGS"] = raw_oargs
+    try:
+        _balance_context(desc, inputs)
+    except (OSError, ValueError, TypeError, KeyError) as e:
+        return LaunchPlan(problems=[str(e)])
     p = LaunchPlan(problems=start_problems(desc, inputs))
+    if inputs.get("_tcr_root"):
+        p.console.append("[Dataset Balance] Exact planned captions; separate prepared data and cache.\n")
     if (inputs.get("smart_bucketing") or inputs.get("SMART_BUCKETING")) and (inputs.get("balance_buckets") or inputs.get("BALANCE_BUCKETS")):
         p.problems.append("Smart Bucketing and Balance Buckets are mutually exclusive.")
     _cp = detail_crops_problem(desc, inputs) if not p.problems else ""
@@ -2940,7 +3008,7 @@ def plan(desc, inputs):
     # only the text stage runs; with an edited image only the latent stage runs.
     # Generated crops, isolation, edit/reference pairs and extra model-specific aux stages
     # still use the normal cache pipeline, where --skip_existing is the safety net.
-    if (inputs.get("enable_cache", True) and not crop_sizes
+    if (inputs.get("enable_cache", True) and not crop_sizes and not inputs.get("_tcr_root")
             and not multi_person_on(desc, inputs) and not edit_on(desc, inputs)
             and not slider_on(desc, inputs) and not option_tokens(desc, inputs)[1]):
         from fizgig.families.cache_preflight import scan as scan_caches

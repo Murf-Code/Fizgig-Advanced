@@ -199,6 +199,7 @@ DEFAULTS = {
     "FAMILY_REG_ON": False, "FAMILY_REG_DIR": "", "FAMILY_REG_CAPTION": "", "FAMILY_REG_MULT": "1.0", "FAMILY_REG_USE": REG_MATCH,
     "DATASET_MEGAPIXELS": "0.25", "DATASET_CAPTION_EXT": ".txt", "ENABLE_BUCKET": True, "BUCKET_NO_UPSCALE": True, "SMART_BUCKETING": False, "BALANCE_BUCKETS": False,
     "ENABLE_CACHE": True, "MASKED_TRAINING": False, "MASK_FLOOR": "0.1 (recommended)", "MASK_PRIOR": "Off", "FACE_BOOST": False, "FACE_BOOST_AREA": "Face and hair",
+    "DATASET_BALANCE_ENABLED": False, "DATASET_BALANCE_PLAN": None,
     "TAG_SHUFFLE": False, "TAG_KEEP_FIRST": "1", "TAG_DROPOUT": "0", "CAPTION_DROPOUT": "Off", "TAG_VARIANTS": "4",
     "TAG_VARIANT_CAP": "8",
     "METADATA_TITLE": "", "METADATA_AUTHOR": "", "METADATA_DESCRIPTION": "", "METADATA_LICENSE": "",
@@ -430,6 +431,8 @@ def form(desc):
         _row("FAMILY_KIND", "Kind of training", "radio", choices=[label for _, label in ks], default=ks[0][1],
              sets={label: kind_sets(desc, k) for k, label in ks if kind_sets(desc, k)}) if len(ks) > 1 else None,
         # shown on the Start tab, under the training folder (place); its explanation is the label's hover text (tip)
+        _row("DATASET_BALANCE_ENABLED", "Dataset Balance", "check", default=False,
+             tip="Use the exact prepared caption schedule. Prepare and apply a dataset in Caption Workbench first. Turning this off retains the prepared image folder but trains ordinary captions.", place="start_folder") if desc.key in ("anima", "krea2") else None,
         _row("TRAIN_SUBFOLDERS", SUBFOLDERS_LABEL, "check", default=False, tip=SUBFOLDERS_HINT, place="start_folder"),
         _row("FOLDER_BALANCE", "Balance folders", "check", default=False,
              tip="Repeats the smaller folders so each gets about as many steps an epoch as the largest, at most "
@@ -1508,6 +1511,13 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
     (auto-recaption needs it); speed_file: the preview Turbo LoRA is set and on disk; checkpoint_file: the preview
     checkpoint (Klein's Distilled) is."""
     hidden, disabled, notes, force, actions = set(), set(), {}, {}, {}
+    if desc.key in ("anima", "krea2"):
+        pin = values.get("DATASET_BALANCE_PLAN")
+        if values.get("DATASET_BALANCE_ENABLED"):
+            notes["DATASET_BALANCE_ENABLED"] = ("Prepared caption schedule selected (experimental)." if isinstance(pin, dict)
+                                                 else "Prepare and apply a dataset from Caption Workbench first.")
+        else:
+            notes["DATASET_BALANCE_ENABLED"] = "Off: ordinary captions in the selected training folder."
     disabled_choices = {}                         # {key: {choice: why}}: single choices greyed in a row of pills
     tips = {}                                     # {key: why}: a greyed row's reason, on hover
     from fizgig.training.val_pick import picked_list, validation_every_steps

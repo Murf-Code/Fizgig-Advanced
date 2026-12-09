@@ -21639,7 +21639,20 @@ function renderCaptionStudio(host,items,ext){
     settingsBtn,refreshBtn,editMenu,toolsMenu,waterfallScaleControl);
   if(balanceAllowed){
     const launch=el("button",{type:"button",class:"btn btn-sm studio-balance-launch",title:"Dataset Balance","aria-haspopup":"dialog"},CaptionBalance.icon(),"Dataset Balance");
-    launch.addEventListener("click",()=>CaptionBalance.open({key:balanceKey,folder:capFolder(),ext,launcher:launch,items:()=>S.cap.items,tags:it=>studioTokens(it.caption,studioCaptionMode(it)),valid:()=>String(capFolder()||"")+"|"+capWorkspaceExt()===balanceKey&&!S.cap.lossReview,signature:()=>S.cap.items.map(it=>JSON.stringify([it.path,it.caption])).join("\n")}));
+    launch.addEventListener("click",()=>CaptionBalance.open({key:balanceKey,folder:capFolder(),ext,launcher:launch,items:()=>S.cap.items,tags:it=>studioTokens(it.caption,studioCaptionMode(it)),valid:()=>String(capFolder()||"")+"|"+capWorkspaceExt()===balanceKey&&!S.cap.lossReview,signature:()=>S.cap.items.map(it=>JSON.stringify([it.path,it.caption])).join("\n"),
+      onPrepared:r=>{
+        if(!["anima","krea2"].includes(S.family))throw Error("Exact Dataset Balance currently supports Anima and Krea 2 experimental training only.");
+        if(ctxKind()!=="draft")throw Error("Switch to your editable draft before applying the prepared dataset.");
+        if(training()||S.run?.state==="paused")throw Error("Finish or stop the current run before applying Dataset Balance.");
+        S.values.DATASET_BALANCE_PLAN={root:r.root,readySha256:r.readySha256};
+        S.values.DATASET_BALANCE_ENABLED=true;
+        S.values.MAX_TRAIN_EPOCHS=String(r.epochs);
+        S.values.VALIDATION_HOLDOUT=false;
+        S.values.ENABLE_CACHE=true;
+        $("imageFolder").value=r.train;
+        $("imageFolder").dispatchEvent(new Event("change"));
+        renderAll();refreshStateSoon();saveStateSoon();showTab("start");
+      }}));
     actionBar.append(launch);
   }
   actionBar.addEventListener("click",event=>{

@@ -120,9 +120,16 @@ const CaptionBalance=(()=>{
         if(!r.ok)throw Error(r.error||"Preparation failed.");
         status.textContent="Prepared: "+r.baseline+" originals + "+r.added+" repetitions.";
         const preparedBox=e("div",{class:"balance-section"},e("strong",{text:"Prepared training folder"}),e("p",{text:r.train}),
-          e("p",{class:"balance-muted",text:"Exact epoch suppression is not activated by preparation alone. The separate folder can be used for ordinary repetition training."}));
+          e("p",{class:"balance-muted",text:"Preparing alone does not enable exact caption scheduling."}));
         out.append(preparedBox);
-        c.onPrepared?.(r,preparedBox);
+        if(c.onPrepared){
+          const use=btn("Use for training",()=>{
+            try{
+              c.onPrepared(r);dialog.close();
+            }catch(err){status.textContent=err.message;}
+          },"btn btn-accent");
+          preparedBox.append(e("p",{class:"balance-muted",text:"Selects the prepared copy, enables exact scheduled captions, sets the planned epochs, and turns on cache preparation. The normal validation holdout is disabled for this fixed research dataset."}),use);
+        }
       }catch(err){status.textContent=err.message;}
       finally{
         preparing=false;prepareBtn.disabled=!result;exportBtn.disabled=!result;previewBtn.disabled=false;close.disabled=false;
