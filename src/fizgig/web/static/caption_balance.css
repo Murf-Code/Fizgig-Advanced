@@ -44,3 +44,10 @@
 .dataset-balance-popup .balance-scale-range{background:repeating-linear-gradient(135deg,#ffffff55 0 2px,transparent 2px 5px);border-radius:0}
 .dataset-balance-popup .balance-scale-axis{display:flex;justify-content:space-between;color:var(--muted,#aaa6bc);font-size:10px}
 .dataset-balance-popup .balance-preview-mode{font-size:12px;color:#b49af2}.dataset-balance-popup .balance-preview-mode.boost{color:#70d5a3}
+
+.dataset-balance-popup .balance-protection{display:flex;flex-direction:column;gap:6px;margin:8px 0}
+.dataset-balance-popup .balance-protection:empty{display:none}
+.dataset-balance-popup .balance-protection img{width:100%;max-height:200px;object-fit:contain;border-radius:8px;background:var(--panel,#171520)}
+.dataset-balance-popup .balance-image-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:6px 0 12px}
+.dataset-balance-popup .balance-image-pair>div{display:flex;flex-direction:column;gap:4px;font-size:11px;color:var(--muted,#aaa6bc)}
+.dataset-balance-popup .balance-image-pair img{width:100%;height:160px;object-fit:contain;background:var(--panel,#171520);border-radius:8px}

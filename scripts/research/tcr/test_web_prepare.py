@@ -10,7 +10,7 @@ from fizgig.families.registry import get
 from pathlib import Path
 import tempfile
 from PIL import Image
-from fizgig.web.dataset_balance import prepare, busy
+from fizgig.web.dataset_balance import prepare, busy, preview_augmentation
 
 repo = Path(__file__).resolve().parents[3]
 with tempfile.TemporaryDirectory(prefix="balance test ") as tmp:
@@ -51,6 +51,37 @@ console.log(JSON.stringify({plan,schedule,legacy}));"""
     assert Path(result["train"]) == prepared / "train"
     assert result["readySha256"] == hashlib.sha256((prepared / "READY.json").read_bytes()).hexdigest()
     assert {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in source.iterdir()} == before
+    assert not busy()
+    # Actual native image preview and immutable proof through Apply.
+    from copy import deepcopy
+    from PIL import ImageDraw
+    for i in range(20):
+        p=source/f"image{i}.png"
+        im=Image.new("RGB",(192,160),(80,100,120))
+        ImageDraw.Draw(im).rectangle((70,56,120,104),fill=(170,60,90))
+        im.save(p)
+    combined=deepcopy(body)
+    combined["options"].update(mode="combined",photometric={"exposure":True,"contrast":True},
+                               geometry={"crop":True,"rotation":True,"jitter":True},flip=False)
+    for row in combined["input"]["images"]:
+        row.update(photometricApproved=True,centerSafe=True)
+    with patch("subprocess.Popen",side_effect=AssertionError("No runtime subprocess permitted")):
+        preview=preview_augmentation(combined,repo)
+        assert preview["applied"]["crop"]==result["added"]
+        assert preview["applied"]["rotation"]==result["added"]
+        assert preview["examples"][0]["before"].startswith("data:image/jpeg;base64,")
+        assert preview["digest"]==preview_augmentation(combined,repo)["digest"]
+        combined["previewDigest"]=preview["digest"]
+        prepared_aug=prepare(combined,repo)
+        manifest=json.loads((Path(prepared_aug["root"])/"tcr"/"manifest.json").read_text())
+        assert all("rotation" in v["augmentation"]["applied"] for v in manifest["variants"])
+        combined["previewDigest"]="0"*64
+        try:
+            prepare(combined,repo)
+        except ValueError as e:
+            assert "preview changed" in str(e)
+        else:
+            raise AssertionError("Stale image proof admitted")
     assert not busy()
     # Same form/launch path as Start, queue and resume; model files here
     # are placeholders, so mock only external start admission checks.

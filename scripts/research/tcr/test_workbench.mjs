@@ -17,6 +17,11 @@ assert.doesNotMatch(source,/Export recipe|Download review template|type:"file"/)
 assert.equal(b.state("b").marks.size,0);
 const settings=b.state("b");
 assert.equal(b.options(settings).mode,"control");
+settings.crop=true;settings.rotation=true;settings.flip=true;
+assert.equal(b.options(settings).mode,"combined");
+assert.equal(JSON.stringify(b.options(settings).geometry),JSON.stringify({crop:true,rotation:true,jitter:false}));
+assert.equal(b.options(settings).flip,true);
+settings.crop=false;settings.rotation=false;settings.flip=false;
 settings.exposure=true;
 assert.equal(b.options(settings).mode,"photometric");
 assert.equal(JSON.stringify(b.options(settings).photometric),JSON.stringify({exposure:true,contrast:false}));

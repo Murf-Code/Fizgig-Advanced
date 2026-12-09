@@ -21640,6 +21640,7 @@ function renderCaptionStudio(host,items,ext){
   if(balanceAllowed){
     const launch=el("button",{type:"button",class:"btn btn-sm studio-balance-launch",title:"Dataset Balance","aria-haspopup":"dialog"},CaptionBalance.icon(),"Dataset Balance");
     launch.addEventListener("click",()=>CaptionBalance.open({key:balanceKey,folder:capFolder(),ext,launcher:launch,items:()=>S.cap.items,tags:it=>studioTokens(it.caption,studioCaptionMode(it)),valid:()=>String(capFolder()||"")+"|"+capWorkspaceExt()===balanceKey&&!S.cap.lossReview,signature:()=>S.cap.items.map(it=>JSON.stringify([it.path,it.caption])).join("\n"),
+      thumbnail:p=>"/api/thumb?path="+encodeURIComponent(p)+"&size=360&t="+encodeURIComponent(TOKEN),
       beforeApply:()=>{
         if(!["anima","krea2"].includes(S.family))throw Error("Exact Dataset Balance currently supports Anima and Krea 2 experimental training only.");
         if(ctxKind()!=="draft")throw Error("Switch to your editable draft before applying Dataset Balance.");
