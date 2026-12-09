@@ -369,7 +369,7 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
                                selective_host_gib=0., selective_gpu_gib=0.,
                                refined_native_peak=None, history_by_precision=None,
                                calibrated_replay=False, pictures=1, batch_extra_gib=0., ema_host_gib=0.,
-                               matched_refined_26=False):
+                               matched_refined_26=False, replay_anchor_model=False):
     """Provisional joint planner for ordinary replay, including higher rank/MP.
 
     The measured anchor is at 26 swaps, not a zero-swap calibration.
@@ -398,8 +398,8 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
         if p == "refined_int4" and not refined_available:
             continue
         adjustment, resolution_growth = replay_workload_growth(p, rank, megapixels, adjustment_gib)
-        history = max(0., (history_by_precision or {}).get(p, history_gib))
-        adjustment += max(0., optimizer_growth_gib)
+        # Signed optimizer deltas are relative to the measured Muon-ME anchor.
+        adjustment += optimizer_growth_gib if replay_anchor_model and global_replay and pictures == 1 else max(0., optimizer_growth_gib)
         anchor = krea2_replay_storage(inventory, p, 26, megapixels)
         if anchor is None:
             continue
@@ -407,6 +407,7 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
             c = krea2_replay_storage(inventory, p, n, megapixels, pictures)
             if c is None:
                 continue
+            history = max(0., (history_by_precision or {}).get((p, n), (history_by_precision or {}).get(p, history_gib)))
             # The calibrated recipe can bypass the legacy floor, but no
             # recipe stacks an arbitrary GPU reserve on the configured margin.
             gpu = (REPLAY_RESERVED_ANCHOR_GIB[p] + REPLAY_DEVICE_ALLOWANCE_GIB
@@ -424,7 +425,7 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
             # the replay anchor, not an unrelated legacy native floor. Never
             # extend this exception to a different precision or layout.
             anchor_only = global_replay and pictures == 1 and (
-                calibrated_replay or (matched_refined_26 and p == "refined_int4" and n == 26))
+                replay_anchor_model or calibrated_replay or (matched_refined_26 and p == "refined_int4" and n == 26))
             if legacy is not None and not anchor_only:
                 if p == "int8" or not global_replay:
                     if p == "refined_int4" and not global_replay:
@@ -439,7 +440,7 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
                         # conservative packed anchor or Standard floor.
                         gpu = max(gpu, legacy + relative)
             # Preview overhead is an estimate, not a measured packed peak.
-            gpu += max(0., selective_gpu_gib) + history
+            gpu = max(gpu, c["gpu_main_weights_gib"]) + max(0., selective_gpu_gib) + history
             # Keep the existing preview allowance even on CPU-decode cards:
             # denoising and transitions still need device memory.
             preview_gpu = gpu + (1.0 + 4.*preview_growth if previews else 0.)

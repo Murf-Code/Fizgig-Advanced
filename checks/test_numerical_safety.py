@@ -81,7 +81,14 @@ class SafetyTests(unittest.TestCase):
             require_finite_tensors([("fp8", torch.tensor([float("nan")]).to(torch.float8_e4m3fn))], "cache")
 
     def test_no_grad(self):
-        self.assertEqual(float(checked_clip_grad_norm([torch.nn.Parameter(torch.zeros(1))], 1., 'step')), 0.)
+        for clip in (0., 1.):
+            with self.assertRaisesRegex(NumericalError, 'no optimizer gradients'):
+                checked_clip_grad_norm([torch.nn.Parameter(torch.zeros(1))], clip, 'step')
+
+    def test_partial_gradients_are_valid(self):
+        p = self.parameter([3., 4.])
+        inactive = torch.nn.Parameter(torch.zeros(1), requires_grad=False)
+        self.assertEqual(float(checked_clip_grad_norm([inactive, p], 1., 'step')), 5.)
 
 
 if __name__ == '__main__':

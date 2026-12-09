@@ -835,6 +835,12 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
     assert not observed_plan(26,gpu="NVIDIA GeForce RTX 3090")["matched_refined_replay_anchor"]
     assert not observed_plan(26,compile_blocks="on")["matched_refined_replay_anchor"]
     assert not observed_plan(26,optimizer_args="max_precond_dim=512")["matched_refined_replay_anchor"]
+    # Older working configuration: not dependent on the special 1536-cap case.
+    old = observed_plan(24, optimizer_args="max_precond_dim=512", selective_global_replay=False)
+    assert old["replay_anchor_model"] and not old["matched_refined_replay_anchor"]
+    lighter = observed_plan(26, optimizer_args="max_precond_dim=512", selective_global_replay=False)
+    assert lighter["total_gb"] < observed_manual["total_gb"]
+    assert lighter["training_reference_gib"] == lighter["phase_peaks"]["train"]["gpu_gib"]
     monkeypatch.setattr(hardware_plan,"host_memory_snapshot",
         lambda: {"host_available_gib":4.,"host_total_gib":64.})
     assert not observed_plan(26)["fits"]
@@ -1804,3 +1810,11 @@ def test_memory_preview_local_still_lora_observations(tmp_path):
     mc.annotate(fresh,profile,path=root)
     assert len(fresh["local_calibration"]["variants"]) == 2
     assert "training_reserved_gib" not in fresh["local_calibration"]
+
+
+def test_replay_memory_history_includes_layout_and_preview_area():
+    from fizgig.families import vram_plan as p
+    run = dict(network_type="lora", optimizer_type="puresoap", network_dim=32, global_replay=True)
+    def key(swap, area):
+        return p.recipe_key("krea2", "refined_int4", {**run, "preview_mp":area}, [], megapixels=1., pictures=1, swap=swap)
+    assert len({key(24,.589824), key(26,.589824), key(24,1.048576)}) == 3

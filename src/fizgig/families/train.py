@@ -3741,6 +3741,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 logger.debug("[memory calibration] could not save local observation", exc_info=True)
         if not (_vram_learn and not share_worker and torch.cuda.is_available() and _train_peak[0] > 0):
             return
+        # Disconnected or zero-gradient replay is not qualified memory evidence.
+        if desc.key == "krea2" and global_replay and ftr is None and (
+                last_gn[0] is None or last_gn[0] <= 0 or previews_off[0]):
+            return
         try:
             _swap = max(0, blocks_to_swap) if precision != "nf4" else 0
             if planned is None or not planned.get("exact_targets"):
@@ -3770,7 +3774,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     @training_activity(logger, "sampling")
     def _active_previews(epoch):
         if torch.cuda.is_available():         # preserve training peak before the preview resets the counter
-            if ftr is None:
+            if ftr is None and (desc.key != "krea2" or epoch > 0):
                 _train_peak[0] = max(_train_peak[0], torch.cuda.max_memory_reserved() / 1024 ** 3)
             if _memory_cal_run is not None:
                 torch.cuda.reset_peak_memory_stats()
@@ -3803,6 +3807,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             if _memory_cal_run is not None:
                 _memory_cal_phases["preview"] = max(_memory_cal_phases.get("preview", 0.),
                     PREVIEW_PEAK_GB[0], torch.cuda.max_memory_reserved()/2**30)
+                torch.cuda.reset_peak_memory_stats()
+            elif desc.key == "krea2" and torch.cuda.is_available():
+                # Sampling in the middle of an epoch must not become its training peak.
                 torch.cuda.reset_peak_memory_stats()
 
     ov_cache = [None, None]                  # the override's prompts and their encoding, kept while they don't change
@@ -4378,6 +4385,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     pass
 
     last_gn = [None]
+    zero_grad_streak = [0]
     # A step's numbers (its loss, each picture's loss, the grad norm) reach the CPU one step late: copied without
     # waiting (the caching host allocator gives a pinned buffer) and read at the next step's record point, by when
     # the GPU has finished them. Reading them at once (.item(), float()) made the CPU wait for the GPU at the end of
@@ -4423,6 +4431,11 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
 
     def _gn_done(gn, clip):
         last_gn[0] = float(gn)             # the run card's Grad norm
+        if desc.key == "krea2" and ftr is None and global_replay and not slider:
+            zero_grad_streak[0] = zero_grad_streak[0] + 1 if gn == 0.0 else 0
+            if zero_grad_streak[0] >= 8:
+                raise NumericalError("[numerical safety] eight consecutive zero-gradient replay updates; "
+                                     "check the adapter, base and replay state; training stopped")
         if clip:
             adaptive.record_clip(gn, max_grad_norm)
 
@@ -5583,7 +5596,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             # the run card's Learning: loss, the step's learning rate (Adaptive LR's, Automagic's) and grad norm
             progress.set_postfix(avr_loss=f"{recorder.moving_average:.4f}",
                                  lr=f"{_step_rate(raw=True):.2e}",
-                                 **({"gn": f"{last_gn[0]:.3f}"} if last_gn[0] is not None else {}), refresh=False)
+                                 **({"gn": f"{last_gn[0]:.3g}"} if last_gn[0] is not None else {}), refresh=False)
             progress.update(1)
             if stop_now[0]:                    # early stop at a check every N steps
                 break
