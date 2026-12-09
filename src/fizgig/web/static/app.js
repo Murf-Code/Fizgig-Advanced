@@ -16589,10 +16589,11 @@ function renderCaptionStudio(host,items,ext){
             if(indexedTag===tag)return matchingRows;
             indexedTag=tag;
             matchingRows=[];
-            for(const it of datasetItems){
+            for(let index=0;index<datasetItems.length;index++){
+              const it=datasetItems[index];
               if(studioCaptionMode(it)!=="tags")continue;
               const tags=new Set(studioTokens(it.caption,"tags").map(t=>t.trim().toLocaleLowerCase()));
-              if(tags.has(tag))matchingRows.push({it,tags});
+              if(tags.has(tag))matchingRows.push({it,tags,coverIndex:it.size?index:undefined});
             }
             return matchingRows;
           };
@@ -16601,6 +16602,18 @@ function renderCaptionStudio(host,items,ext){
           const scopedRows=(tag,trail=[])=>rowsForTag(tag).filter(({tags})=>trail.every(t=>tags.has(t)));
           const collectionItems=(tag,peer,trail=[])=>scopedRows(tag,trail)
             .filter(({it,tags})=>it.size&&(!peer||tags.has(peer))).map(({it})=>it);
+          // One bounded pool map for the current focus; never rescan captions
+          // for each animation tick, and never fall back to unrelated images.
+          let previewScope=null,previewPools=null;
+          const coverPool=(tag,scope=[])=>{
+            if(!scope.length)return model.coverSamples?.get(tag)||
+              (model.covers?.has(tag)?[model.covers.get(tag)]:[]);
+            if(previewScope!==scope){
+              previewScope=scope;
+              previewPools=CaptionStudioViz.scopedCoverSamples(rowsForTag(scope[scope.length-1]),scope);
+            }
+            return previewPools.get(tag)||[];
+          };
           const network=CaptionStudioViz.tagbenchConstellation(model,(tag,selectedTags=[])=>{
 
           S.cap.studioExplorePickedTag=tag;
@@ -16631,10 +16644,10 @@ function renderCaptionStudio(host,items,ext){
             preferences:S.cap.studioConstellationPrefs,
             resume,
             thumbToken:TOKEN,
-            coverCountForTag:tag=>model.coverSamples?.get(tag)?.length||(model.covers?.has(tag)?1:0),
-            coverForTag:(tag,frame=0,size=128)=>{
-              const samples=model.coverSamples?.get(tag);
-              const index=samples?.[frame%samples.length]??model.covers?.get(tag);
+            coverCountForTag:(tag,scope)=>coverPool(tag,scope).length,
+            coverForTag:(tag,frame=0,size=128,scope)=>{
+              const samples=coverPool(tag,scope);
+              const index=samples.length?samples[frame%samples.length]:undefined;
               if(index===undefined)return null;
               const it=datasetItems[index];
               if(!it?.size)return null;
