@@ -650,3 +650,9 @@ MiniMax H3 training adapters (Ostris), Meta's SAM 3.1 weights (the SAM License),
 face finder, for non-commercial research use) are distributed by their respective publishers under their own model licenses, which
 the user accepts when downloading them. Fizgig does not redistribute any model
 weights.
+
+## Full-model GPU memory simulation — Apache License 2.0
+
+`checks/memsim.py` and the header-only fixtures under `checks/memsim_headers/` are adapted from shootthesound/Fizgig commit 3c3e95c8cc74f5dc900489ebf9b6843356039efe. Upstream contributors retain credit. Advanced uses its existing allocator and an isolated runner; the original model weights are not included.
+
+Licensed under Apache License, Version 2.0: https://www.apache.org/licenses/LICENSE-2.0
