@@ -62,6 +62,15 @@ ANIMA = FamilyDescription(
         ModelFile("anima_text_encoder", "Qwen3 0.6B text encoder", True, _REPO,
                   "split_files/text_encoders/qwen_3_06b_base.safetensors", 1.19, role="text_encoder",
                   hint="Qwen3 0.6B base - used for caching, then unloaded before training."),
+        # Official distilled checkpoint; optional, never used for training.
+        ModelFile("anima_turbo_dit", "Anima Turbo DiT (previews)", False, _REPO,
+                  "split_files/diffusion_models/anima-turbo-v1.2.safetensors", 4.18, role="preview_dit",
+                  bulk_fetch=False,
+                  hint="Official Anima Turbo v1.2: preview your Base LoRA in 10 steps at CFG 1. "
+                       "Optional; set it here and enable the Samples tab option.",
+                  download_note="~4.2 GB - CircleStone Labs, non-commercial licence",
+                  alt_repo=_REPO, alt_path="split_files/diffusion_models/anima-turbo-v1.2b.safetensors",
+                  alt_label="v1.2b", alt_note="~4.2 GB, alternate official Turbo checkpoint"),
         ModelFile("anima_turbo_lora", "Anima Turbo LoRA (previews)", False, _LORAS,
                   "anima-turbo-lora-v0.2.safetensors", 0.15, role="speed_lora",
                   hint="Optional: fast previews (about 10 steps, no CFG)."),
@@ -165,6 +174,19 @@ ANIMA = FamilyDescription(
                       "chromatic aberration"),   # the model card's
     preview_cfg_note="About 4.5 (below 2 washes out, above about 7 oversaturates). Anima reads danbooru tags or "
                      "prose; the card's quality prefix is \"masterpiece, best quality, score_7, safe,\".",
+    train_preview_checkpoint=True,
+    # Preserve existing Advanced runs and avoid requiring a new 4 GB download.
+    preview_checkpoint_on=False,
+    preview_checkpoint_tick="Use Anima Turbo checkpoint for samples (set it in Preferences)",
+    preview_checkpoint_steps_note="Base samples only — Turbo uses its own 10 steps, CFG 1",
+    preview_checkpoint_sampling=SamplingSettings(
+        "Anima Turbo", steps=10, cfg=1.0, sampler="euler", scheduler="simple", options=_SHIFT,
+        note="Official Turbo: CFG 1, 8–12 steps, shift 3.", source=_CARD),
+    workbench_checkpoint_follows_tick=True,
+    workbench_render_choice=True,
+    preview_labels=(("checkpoint", "Previewed on Anima Turbo."),
+                    ("base", "Previewed on the Base model."),
+                    ("turbo", "Turbo LoRA in use: quick Base previews.")),
     preview_width=1024,
     preview_height=1024,
     repair_size=1024,                 # a 1 MP model (the card: 512-1536, about 1 MP best)
