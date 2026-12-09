@@ -6,6 +6,15 @@ export function planTCR(input, options = {}) {
   const integer=(x,name,min,max)=>{if(!Number.isSafeInteger(x)||x<min||x>max)throw Error("Invalid "+name);return x};
   const strength=integer(options.strength??30,"strength",0,100),maxPercent=integer(options.maxExtraPercent??20,"maxExtraPercent",0,100),perSource=integer(options.perSource??2,"perSource",1,10),minSupport=integer(options.minSupport??3,"minSupport",2,100);
   if(!Array.isArray(input.images))throw Error("images array required");
+  // A known duplicate/source family must never straddle training and holdout.
+  const splits=new Map();
+  for(const x of input.images){
+    const g=x.group??x.id, split=x.split??"train";
+    if(typeof g!=="string"||!g.trim())throw Error("Invalid source group");
+    if(split==="excluded")continue;
+    if(splits.has(g)&&splits.get(g)!==split)throw Error("Source group crosses train/holdout: "+g);
+    splits.set(g,split);
+  }
   const ids=new Set(),rows=[];
   for(const x of input.images){
     if(typeof x.id!=="string"||!x.id.trim()||ids.has(x.id))throw Error("Unique image id required");
