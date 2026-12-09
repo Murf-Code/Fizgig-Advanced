@@ -99,6 +99,7 @@ OPTIMIZER_TYPE_TIPS = {
     "lion8bit": "Lion with 8-bit state. Use about a tenth of the usual AdamW learning rate.",
     "polora": "Trains each LoRA down/up pair together and sets its own step size. Usual starting point: LR 2e-2 and Magnitude 3.",
     "automagic3": "Sets its own learning rate from the update signs. The Learning Rate box is only the start; 1e-6 is recommended.",
+    "prodigyplus": "Adaptive rate and averaged export weights; EMA and gradient clipping are off.",
     "prodigy": "Estimates its own learning rate. The Learning Rate box is locked to 1.0 (a multiplier).",
     "muon_me": "Memory-efficient FP32 Muon, bounded workspace; use your Muon learning rate.",
     "polaris_me": "Memory-efficient PoLoRA, bounded workspace; start at LR 2e-2 and Magnitude 3.",
@@ -243,7 +244,7 @@ OPTIMIZER_CHOICE_LABELS = {
     "lora_tsd": "LoRA-TSD", "puresoap": "PureSOAP",
     "adafactor": "Adafactor", "came": "CAME", "pagedadamw8bit": "Paged AdamW8bit",
     "ademamix8bit": "AdEMAMix8bit", "pagedademamix8bit": "Paged AdEMAMix8bit",
-    "lion8bit": "Lion8bit", "prodigy": "Prodigy",
+    "lion8bit": "Lion8bit", "prodigy": "Prodigy", "prodigyplus": "Prodigy + Schedule-Free",
     "automagic4": "Automagic v4", "automagic3": "Automagic v3",
     "adamw_me": "AdamW-ME (experimental)",
     "adamw8bit_me": "AdamW8bit (legacy selection)",
@@ -1640,7 +1641,7 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
             notes["ADAPTIVE_LR"] = "LoRA-TSD adapts its real learning rate; magnitude_scale stays as set, and each step's change stays " \
                                    "capped by max_delta_norm times magnitude_scale."
         from fizgig.training.optimizer_metadata import (
-            MUON_DEFAULT_ARGS, PRODIGY_DEFAULT_ARGS, builtin_optimizer_args,
+            MUON_DEFAULT_ARGS, PRODIGY_DEFAULT_ARGS, PRODIGY_PLUS_DEFAULT_ARGS, builtin_optimizer_args,
         )
         opt = str(values.get("OPTIMIZER_TYPE", "")).strip().lower()
         raw_args = str(values.get("OPTIMIZER_ARGS") or "").strip()
@@ -1652,6 +1653,15 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
             hidden.discard("LEARNING_RATE")
             hidden |= {"ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX"}
         notes["OPTIMIZER_TYPE"] = f"{opt} sets its own learning rate: global Adaptive LR is off. Per-image weighting and look warm-up remain available."
+    elif opt == "prodigyplus":
+        disabled |= {"LEARNING_RATE", "ADAPTIVE_LR", "FAMILY_EMA", "FAMILY_EMA_CPU", "MAX_GRAD_NORM"}
+        hidden |= {"ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX", "FAMILY_EMA_CPU"}
+        for key, want in {"LEARNING_RATE": "1.0", "ADAPTIVE_LR": False, "FAMILY_EMA": "Off",
+                          "FAMILY_EMA_CPU": False, "MAX_GRAD_NORM": "0",
+                          "OPTIMIZER_ARGS": cleaned_args or PRODIGY_PLUS_DEFAULT_ARGS}.items():
+            if values.get(key) != want:
+                force[key] = want
+        notes["OPTIMIZER_TYPE"] = "Prodigy + Schedule-Free controls its rate and export average. EMA and gradient clipping are off."
     elif opt == "prodigy":
         # per-image LR stays: with Prodigy it is a weight on that image's loss, not a write to the group rate
         disabled |= {"LEARNING_RATE", "ADAPTIVE_LR"}
@@ -1700,9 +1710,9 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
         notes["ADAPTIVE_LR"] = "Vesper-ME supports epoch-level Adaptive LR; keep the original mode and loss signal on resume."
         if "LEARNING_RATE" not in bad_lr:
             notes["LEARNING_RATE"] = "Vesper-ME: 0.005 suggested, editable before Start; unchanged on resume."
-    if opt not in ("prodigy", "muon", "muon_me", "puresoap") and cleaned_args != raw_args:
+    if opt not in ("prodigy", "prodigyplus", "muon", "muon_me", "puresoap") and cleaned_args != raw_args:
         force["OPTIMIZER_ARGS"] = cleaned_args
-    if opt != "prodigy":
+    if opt not in ("prodigy", "prodigyplus"):
         try:
             lr_val = float(str(values.get("LEARNING_RATE") or "").strip())
         except ValueError:
@@ -2208,7 +2218,7 @@ def _default_lr(desc) -> str:
         except (TypeError, ValueError):
             return str(lr)
     for _name, pr in getattr(desc, "presets", None) or ():
-        if (str(pr.get("OPTIMIZER_TYPE") or "").lower() not in ("automagic3", "automagic4", "prodigy", "polora", "polaris_me",
+        if (str(pr.get("OPTIMIZER_TYPE") or "").lower() not in ("automagic3", "automagic4", "prodigy", "prodigyplus", "polora", "polaris_me",
                                                                 "lora_tsd")
                 and not pr.get("FAMILY_SLIDER") and not pr.get("FAMILY_FT") and pr.get("LEARNING_RATE")):
             v = float(pr["LEARNING_RATE"])

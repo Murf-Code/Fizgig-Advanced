@@ -40,7 +40,7 @@ LEARN_VERSION = 4                            # history entries before this (no b
 KEEP_RUNS = 5                                # recent runs remembered per key
 # optimizer state per trained weight, bytes, beyond its own value and gradient (fp32 LoRA weights: 4 + 4)
 STATE_BYTES = {"adamw": 8, "adamw8bit": 2, "pagedadamw8bit": 2, "ademamix8bit": 3, "pagedademamix8bit": 3,
-               "lion8bit": 1, "prodigy": 16, "muon": 4, "muon_me": 4, "polora": 4, "polaris_me": 4, "automagic3": 6, "automagic4": 8, "soap": 8, "puresoap": 8,
+               "lion8bit": 1, "prodigy": 16, "prodigyplus": 16, "muon": 4, "muon_me": 4, "polora": 4, "polaris_me": 4, "automagic3": 6, "automagic4": 8, "soap": 8, "puresoap": 8,
                "lora_tsd": 4, "cmuon": 4, "adafactor": 1, "came": 8,
                "adamw_me": 8, "adamw8bit_me": 2, "lion_me": 4, "ademamix_me": 12}
 UNKNOWN_STATE_BYTES = 8                      # a module.path.ClassName optimizer: planned like AdamW
@@ -144,6 +144,12 @@ def _state_inventory(factors, opt, args, *, factor_itemsize=4):
         elif opt == "came":
             # FP32 first moment + two pairs of factored FP32 moments + RMS.
             total += 4*n + 8*(a+b) + 4
+        elif opt == "prodigyplus":
+            # z, second moment (factored FP32 or full factor dtype), sliced p0/s.
+            # Include both anchors even when zero-initialized or SPEED omits s.
+            factored = args.get("factored", True) and not args.get("use_focus", False) and max(a, b) >= 32
+            total += factor_itemsize*n + ((4 if args.get("factored_fp32", True) else factor_itemsize)*(a+b)
+                                         if factored else factor_itemsize*n) + 4*((n+10)//11) + 8
         elif opt == "prodigy":
             stride = _int_arg(args, "slice_p", 1)
             sliced = (n+stride-1)//stride
@@ -224,7 +230,7 @@ def adapter_gb(shapes, rank, optimizer, *, optimizer_args="", factor_itemsize=4)
 STEP_BYTES = {"polora": (24, "group"), "lora_tsd": (16, "group"), "muon": (6, "group"), "cmuon": (6, "group"),
               "adamw": (8, "tensor"), "adamw8bit": (8, "tensor"), "pagedadamw8bit": (8, "tensor"),
               "ademamix8bit": (8, "tensor"), "pagedademamix8bit": (8, "tensor"), "lion8bit": (4, "tensor"),
-              "prodigy": (12, "tensor"), "automagic3": (8, "tensor"), "automagic4": (8, "tensor"),
+              "prodigy": (12, "tensor"), "prodigyplus": (32, "tensor"), "automagic3": (8, "tensor"), "automagic4": (8, "tensor"),
               "soap": (16, "tensor"), "puresoap": (16, "tensor"), "adafactor": (8, "tensor"), "came": (20, "tensor")}
 UNKNOWN_STEP_BYTES = (8, "tensor")
 # An optimizer with a Compile option (PoLoRA): its compiled kernels keep two more fp32 copies of the largest group

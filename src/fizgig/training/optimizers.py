@@ -33,6 +33,8 @@ logger = logging.getLogger(__name__)
 
 from fizgig.training.optimizer_metadata import (
     PRODIGY_DEFAULT_ARGS,
+    PRODIGY_PLUS_DEFAULT_ARGS,
+    validate_prodigy_plus_args,
     PRODIGY_ONLY_KEYS,
     MUON_DEFAULT_ARGS,
     MUON_ONLY_KEYS,
@@ -350,6 +352,12 @@ def create_optimizer(name: str, params, lr: float, args_str: str = "",
             # on CUDA and floating point, which LoRA factors are.
             kwargs.setdefault("fused", torch.cuda.is_available())
             opt = torch.optim.AdamW(params_list, lr=lr, **kwargs)
+        elif key == "prodigyplus":
+            from fizgig.training.prodigy_plus import ProdigyPlusScheduleFree
+            for k, value in parse_optimizer_args(PRODIGY_PLUS_DEFAULT_ARGS).items():
+                kwargs.setdefault(k, value)
+            validate_prodigy_plus_args(kwargs)
+            opt = ProdigyPlusScheduleFree(params_list, lr=1.0, **kwargs)
         elif key == "prodigy":
             for k, v in (("decouple", True), ("weight_decay", 0.01), ("d_coef", 1.0),
                          ("use_bias_correction", True), ("safeguard_warmup", True)):

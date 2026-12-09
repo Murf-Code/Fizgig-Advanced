@@ -213,6 +213,8 @@ def run_for(desc, values, files, *, margin_gb=None):
         ema = 0.0 if ema in ("", "Off") else 0.98 if ema.lower().startswith("short") else float(ema)
     except ValueError:
         ema = 0.0
+    if str(values.get("OPTIMIZER_TYPE") or "").strip().lower() == "prodigyplus":
+        ema = 0.0
     lokr = ("lokr" in desc.network_types and str(values.get("NETWORK_TYPE", "")).startswith("LoKR")
             and not launch.slider_on(desc, values))
     adapter = desc.training_adapter and values.get("FAMILY_TRAINING_ADAPTER", True)

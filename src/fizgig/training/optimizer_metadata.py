@@ -13,6 +13,8 @@ import math
 # Default Prodigy LoRA kwargs (auto-filled in the UI's Optimizer Args box when prodigy is selected,
 # and applied as defaults in create_optimizer unless overridden in Optimizer Args).
 PRODIGY_DEFAULT_ARGS = "decouple=True weight_decay=0.01 d_coef=1.0 use_bias_correction=True safeguard_warmup=True"
+PRODIGY_PLUS_DEFAULT_ARGS = "d0=1e-5 weight_decay=0.01 use_orthograd=True eps=None"
+PRODIGY_PLUS_ONLY_KEYS = tuple("weight_decay_by_lr d_limiter prodigy_steps schedulefree_c split_groups split_groups_mean factored factored_fp32 use_stableadamw use_schedulefree use_speed stochastic_rounding fused_back_pass use_cautious use_grams use_adopt use_orthograd use_focus".split())
 PRODIGY_ONLY_KEYS = ("decouple", "d_coef", "use_bias_correction", "safeguard_warmup",
                      "d0", "beta3", "growth_rate", "slice_p", "fsdp_in_use")
 
@@ -75,7 +77,7 @@ def strip_polora_args(raw: str, to: str = "") -> str:
 PURESOAP_DEFAULT_ARGS = "max_precond_dim=512 precondition_frequency=10 weight_decay=0.01"
 PURESOAP_DEFAULT_LR = "0.00025"
 PURESOAP_MAX_PRECOND = 3072
-NEW_OPTIMIZERS = ("prodigy", "muon", "muon_me", "automagic4", "polora", "polaris_me", "soap", "puresoap", "lora_tsd", "adamw_me", "lion_me", "ademamix_me", "adamw8bit_me")
+NEW_OPTIMIZERS = ("prodigy", "prodigyplus", "muon", "muon_me", "automagic4", "polora", "polaris_me", "soap", "puresoap", "lora_tsd", "adamw_me", "lion_me", "ademamix_me", "adamw8bit_me")
 PAIR_OPTIMIZERS = ("polora", "polaris_me", "lora_tsd")     # trained as (down, up) pairs: polora_pairs(net), plain LoRA only
 
 # name -> (import to test, one-line description shown in the GUI/CLI help)
@@ -121,6 +123,7 @@ _CATALOG = {
                                             "recommended"),
     "prodigy":            (None,           "Prodigy — estimates the learning rate itself; the Learning Rate box is "
                                             "locked to 1.0 (a multiplier)"),
+    "prodigyplus":        (None, "Prodigy + Schedule-Free — adaptive rate and averaged export weights (experimental)"),
     "muon_me":            (None, "Muon-ME — bounded FP32 momentum Muon; same LR as Muon; 128 MiB scratch estimate"),
     "polaris_me":         (None, "Polaris-ME — bounded PoLoRA execution; LR 2e-2, magnitude_scale=3; 128 MiB scratch estimate"),
     "muon":               (None,           "Muon — orthogonalized momentum, step size matched to AdamW's, so AdamW's "
@@ -183,8 +186,12 @@ def builtin_optimizer_args(name, raw) -> str:
         return s
     if (key not in _CATALOG and key != "adamw8bit_me") or key == "puresoap":
         return s
-    if key != "prodigy":
-        s = strip_prodigy_args(s)
+    if key == "prodigyplus":
+        s = _strip_keys(s, PRODIGY_DEFAULT_ARGS, ("decouple", "safeguard_warmup", "growth_rate", "slice_p", "fsdp_in_use"))
+    else:
+        s = _strip_keys(s, PRODIGY_PLUS_DEFAULT_ARGS, PRODIGY_PLUS_ONLY_KEYS)
+        if key != "prodigy":
+            s = strip_prodigy_args(s)
     if key not in ("muon", "muon_me"):
         s = strip_muon_args(s, key)
     if key not in ("polora", "polaris_me"):
@@ -222,6 +229,7 @@ _FIXED_OPTIMIZER_ARGS = {
     "muon": _MUON_ARGS,
     "muon_me": _MUON_ARGS | {"chunk_memory_mib", "auto_memory_budget", "memory_reserve_mib", "memory_growth_steps"},
     "prodigy": frozenset(("betas", "eps", "weight_decay", *PRODIGY_ONLY_KEYS)),
+    "prodigyplus": frozenset(("betas", "eps", "weight_decay", "d0", "d_coef", "beta3", "use_bias_correction", *PRODIGY_PLUS_ONLY_KEYS)),
     "soap": frozenset(("betas", "eps", "weight_decay", *SOAP_ONLY_KEYS)),
     "automagic3": _AUTOMAGIC_ARGS,
     "automagic4": _AUTOMAGIC_ARGS | {"sensitivity_quantile", "step_target"},
@@ -267,6 +275,16 @@ def validate_came_args(values, *, lr=_CAME_NO_LR):
     finite(values.get("weight_decay", 0.), "weight decay", minimum=0.)
 
 
+def validate_prodigy_plus_args(args):
+    """This named recipe always uses schedule-free averaging and ordinary step()."""
+    if args.get("use_schedulefree", True) is not True or args.get("fused_back_pass", False) is not False:
+        raise OptimizerConfigError("Prodigy + Schedule-Free requires use_schedulefree=True and fused_back_pass=False.")
+    betas = args.get("betas", (.9, .99))
+    if not isinstance(betas, (list, tuple)) or len(betas) != 2 or any(
+            type(b) not in (int, float) or not math.isfinite(b) or not 0 < b < 1 for b in betas):
+        raise OptimizerConfigError("Prodigy + Schedule-Free betas must contain two numbers strictly between 0 and 1.")
+
+
 def lora_optimizer_problem(name, raw) -> str:
     """Return an early, dependency-free form/queue diagnostic; custom kwargs pass through."""
     selected = str(name or DEFAULT_OPTIMIZER).strip()
@@ -290,6 +308,11 @@ def lora_optimizer_problem(name, raw) -> str:
         unsupported |= set(arguments) - allowed
     if unsupported:
         return f"Unsupported Optimizer Args for {selected}: " + ", ".join(sorted(unsupported)) + "."
+    if key == "prodigyplus":
+        try:
+            validate_prodigy_plus_args(arguments)
+        except OptimizerConfigError as exc:
+            return str(exc)
     if key == "came":
         try:
             validate_came_args(arguments)

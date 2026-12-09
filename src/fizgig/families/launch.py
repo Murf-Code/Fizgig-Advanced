@@ -1626,7 +1626,7 @@ def train_command(desc, inputs, plan):
     swap = swap_blocks(st.get("blocks_swap"))
     if swap:
         cmd += ["--blocks_to_swap", str(swap)]       # -1: the trainer sizes it for the precision that runs
-    if desc.ema_default:
+    if desc.ema_default and _s(st.get("OPTIMIZER_TYPE")).lower() != "prodigyplus":
         ema = str(st.get("FAMILY_EMA", "") or desc.ema_default).split(" ")[0]
         if ema != "Off":
             cmd += ["--ema_decay", ema]
@@ -2260,7 +2260,7 @@ def automagic(inputs):
 
 
 def prodigy(inputs):
-    return _s(inputs.get("OPTIMIZER_TYPE")).lower() == "prodigy"
+    return _s(inputs.get("OPTIMIZER_TYPE")).lower() in ("prodigy", "prodigyplus")
 
 
 def muon(inputs):
@@ -2804,9 +2804,12 @@ def plan(desc, inputs):
     inputs["LORA_NAME"] = tidy_name(_s(inputs.get("LORA_NAME")))[0]
     if automagic(inputs) or prodigy(inputs):   # native global rate controller; image loss weights are independent
         inputs["ADAPTIVE_LR"] = False
-    from fizgig.training.optimizer_metadata import MUON_DEFAULT_ARGS, PRODIGY_DEFAULT_ARGS, builtin_optimizer_args
+    from fizgig.training.optimizer_metadata import MUON_DEFAULT_ARGS, PRODIGY_DEFAULT_ARGS, PRODIGY_PLUS_DEFAULT_ARGS, builtin_optimizer_args
     raw_oargs = builtin_optimizer_args(inputs.get("OPTIMIZER_TYPE"), inputs.get("OPTIMIZER_ARGS"))
-    if prodigy(inputs):
+    if _s(inputs.get("OPTIMIZER_TYPE")).lower() == "prodigyplus":
+        inputs.update(LEARNING_RATE="1.0", ADAPTIVE_LR=False, FAMILY_EMA="Off", FAMILY_EMA_CPU=False,
+                      MAX_GRAD_NORM="0", OPTIMIZER_ARGS=raw_oargs or PRODIGY_PLUS_DEFAULT_ARGS)
+    elif prodigy(inputs):
         try:
             if float(inputs.get("LEARNING_RATE") or 0) < 0.1:
                 inputs["LEARNING_RATE"] = 1.0

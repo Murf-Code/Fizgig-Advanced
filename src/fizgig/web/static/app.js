@@ -2752,6 +2752,7 @@ function blockPicker(r, wrap) {
   return wrap;
 }
 
+const PRODIGY_PLUS_DEFAULT_ARGS = "d0=1e-5 weight_decay=0.01 use_orthograd=True eps=None";
 const PRODIGY_DEFAULT_ARGS = "decouple=True weight_decay=0.01 d_coef=1.0 use_bias_correction=True safeguard_warmup=True";
 const PRODIGY_ONLY_KEYS = new Set(["decouple", "d_coef", "use_bias_correction", "safeguard_warmup",
   "d0", "beta3", "growth_rate", "slice_p", "fsdp_in_use"]);
@@ -2843,7 +2844,7 @@ function familyDefaultLr() {
   for (const p of (S.fam && S.fam.form && S.fam.form.presets) || []) {
     const v = p.values || {};
     const opt = String(v.OPTIMIZER_TYPE || "").toLowerCase();
-    if (!["automagic3", "automagic4", "prodigy", "polora", "polaris_me", "lora_tsd"].includes(opt) && !v.FAMILY_SLIDER && !v.FAMILY_FT && v.LEARNING_RATE) {
+    if (!["automagic3", "automagic4", "prodigy", "prodigyplus", "polora", "polaris_me", "lora_tsd"].includes(opt) && !v.FAMILY_SLIDER && !v.FAMILY_FT && v.LEARNING_RATE) {
       const n = Number(v.LEARNING_RATE);
       if (isFinite(n) && n > 0) return n.toExponential().replace("e-0", "e-").replace("e+0", "e+");
     }
@@ -2924,19 +2925,23 @@ function onValue(r, val) {
   if (r.key === "OPTIMIZER_TYPE") {
     const opt = String(val || "").trim().toLowerCase();
     const prevOpt = String(prev || "").trim().toLowerCase();
-    const wasProdigy = prevOpt === "prodigy", wasMuon = ["muon", "muon_me"].includes(prevOpt);
+    const wasProdigy = ["prodigy","prodigyplus"].includes(prevOpt), wasMuon = ["muon", "muon_me"].includes(prevOpt);
     const switched = prev !== val || wasVesper;
     const remembered = switched ? rememberedOptimizerArgs(S.values, String(val || "")) : undefined;
     // On first selection use only this optimizer’s defaults, never the previous recipe.
     let curArgs = switched ? "" : String(S.values.OPTIMIZER_ARGS || "").trim();
-    if (opt !== "prodigy") curArgs = stripProdigyArgs(curArgs);
+    if (!["prodigy","prodigyplus"].includes(opt)) curArgs = stripProdigyArgs(curArgs);
     if (!["muon", "muon_me"].includes(opt)) curArgs = stripMuonArgs(curArgs);
     if (!["muon_me", "polaris_me"].includes(opt)) curArgs = _stripOptKeys(curArgs, "", new Set(["chunk_memory_mib"]));
     if (opt !== "muon_me") curArgs = _stripOptKeys(curArgs, "", new Set(["auto_memory_budget", "memory_reserve_mib", "memory_growth_steps"]));
     if (!["polora", "polaris_me"].includes(opt)) curArgs = stripPoloraArgs(curArgs, opt);
     if (opt !== "soap" && opt !== "puresoap") curArgs = _stripOptKeys(curArgs, "", SOAP_ONLY_KEYS);
     if (opt !== "lora_tsd") curArgs = _stripOptKeys(curArgs, "", TSD_ONLY_KEYS);
-    if (opt === "prodigy") {
+    if (opt === "prodigyplus") {
+      Object.assign(S.values, {LEARNING_RATE:"1.0", ADAPTIVE_LR:false, FAMILY_EMA:"Off", FAMILY_EMA_CPU:false,
+                              MAX_GRAD_NORM:"0", OPTIMIZER_ARGS:curArgs || PRODIGY_PLUS_DEFAULT_ARGS});
+      syncInputs(["LEARNING_RATE","ADAPTIVE_LR","FAMILY_EMA","FAMILY_EMA_CPU","MAX_GRAD_NORM","OPTIMIZER_ARGS"]);
+    } else if (opt === "prodigy") {
       S.values.LEARNING_RATE = "1.0";
       S.values.ADAPTIVE_LR = false;
       S.values.OPTIMIZER_ARGS = curArgs || PRODIGY_DEFAULT_ARGS;

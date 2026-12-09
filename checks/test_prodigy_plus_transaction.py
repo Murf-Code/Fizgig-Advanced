@@ -69,3 +69,28 @@ def test_schedulefree_partial_eval_failure_restores_training_weights(monkeypatch
         ev.swap_in()
     ev.assert_raw()
     assert torch.equal(p, raw)
+
+
+def test_optimizer_selection_and_form_preflight():
+    from fizgig.training.optimizers import create_optimizer, available_optimizers, owns_its_rate
+    from fizgig.training.optimizer_metadata import lora_optimizer_problem, PRODIGY_PLUS_DEFAULT_ARGS
+    from fizgig.families import form, launch
+    from fizgig.families.registry import get
+    p = torch.nn.Parameter(torch.randn(8, 8))
+    opt, _ = create_optimizer("prodigyplus", [p], .0001)
+    assert isinstance(opt, ProdigyPlusScheduleFree)
+    assert "prodigyplus" in available_optimizers(probe=False) and owns_its_rate(opt)
+    assert opt.param_groups[0]["lr"] == 1.0
+    assert opt.param_groups[0]["d0"] == 1e-5
+    for raw in ("use_schedulefree=False", "fused_back_pass=True", "betas=0,0.99"):
+        assert lora_optimizer_problem("prodigyplus", raw)
+        with pytest.raises(ValueError):
+            create_optimizer("prodigyplus", [p], 1.0, raw)
+    values = {**form.DEFAULTS, "OPTIMIZER_TYPE": "prodigyplus", "ADAPTIVE_LR": True,
+              "LEARNING_RATE": ".0001", "FAMILY_EMA": "0.98 (recommended)"}
+    state = form.state(get("krea2"), values)
+    assert state["force"]["LEARNING_RATE"] == "1.0"
+    assert state["force"]["FAMILY_EMA"] == "Off"
+    assert state["force"]["OPTIMIZER_ARGS"] == PRODIGY_PLUS_DEFAULT_ARGS
+    assert state["force"]["MAX_GRAD_NORM"] == "0"
+    assert launch.prodigy(values)
