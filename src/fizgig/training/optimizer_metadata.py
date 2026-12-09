@@ -125,7 +125,7 @@ _CATALOG = {
                                             "learning rates apply"),
     # SOAP, vendored (fizgig/training/soap.py, MIT): Adam in the eigenbasis of Shampoo's preconditioner. A test option
     # for the smaller models' LoRAs (Anima, SDXL) - two preconditioner matrices per weight, refreshed every 10 steps.
-    "puresoap":           (None, "PureSOAP — native SOAP with a bounded covariance dimension (512 by default), FP32 LoRA factors; start at LR 0.00025"),
+    "puresoap":           (None, "PureSOAP — native SOAP with a bounded covariance dimension (512 by default), FP32 or BF16 LoRA factors; start at LR 0.00025"),
     "soap":               (None,           "SOAP - Adam run in Shampoo's eigenbasis; AdamW's learning rates apply. "
                                             "Slower and heavier than AdamW - an experiment for smaller models (Anima, "
                                             "SDXL)"),
