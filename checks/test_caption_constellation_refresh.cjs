@@ -23,7 +23,23 @@ async function check(mode,sort,filter,expected){
   await check("list","name","all","update");
   assert.match(app,/snapshot=network\?\.snapshotMap\?\.\(\)/);
   assert.match(app,/snapshot\.picked===\(S\.cap\.studioExplorePickedTag\|\|null\)/);
-  assert.match(app,/const resume=explicitResume\|\|refreshResume/);
+  assert.match(app,/\}:explicitResume\|\|refreshResume/);
+  assert.match(app,/if\(mountedExploreView===view\)return;\s*\/\/[^\n]*\n\s*rememberConstellation\(\)/);
+  assert.doesNotMatch(app,/if\(view!=="constellation"\)S\.cap\.studioConstellationRefresh=null/);
+  const save=app.slice(app.indexOf("  const rememberConstellation=()=>{"),app.indexOf("  S.cap.studioStageDispose=()=>{"));
+  const items=[],network={dataset:{mapKey:"dataset|.txt"},mapRevision:3,mapItems:items,
+    snapshotMap:()=>({picked:"anchor",zoom:4,pan:{x:12,y:34}})};
+  const S={imageFolder:"dataset",cap:{studioExplorePickedTag:"anchor"}};
+  const capture=new Function("S","fullStage","capExt","mountedExploreView",
+    save+"\nrememberConstellation();");
+  capture(S,{querySelector:()=>network},()=>".txt","constellation");
+  assert.equal(S.cap.studioConstellationRefresh.zoom,4);
+  const saved=S.cap.studioConstellationRefresh;
+  capture(S,{querySelector:()=>null},()=>".txt","waterfall");
+  assert.equal(S.cap.studioConstellationRefresh,saved);
+  S.imageFolder="other";
+  capture(S,{querySelector:()=>network},()=>".txt","constellation");
+  assert.equal(S.cap.studioConstellationRefresh,saved);
   assert.match(app,/resume\.items===datasetItems/);
   assert.match(viz,/stage\.snapshotMap=\(\)=>\(\{/);
   assert.match(viz,/cameraTo\(state\.zoom,\{\.\.\.state\.pan\},false\)/);

@@ -2303,19 +2303,24 @@ const CaptionStudioViz = (() => {
     stage.snapshotMap=()=>({
       ...collectionState(picked,null),overviewZoom,activePair,rarePage,
       panelScroll:spotlight.scrollTop,
+      coverFrames:[...visual].filter(([,v])=>v.coverFrame).map(([tag,v])=>[tag,v.coverFrame]),
       positions:[...at.values()].map(n=>[n.tag,n.x,n.y])
     });
     stage.resumeMap=state=>{
-      for(const [tag,x,y] of state.positions||[]){
-        const node=at.get(tag);
-        if(node){node.x=x;node.y=y;}
-      }
       if(state.branchTrail?.length&&picked){
         branchTrail=state.branchTrail.filter(tag=>all.has(tag));
         if(branchTrail[branchTrail.length-1]!==picked)branchTrail=[picked];
         multiSelecting=!!state.multiSelecting&&branchTrail.length>1;
         selectNeighborhood(picked);
       }else if(picked)layoutNeighborhood();
+      // Restore coordinates after the focused neighborhood creates temporary orbs.
+      for(const [tag,x,y] of state.positions||[]){
+        const node=at.get(tag);
+        if(node&&Number.isFinite(x)&&Number.isFinite(y)){node.x=x;node.y=y;}
+      }
+      for(const [tag,frame] of state.coverFrames||[]){
+        const v=visual.get(tag);if(v&&Number.isInteger(frame)&&frame>=0)v.coverFrame=frame;
+      }
       if(state.overviewCamera)overviewCamera={zoom:state.overviewCamera.zoom,pan:{...state.overviewCamera.pan}};
       if(Number.isFinite(state.overviewZoom)&&state.overviewZoom>0)overviewZoom=state.overviewZoom;
       if(state.activePair&&shared.has(state.activePair))activePair=state.activePair;
@@ -2323,6 +2328,7 @@ const CaptionStudioViz = (() => {
       input.value=state.query||"";
       if(state.qualityEnabled!==undefined)qualityEnabled=!!state.qualityEnabled;
       closingWheel=state.closingWheel||null;
+      focusMotion=null; // restoring a view is not a new selection animation
       if(state.focusOnOpen){
         const node=at.get(picked);
         if(node)cameraTo(Math.min(2.2,overviewZoom*1.4),{x:node.x-500,y:node.y-350},false);

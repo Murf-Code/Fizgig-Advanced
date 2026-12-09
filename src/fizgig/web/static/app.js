@@ -16420,16 +16420,18 @@ function renderCaptionStudio(host,items,ext){
     S.cap.studioTagbenchGraph=null;
     mountedExploreView=null;
   };
-  S.cap.studioStageDispose=()=>{
-    // Snapshot only a same-dataset map rebuild, never a navigation to another view.
+  const rememberConstellation=()=>{
+    if(mountedExploreView!=="constellation")return;
     const network=fullStage.querySelector(".studio-tb-constellation");
     const snapshot=network?.snapshotMap?.();
-    if(S.cap.studioExploreMode==="constellation"&&snapshot&&
-       network.dataset.mapKey===String(S.imageFolder||"")+"|"+capExt()&&
+    if(snapshot&&network.dataset.mapKey===String(S.imageFolder||"")+"|"+capExt()&&
        snapshot.picked===(S.cap.studioExplorePickedTag||null)){
       S.cap.studioConstellationRefresh={...snapshot,key:network.dataset.mapKey,
         revision:network.mapRevision,items:network.mapItems};
     }
+  };
+  S.cap.studioStageDispose=()=>{
+    rememberConstellation();
     clearExploreStage();
     clearTimeout(prefetchTimer);
     S.cap.studioThumbObserver?.disconnect();
@@ -16452,6 +16454,8 @@ function renderCaptionStudio(host,items,ext){
     // Reopening the already-mounted view must be a no-op. A dataset refresh
     // rebuilds the stage through renderCaptions, not through this button.
     if(mountedExploreView===view)return;
+    // Preserve the map before either direct navigation or a full rebuild.
+    rememberConstellation();
     // A fast click on Waterfall must not discard the delayed single-click
     // filter, nor mount a gallery from the previous unfiltered item array.
     if(view==="waterfall"&&commitTagFilter()){
@@ -16460,7 +16464,6 @@ function renderCaptionStudio(host,items,ext){
       renderCaptions();return;
     }
     clearExploreStage();
-    if(view!=="constellation")S.cap.studioConstellationRefresh=null;
     S.cap.studioExploreMode=view;
     indexMode.value="list";
     if(view==="list"){
@@ -16552,10 +16555,12 @@ function renderCaptionStudio(host,items,ext){
             String(parts[0].tag).toLocaleLowerCase():null);
           const constellation=btn("Open in Constellation",()=>{
             S.cap.studioExplorePickedTag=focusTag;
+            // An explicit new tag/overview target supersedes the saved camera.
+            if(!mapState)S.cap.studioConstellationRefresh=null;
             S.cap.studioConstellationReturn=focusTag?{
               ...(mapState||{}),key:String(S.imageFolder||"")+"|"+ext,
               revision:mapState?.revision??(S.cap.studioRevision||0),
-              tag:focusTag,picked:focusTag,peer:null,focusOnOpen:true,
+              tag:focusTag,picked:focusTag,peer:null,focusOnOpen:!mapState,
               branchTrail:mapState?.branchTrail||[focusTag],
               query:mapState?.query||"",closingWheel:null
             }:null;
@@ -16615,7 +16620,9 @@ function renderCaptionStudio(host,items,ext){
           const saved=S.cap.studioConstellationRefresh;
           const refreshResume=saved?.key===datasetKey&&
             saved.picked===(S.cap.studioExplorePickedTag||null)?saved:null;
-          const resume=explicitResume||refreshResume;
+          const resume=explicitResume&&refreshResume&&!explicitResume.focusOnOpen&&
+            explicitResume.picked===refreshResume.picked?
+            {...explicitResume,...refreshResume}:explicitResume||refreshResume;
           const scopedRows=(tag,trail=[])=>rowsForTag(tag).filter(({tags})=>trail.every(t=>tags.has(t)));
           const collectionItems=(tag,peer,trail=[])=>scopedRows(tag,trail)
             .filter(({it,tags})=>it.size&&(!peer||tags.has(peer))).map(({it})=>it);
@@ -16790,8 +16797,9 @@ function renderCaptionStudio(host,items,ext){
               returnToCollection.hidden=true;
             }
             const sameGeometry=resume.revision===revision&&
-              (!refreshResume||explicitResume||resume.items===datasetItems);
+              (!resume.items||resume.items===datasetItems);
             network.resumeMap({...resume,positions:sameGeometry?resume.positions:[],
+              coverFrames:sameGeometry?resume.coverFrames:[],
               overviewZoom:sameGeometry?resume.overviewZoom:undefined});
           }
           network.refreshLearning();
@@ -16978,6 +16986,7 @@ function renderCaptionStudio(host,items,ext){
       selectionState.clear();
       if(graphTags){
         S.cap.studioExplorePickedTag=null;S.cap.studioConstellationReturn=null;
+        S.cap.studioConstellationRefresh=null;
         S.cap.studioQuery="";S.cap.studioExploreNeedRedraw=true;
       }
       S.cap.studioRevision=(S.cap.studioRevision||0)+1;

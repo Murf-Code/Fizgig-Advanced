@@ -565,6 +565,26 @@ try {
     }
   }
 
+  // A disposed map can be restored with the same camera and node layout.
+  {
+    const m=Viz.tagbenchModel([{tags:["anchor","peer"]},{tags:["anchor"]}]);
+    const options={relationsForTag:()=>new Map([["peer",1]])};
+    const original=Viz.tagbenchConstellation(m,()=>{},"anchor",options);
+    const positions=m.nodes.map(n=>[n.tag,n.x+15,n.y-9]);
+    original.resumeMap({zoom:4,pan:{x:123,y:-42},positions,query:"peer",qualityEnabled:true});
+    const saved=original.snapshotMap(),before=original.children[1].attrs.viewBox;
+    const transforms=allIn(original).filter(n=>n.attrs["data-tag"]).map(n=>n.attrs.transform);
+    original.dispose();
+    const restored=Viz.tagbenchConstellation(m,()=>{},saved.picked,{...options,resume:saved});
+    restored.resumeMap(saved);
+    assert.equal(restored.children[1].attrs.viewBox,before);
+    assert.deepEqual(allIn(restored).filter(n=>n.attrs["data-tag"]).map(n=>n.attrs.transform),transforms);
+    const after=restored.snapshotMap();
+    for(const key of ["zoom","pan","positions","picked","query","qualityEnabled","branchTrail","overviewZoom"])
+      assert.deepEqual(after[key],saved[key]);
+    restored.dispose();
+  }
+
   // A shared threshold reveals all eligible on-screen covers, even small
   // or label-collision-hidden nodes. Zooming out hides them again.
   const previewModel=Viz.tagbenchModel(Array.from({length:10},(_,i)=>({tags:["anchor","peer_"+i],coverIndex:i})));
