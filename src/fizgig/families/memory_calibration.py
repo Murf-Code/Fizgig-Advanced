@@ -1,4 +1,4 @@
-"""Local fine-tune / clip memory observations. No upload or automatic fit claims.
+"""Local fine-tune, clip and Anima/SDXL LoRA observations. No upload or automatic fit claims.
 
 The actual allocator high-water is kept separately from the predicted reference
 and preview phase. Exact recipe matching is intentionally conservative; no
@@ -39,13 +39,23 @@ def hardware():
             "sim": os.environ.get("FIZGIG_SIM_VRAM_GB", "")}
 
 
+def still_lora(family, run):
+    """Local evidence for ordinary Anima/SDXL still-image LoRA workloads."""
+    return (family in ("anima", "sdxl") and bool(run.get("portable_reference_ordinary"))
+            and not run.get("finetune") and not run.get("video_reference")
+            and str(run.get("network_type") or "").lower() == "lora"
+            and not any(run.get(k) for k in ("train_blocks", "training_adapter", "context_lora_path",
+                                             "global_replay", "selective_global_replay")))
+
+
 def profile(family, run, result, mp, batch, hw):
     model = revision(run.get("dit_path"))
     if model is None or not hw:
         return None
     fine = bool(run.get("finetune"))
     video = run.get("video_reference")
-    if not fine and not video:
+    still = still_lora(family, run)
+    if not fine and not video and not still:
         return None
     if video and video.get("invalid"):
         return None
@@ -53,7 +63,7 @@ def profile(family, run, result, mp, batch, hw):
         return None
     if not fine and (result.get("precision") is None or result.get("swap") is None):
         return None
-    return {"v": VERSION, "family": family, "model": model, "hardware": hw,
+    recipe = {"v": VERSION, "family": family, "model": model, "hardware": hw,
             "mode": "finetune" if fine else run.get("network_type", "lora"),
             "train_blocks": sorted(run.get("train_blocks") or []),
             "replay": bool(run.get("global_replay")), "selective": bool(run.get("selective_global_replay")),
@@ -75,6 +85,12 @@ def profile(family, run, result, mp, batch, hw):
             "compile": str(run.get("compile_blocks", "auto")).lower(),
             "mp": round(float(mp), 4), "batch": int(batch),
             "clip": [int(video["latent_frames"]), round(float(video["spatial_mp"]), 4)] if video else None}
+    if still:
+        recipe.update(still_lora=True, alpha=run.get("network_alpha"),
+                      auto_reclaim=bool(run.get("auto_reclaim")),
+                      previews=bool(run.get("previews")),
+                      preview_mp=round(float(run.get("preview_mp") or 0.), 6))
+    return recipe
 
 
 def _json(value):
