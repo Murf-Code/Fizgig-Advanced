@@ -144,3 +144,26 @@ def test_launch_geometry_and_queue_roundtrip(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="mutually exclusive"):
         launch.dataset_toml(get("krea2"), {**saved, "SMART_BUCKETING": True,
             "megapixels": 1, "image_folder": str(tmp_path)})
+
+
+def test_281_image_batch_four_fragmented_inventory_resume():
+    # Synthetic fragmentation matching the reported 281-image/137-step count;
+    # this is not the user's exact dataset or its actual resolution geometry.
+    buckets = {(496 + i*16, 496): [SimpleNamespace(item_key=f"{i}:{j}")
+                for j in range(3 if i < 7 else 2)] for i in range(137)}
+    standard = BucketBatchManager(buckets, 4)
+    balanced = BucketBatchManager(buckets, 4, balance_buckets=True)
+    assert sum(map(len, buckets.values())) == 281
+    assert len(standard) == 137
+    assert len(balanced) == 71
+    def schedule(manager, epoch):
+        manager.shuffle(random.Random(42), epoch=epoch, seed=42)
+        return [(r, tuple(it.item_key for it in items[start:start+4]), tuple(weights))
+                for r, items, start, weights in manager._balance_rows]
+    first, second = schedule(balanced, 0), schedule(balanced, 1)
+    restored = BucketBatchManager(buckets, 4, balance_buckets=True)
+    assert first == schedule(restored, 0) and second == schedule(restored, 1)
+    assert all(len(keys) == len(weights) == 4 for _, keys, weights in first+second)
+    assert {key for _, keys, _ in first+second for key in keys} == {
+        it.item_key for items in buckets.values() for it in items}
+    assert sum(map(len, buckets.values())) == 281
