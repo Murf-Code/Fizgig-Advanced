@@ -289,6 +289,8 @@ def test_stop_timeout_does_not_authorize_exit(monkeypatch):
     assert server._stop_and_wait(timeout=0) is False
     monkeypatch.setattr(server, "_run", {"proc": None})
     assert server._stop_and_wait(timeout=0) is True
+    monkeypatch.setattr(server, "_run", {"proc": None, "state": "stopped", "stop_before_spawn": True})
+    assert server._stop_and_wait(timeout=0) is False
 
 
 def test_runtime_diagnostics_accept_only_bounded_metrics():

@@ -2698,7 +2698,7 @@ def _stop_and_wait(timeout=20.0):
     deadline = time.monotonic() + timeout
     while True:
         with _lock:
-            if not _stop_pending(_run):
+            if _run.get("proc") is None and not _stop_pending(_run):
                 return True
         if time.monotonic() >= deadline:
             return False
