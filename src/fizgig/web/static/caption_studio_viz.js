@@ -993,10 +993,23 @@ const CaptionStudioViz = (() => {
       if(offset.x||offset.y)offsets.set(n.tag,offset);
     }
     const separated=separateFocusPeers(discs,offsets,1,1);
-    // Add clearance throughout the network, not just near the anchor.
-    // A uniform 35% expansion makes each successive interval contribute
-    // to the displacement of distant orbs, without reordering neighbors.
-    return scaleFocusLayout(discs,separated,1.35);
+    // Integrate a gradually declining radial gap rate: 35% near the
+    // anchor, 10% at the farthest peer. Displacement remains cumulative
+    // and strictly increasing, rather than pulling outer orbs inward.
+    const farthest=Math.max(1,...discs.slice(1).map(n=>{
+      const o=separated.get(n.tag)||{x:0,y:0};
+      return Math.hypot(n.x-anchor.x+o.x,n.y-anchor.y+o.y);
+    }));
+    const target=new Map();
+    for(const n of discs.slice(1)){
+      const o=separated.get(n.tag)||{x:0,y:0};
+      const dx=n.x-anchor.x+o.x,dy=n.y-anchor.y+o.y;
+      const t=Math.min(1,Math.hypot(dx,dy)/farthest);
+      const extra=.35-.125*t;
+      const x=o.x+dx*extra,y=o.y+dy*extra;
+      if(x||y)target.set(n.tag,{x,y});
+    }
+    return target;
   }
   function scaleFocusLayout(discs,offsets,factor){
     const target=new Map(),anchor=discs[0];

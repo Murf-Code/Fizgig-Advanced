@@ -486,9 +486,14 @@ try {
   const chainOriginal=chain.map(n=>({...n}));
   const chainOffsets=Viz.focusLayoutOffsets(chain);
   assert.equal(chainOffsets.has("chain0"),false);
+  let priorDisplacement=0,priorGap=Infinity;
   for(let i=1;i<chain.length;i++){
-    assert.ok(Math.abs(chainOffsets.get("chain"+i).x-i*87.5)<1e-8);
-    assert.equal(chainOffsets.get("chain"+i).y,0);
+    const offset=chainOffsets.get("chain"+i);
+    const gap=offset.x-priorDisplacement;
+    assert.ok(Math.abs(offset.x-i*250*(.35-.125*i/5))<1e-8);
+    assert.ok(gap>25&&gap<priorGap);
+    assert.equal(offset.y,0);
+    priorGap=gap;priorDisplacement=offset.x;
   }
   assert.deepEqual(chain,chainOriginal);
   const zoomedOut=Viz.scaleFocusLayout(chain,chainOffsets,1.6);
