@@ -3681,6 +3681,16 @@ function renderTotalVram(host, plan) {
     advanced.append(el("div",{class:"optimizer-vram-sub",text:
       "Portable reference only: no verified swap/compile resolution or per-block savings; the launch estimate and Auto placement are unchanged."}));
   }
+  const local = plan.local_calibration;
+  if (local && Number.isFinite(local.training_reserved_gib)) {
+    advanced.append(el("div",{class:"optimizer-vram-sub",text:
+      "Local observation: "+fmt(local.training_reserved_gib)+" training allocator reserved peak ("+
+      local.runs+" matching run(s)). Advisory only; resolved runtime may differ."}));
+  } else if (local?.variants?.length > 1) {
+    advanced.append(el("div",{class:"optimizer-vram-sub",text:
+      "Local observations: "+local.runs+" run(s), "+local.variants.length+
+      " distinct runtime configurations; no combined peak."}));
+  }
   if (launchWarning) advanced.append(el("div",{class:"optimizer-vram-sub",text:launchWarning}));
   const keys = (S.fam?.form?.sections || []).flatMap(s=>s.rows || []).filter(Boolean).map(r=>r.key);
   const actions = vramReductionActions(plan,c,S.values,keys);
