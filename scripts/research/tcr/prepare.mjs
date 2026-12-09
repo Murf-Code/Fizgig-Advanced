@@ -60,7 +60,9 @@ function helper(python,args){
 }
 export async function prepareDataset(sourceDir,input,outputDir,options={}){
   const mode=options.mode??"photometric",python=options.python??"python";
-  if(!["photometric","geometric","control"].includes(mode))throw Error("Mode must be photometric, geometric, or explicit control");
+  if(!["photometric","geometric","flip","control"].includes(mode))throw Error("Mode must be photometric, geometric, reviewed flip, or explicit control");
+  if(mode==="flip"&&!options.textModel)throw Error("Reviewed flip requires explicit pinned text model");
+  const textModel=mode==="flip"?await fs.realpath(options.textModel):null;
   const src=await fs.realpath(sourceDir),parent=await fs.realpath(path.dirname(path.resolve(outputDir))),dest=path.join(parent,name(path.basename(path.resolve(outputDir))));
   if(inside(src,dest)||inside(dest,src))throw Error("Output must be separate from source");
   if(await exists(dest))throw Error("Output already exists");
@@ -95,7 +97,7 @@ export async function prepareDataset(sourceDir,input,outputDir,options={}){
   }
   for(const e of actual)if(!seen.has(e.name.toLowerCase()))throw Error("Image missing from reviewed manifest: "+e.name);
   // No unapproved photometric transform; ordinary control is explicit.
-  const effective={...input,images:input.images.map(r=>({...r,eligible:r.eligible===true&&(mode==="control"||(mode==="geometric"?!!r.geometryApproved:r.photometricApproved===true))}))};
+  const effective={...input,images:input.images.map(r=>({...r,eligible:r.eligible===true&&(mode==="control"||(mode==="geometric"?!!r.geometryApproved:mode==="flip"?!!r.flipApproved&&r.flipApproved.textFreeReviewed===true&&r.flipApproved.mirrorSafeReviewed===true&&!r.tags.some(t=>/\b(text|signature|watermark|logo|lettering|left|right|asymmetr\w*|writing|speech bubble)\b/i.test(norm(t))):r.photometricApproved===true))}))};
   const plan=planTCR(effective,options.plan??{});
   const schedule=captionSchedule(effective,plan,{epochs:options.epochs??8,seed:options.seed??42});
   const unified=options.suppression===undefined?null:unifiedSchedule(effective,plan,{
@@ -139,14 +141,15 @@ export async function prepareDataset(sourceDir,input,outputDir,options={}){
       if(mode==="control")await fs.copyFile(source,target,1); // COPYFILE_EXCL
       else {
         const job={source,target,index:i,seed:options.seed??42,mode};
-        if(mode==="geometric"){
-          job.approval=x.r.geometryApproved;
+        if(mode==="geometric"||mode==="flip"){
+          job.approval=mode==="flip"?x.r.flipApproved:x.r.geometryApproved;
+          if(mode==="flip")job.textModel=textModel;
           if(v.mask){job.maskSource=path.join(train,maskName(v.source));job.maskTarget=path.join(train,v.mask)}
         }
         jobs.push(job);
       }
       await write(path.join(train,v.caption),a.caption+"\n");
-      if(v.mask&&mode!=="geometric")await fs.copyFile(path.join(train,maskName(v.source)),path.join(train,v.mask),1);
+      if(v.mask&&mode!=="geometric"&&mode!=="flip")await fs.copyFile(path.join(train,maskName(v.source)),path.join(train,v.mask),1);
       if(mode==="control")v.augmentation={mode:"control",flip:false};
     }
     if(jobs.length){
@@ -154,7 +157,7 @@ export async function prepareDataset(sourceDir,input,outputDir,options={}){
       await write(jobfile,json(jobs));
       const outcomes=helper(python,[jobfile]);
       if(!Array.isArray(outcomes)||outcomes.length!==jobs.length)throw Error("Incomplete augmentation results");
-      for(const x of outcomes){if(!variants[x.index]||variants[x.index].augmentation||x.mode!==mode||x.flip!==false)throw Error("Invalid augmentation result");variants[x.index].augmentation=x;}
+      for(const x of outcomes){if(!variants[x.index]||variants[x.index].augmentation||x.mode!==mode||x.flip!==(mode==="flip"))throw Error("Invalid augmentation result");variants[x.index].augmentation=x;}
       // Absolute temporary paths are not needed in the portable review manifest.
       await fs.unlink(jobfile);
     }
@@ -167,7 +170,7 @@ export async function prepareDataset(sourceDir,input,outputDir,options={}){
     await write(path.join(meta,"plan.json"),json(plan));
     await write(path.join(meta,"caption-schedule.json"),json(schedule));
     if(unified)await write(path.join(meta,"unified-pool.json"),json(unified));
-    const manifest={schema:"tcr-prepared-v1",mode,unifiedPool:unified?"unified-pool.json":null,baseline:originals.filter(x=>x.split==="train").length,holdout:originals.filter(x=>x.split==="holdout").length,added:variants.length,epochs:schedule.epochs,seed:schedule.seed,originals,variants,limitations:["No trainer changes; select train folder as an ordinary dataset.","Prepared counts are not measured runtime sampling.","Photometric mode uses approved mild brightness/contrast. Geometry mode requires content-hash-bound reviewer regions, valid-content crop and aligned mask transforms. No flips.","Control mode copies original pixels intentionally for ablation.","Schedule is a review plan, not a live update mechanism.","No duplicate or qualified text detector or paired/reference dataset support; geometry supports reviewed aligned grayscale masks only."]};
+    const manifest={schema:"tcr-prepared-v1",mode,unifiedPool:unified?"unified-pool.json":null,baseline:originals.filter(x=>x.split==="train").length,holdout:originals.filter(x=>x.split==="holdout").length,added:variants.length,epochs:schedule.epochs,seed:schedule.seed,originals,variants,limitations:["No trainer changes; select train folder as an ordinary dataset.","Prepared counts are not measured runtime sampling.","Photometric mode uses approved mild brightness/contrast. Geometry mode requires content-hash-bound reviewer regions, valid-content crop and aligned mask transforms. Reviewed flip requires fresh negative detection and explicit mirror-safety review.","Control mode copies original pixels intentionally for ablation.","Schedule is a review plan, not a live update mechanism.","No duplicate detector or paired/reference dataset support; detector recall not yet qualified; geometry supports reviewed aligned grayscale masks only."]};
     await write(path.join(meta,"manifest.json"),json(manifest));
     await write(path.join(dest,"READY.json"),json({schema:"tcr-ready-v1",manifestSha256:sha(await readStable(path.join(meta,"manifest.json"))),planSha256:sha(await readStable(path.join(meta,"plan.json"))),scheduleSha256:sha(await readStable(path.join(meta,"caption-schedule.json"))),...(unified?{unifiedSha256:sha(await readStable(path.join(meta,"unified-pool.json")))}:{})}));
     return manifest;

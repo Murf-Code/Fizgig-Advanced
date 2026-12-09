@@ -31,3 +31,5 @@ jobs:
       - run: PYTHONPATH=src python scripts/research/tcr/test_cache_bridge.py
       - run: python scripts/research/tcr/test_geometry.py
       - run: node scripts/research/tcr/test_complementary.mjs
+      - run: python -m pip install onnxruntime opencv-python-headless
+      - run: python scripts/research/tcr/test_text_detector.py

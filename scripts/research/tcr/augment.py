@@ -10,7 +10,7 @@ import random
 import sys
 from pathlib import Path
 
-from PIL import Image, ImageChops, ImageEnhance
+from PIL import Image, ImageChops, ImageEnhance, ImageOps
 
 
 def augment(source, target, index, seed):
@@ -135,13 +135,63 @@ def geometric(source, target, index, seed, approval, mask_source=None, mask_targ
     raise ValueError("No valid-content geometry preserving every reviewed region")
 
 
+
+def reviewed_flip(source,target,approval,detector,mask_source=None,mask_target=None):
+    """No automatic flip based on a negative detector alone."""
+    if not isinstance(approval,dict) or approval.get("imageSha256")!=file_hash(source):
+        raise ValueError("Missing or stale flip review")
+    if approval.get("textFreeReviewed") is not True or approval.get("mirrorSafeReviewed") is not True:
+        raise ValueError("Flip requires explicit text-free and mirror-safe review")
+    record=detector.scan(source)
+    from text_detector import MODEL_SHA, RECIPE
+    if (record.get("status")!="clear" or record.get("regions")!=[]
+        or record.get("modelSha256")!=MODEL_SHA or record.get("recipe")!=RECIPE
+        or record.get("imageSha256")!=file_hash(source)):
+        raise ValueError("Text detected, uncertain or unavailable; flip blocked")
+    with Image.open(source) as im:
+        if im.mode!="RGB" or getattr(im,"n_frames",1)!=1 or im.getexif().get(274,1)!=1:
+            raise ValueError("Unsupported flip source")
+        out=ImageOps.mirror(im)
+        if ImageChops.difference(im,out).getbbox() is None:
+            raise ValueError("Symmetric image; no distinct flip")
+        icc=im.info.get("icc_profile")
+        size=im.size
+    mask=None
+    if (mask_source is None)!=(mask_target is None):
+        raise ValueError("Mask paths must be paired")
+    if mask_source:
+        if approval.get("maskSha256")!=file_hash(mask_source):
+            raise ValueError("Stale flip mask review")
+        with Image.open(mask_source) as m:
+            if m.size!=size or m.mode not in ("1","L"):
+                raise ValueError("Unsupported flip mask")
+            mask=ImageOps.mirror(m)
+    elif approval.get("maskSha256") is not None:
+        raise ValueError("Reviewed mask missing")
+    with open(target,"xb") as f:
+        out.save(f,format="PNG",**({"icc_profile":icc} if icc else {}))
+    if mask is not None:
+        with open(mask_target,"xb") as f:
+            mask.save(f,format="PNG")
+    return {"mode":"flip","flip":True,"textEvidence":record,"maskTransformed":mask is not None}
+
+
 if __name__ == "__main__":
     jobs = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
     results = []
+    detector = None
+    if any(j.get("mode")=="flip" for j in jobs):
+        from text_detector import TextDetector
+        models={j["textModel"] for j in jobs if j.get("mode")=="flip"}
+        if len(models)!=1:
+            raise ValueError("One verified detector per export required")
+        detector=TextDetector(models.pop())
     for job in jobs:
         if job.get("mode") == "geometric":
             result = geometric(job["source"], job["target"], job["index"], job["seed"],
                                job["approval"], job.get("maskSource"), job.get("maskTarget"))
+        elif job.get("mode")=="flip":
+            result=reviewed_flip(job["source"],job["target"],job["approval"],detector,job.get("maskSource"),job.get("maskTarget"))
         else:
             result = augment(job["source"], job["target"], job["index"], job["seed"])
         results.append({"index": job["index"], **result})
