@@ -6,6 +6,9 @@ on:
     paths:
       - '.github/workflows/desktop-recovery-audit.yml'
       - 'checks/profile_desktop_renderer.cjs'
+      - 'checks/test_runtime_bridge_singleflight.cjs'
+      - 'checks/test_web_polling_order.cjs'
+      - 'checks/test_early_stop.py'
 jobs:
   recovery-regressions:
     runs-on: ubuntu-24.04
@@ -49,7 +52,7 @@ jobs:
     # versions for the original audited SHA and the candidate. This does
     # not reproduce a native Qt/GTK desktop, real GPU or Chromium 158.
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -81,7 +84,7 @@ jobs:
           failed=0
           for revision in baseline candidate; do
             if [[ "$revision" == baseline ]]; then checkout="$root/audit-baseline"; else checkout="$root"; fi
-            for variant in fixed rotating graph-only preview-only; do
+            for variant in fixed rotating graph-only preview-only graph-no-log log-only; do
               user_dir="$(mktemp -d)"
               cd "$checkout"
               FIZGIG_USER_DATA="$user_dir" python fizgig.py --web --host 127.0.0.1 --port 18947 >"$root/profiles/$revision-$variant-server.log" 2>&1 &
