@@ -1514,6 +1514,7 @@ const CaptionStudioViz = (() => {
       }
       v.number.setAttribute("font-size",13*typeScale/zoom);
       v.number.setAttribute("stroke-width",1.2/zoom);
+      v.hoverTitle.setAttribute("transform","scale("+typeScale/zoom+")");
       v.label.setAttribute("font-size",sz);v.label.setAttribute("stroke-width",Math.max(sz*.28,2/zoom));
       v.ripple.setAttribute("r",r+4/zoom+(pulse?.tag===n.tag?pulse.amount*13/zoom:0));
     };
@@ -1548,10 +1549,23 @@ const CaptionStudioViz = (() => {
       const number=make("text",{"text-anchor":"middle","dominant-baseline":"central",
         "font-family":"system-ui, sans-serif","font-weight":750,style:"font-variant-numeric:tabular-nums",fill:"#161823",stroke:"#fff",
         "stroke-opacity":.75,"paint-order":"stroke","pointer-events":"none","aria-hidden":"true"},g);
+      number.setAttribute("class","studio-tb-orb-count");
       const hit=make("circle",{fill:"transparent"},g);
+      // Screen-sized, pointer-transparent title, even when collision
+      // avoidance hides the ordinary external label.
+      const hoverTitle=make("g",{class:"studio-tb-orb-hover-title","pointer-events":"none","aria-hidden":"true",opacity:0},g);
+      const lines=coverLabelLines(n.tag,22,Math.max(1,Array.from(n.tag).length));
+      const width=Math.max(24,...lines.map(line=>Array.from(line).length*8.5))+14;
+      const height=lines.length*17+10;
+      make("rect",{x:-width/2,y:-height/2,width,height,rx:6,fill:"#080911","fill-opacity":.88},hoverTitle);
+      const hoverText=make("text",{fill:n.color,"text-anchor":"middle","font-family":"system-ui, sans-serif",
+        "font-size":14,"font-weight":750,stroke:"#fff","stroke-width":.65,"stroke-linejoin":"round","paint-order":"stroke"},hoverTitle);
+      lines.forEach((line,i)=>{
+        const span=make("tspan",{x:0,y:(i-(lines.length-1)/2)*17+5},hoverText);span.textContent=line;
+      });
       const label=make("text",{fill:"var(--text-primary)","font-family":"system-ui, sans-serif","font-weight":650,stroke:"var(--bg-deep)","paint-order":"stroke","pointer-events":"none"},labelLayer);
       label.textContent=n.tag;
-      visual.set(n.tag,{g,core,halo,ripple,ring,lossRing,warning,hit,artwork,number,label,grad,id,title});
+      visual.set(n.tag,{g,core,halo,ripple,ring,lossRing,warning,hit,artwork,number,label,grad,id,title,hoverTitle});
       g.addEventListener("pointerdown",e=>{
         if(e.button!==0)return;e.stopPropagation();dismissMenu();cancelMotion();
         g.focus?.({preventScroll:true});

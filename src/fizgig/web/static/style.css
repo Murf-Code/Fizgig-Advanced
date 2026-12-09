@@ -7005,6 +7005,17 @@ body.caption-glass-ui .studio-image-context-menu .studio-danger-action:not(:disa
 #tab-captions .studio-tb-orb{outline:none}
 #tab-captions .studio-tb-orb:focus-visible .studio-tb-orb-core{stroke:var(--accent);stroke-width:2;vector-effect:non-scaling-stroke}
 #tab-captions .studio-tb-orb-core{transition:none}
+/* Hover titles use opacity only: no graph redraw, hitbox or layout change. */
+#tab-captions .studio-tb-orb-hover-title{opacity:0;pointer-events:none;transition:opacity 120ms ease-out}
+#tab-captions .studio-tb-constellation>svg:not(:active) .studio-tb-orb:hover .studio-tb-orb-hover-title,
+#tab-captions .studio-tb-orb:focus-visible .studio-tb-orb-hover-title{opacity:1;transition-duration:90ms}
+#tab-captions .studio-tb-constellation>svg:not(:active) .studio-tb-orb:hover .studio-tb-orb-count,
+#tab-captions .studio-tb-constellation>svg:not(:active) .studio-tb-orb:hover .studio-tb-cover-caption,
+#tab-captions .studio-tb-orb:focus-visible .studio-tb-orb-count,
+#tab-captions .studio-tb-orb:focus-visible .studio-tb-cover-caption{opacity:0}
+@media(prefers-reduced-motion:reduce){
+  #tab-captions .studio-tb-orb-hover-title{transition:none!important}
+}
 #tab-captions .studio-tb-cluster{max-height:45%;width:min(190px,40%);padding:10px 12px}
 #tab-captions .studio-tb-cluster p>button{border:0;background:transparent;color:var(--text-secondary);font-size:20px;cursor:pointer;padding:0 3px;line-height:1}
 #tab-captions .studio-tb-panel-caption{color:var(--text-secondary);font-size:11px;margin-bottom:9px}

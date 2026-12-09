@@ -568,6 +568,24 @@ try {
     }
   }
 
+  // Each orb exposes a pointer-transparent, initially hidden, full tag title.
+  {
+    const tag="a very descriptive tag title with multiple words";
+    const m=Viz.tagbenchModel([{tags:[tag,"peer"]}]);
+    const map=Viz.tagbenchConstellation(m,()=>{});
+    const orb=allIn(map).find(n=>n.attrs["data-tag"]===tag);
+    const hover=orb.children.find(n=>n.attrs.class==="studio-tb-orb-hover-title");
+    assert.equal(Number(hover.attrs.opacity),0);
+    assert.equal(hover.attrs["pointer-events"],"none");
+    assert.equal(hover.attrs["aria-hidden"],"true");
+    const text=hover.children.find(n=>n.attrs["text-anchor"]==="middle");
+    assert.equal(text.children.map(n=>n.textContent).join(" "),tag);
+    const before=hover.attrs.transform;
+    map.resumeMap({zoom:4,pan:{x:0,y:0}});
+    assert.notEqual(hover.attrs.transform,before);
+    map.dispose();
+  }
+
   // A dense focus retains the same bearings and all pairwise distances
   // up to a single scale factor throughout real camera zoom gestures.
   {
