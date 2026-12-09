@@ -39,12 +39,23 @@ jobs:
           excluded = {".github/workflows/checks.yml", "src/fizgig/families/lora.py",
                       "src/fizgig/krea2/offloading.py", "src/fizgig/modules/offloading.py",
                       "checks/test_parked_adapters_advanced.py", "src/fizgig/families/trigger_check.py"}
+          # These WIP versions already include the experimental behavior and newer
+          # video-frame, nested review identity, or invalidation regression coverage.
+          superseding = {"checks/test_caption_ai_append.py",
+                         "checks/test_caption_ai_presets.cjs",
+                         "checks/test_caption_progressive_scan.py",
+                         "checks/test_caption_workbench_loading.cjs",
+                         "src/fizgig/web/captions.py",
+                         "src/fizgig/krea2/embedder.py"}
           paths = git("diff", "--name-only", "-z", base, exp).decode().rstrip("\0").split("\0")
           results = {}
           for path in paths:
               a, b, c = [blob(ref, path) for ref in (base, wip, exp)]
               if b == c:
                   results[path] = "already identical"
+                  continue
+              if path in superseding:
+                  results[path] = "retain WIP; verified superseding implementation or test"
                   continue
               if path in excluded:
                   results[path] = "retain WIP; unrelated or CI handled separately"
@@ -88,6 +99,20 @@ jobs:
           results = json.loads((pathlib.Path(os.environ["REPORT"]) / "results.json").read_text())
           conflicts = [p for p, s in results.items() if s.startswith("CONFLICT")]
           print("Unresolved files:", len(conflicts))
+          # Only print conflict hunks, not the entire repository file.
+          for path in conflicts:
+              f = pathlib.Path(os.environ["REPORT"]) / "conflicts" / (path + ".merge")
+              if not f.exists():
+                  continue
+              print("MERGE CONFLICT:", path)
+              active = False
+              for line in f.read_text(errors="replace").splitlines():
+                  if line.startswith("<<<<<<< WIP"):
+                      active = True
+                  if active:
+                      print(line)
+                  if line.startswith(">>>>>>> CAPTION"):
+                      active = False
           if conflicts:
               raise SystemExit(1)
           PY
