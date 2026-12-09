@@ -13,7 +13,7 @@ Two things matter for a LoRA and pull against the "more optimizers is better" in
   produce a fried LoRA and a bug report, so `create_optimizer` warns loudly on the record when
   the LR looks wrong for the family. Prodigy estimates the rate itself (`d`) and takes `lr=1.0` as a
   multiplier; Muon with `adjust_lr_fn=match_rms_adamw` matches AdamW's step size, so AdamW's rates
-  apply. (CAME stays out; see the note above _CATALOG.)
+  apply. CAME uses the rate it is given, like Adafactor.
 
 Free-form `module.path.ClassName` is accepted too, so a user who pip-installs something exotic
 does not need a Fizgig release to use it.
@@ -341,6 +341,9 @@ def create_optimizer(name: str, params, lr: float, args_str: str = "",
             for k, v in (("scale_parameter", False), ("relative_step", False), ("warmup_init", False)):
                 kwargs.setdefault(k, v)
             opt = Adafactor(params_list, lr=lr, **kwargs)
+        elif key == "came":
+            from fizgig.training.came import CAME
+            opt = CAME(params_list, lr=lr, **kwargs)
         elif key == "adamw":
             # Fused AdamW is one CUDA kernel over all 264 factors instead of a Python loop —
             # the "CUDA optimizer" the comparison thread was pointing at. Requires every param

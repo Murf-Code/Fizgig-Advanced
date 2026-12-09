@@ -87,7 +87,7 @@ PAIR_OPTIMIZERS = ("polora", "polaris_me", "lora_tsd")     # trained as (down, u
 # via the full module.path.ClassName form.
 # Prodigy came back with #292 (@Murf-Code): vendored (fizgig/training/prodigy.py, no package),
 # Adaptive LR and the scheduler stand down for it (owns_its_rate), and it never falls back to
-# AdamW. CAME stays out; Adafactor came back at a fixed rate (#312, see its entry).
+# AdamW. Adafactor (#312) and vendored CAME (#416) use the rate they are given.
 _CATALOG = {
     "adamw8bit":          ("bitsandbytes", "AdamW, 8-bit state (default — the validated recipe)"),
     "adamw":              (None,           "AdamW, fp32 state, CUDA-fused where available"),
@@ -98,6 +98,8 @@ _CATALOG = {
     # and the scheduler drive it like any other: the old bugs came from relative_step's lr=None. Every full
     # fine-tune trains on it by default.
     "adafactor":          ("transformers",  "Adafactor - factored state, far smaller than AdamW's; the fine-tune default"),
+    "came":               (None, "CAME — confidence-guided updates with factored state. Uses the Learning Rate box; "
+                                   "steps may be larger than AdamW's at the same rate."),
     "pagedadamw8bit":     ("bitsandbytes", "AdamW8bit that pages state to CPU under pressure"),
     "ademamix8bit":       ("bitsandbytes", "AdEMAMix — second slow EMA, aimed at long runs"),
     "pagedademamix8bit":  ("bitsandbytes", "AdEMAMix8bit with CPU paging"),
@@ -210,6 +212,7 @@ _FIXED_OPTIMIZER_ARGS = {
     "lion_me": frozenset(("betas", "weight_decay")),
     "ademamix_me": frozenset(("betas", "alpha", "eps", "weight_decay")),
     "adafactor": frozenset("eps clip_threshold decay_rate beta1 weight_decay scale_parameter relative_step warmup_init".split()),
+    "came": frozenset(("eps", "clip_threshold", "betas", "weight_decay")),
     "muon": _MUON_ARGS,
     "muon_me": _MUON_ARGS | {"chunk_memory_mib", "auto_memory_budget", "memory_reserve_mib", "memory_growth_steps"},
     "prodigy": frozenset(("betas", "eps", "weight_decay", *PRODIGY_ONLY_KEYS)),
@@ -223,6 +226,39 @@ _FIXED_OPTIMIZER_ARGS = {
 _FIXED_OPTIMIZER_ARGS["lora_tsd_compact"] = _FIXED_OPTIMIZER_ARGS["lora_tsd"] | frozenset(
     "tangent_lr_scale budget tangent_clip polar polar_rank_tau tangent_decay tangent_horizon tangent_floor budget_min budget_beta budget_fast_beta "
     "budget_max tangent_hysteresis momentum_transport warm_metric tangent_diagnostics budget_power".split())
+
+
+_CAME_NO_LR = object()
+
+
+def validate_came_args(values, *, lr=_CAME_NO_LR):
+    """CAME's safe fixed-rate recipe; usable in Torch-free preflight."""
+    def finite(v, label, *, minimum, maximum=None, strictly=False):
+        try:
+            valid = type(v) in (float, int) and math.isfinite(v)
+        except OverflowError:
+            valid = False
+        if (not valid or (v <= minimum if strictly else v < minimum)
+                or (maximum is not None and v >= maximum)):
+            raise OptimizerConfigError(f"CAME {label} is out of range.")
+
+    if lr is not _CAME_NO_LR:
+        finite(lr, "learning rate", minimum=0., strictly=True)
+    eps = values.get("eps", (1e-30, 1e-16))
+    betas = values.get("betas", (.9, .999, .9999))
+    if not isinstance(eps, (tuple, list)) or len(eps) != 2:
+        raise OptimizerConfigError("CAME eps must contain two positive values.")
+    if not isinstance(betas, (tuple, list)) or len(betas) != 3:
+        raise OptimizerConfigError("CAME betas must contain three values in [0, 1).")
+    for v in eps:
+        finite(v, "epsilon", minimum=0., strictly=True)
+    for v in betas:
+        finite(v, "beta", minimum=0., maximum=1.)
+    # Flush-to-zero on some backends would otherwise break a new all-zero gradient.
+    if any(e * (1 - b) < 2.0 ** -126 for e, b in zip(eps, betas[1:])):
+        raise OptimizerConfigError("CAME eps is too small for its FP32 moments with these betas.")
+    finite(values.get("clip_threshold", 1.), "clip threshold", minimum=0., strictly=True)
+    finite(values.get("weight_decay", 0.), "weight decay", minimum=0.)
 
 
 def lora_optimizer_problem(name, raw) -> str:
@@ -248,6 +284,11 @@ def lora_optimizer_problem(name, raw) -> str:
         unsupported |= set(arguments) - allowed
     if unsupported:
         return f"Unsupported Optimizer Args for {selected}: " + ", ".join(sorted(unsupported)) + "."
+    if key == "came":
+        try:
+            validate_came_args(arguments)
+        except OptimizerConfigError as exc:
+            return str(exc)
     return ""
 
 

@@ -91,6 +91,8 @@ OPTIMIZER_TYPE_TIPS = {
     "lion_me": "Experimental FP32 Lion bounded dispatch, 128 MiB gradient staging; starting LR 0.000025. Faster than the native FP32 control in the isolated rank64 benchmark, not necessarily less resident memory.",
     "ademamix_me": "Experimental FP32 AdEMAMix bounded dispatch, 32 MiB gradient staging; starting LR 0.00025. Additional moment packing and FP32 state are charged in the planner.",
     "adafactor": "Factored state, much smaller than AdamW's. The default for full fine-tunes. Uses the Learning Rate box.",
+    "came": "Confidence-guided updates with factored state. Uses the Learning Rate box, Adaptive LR, and the scheduler. "
+            "Updates can be larger than AdamW's at the same rate.",
     "pagedadamw8bit": "AdamW 8-bit that can page optimizer state to RAM if VRAM gets tight.",
     "ademamix8bit": "Like AdamW 8-bit, with a second slow average, aimed at longer runs.",
     "pagedademamix8bit": "AdEMAMix 8-bit that can page optimizer state to RAM if VRAM gets tight.",
@@ -239,7 +241,7 @@ OPTIMIZER_CHOICE_LABELS = {
     "muon_me": "Muon-ME", "muon": "Muon",
     "polaris_me": "Polaris-ME", "polora": POLORA_CHOICE_LABEL,
     "lora_tsd": "LoRA-TSD", "puresoap": "PureSOAP",
-    "adafactor": "Adafactor", "pagedadamw8bit": "Paged AdamW8bit",
+    "adafactor": "Adafactor", "came": "CAME", "pagedadamw8bit": "Paged AdamW8bit",
     "ademamix8bit": "AdEMAMix8bit", "pagedademamix8bit": "Paged AdEMAMix8bit",
     "lion8bit": "Lion8bit", "prodigy": "Prodigy",
     "automagic4": "Automagic v4", "automagic3": "Automagic v3",

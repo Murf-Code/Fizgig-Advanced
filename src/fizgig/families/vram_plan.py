@@ -41,7 +41,7 @@ KEEP_RUNS = 5                                # recent runs remembered per key
 # optimizer state per trained weight, bytes, beyond its own value and gradient (fp32 LoRA weights: 4 + 4)
 STATE_BYTES = {"adamw": 8, "adamw8bit": 2, "pagedadamw8bit": 2, "ademamix8bit": 3, "pagedademamix8bit": 3,
                "lion8bit": 1, "prodigy": 16, "muon": 4, "muon_me": 4, "polora": 4, "polaris_me": 4, "automagic3": 6, "automagic4": 8, "soap": 8, "puresoap": 8,
-               "lora_tsd": 4, "cmuon": 4, "adafactor": 1,
+               "lora_tsd": 4, "cmuon": 4, "adafactor": 1, "came": 8,
                "adamw_me": 8, "adamw8bit_me": 2, "lion_me": 4, "ademamix_me": 12}
 UNKNOWN_STATE_BYTES = 8                      # a module.path.ClassName optimizer: planned like AdamW
 SOAP_MAX_PRECOND = 10000                     # SOAP's max_precond_dim: wider sides get no matrix
@@ -141,6 +141,9 @@ def _state_inventory(factors, opt, args, *, factor_itemsize=4):
                 total += 4
         elif opt == "adafactor":
             total += 4*(a+b+1) + (4*n if args.get("beta1") is not None else 0)
+        elif opt == "came":
+            # FP32 first moment + two pairs of factored FP32 moments + RMS.
+            total += 4*n + 8*(a+b) + 4
         elif opt == "prodigy":
             stride = _int_arg(args, "slice_p", 1)
             sliced = (n+stride-1)//stride
@@ -222,7 +225,7 @@ STEP_BYTES = {"polora": (24, "group"), "lora_tsd": (16, "group"), "muon": (6, "g
               "adamw": (8, "tensor"), "adamw8bit": (8, "tensor"), "pagedadamw8bit": (8, "tensor"),
               "ademamix8bit": (8, "tensor"), "pagedademamix8bit": (8, "tensor"), "lion8bit": (4, "tensor"),
               "prodigy": (12, "tensor"), "automagic3": (8, "tensor"), "automagic4": (8, "tensor"),
-              "soap": (16, "tensor"), "puresoap": (16, "tensor"), "adafactor": (8, "tensor")}
+              "soap": (16, "tensor"), "puresoap": (16, "tensor"), "adafactor": (8, "tensor"), "came": (20, "tensor")}
 UNKNOWN_STEP_BYTES = (8, "tensor")
 # An optimizer with a Compile option (PoLoRA): its compiled kernels keep two more fp32 copies of the largest group
 # alive between calls, plus the compiler's own buffers on the card. Chris's 4070 Ti, Nov 2026: the same PoLoRA run
