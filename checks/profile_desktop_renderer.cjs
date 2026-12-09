@@ -6,6 +6,8 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const { chromium } = require("playwright");
+const crypto = require("node:crypto");
+const path = require("node:path");
 
 const url = process.env.FIZGIG_STRESS_URL || "http://127.0.0.1:18947/";
 const output = process.env.FIZGIG_STRESS_OUTPUT || "renderer-profile.json";
@@ -30,6 +32,13 @@ const runName = "renderer-profile-fixture";
 const folder = "/tmp/fizgig-renderer-profile";
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAY0lEQVR4nO3PQQ3AIADAQEANElGHtongcVnSU9DOs+/4s6UDXjWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgfTlQAd69vSEoAAAAAElFTkSuQmCC", "base64");
+// Opt-in realistic preview fixture: identical finite image set for both
+// revisions. The original 64px workload is unchanged when unset.
+const previewDir=process.env.FIZGIG_STRESS_PREVIEW_DIR;
+const previewSize=previewDir?1024:64;
+const previewImages=previewDir?fs.readdirSync(previewDir).filter(n=>n.endsWith(".png")).sort().map(n=>fs.readFileSync(path.join(previewDir,n))):[];
+if(previewDir)assert.ok(previewImages.length>=12,"missing realistic preview fixture");
+const fullBrowser=process.env.FIZGIG_STRESS_FULL_BROWSER==="1";
 const MiB = n => Math.round(n / 1048576 * 100) / 100;
 let tick = 0;
 const counts = {loss:0,samples:0,checkpoints:0,media:0,logLines:0};
@@ -37,6 +46,7 @@ const memoryTraceCategory = "disabled-by-default-memory-infra";
 const errors = [];
 const samples = [];
 const measurements = {variant,ticks,quietSeconds,steady,warmTicks:steady?warmTicks:null,cycleTicks:steady?cycleTicks:null,counts,errors,samples,
+  previewSize,previewFixtureImages:previewImages.length,fullBrowser,
   scope:"reconstructed synthetic browser workload; not original Chromium 158 test, not native Linux or CUDA; Playwright routing disables HTTP cache"};
 
 function lossPayload(i) {
@@ -69,7 +79,7 @@ function previews(i) {
   for(let e=newest;e>newest-12;e--) for(let j=0;j<3;j++) {
     const name=runName+"-e"+e+"-"+j+".png";
     items.push({run:runName,name,path:folder+"/sample/"+name,time:100000+e,
-      epoch:e,idx:j,starred:false,size:[64,64]});
+      epoch:e,idx:j,starred:false,size:[previewSize,previewSize]});
   }
   return {items,runs:[runName],prompts:["Fixture A","Fixture B","Fixture C"],
     epoch_prompts:{},loras:{},preview_labels:{}};
@@ -103,7 +113,7 @@ function summarizeProcesses(info) {
 }
 
 async function main(){
-  const browser=await chromium.launch({headless:true,args:["--disable-gpu"]});
+  const browser=await chromium.launch({headless:true,...(fullBrowser?{channel:"chromium"}:{}),args:["--disable-gpu",...(fullBrowser?["--disable-features=SpareRendererForSitePerProcess,SpareRendererForSitePerProcessOnDesktop"]:[])]});
   measurements.browser=browser.version();
   const page=await browser.newPage({viewport:{width:1440,height:1000},reducedMotion:"reduce"});
   page.on("pageerror",e=>{const entry={tick,message:e.message,stack:e.stack};errors.push(entry);console.error("PROFILE PAGE EXCEPTION",JSON.stringify(entry));});
@@ -149,8 +159,11 @@ async function main(){
       return r.fulfill({json:!withPreview?{items:[],runs:[runName],prompts:[]}:previews(tick)});
     });
     await page.route("**/api/checkpoints?*",r=>{counts.checkpoints++;return r.fulfill({json:{items:[]}});});
-    await page.route("**/api/media?*",r=>{counts.media++;return r.fulfill({body:png,contentType:"image/png",
-      headers:{"Cache-Control":"public,max-age=3600"}});});
+    await page.route("**/api/media?*",r=>{
+      counts.media++;
+      const body=previewImages.length?previewImages[crypto.createHash("sha256").update(r.request().url()).digest().readUInt32LE(0)%previewImages.length]:png;
+      return r.fulfill({body,contentType:"image/png",headers:{"Cache-Control":"public,max-age=3600"}});
+    });
     await page.route("**/api/stats",r=>r.fulfill({json:{device_name:"Fixture GPU",util:85,temp:71,
       vram:[22*2**30,24*2**30],ram:[24*2**30,64*2**30],jobs:[]}}));
     await page.goto(url);
@@ -175,7 +188,7 @@ async function main(){
     // allocator evidence; retain raw per-process dumps for offline attribution.
     try {
       await browserCDP.send("Tracing.start",{
-        traceConfig:{
+        ...(fullBrowser?{categories:"-*,"+memoryTraceCategory}:{traceConfig:{
           includedCategories:[memoryTraceCategory],
           excludedCategories:["*"],
           recordMode:"recordUntilFull",
@@ -183,7 +196,7 @@ async function main(){
           // No scheduled dumps; the explicit snapshot calls below sample
           // identical workload phases in both comparison arms.
           memoryDumpConfig:{allowed_dump_modes:["detailed"],triggers:[]},
-        },
+        }}),
         transferMode:"ReportEvents",
       });
       tracing=true;
@@ -192,16 +205,16 @@ async function main(){
       await cdp.send("HeapProfiler.collectGarbage");
       const [dom,heap,procs,ui]=await Promise.all([
         cdp.send("Memory.getDOMCounters"),cdp.send("Runtime.getHeapUsage"),
-        browserCDP.send("SystemInfo.getProcessInfo"),page.evaluate(()=>({
+        browserCDP.send("SystemInfo.getProcessInfo"),page.evaluate(size=>({
           graphCount:S.runtimeGraphPerf?.count||0,graphMeanMs:S.runtimeGraphPerf?.count?S.runtimeGraphPerf.total/S.runtimeGraphPerf.count:0,
           graphMaxMs:S.runtimeGraphPerf?.max||0,logChars:document.getElementById("console")?.textContent.length||0,
           graphSvgs:document.querySelectorAll("#runLoss svg").length,
           graphShapeChars:[...document.querySelectorAll("#runLoss svg polyline,#runLoss svg path")]
             .reduce((n,node)=>n+(node.getAttribute("points")||node.getAttribute("d")||"").length,0),
           images:document.images.length,loadedImages:[...document.images].filter(x=>x.complete&&x.naturalWidth).length,
-          loadedPreviews:[...document.querySelectorAll("#gallery img,#trainingLatestPreviews img")].filter(x=>x.complete&&x.naturalWidth===64&&x.naturalHeight===64).length,
+          loadedPreviews:[...document.querySelectorAll("#gallery img,#trainingLatestPreviews img")].filter(x=>x.complete&&x.naturalWidth===size&&x.naturalHeight===size).length,
           decodedPixelEstimate:[...document.images].reduce((n,x)=>n+x.naturalWidth*x.naturalHeight*4,0)
-        }))
+        }),previewSize)
       ]);
       let native=null;
       if(nativeSampling)try{
@@ -339,8 +352,19 @@ async function main(){
         rendererAllocators.length?"renderer_allocator_data_present":"no_renderer_allocator_data",
     };
     console.log("MEMORY TRACE",JSON.stringify(measurements.memoryTrace));
+    if(fullBrowser){
+      const {summarize}=require("./renderer_memory_trace.cjs");
+      measurements.allocatorAttribution=summarize(dumpEvents,samples);
+      console.log("ALLOCATOR ATTRIBUTION",JSON.stringify({
+        matched:measurements.allocatorAttribution.matchedSamples,samples:samples.length,
+        roots:measurements.allocatorAttribution.rows.map(r=>({phase:r.phase,tick:r.tick,roots:r.roots}))
+      }));
+    }
     fs.writeFileSync(output,JSON.stringify(measurements,null,2)+"\n");
     await browser.close();
   }
+  if(fullBrowser)assert.ok(measurements.memoryTrace.traceCompleted&&!measurements.memoryTrace.traceDataLost&&
+    measurements.allocatorAttribution?.matchedSamples===samples.length,
+    "full-browser allocator attribution missing or incomplete");
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});
