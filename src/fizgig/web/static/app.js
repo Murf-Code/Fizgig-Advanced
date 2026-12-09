@@ -6301,6 +6301,26 @@ function queueSummary(q, r) {
 // the web UI's own queue: reorder, remove, start or hold
 function renderWebQueue(q) {
   const items = q.items || [];
+  const cal = $("vramCalibrationStatus"), btn = $("vramCalibrationStart");
+  if (btn && !btn._wired) {
+    btn._wired=true;
+    btn.onclick=async()=>{
+      btn.disabled=true;
+      try {
+        const r=await api("/api/calibration/start",{});
+        cal.textContent="Calibration queued: "+r.total+" one-epoch runs. Estimated "+
+          r.estimate.low_minutes+"–"+r.estimate.high_minutes+" minutes. Final log: "+r.log;
+        await pollRun();
+      } catch(e) { cal.textContent=e.message; }
+      finally { btn.disabled=false; }
+    };
+  }
+  if (cal && q.calibration) {
+    const c=q.calibration;
+    cal.textContent=(c.complete?"Calibration complete":"Calibration "+c.done+"/"+c.total)+
+      " · "+(c.counts.finished||0)+" finished · "+((c.counts.failed||0)+(c.counts.not_started||0))+
+      " failed/skipped · Final log: "+c.log;
+  }
   const badge = $("webQueueBadge");
   badge.textContent = !items.length ? "" : q.held ? "Held" : q.waiting ? "Waiting" : `${items.length} queued`;
   badge.dataset.state = q.held ? "paused" : q.waiting ? "pausing" : "running";
@@ -6328,7 +6348,7 @@ function renderWebQueue(q) {
         onclick: () => api("/api/queue/move", {id: it.id, delta: -1}).then(pollRun)}),
       el("button", {class: "btn btn-sm", text: "↓", title: "Later", disabled: i === items.length - 1,
         onclick: () => api("/api/queue/move", {id: it.id, delta: 1}).then(pollRun)}),
-      el("button", {class: "btn btn-sm", text: "Edit",
+      el("button", {class: "btn btn-sm", text: "Edit", disabled: !!it.calibration,
         title: "Load its settings into the form on the Training tab; Save to queue puts them back in its place",
         onclick: async () => {
           try {

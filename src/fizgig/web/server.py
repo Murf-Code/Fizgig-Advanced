@@ -38,6 +38,7 @@ from fizgig.families import form, launch
 from fizgig.families.registry import get as get_family, training_families
 from fizgig.web import captions, history, oom, push_notifications
 from fizgig.web import queue as webqueue
+from fizgig.web import vram_calibration as vcal
 from fizgig.web import prep_jobs
 from fizgig.families import refmod
 from fizgig.web import studio
@@ -256,6 +257,11 @@ def _poll_stats_loop():
         with _lock:
             _stats.update(vram=[vu, vt], ram=[ru, rt], device_name=name, vram_peak=max(_stats["vram_peak"], vu),
                           ram_peak=max(_stats["ram_peak"], ru), **extra)
+            if _run["state"] == "running" and (_run.get("values") or {}).get(vcal.MARKER):
+                phase = str(_run.get("stage") or "starting") + "/" + str(_run.get("activity") or "other")
+                peaks = _run.setdefault("calibration_phase_peaks",{}).setdefault(phase,{})
+                peaks["device_used"] = max(peaks.get("device_used",0),vu)
+                peaks["system_ram_used"] = max(peaks.get("system_ram_used",0),ru)
             mine = {"running": _run["proc"] is not None and _run["proc"].poll() is None, "state": _run["state"],
                     "lora": _run["lora"], "output_dir": _run["output_dir"]}
         time.sleep(1.0)
@@ -1357,13 +1363,15 @@ def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=
         trig.update({f"s{i}:": str(values.get(f"DOP_FOLDER_TRIGGER{i}") or "")
                      for i, f in enumerate(inputs.get("extra_folders") or [], start=2) if f})
     inputs["recaption_triggers"] = trig
+    if vcal.is_case(values):
+        inputs["vram_reclaim"] = {**(inputs.get("vram_reclaim") or {}), "auto_reclaim_vram":"0"}
     if family_key == "krea2":
         pin = values.get(PIN_KEY)
         inputs["refined_on_demand"] = (pin.get("allow_download") is True if pin is not None else
             not (resume or ft_continue or values.get("__continue") or values.get("RESUME_TRAINING")))
         inputs["legacy_krea2_auto_nf4"] = bool(pin is not None and not inputs["refined_on_demand"])
     # a helper set to train a share: both halves keep gradient checkpointing, so they train with the same options
-    inputs["keep_checkpointing"] = any(h.get("share") for h in (prefs.get("helpers") or []))
+    inputs["keep_checkpointing"] = not vcal.is_case(values) and any(h.get("share") for h in (prefs.get("helpers") or []))
     if ft_continue:          # a paused fine-tune: from its checkpoint, for the rotations left (the cache is built)
         inputs.update(FAMILY_FT_CONTINUE=ft_continue["continue"], FAMILY_FT_ROTATIONS=str(ft_continue["rotations"]),
                       resuming=True)
@@ -1996,6 +2004,9 @@ def _oom_recover(kind, stage_name, plan):
     """A run ran out of memory (oom.classify's kind): carry it on by itself when web/oom.py says so - a Continue from
     its newest save, or a fresh restart a step lighter - logged plainly and kept on its record. False when it
     stops here (the advice and what was tried are in the log); the caller then lets the queue move on."""
+    if vcal.is_case(_run.get("values")):
+        append_log("[calibration] OOM recovery disabled: retaining the original failed configuration.\n")
+        return False
     rid = _run.get("history_id")
     rec = history.get(rid) or {}
     tries = [t for t in (rec.get("oom") or []) if isinstance(t, dict)]
@@ -2064,7 +2075,7 @@ def _oom_go(rid, do, values, tries):
         why = (r or {}).get("error") or "; ".join((r or {}).get("problems") or []) if isinstance(r, dict) else str(r)
         append_log(f"\nOut-of-memory recovery couldn't start the run again: {why}\n")
         push_notifications.emit("oom", rec.get("lora"))
-        webqueue.on_run_ended("failed", rec.get("lora"), _queue_starter)
+        _calibration_run_ended("failed", rec.get("lora"), _queue_starter)
 
 
 def _run_form(rec, values=None):
@@ -2359,6 +2370,66 @@ def _start_one(family_key, values, image_folder, resume, ft_continue, note, mode
     return {"ok": True, "stages": [s.name for s in plan.stages]}
 
 
+def _start_calibration_queue():
+    from fizgig.families.registry import training_families
+    from fizgig.krea2.refined_int4_archive import available_archive
+    with _claim:
+        with _lock:
+            if (_run["state"] in ("starting","running","paused") or
+                    (_run["proc"] is not None and _run["proc"].poll() is None) or _stop_pending(_run)):
+                return {"error":"Finish or stop the active run before calibration."}
+        if webqueue.status()["items"]:
+            return {"error":"Finish or clear the normal queue first."}
+        prefs = load_prefs()
+        if any(h.get("share") for h in (prefs.get("helpers") or [])):
+            return {"error":"Disable shared training helpers for local hardware calibration."}
+        if shutil.disk_usage(vcal.root().parent).free < 4*2**30:
+            return {"error":"Calibration needs at least 4 GiB free for disposable outputs and logs."}
+        families = []
+        for desc in training_families():
+            if "photo" not in desc.media:
+                continue
+            # Model selection uses existing preferences only. The real launch
+            # validates all additional required files; failures are logged.
+            keys = form.model_keys(desc)
+            if not any(os.path.isfile(pref_path(prefs,k)) for k in keys if pref_path(prefs,k)):
+                continue
+            families.append(desc)
+        if not families:
+            return {"error":"No configured photo model files were found in Preferences."}
+        try:
+            revision = subprocess.check_output(["git","rev-parse","HEAD"],cwd=BASE_DIR,
+                text=True,timeout=3,**_NO_WINDOW).strip()
+        except (OSError,subprocess.SubprocessError):
+            revision = None
+        gpu = _chosen_gpu(list_gpus(),prefs.get("cuda_device"))
+        cases, info = vcal.begin(families,hardware=gpu,revision=revision)
+        webqueue.add_calibration(cases)
+    webqueue.release(_queue_starter)
+    return {"ok":True, **info}
+
+
+def _calibration_run_ended(result, lora, starter):
+    # Several existing end paths call under _lock: take a non-blocking snapshot
+    # of the simple run fields rather than reacquiring the same lock.
+    values = dict(_run.get("values") or {})
+    if vcal.is_case(values) and lora == values.get("LORA_NAME"):
+        try:
+            now = time.time()
+            vcal.result(values,result,stats={
+                "device_name":_stats.get("device_name"), "device_peak_bytes":_stats.get("vram_peak"),
+                "system_ram_peak_bytes":_stats.get("ram_peak"),
+                "shared_gpu_peak_bytes":_stats.get("shared_gpu_peak_bytes"),
+                "baseline":_run.get("calibration_baseline"),
+                "sampled_phase_peaks_bytes":dict(_run.get("calibration_phase_peaks") or {}),
+                "device_sample_period_seconds":1, "shared_sample_period_seconds":5,
+            },log_path=_run_log.get("path"),progress=_run.get("progress"),
+               elapsed=now-(_run.get("started_at") or now))
+        except Exception:
+            logger.exception("Could not persist calibration outcome")
+    webqueue.on_run_ended(result,lora,starter)
+
+
 def _queue_starter(item):
     """For webqueue.start_next: (True, "") once the item's run has started; (False, "wait: ...") while the GPU is
     busy elsewhere (this run, a caption job); (False, why) when it can't start."""
@@ -2369,6 +2440,11 @@ def _queue_starter(item):
     if captions.status()["state"] in ("loading", "running", "translating"):
         return False, "wait: captions are being made - the next run starts when they finish"
     try:
+        if vcal.is_case(item.get("values")) and item["family"] == "krea2":
+            from fizgig.krea2.refined_int4_archive import available_archive
+            if item["values"].get("FAMILY_PRECISION") in ("Refined INT4","Auto (fits your free VRAM)"):
+                if not available_archive(pref_path(load_prefs(),"krea2_refined_int4")):
+                    return False,"Refined INT4 is not installed; calibration never downloads models."
         cid = (item.get("values") or {}).get("__continue")
         r = (_continue_run(cid, item["values"].get("__more") or "", queue_ok=False, values=item["values"]) if cid else
              _start(item["family"], item["values"], item.get("image_folder") or ""))
@@ -2385,6 +2461,9 @@ def _popen(cmd, *, run_id=None):
     """As the desktop's run_subprocess: UTF-8, unbuffered, the chosen GPU, its own process group (and below-normal
     priority on Windows, so the desktop stays smooth)."""
     env = gpu_env(dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1"))
+    env.pop("FIZGIG_VRAM_CALIBRATION",None)
+    if vcal.is_case(_run.get("values")):
+        env["FIZGIG_VRAM_CALIBRATION"] = "1"
     if run_id is not None:
         env["FIZGIG_RUN_ID"] = str(run_id)
     kw = {}
@@ -2482,12 +2561,17 @@ def _run_stages(stages, out_dir):
         tracker = TrainingProgressTracker((_run.get("values") or {}).get("MAX_TRAIN_EPOCHS", 1))
         _run["started_at"] = time.time()
         _run["training_at"] = None             # the Training stage's start (the run summary's Training time)
+        _run["calibration_baseline"] = {"device_used_bytes":_stats["vram"][0],
+            "device_total_bytes":_stats["vram"][1], "system_ram_used_bytes":_stats["ram"][0],
+            "shared_gpu_bytes":_stats.get("shared_gpu_bytes")}
+        _run["calibration_phase_peaks"] = {}
+        _stats["ram_peak"] = 0
         _stats["vram_peak"] = 0                # this run's peak, not the server's
         _stats["shared_gpu_peak_bytes"] = None
     if stopped_before_start:
         _consume_resumed_pause(out_dir)
         history.end(_run.get("history_id"), "stopped", _run.get("progress"))
-        webqueue.on_run_ended("stopped", _run.get("lora"), _queue_starter)
+        _calibration_run_ended("stopped", _run.get("lora"), _queue_starter)
         with _lock:
             _run.update(proc=None, first_stage_pending=False, stop_before_spawn=False, stage="")
         append_log("\n■ Stopped before the first stage started.\n")
@@ -2500,7 +2584,7 @@ def _run_stages(stages, out_dir):
                 # stopped history and queue transition have been recorded.
                 _consume_resumed_pause(out_dir, lock_held=True)
                 history.end(_run.get("history_id"), "stopped", _run.get("progress"))
-                webqueue.on_run_ended("stopped", _run.get("lora"), _queue_starter)
+                _calibration_run_ended("stopped", _run.get("lora"), _queue_starter)
                 _run.update(proc=None, first_stage_pending=False, stop_before_spawn=False, stage="")
                 return
             _run["stage"] = stage.name
@@ -2530,13 +2614,13 @@ def _run_stages(stages, out_dir):
             history.end(_run.get("history_id"), "failed", _run.get("progress"))
             push_notifications.emit("failed", _run.get("lora"))
             if not _resume_failed_before_training(out_dir):
-                webqueue.on_run_ended("failed", _run.get("lora"), _queue_starter)
+                _calibration_run_ended("failed", _run.get("lora"), _queue_starter)
             return
         if skipped:
             _consume_resumed_pause(out_dir)
             append_log(f"\n■ Stopped before starting {stage.name}.\n")
             history.end(_run.get("history_id"), "stopped", _run.get("progress"))
-            webqueue.on_run_ended("stopped", _run.get("lora"), _queue_starter)
+            _calibration_run_ended("stopped", _run.get("lora"), _queue_starter)
             with _lock:
                 _run.update(proc=None, first_stage_pending=False, stop_before_spawn=False)
             return
@@ -2604,7 +2688,7 @@ def _run_stages(stages, out_dir):
                 _run["proc"] = None              # gone: a stop-and-wait sees it at once
             append_log(f"\n■ Stopped during {stage.name}.\n")
             history.end(_run.get("history_id"), "stopped", _run.get("progress"))
-            webqueue.on_run_ended("stopped", _run.get("lora"), _queue_starter)
+            _calibration_run_ended("stopped", _run.get("lora"), _queue_starter)
             return
         if ret != 0:
             kind = oom.classify(ret, mem)
@@ -2617,7 +2701,7 @@ def _run_stages(stages, out_dir):
                 return                           # it carries on by itself: the queue waits for that run
             push_notifications.emit("oom" if kind else "failed", _run.get("lora"))
             if not _resume_failed_before_training(out_dir):
-                webqueue.on_run_ended("failed", _run.get("lora"), _queue_starter)
+                _calibration_run_ended("failed", _run.get("lora"), _queue_starter)
             return
         if stage.name == "Training":
             _consume_resumed_pause(out_dir)
@@ -2651,12 +2735,12 @@ def _run_stages(stages, out_dir):
         except OSError:
             pass
         history.end(_run.get("history_id"), "stopped", _run.get("progress"))
-        webqueue.on_run_ended("stopped", _run.get("lora"), _queue_starter)
+        _calibration_run_ended("stopped", _run.get("lora"), _queue_starter)
         append_log("\n■ Stopped at the end of the final stage.\n")
         return
     history.end(_run.get("history_id"), "paused" if paused else "finished", _run.get("progress"))
     push_notifications.emit("paused" if paused else "finished", _run.get("lora"))
-    webqueue.on_run_ended("paused" if paused else "finished", _run.get("lora"), _queue_starter)
+    _calibration_run_ended("paused" if paused else "finished", _run.get("lora"), _queue_starter)
     append_log(("\n⏸ Restore point saved and training stopped. Resume continues from it.\n" if _run.get("save_stop")
                 else "\n⏸ Paused. Resume continues from the saved state.\n") if paused else
                f"\n✔ Run complete. {_run['early_stop']}\n" if _run.get("early_stop") else "\n✔ Run complete.\n")
@@ -2799,7 +2883,7 @@ def _stop_paused():
         pass
     history.stop_paused(lora, out_dir)
     append_log("\n■ Paused run stopped. Its saves are kept: Continue on its card in Runs & outputs carries it on.\n")
-    webqueue.on_run_ended("stopped", lora, _queue_starter)
+    _calibration_run_ended("stopped", lora, _queue_starter)
     return True
 
 
@@ -5577,6 +5661,9 @@ class Handler(BaseHTTPRequestHandler):
                 from fizgig.web import helpers as _helpers
                 if _helpers.move_busy():                # a run of this computer's is moving
                     return self.json({"error": _helpers.move_busy()}, 400)
+            if path == "/api/calibration/start":
+                result = _start_calibration_queue()
+                return self.json(result,400 if result.get("error") else 200)
             if path == "/api/queue/start":
                 with _lock:
                     paused = _run["state"] == "paused"

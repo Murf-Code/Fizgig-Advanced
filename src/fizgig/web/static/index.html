@@ -2184,6 +2184,9 @@
               it finishes; one that fails, is stopped or pauses holds the queue until you press Start queue.</div>
             <div class="card-content">
               <div class="field-hint" id="webQueueState"></div>
+              <div class="field-row"><button class="btn btn-primary" id="vramCalibrationStart">Start VRAM calibration</button></div>
+              <div class="field-hint">One epoch per configuration, 24 generated images, installed photo models only. No model downloads. Disposable LoRA weights are removed after successful runs.</div>
+              <div class="field-hint" id="vramCalibrationStatus"></div>
               <div id="webQueueList" class="checkpoint-list"></div>
               <div class="field-row"><button class="btn btn-primary" id="webQueueStart">Start queue</button>
                 <button class="btn" id="webQueueHold">Hold</button>

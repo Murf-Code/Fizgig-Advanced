@@ -2513,8 +2513,14 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             planned = vram_plan.shared_plan(
                 desc, driver, precision, blocks_to_swap, run=run_plan, megapixels=mp, pictures=bsz,
                 margin_gb=vram_margin_gb, gpu=_vram_gpu, previews=_vram_previews,
-                use_history=_vram_learn, include_adapter=_vram_learn)
+                use_history=_vram_learn and os.environ.get("FIZGIG_VRAM_CALIBRATION") != "1", include_adapter=_vram_learn)
             precision, blocks_to_swap, why = planned["precision"], planned["swap"], planned["reason"]
+            if os.environ.get("FIZGIG_VRAM_CALIBRATION") == "1":
+                logger.info("[calibration-json] %s", json.dumps({"event":"plan", "family":desc.key,
+                    "mp":_vram_mp,"batch":bsz,"requested_precision":requested_precision,"requested_swap":requested_swap,
+                    **{k:planned.get(k) for k in ("precision","swap","peak_gb","total_gb","free_gb","card_gb",
+                       "margin_gb","host_peak_gib","host_available_gib","phase_peaks","breakdown","optimizer_components",
+                       "storage_components","fits","reason","corrections","training_reference_gib","preview_reference_gib")}},default=str))
             if desc.key in ("krea2", "vimoo") and not finetune:
                 from fizgig.families.hardware_plan import enforce_launch_assessment
                 if deferred_joint and not planned.get("provisional"):
@@ -3683,6 +3689,16 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
 
     def _vram_record(completed_epoch=None):
         """What the plan said against what this run held - training's peak and its previews' (vram_plan.record)."""
+        if os.environ.get("FIZGIG_VRAM_CALIBRATION") == "1":
+            if torch.cuda.is_available():
+                logger.info("[calibration-json] %s", json.dumps({"event":"allocator", "epoch":completed_epoch,
+                    "precision":precision,"swap":int(swapped or 0),"mp":_vram_mp,"batch":bsz,
+                    "rank":int(network_dim),"optimizer":str(opt_label),"compile":active_block_compile(),
+                    "checkpointing":gradient_checkpointing,"training_reserved_gib":_train_peak[0],
+                    "preview_reserved_gib":PREVIEW_PEAK_GB[0] or None,
+                    "interval_allocated_peak_gib":torch.cuda.max_memory_allocated()/2**30,
+                    "interval_reserved_peak_gib":torch.cuda.max_memory_reserved()/2**30},default=str))
+            return  # calibration data must not train the production history
         if (replay_compile_requested and active_block_compile() != "replay"
                 or refined_base is not None and cb == "on" and active_block_compile() != "refined_pointwise"):
             # Do not teach an explicit compile recipe from an eager run.
@@ -5743,6 +5759,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         state(max_train_epochs)
     if ema is not None:
         ema.close()
+    if os.environ.get("FIZGIG_VRAM_CALIBRATION") == "1":
+        _vram_record()
     logger.info(f"Training complete -> {final}")
     return final
 

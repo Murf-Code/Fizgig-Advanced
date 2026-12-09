@@ -1,0 +1,42 @@
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+from fizgig.web import vram_calibration as cal
+
+
+def test_calibration_matrix_and_report(tmp_path, monkeypatch):
+    monkeypatch.setattr(cal,"root",lambda:tmp_path)
+    # Dataset generation is separately tested; no large fixtures needed here.
+    monkeypatch.setattr(cal,"generate_dataset",lambda p:p.mkdir())
+    cases, info = cal.begin([SimpleNamespace(key="krea2")],hardware={"name":"test"})
+    assert len(cases) == len(cal.krea_matrix()) == 41
+    assert len({c["lora"] for c in cases})==len(cases)
+    assert all(c["values"]["MAX_TRAIN_EPOCHS"]=="1" and not c["values"]["SAVE_STATE"] for c in cases)
+    assert info["estimate"]["high_minutes"] > info["estimate"]["low_minutes"] > 0
+    one=cases[0]
+    assert cal.is_case(one["values"])
+    assert not cal.is_case({**one["values"],"LORA_NAME":"someone-else"})
+    path=tmp_path/"trainer.log"
+    path.write_text('INFO [calibration-json] {"event":"plan","total_gb":12.3}\n')
+    cal.result(one["values"],"failed",reason="OOM",log_path=path,stats={"device_peak_bytes":123})
+    cal.result(cases[1]["values"],"not_started",reason="missing model")
+    report=json.loads(Path(info["report"]).read_text())
+    assert report["cases"][0]["observations"]==[{"event":"plan","total_gb":12.3}]
+    assert cal.summary()["done"]==2
+    assert "OOM" in Path(info["log"]).read_text()
+    assert "missing model" in Path(info["log"]).read_text()
+    cal.result(one["values"],"finished")  # terminal evidence must not be overwritten
+    assert cal.summary()["counts"]["failed"]==1
+
+
+def test_generated_dataset_has_balanced_aspects(tmp_path):
+    from PIL import Image
+    folder=tmp_path/"dataset"
+    cal.generate_dataset(folder)
+    shapes={}
+    for p in folder.glob("*.png"):
+        with Image.open(p) as image:
+            shapes[image.size]=shapes.get(image.size,0)+1
+        assert p.with_suffix(".txt").is_file()
+    assert sorted(shapes.values())==[8,8,8]

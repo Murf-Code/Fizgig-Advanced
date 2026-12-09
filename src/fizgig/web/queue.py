@@ -17,7 +17,7 @@ import threading
 import time
 import uuid
 
-from fizgig.web import push_notifications
+from fizgig.web import push_notifications, vram_calibration
 from fizgig.user_data import user_file, read_json, write_json  # noqa: E402  (Fizgig's own files: user_data/)
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 QUEUE_FILE = user_file("web_queue.json")
@@ -47,9 +47,10 @@ def load():
 
 def status():
     with _lock:
-        return {"items": [{**{k: i.get(k) for k in ("id", "family", "lora", "image_folder", "queued_at", "output_dir")},
+        return {"items": [{**{k: i.get(k) for k in ("id", "family", "lora", "image_folder", "queued_at", "output_dir", "calibration")},
                            "continues": bool((i.get("values") or {}).get("__continue"))}     # Continue on Runs & outputs
                           for i in _q["items"]],
+                "calibration": vram_calibration.summary(),
                 "held": _q["held"], "reason": _q["reason"], "waiting": _q["waiting"],
                 # the runs that failed (an out-of-memory recovery that gave up too) - the queue moved on past them
                 "failed": (f"{', '.join(_q['failed'][-3:])} failed - see the log on its card; the queue moved on"
@@ -64,6 +65,18 @@ def add(family, values, image_folder, lora, output_dir):
         _q["batch"] = True
         _save()
     return item
+
+
+def add_calibration(cases):
+    """Admit the entire isolated suite atomically; never replace a user queue."""
+    with _lock:
+        if _q["items"]:
+            raise ValueError("Clear or finish the existing queue before calibration.")
+        _q["items"] = [{"id": uuid.uuid4().hex[:10], "family": c["family"], "values": dict(c["values"]),
+                        "image_folder": c["image_folder"], "lora": c["lora"], "output_dir": c["output_dir"],
+                        "queued_at": time.strftime("%Y-%m-%d %H:%M"), "calibration": True} for c in cases]
+        _q.update(batch=True, held=True, reason="Calibration queued", failed=[])
+        _save()
 
 
 def clashes(output_dir, lora, skip=""):
@@ -88,6 +101,8 @@ def update(item_id, family, values, image_folder, lora, output_dir):
     with _lock:
         for i in _q["items"]:
             if i["id"] == item_id:
+                if i.get("calibration"):
+                    return False
                 i.update(family=family, values=dict(values), image_folder=image_folder, lora=lora,
                          output_dir=output_dir)
                 _save()
@@ -97,10 +112,13 @@ def update(item_id, family, values, image_folder, lora, output_dir):
 
 def remove(item_id):
     with _lock:
+        removed = next((i for i in _q["items"] if i["id"] == item_id), None)
         _q["items"] = [i for i in _q["items"] if i["id"] != item_id]
         if not _q["items"]:
             _q.update(held=False, reason="", waiting="", batch=False)
         _save()
+    if removed and removed.get("calibration"):
+        vram_calibration.result(removed["values"], "removed", reason="Removed from queue")
 
 
 def move(item_id, delta):
@@ -209,5 +227,13 @@ def start_next(starter):
         with _lock:
             _q["waiting"] = why[5:].strip()
         schedule(WAIT_S, starter)
+        return
+    if item.get("calibration") and vram_calibration.is_case(item.get("values")):
+        vram_calibration.result(item["values"], "not_started", reason=why)
+        with _lock:
+            _q["items"] = [i for i in _q["items"] if i["id"] != item["id"]]
+            _q["waiting"] = ""
+            _save()
+        schedule(10, starter)
         return
     hold(f"The next run ({item.get('lora')}) couldn't start: {why}")
