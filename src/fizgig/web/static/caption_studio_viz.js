@@ -992,7 +992,11 @@ const CaptionStudioViz = (() => {
       const offset=focusSpreadOffset(n.x-anchor.x,n.y-anchor.y,anchor.r,n.r,1,1,angle);
       if(offset.x||offset.y)offsets.set(n.tag,offset);
     }
-    return separateFocusPeers(discs,offsets,1,1);
+    const separated=separateFocusPeers(discs,offsets,1,1);
+    // Add clearance throughout the network, not just near the anchor.
+    // A uniform 35% expansion makes each successive interval contribute
+    // to the displacement of distant orbs, without reordering neighbors.
+    return scaleFocusLayout(discs,separated,1.35);
   }
   function scaleFocusLayout(discs,offsets,factor){
     const target=new Map(),anchor=discs[0];

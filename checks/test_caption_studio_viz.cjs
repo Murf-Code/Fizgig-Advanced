@@ -460,8 +460,8 @@ try {
   assert.ok(Number(zoomSvg.attrs.viewBox.split(" ")[2])<widthBefore);
   zoomMap.dispose();
 
-  // Focus clearance is strongest at the selected circle's edge, tapers
-  // with distance, and settles to a reversible visual-only layout.
+  // Local anchor clearance tapers with distance, while the whole-network
+  // expansion adds cumulative spacing to every peer, even far away.
   const nearOffset=Viz.focusSpreadOffset(50,0,25,25,1,1);
   const midOffset=Viz.focusSpreadOffset(140,0,25,25,1,1);
   const distantOffset=Viz.focusSpreadOffset(250,0,25,25,1,1);
@@ -479,6 +479,20 @@ try {
   assert.equal(spaced.get("outer-b").x,9);
   assert.equal(Viz.separateFocusPeers(outerDiscs,new Map(),1,0).size,0);
   assert.deepEqual(outerDiscs.map(n=>n.x),[0,300,350]);
+  // Every interval contributes additional distance, even beyond the
+  // local anchor influence. The fifth successive peer moves much farther
+  // than the first; no collision rerun or changes to stored coordinates.
+  const chain=Array.from({length:6},(_,i)=>({tag:"chain"+i,x:i*250,y:0,r:25}));
+  const chainOriginal=chain.map(n=>({...n}));
+  const chainOffsets=Viz.focusLayoutOffsets(chain);
+  assert.equal(chainOffsets.has("chain0"),false);
+  for(let i=1;i<chain.length;i++){
+    assert.ok(Math.abs(chainOffsets.get("chain"+i).x-i*87.5)<1e-8);
+    assert.equal(chainOffsets.get("chain"+i).y,0);
+  }
+  assert.deepEqual(chain,chainOriginal);
+  const zoomedOut=Viz.scaleFocusLayout(chain,chainOffsets,1.6);
+  assert.ok(zoomedOut.get("chain5").x>chainOffsets.get("chain5").x);
   // Spacing grows smoothly at lower zooms, independently of cover opacity.
   for(const overview of [.2,.6,1,1.6]){
     const previousStart=Math.max(1.1,Math.min(2.2,overview*1.45));
@@ -526,7 +540,7 @@ try {
       const overshoot=xy("near")[0]-nearBefore[0];
       advance(650);
       const nearGap=xy("near")[0]-nearBefore[0],farGap=xy("far")[1]-farBefore[1];
-      assert.ok(nearGap>farGap&&farGap>0);
+      assert.ok(nearGap>0&&farGap>0);
       assert.ok(overshoot>nearGap,"spring overshoots before settling");
       assert.deepEqual(xy("anchor"),anchorBefore);
       assert.equal(pending,null);
