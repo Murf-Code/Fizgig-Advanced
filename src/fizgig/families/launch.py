@@ -2844,13 +2844,18 @@ def _balance_context(desc, inputs):
             not 1 <= int(inputs.get("MAX_TRAIN_EPOCHS")) <= epochs):
         raise ValueError("Training epochs or caption slots exceed the prepared Dataset Balance schedule.")
     incompatible = []
+    loss_watch = inputs.get("loss_watch") or {}
+    loss_conflicts = [label for key, label in (
+        ("per_image_lr", "Per-image adaptive LR"),
+        ("warmup", "Warm up look outliers"),
+        ("recaption", "Auto-recaption stuck images"),
+    ) if loss_watch.get(key)]
     for on, label in (
         (edit_on(desc, inputs) or slider_on(desc, inputs) or ft_on(desc, inputs), "non-standard training"),
         (multi_person_on(desc, inputs) or inputs.get("multiconcept") or reg_folder(desc, inputs), "subjects / regularisation"),
         (inputs.get("subfolders") or inputs.get("smart_bucketing") or inputs.get("balance_buckets"), "subfolders / Smart or Balance Buckets"),
         (stage_mp(desc, inputs) or detail_crops_on(desc, inputs), "staged resolutions / detail crops"),
         (inputs.get("TAG_SHUFFLE") or _pct(inputs.get("TAG_DROPOUT")) or _cd_share(inputs.get("CAPTION_DROPOUT")), "independent caption shuffle/dropout"),
-        (any((inputs.get("loss_watch") or {}).get(k) for k in ("per_image_lr", "warmup", "recaption")), "dynamic image weighting / recaptioning"),
         (dop_on(desc, inputs), "DOP"), (holdout_on(inputs), "validation holdout"),
         (batch_auto(desc, inputs), "automatic batch size"),
         (not inputs.get("enable_cache", True), "disabled cache preparation"),
@@ -2859,8 +2864,16 @@ def _balance_context(desc, inputs):
     ):
         if on:
             incompatible.append(label)
-    if incompatible:
-        raise ValueError("Dataset Balance: turn off " + ", ".join(incompatible) + " for this fixed-schedule research mode.")
+    if incompatible or loss_conflicts:
+        messages = []
+        if loss_conflicts:
+            messages.append("Dataset Balance: open Training settings and untick:\n  - " +
+                            "\n  - ".join(loss_conflicts) +
+                            "\nYou can leave Track how each image trains (per-image loss) enabled.")
+        if incompatible:
+            messages.append("Dataset Balance: turn off " + ", ".join(incompatible) + " for this fixed-schedule research mode.")
+        messages.append("After changing the settings, press Start again. No need to reapply Dataset Balance.")
+        raise ValueError("\n".join(messages))
     inputs.update(_tcr_root=str(root), _tcr_sha=digest, _tcr_slots=slots, recache=True)
 
 

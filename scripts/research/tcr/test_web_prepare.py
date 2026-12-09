@@ -198,6 +198,25 @@ console.log(JSON.stringify({plan,schedule,legacy}));"""
             with patch.object(launch, "start_problems", return_value=[]):
                 rejected = launch.plan(desc, {**inputs, **change})
             assert rejected.problems and not rejected.stages, change
+        # Name exactly the enabled conflicting controls, not the entire
+        # category. Monitoring loss alone remains compatible.
+        labels = {"per_image_lr": "Per-image adaptive LR",
+                  "warmup": "Warm up look outliers",
+                  "recaption": "Auto-recaption stuck images"}
+        for enabled in [set(), {"per_image_lr"}, {"warmup"}, {"recaption"}, set(labels)]:
+            watch = {"detect": True, **{k: k in enabled for k in labels}}
+            with patch.object(launch, "start_problems", return_value=[]):
+                checked = launch.plan(desc, {**inputs, "loss_watch": watch})
+            if not enabled:
+                assert not checked.problems, checked.problems
+                continue
+            assert checked.problems and not checked.stages
+            message = checked.problems[0]
+            for key, label in labels.items():
+                assert (label in message) == (key in enabled), message
+            assert "Training settings" in message
+            assert "per-image loss) enabled" in message
+            assert "No need to reapply" in message
         with patch.object(launch, "start_problems", return_value=[]):
             ordinary = launch.plan(desc, {**inputs, "DATASET_BALANCE_ENABLED": False})
         assert not ordinary.problems
