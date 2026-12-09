@@ -3201,18 +3201,26 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     from fizgig.training.epoch_safety import TransactionalEMA
     from fizgig.training.ema import EMAWeights
     _ema_class = TransactionalEMA if desc.key == "krea2" else EMAWeights
+    # Explicit experimental override until CPU EMA has its own planner recipe and GPU qualification.
+    _ema_on_cpu = os.environ.get("FIZGIG_EMA_ON_CPU", "0") == "1"
     _short_ema = str(ema_decay).lower().startswith("short")
     if _short_ema:
         # short-run mode (from H3): the normal ramp never reaches 0.98 on a short run, so the window is sized to the
         # run instead - decay 1 - 4/steps (about the last quarter), fast ramp
         from fizgig.training.update_cadence import short_ema_schedule
         _total, ema_decay = short_ema_schedule(steps_per_epoch, accum, max_train_epochs)
-        ema = _ema_class(net, ema_decay, ramp=2)
+        ema = _ema_class(net, ema_decay, ramp=2, on_cpu=_ema_on_cpu)
         logger.info(f"[ema] SHORT-RUN mode: {_total} optimizer updates -> decay {ema_decay:.3f} (window ~ a quarter of the run), "
                     f"fast ramp - checkpoints and previews use the average")
     elif ema_decay and float(ema_decay) > 0:
-        ema = _ema_class(net, float(ema_decay))
+        ema = _ema_class(net, float(ema_decay), on_cpu=_ema_on_cpu)
         logger.info(f"[ema] ON at decay {float(ema_decay):g} - checkpoints and previews use the running average")
+
+    if ema is not None and ema.on_cpu:
+        logger.info("[ema] experimental CPU shadow and asynchronous averaging; planner remains conservative")
+        # Do not record this configuration as evidence for the ordinary GPU EMA recipe.
+        _vram_learn = False
+        _memory_cal_run = None
 
     start_epoch = global_step = 0
     resume_mid = None                # a Save & stop restore point: where inside its epoch the run stopped
@@ -4294,6 +4302,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 return list(range(sn["epoch"], sn["last"] + 1))
             comb = {k: (v + th[k].float()) if k in th else v for k, v in mine.items()}
             save_file(comb, os.path.join(sn["dir"], "combined.safetensors"))
+            if ema is not None:
+                ema.sync()
             before = [p.detach().float().clone() for p in ema.params] if ema is not None else None
             net.load_trainable(os.path.join(sn["dir"], "combined.safetensors"))
             if ema is not None:          # the average moves by the helper's change too, or saves and previews (made
@@ -4456,6 +4466,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             logger.warning("[early stop] the best LoRA wasn't kept, so the final LoRA is the last weights")
         if save_state_on_train_end or (vesper_candidate and save_state):
             state(epoch + 1) if whole else state(epoch, mid=_mid_point(epoch))
+        if ema is not None:
+            ema.close()
         logger.info(f"Training complete -> {final}")
         return final
 
@@ -5642,6 +5654,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
 
     if share_worker:                     # a helper's share: the lead keeps the LoRA
         progress.close()
+        if ema is not None:
+            ema.close()
         logger.info("[share] the lead's run is done here")
         return None
     progress.close()
@@ -5664,6 +5678,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if sample_every_n_epochs:
             previews(max_train_epochs + ftr.epochs_done)
             _vram_record()
+        if ema is not None:
+            ema.close()
         logger.info(f"Fine-tune complete -> {final}")
         return final
     if stop_now[0]:
@@ -5677,6 +5693,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     shutil.copyfile(final, os.path.join(output_dir, f"{output_name}-{max_train_epochs:06d}.safetensors"))
     if save_state_on_train_end:
         state(max_train_epochs)
+    if ema is not None:
+        ema.close()
     logger.info(f"Training complete -> {final}")
     return final
 
