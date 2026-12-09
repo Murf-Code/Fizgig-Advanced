@@ -49,6 +49,33 @@ const server=http.createServer((req,res)=>{if(req.url==="/"){res.setHeader("Cont
   await page.keyboard.press("Home");
   await page.waitForFunction(()=>document.querySelector(".balance-exposure-panel:not(.balance-config-panel) .balance-preview-slider output")?.textContent==="0%"&&!Array.from(document.querySelectorAll(".balance-footer button")).find(b=>b.textContent==="Apply").disabled);
   assert.match(await preview.locator(".balance-exposure-totals").innerText(),/300[\s\S]*\+0%/);
+  // The real preview UI must request only one sample initially and only
+  // request another after a click. CPU integration tests cover actual image transforms.
+  await page.evaluate(()=>{
+    window.previewRequests=[];
+    window.api=async(path,body)=>{
+      if(path!=="/api/dataset_balance/preview_augmentation")return {ok:true};
+      window.previewRequests.push(body.previewIndex);
+      const pixel="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==";
+      return {ok:true,total:3,index:body.previewIndex,planned:false,digest:null,
+        sample:{source:"fixture"+body.previewIndex+".png",before:pixel,after:pixel,applied:["exposure"],skipped:[]}};
+    };
+  });
+  await dialog.getByRole("button",{name:"Configure",exact:true}).click();
+  await dialog.getByRole("checkbox",{name:"Exposure",exact:true}).check();
+  await dialog.getByRole("button",{name:"Preview Changes",exact:true}).click();
+  const aug=dialog.locator(".balance-augmentation-preview");
+  await aug.getByRole("button",{name:"Augmented image; next example"}).waitFor();
+  assert.deepEqual(await page.evaluate(()=>window.previewRequests),[0]);
+  assert.equal(await aug.locator("img").count(),2);
+  assert.match(await aug.innerText(),/No targeted repeats were allocated/);
+  await aug.getByRole("button",{name:"Augmented image; next example"}).click();
+  await page.waitForFunction(()=>document.querySelector(".balance-augmentation-preview")?.textContent.includes("2 / 3"));
+  assert.deepEqual(await page.evaluate(()=>window.previewRequests),[0,1]);
+  assert.equal(await aug.locator("img").count(),2);
+  await aug.getByRole("button",{name:"Previous",exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector(".balance-augmentation-preview")?.textContent.includes("1 / 3"));
+  assert.deepEqual(await page.evaluate(()=>window.previewRequests),[0,1,0]);
   assert.deepEqual(errors,[]);
   console.log("Real browser: stacked bars, caption comparison, epoch selector, strength replanning and non-reflowing overlay passed");
  }finally{await browser.close();server.close();}
