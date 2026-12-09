@@ -245,6 +245,9 @@ def _save_state(output_dir, output_name, net, optimizer, *, epoch, global_step, 
     named after the epoch in progress (so it is the newest), while its training_state.json says the epochs done."""
     state_dir = os.path.join(output_dir, f"{output_name}-{epoch if folder_epoch is None else folder_epoch:06d}-state")
     # Validate before touching an existing restore point or its completion marker.
+    from fizgig.training.eval_weights import schedule_free, ScheduleFreeWeights
+    if schedule_free(optimizer):
+        ScheduleFreeWeights(optimizer).assert_raw()
     require_finite_tensors(enumerate(net.parameters()), "resume adapter")
     opt_state = optimizer.state_dict()
     require_finite_tensors(tensor_leaves(opt_state), "resume optimizer")
@@ -1674,6 +1677,12 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         optimizer_type = optimizer_type or "adamw"
     else:
         ft_optimizer_type, optimizer_type = "adafactor", optimizer_type or "adamw"
+    _prodigyplus = not finetune and str(optimizer_type).strip().lower() == "prodigyplus"
+    if _prodigyplus:
+        if share_worker is not None:
+            raise ValueError("Prodigy + Schedule-Free cannot merge independent helper optimizer trajectories.")
+        learning_rate, ema_decay, adaptive_lr, max_grad_norm = 1.0, 0.0, False, 0.0
+        logger.info("[optimizer] Schedule-Free averaging: EMA, adaptive LR and gradient clipping off")
     if context_lora_path and finetune:
         raise RuntimeError("A Context LoRA trains a LoRA on top of another one; a fine-tune trains the base model "
                            "itself, so the two don't combine. Drop --context_lora_path.")
@@ -3235,6 +3244,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         _vram_learn = False
         _memory_cal_run = None
 
+    from fizgig.training.eval_weights import ScheduleFreeWeights
+    sf_weights = ScheduleFreeWeights(optimizer) if _prodigyplus else None
+    export_weights = sf_weights if sf_weights is not None else ema
+
     start_epoch = global_step = 0
     resume_mid = None                # a Save & stop restore point: where inside its epoch the run stopped
     resume_es = None                 # the early stop's count, from the resumed state
@@ -3252,6 +3265,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         start_epoch, global_step, meta = _load_state(resume_state_dir, net, optimizer, device, state_arch,
                                                      untagged_own=desc.resumes_untagged_states, driver=driver,
                                                      already_resolved=True)
+        if sf_weights is not None:
+            sf_weights.assert_raw()
         saved_best_clock = meta.get("best_checkpoint_clock", global_step)
         if vesper_candidate:
             vesper.require_resume_recipe(meta, order=_order_contract, rate=box_learning_rate,
@@ -3634,8 +3649,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if ftr is not None:
             ftr.save(path, epoch)
             return
-        if ema is not None:
-            ema.swap_in()
+        if export_weights is not None:
+            export_weights.swap_in()
         try:
             if calibration_active and net.has(CALIBRATION) and ftr is None:
                 from fizgig.families.lora import TRAINABLE as _TRAINABLE
@@ -3650,8 +3665,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             else:
                 net.save(path, metadata(epoch))
         finally:
-            if ema is not None:
-                ema.swap_out()
+            if export_weights is not None:
+                export_weights.swap_out()
         logger.info(f"[save] {path}")
 
     previews_off = [False]
@@ -3872,13 +3887,13 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 rd = os.path.join(output_dir, HELPER_ROUNDS, f"{epoch:06d}")
                 try:
                     os.makedirs(rd, exist_ok=True)
-                    if ema is not None:
-                        ema.swap_in()
+                    if export_weights is not None:
+                        export_weights.swap_in()
                     try:
                         net.save(os.path.join(rd, "lora.safetensors"), dtype=torch.bfloat16)   # as the checkpoint takes it
                     finally:
-                        if ema is not None:
-                            ema.swap_out()
+                        if export_weights is not None:
+                            export_weights.swap_out()
                     cpu = lambda x: ({k: cpu(v) for k, v in x.items()} if isinstance(x, dict) else
                                      [cpu(v) for v in x] if isinstance(x, (list, tuple)) else
                                      x.detach().cpu() if torch.is_tensor(x) else x)
@@ -3924,7 +3939,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     # the asked CFG, not the checkpoint's own: _render_previews reads CFG 1 as "the recipe's"
                     speed=speed_desc.settings if turbo_ck else dataclasses.replace(ck, cfg=ck_cfg),
                     swapped=bool(swp), refs=ref_latents)
-            ckpt_previews.render(dit, net, ema, _ck_render)
+            ckpt_previews.render(dit, net, export_weights, _ck_render)
             write_mode({"model": os.path.basename(ckpt_previews.path), "steps": ck_steps, "cfg": ck_cfg,
                         "turbo": speed_desc.name if turbo_ck else "", "strength": strength_now if turbo_ck else 0},
                        epoch)
@@ -3944,15 +3959,15 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             rd = os.path.join(output_dir, HELPER_ROUNDS, f"{epoch:06d}")
             try:
                 os.makedirs(rd, exist_ok=True)
-                if ema is not None:
-                    ema.swap_in()
+                if export_weights is not None:
+                    export_weights.swap_in()
                 try:
                     # exactly what trains; half the size (bf16) for a helper on a slow link (the lead measures it)
                     net.save(os.path.join(rd, "lora.safetensors"),
                              dtype=torch.bfloat16 if hp.get("dtype") == "bf16" else torch.float32)
                 finally:
-                    if ema is not None:
-                        ema.swap_out()
+                    if export_weights is not None:
+                        export_weights.swap_out()
                 # the encoded prompts too: the helper needs no text encoder, and conditions exactly as here
                 cpu = lambda x: ({k: cpu(v) for k, v in x.items()} if isinstance(x, dict) else
                                  [cpu(v) for v in x] if isinstance(x, (list, tuple)) else
@@ -3996,7 +4011,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 shutil.rmtree(rd, ignore_errors=True)
         local = _render_previews(driver, dit, net, vae, conds, sample_dir, epoch, output_name=output_name,
                          steps=steps_now, cfg=cfg_now, neg=neg, width=w, height=h,
-                         seed=render_seed, ema=ema,
+                         seed=render_seed, ema=export_weights,
                          speed=speed_now, lowmem=lowmem,
                          swapped=bool(swapped), refs=ref_latents, slider=slider,
                          strengths=sample_strengths if epoch > 0 else (),   # before training the LoRA is all zero
@@ -4384,6 +4399,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
 
     def _update():
         nonlocal pending, _window_images
+        if sf_weights is not None:
+            sf_weights.assert_raw()
         if _batched_krea or _image_accum:
             if _window_images <= 0:
                 raise RuntimeError("Batched update has no retained images")
@@ -4806,7 +4823,11 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     def _val_run():
         """A validation check; its time per forward pass sets what a training step should take (slow_step)."""
         from fizgig.training.val_loss import run_or_skip
-        out = run_or_skip(validator, driver, dit, device, net, swapped=bool(swapped))
+        if sf_weights is not None:
+            with sf_weights.averaged():
+                out = run_or_skip(validator, driver, dit, device, net, swapped=bool(swapped))
+        else:
+            out = run_or_skip(validator, driver, dit, device, net, swapped=bool(swapped))
         if out[0] is not None:
             slow_watch.set_pass(out[0][2], len(validator.batches) * len(validator.ts))
         return out
@@ -4852,7 +4873,11 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             _train_peak[0] = max(_train_peak[0], torch.cuda.max_memory_reserved()/2**30)
             torch.cuda.reset_peak_memory_stats()
         try:      # a failed check is never fatal: one console line, the details in the log, no more checks this run
-            r, failed = run_or_skip(validator, driver, dit, device, net, swapped=bool(swapped))
+            if sf_weights is not None:
+                with sf_weights.averaged():
+                    r, failed = run_or_skip(validator, driver, dit, device, net, swapped=bool(swapped))
+            else:
+                r, failed = run_or_skip(validator, driver, dit, device, net, swapped=bool(swapped))
             if r is not None:       # its time per forward pass: what a training step should take (slow_step)
                 slow_watch.set_pass(r[2], len(validator.batches) * len(validator.ts))
         finally:
@@ -5017,6 +5042,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             progress.refresh()
 
     def _share_ok():
+        if sf_weights is not None:
+            return False
         # gradient_checkpointing off (or partly): a big card planned this run without it, and a helper trains with it - the halves
         # would differ, so no share (set a helper to share before the run starts and it keeps checkpointing)
         return (background_kept >= 1 and not (slider or ftr is not None or dop_cond or balance_bucket_mode) and watch.watch is None and optimizer is not None
@@ -5093,7 +5120,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             if maps.keys:
                 maps.start(resume=bool(resume_state_dir))
                 if not resume_state_dir:
-                    maps.capture(0, driver, dit, net, device, swapped=bool(swapped), ema=ema)
+                    maps.capture(0, driver, dit, net, device, swapped=bool(swapped), ema=export_weights)
             else:
                 logger.info("[maps] training maps: no picture could be read from the cache - off for this run")
                 maps = None
@@ -5642,7 +5669,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 if own:
                     refresh_checkpoint_thumbnail(os.path.join(output_dir, f"{output_name}-{done:06d}.safetensors"), own)
         if maps is not None:           # epoch-end work: already left out of the bar's s/it (between)
-            maps.capture(done, driver, dit, net, device, swapped=bool(swapped), ema=ema)
+            maps.capture(done, driver, dit, net, device, swapped=bool(swapped), ema=export_weights)
         if vesper_candidate and save_state and cadence:
             state_saved = state(done)
             if state_saved:

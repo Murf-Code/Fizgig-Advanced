@@ -5,6 +5,8 @@ Its inverse train transform is not bitwise reversible in BF16 or FP32.
 Keep a bounded CPU backup of the raw factors instead, and restore the
 original train-mode flags without another arithmetic transformation.
 """
+from contextlib import contextmanager
+
 import torch
 
 from fizgig.training.epoch_safety import StateRestorationError, restore_all
@@ -30,6 +32,14 @@ class ScheduleFreeWeights:
         if any(g.get("use_schedulefree") and not g.get("train_mode")
                for g in self.optimizer.param_groups):
             raise StateRestorationError("Schedule-free optimizer is not in train mode")
+
+    @contextmanager
+    def averaged(self):
+        self.swap_in()
+        try:
+            yield
+        finally:
+            self.swap_out()
 
     @torch.no_grad()
     def swap_in(self):
