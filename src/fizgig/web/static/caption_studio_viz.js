@@ -939,7 +939,7 @@ const CaptionStudioViz = (() => {
     const influence=Math.max(180,anchorRadius*scale*1.8);
     const t=Math.max(0,Math.min(1,1-Math.max(0,gap)/influence));
     const falloff=t*t*(3-2*t);
-    const pixels=(64*falloff+Math.min(36,Math.max(0,-gap)))*Math.min(1,strength);
+    const pixels=(64*falloff+Math.min(36,Math.max(0,-gap)))*Math.min(1,strength)*1.2;
     return {x:(d?dx/d:Math.cos(angle))*pixels/scale,y:(d?dy/d:Math.sin(angle))*pixels/scale};
   }
   // A short underdamped spring: a small overshoot, rebound, then exact rest.

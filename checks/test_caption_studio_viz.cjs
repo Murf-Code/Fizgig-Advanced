@@ -463,7 +463,9 @@ try {
   const nearOffset=Viz.focusSpreadOffset(50,0,25,25,1,1);
   const midOffset=Viz.focusSpreadOffset(140,0,25,25,1,1);
   const distantOffset=Viz.focusSpreadOffset(250,0,25,25,1,1);
-  assert.equal(nearOffset.x,64);
+  assert.ok(Math.abs(nearOffset.x-76.8)<1e-9);
+  assert.ok(Math.abs(midOffset.x-38.4)<1e-9);
+  assert.ok(Math.abs(Viz.focusSpreadOffset(10,0,25,25,1,1).x-120)<1e-9);
   assert.ok(midOffset.x>0&&midOffset.x<nearOffset.x);
   assert.deepEqual(distantOffset,{x:0,y:0});
   assert.deepEqual(Viz.focusSpreadOffset(50,0,25,25,1,0),{x:0,y:0});
