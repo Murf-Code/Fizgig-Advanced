@@ -260,6 +260,7 @@ const line = (re) => src.match(re)[0];
 const code = line(/const \$ = \(id\)[^\n]*\n/) + line(/const el = \(tag[\s\S]*?\n};\n/) +
   line(/const capDesc = [^\n]*\n/) + line(/const qwenOn = [^\n]*\n/) + line(/const qwenTask = [^\n]*\n/) + line(/const capType = [^\n]*\n/) + line(/const capTagger = [^\n]*\n/) +
   line(/const CAP_MODEL_HINT = [\s\S]*?\n};\n/) + line(/const capExt = [\s\S]*?\n};\n/) +
+  line(/const capFamily=[^\n]*\n/) + line(/const capWorkspaceExt=[^\n]*\n/) +
   fn("capShowModel") + fn("capTagState") + fn("capTagRefresh") + fn("capTagBody") + fn("capJobBody") + fn("capSettings") +
   fn("fillTasks") + fn("capKindRows") + fn("capExtrasFill") + fn("capExtrasSave") + fn("capOwnRows") + fn("capSentShow") +
   fn("capInstruction") + fn("capTypeText") + fn("capOwnText") + fn("capExtrasText") + fn("capFolder");
@@ -288,6 +289,8 @@ $("capTagStyle").value = "underscores"; $("capTagRatings").checked = true; $("ca
 S.cap.tagChar["jtp3"] = "0.3"; out.jtpSet = look();
 $("capModel").value = WD; capShowModel(); out.backWd = look();
 $("capModel").value = JTP; capShowModel(); out.back = look();
+S.cap.lossReview = {browseFolder:"/older-set", family:"anima", ext:".caption"};
+out.review = capJobBody();
 setTimeout(() => { out.posted = posted; console.log(JSON.stringify(out)); }, 20);
 """
 
@@ -304,6 +307,9 @@ def test_page_dropdown_wiring(tmp_path):
     assert T.JTP3_MODEL in opts["taggers"] and len(opts["taggers"]) == 1
     out = json.loads(subprocess.check_output(["node", "-e", JS], text=True, env={
         **os.environ, "NODE_PATH": d, "STATIC": os.path.abspath(STATIC), "CAPTION_OPTIONS": json.dumps(opts)}))
+    assert out["review"]["folder"] == "/older-set"
+    assert out["review"]["family"] == "anima"
+    assert out["review"]["ext"] == ".caption"
     f = out["florence"]
     assert f["task"] and f["tokens"] and not f["box"] and not f["genericTags"] and "tags" not in f["body"]
     assert f["body"]["task"] == "<DETAILED_CAPTION>" and f["body"]["max_tokens"] == 120
