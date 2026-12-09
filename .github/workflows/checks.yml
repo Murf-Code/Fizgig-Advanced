@@ -81,6 +81,9 @@ jobs:
         run: |
           python -m pytest --durations=10 -q checks/test_adaptive_lr_other.py checks/test_adaptive_lr_toggle.py checks/test_adaptive_lr_ceiling.py checks/test_adaptive_lr_smoothing.py checks/test_adaptive_lr_val.py checks/test_adaptive_lr_val_confirm.py checks/test_resume_lr.py checks/test_polora_adaptive.py
           node --check src/fizgig/web/static/app.js
+      - name: Upstream allocator, host EMA, MOSS thinning and cache regressions
+        run: |
+          python -m pytest --durations=10 -q checks/test_memsim_allocator.py checks/test_cpu_ema.py checks/test_moss_background_thinning.py checks/test_upstream_picture_formats.py checks/test_standalone_text_cache.py
       - name: WIP training safety CPU regressions
         run: |
           python -m pytest --durations=10 -q checks/test_cache_preflight.py checks/test_resume_cache_skip.py checks/test_epoch_safety.py checks/test_state_safety.py checks/test_astra_release_regressions.py checks/test_caption_ai_append.py checks/test_caption_progressive_scan.py checks/test_caption_dataset_index.py checks/test_caption_file_location.py checks/test_epoch_order.py checks/test_cache_payload.py checks/test_compile_float_inputs.py checks/test_studio_save_error.py checks/test_studio_mix_rank.py checks/test_numerical_safety.py checks/test_tag_shuffle.py checks/test_tag_variant_dedupe.py checks/test_compact_text_cache.py
