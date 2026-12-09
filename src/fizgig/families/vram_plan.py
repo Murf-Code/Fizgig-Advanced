@@ -606,7 +606,7 @@ def target_inventory(driver, dit_path, *, blocks=(), global_replay=False):
         return None
 
 
-def recipe_key(desc_key, precision, run, inventory, *, megapixels, pictures):
+def recipe_key(desc_key, precision, run, inventory, *, megapixels, pictures, swap=None):
     """Fingerprint the actual planner inputs, never reuse a low-cap run at a high cap."""
     def file_identity(path):
         if not path:
@@ -629,6 +629,11 @@ def recipe_key(desc_key, precision, run, inventory, *, megapixels, pictures):
         archive=file_identity(run.get("refined_archive")) if precision == "refined_int4" else None,
         frozen=[file_identity(run.get(k)) for k in ("training_adapter", "context_lora_path")],
         mp=round(float(megapixels), 6), pictures=int(pictures))
+    if desc_key == "krea2" and run.get("global_replay"):
+        # Earlier observations lack layout and effective preview identity.
+        payload["replay_memory_schema"] = 2
+        payload["swap"] = swap
+        payload["preview_mp"] = round(float(run.get("preview_mp", 1.)), 6)
     if run.get("ema_on_cpu"):
         payload["ema_on_cpu"] = True
     # Preserve the historic default fingerprint; explicit compile overrides
@@ -653,6 +658,11 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     free_gb = quant.free_vram_gb() if free_gb is None else free_gb
     card_gb = quant.card_gb() if card_gb is None else card_gb
     safety = margin(margin_gb)
+    # Small-card Krea previews cap their longest side. Area is an upper
+    # bound for a nonsquare requested preview and exact for square previews.
+    cap = getattr(desc, "preview_small_card_cap", 0)
+    if desc.key == "krea2" and cap and card_gb is not None and 0 < card_gb < 20:
+        run = {**run, "preview_mp": min(float(run.get("preview_mp", 1.)), cap**2/1e6)}
     dit = run.get("dit_path")
     network = run.get("network_type") or "lora"
     rank = run.get("network_dim") or 16
@@ -683,10 +693,16 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         if parse_background_kept(options.get("background_kept")) < 1:
             perf_terms.append(("Background thinning provisional reserve", 1.0))
     perf_reserve = sum(value for _, value in perf_terms)
-    keys = {p: recipe_key(desc.key, p, run, inventory, megapixels=megapixels, pictures=pictures) for p in desc.precisions}
-    # Only positive corrections until dedicated-memory telemetry validates downward learning.
-    corr = {p: learned(keys[p], desc=desc, previews=previews,
-                       card_gb=card_gb, gpu=gpu)[:2] for p in desc.precisions} if use_history else {}
+    replay_history = desc.key == "krea2" and bool(run.get("global_replay"))
+    def keys_for(n):
+        return {p: recipe_key(desc.key, p, run, inventory, megapixels=megapixels, pictures=pictures,
+                              swap=n if replay_history else None) for p in desc.precisions}
+    def corrections_for(keys):
+        return {p: learned(keys[p], desc=desc, previews=previews, card_gb=card_gb, gpu=gpu)[:2]
+                for p in desc.precisions} if use_history else {}
+    keys = keys_for(swap)
+    # Joint Auto candidates use their own layout-specific history below.
+    corr = {} if replay_history and swap == -1 else corrections_for(keys)
     # Same provisional estimates for UI and trainer. A compatible Auto
     # request considers joint budgets before resolving precision or swap.
     from fizgig.families.hardware_plan import (host_memory_snapshot, krea2_replay_storage,
@@ -700,6 +716,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     optimizer_growth = 0.
     calibrated_replay = False
     matched_refined_26 = False
+    replay_anchor_model = False
     used_refined_anchor = False
     selective = bool(run.get("selective_global_replay", getattr(driver, "selective_global_replay", False)))
     from fizgig.krea2.refined_int4_archive import packed_optimizer_supported
@@ -760,6 +777,23 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 optimizer_growth = max(0.,sum(current[k]-reference[k] for k in
                     ("resident_gib","workspace_gib","compile_gib")))
                 delta = max(0.,ref_extra-anchor_extra,extra-anchor_extra-optimizer_growth)
+            # Scope the measured-anchor model to ordinary eager replay within
+            # the rank/resolution envelope, independent of optimizer and GPU name.
+            replay_anchor_model = bool(include_adapter and run.get("global_replay") and pictures == 1
+                and 32 <= int(rank) <= 64 and 0 < megapixels <= 1248**2/1e6
+                and ema and not cpu_ema and str(run.get("compile_blocks") or "auto").lower() == "off"
+                and current["compile_gib"] == 0. and not perf_reserve
+                and not run.get("context_lora_path") and not run.get("training_adapter")
+                and not run.get("auto_batch") and not run.get("auto_reclaim")
+                and packed_optimizer_supported(opt))
+            if replay_anchor_model:
+                optimizer_growth = sum(current[k]-reference[k] for k in ("resident_gib","workspace_gib","compile_gib"))
+                delta = max(0., ref_extra-anchor_extra)
+            history = {p: perf_reserve + corr.get(p, (0., ""))[0] for p in desc.precisions}
+            if replay_history and use_history and swap == -1:
+                for candidate_swap in range(27):
+                    for candidate_precision, (value, _) in corrections_for(keys_for(candidate_swap)).items():
+                        history[candidate_precision, candidate_swap] = perf_reserve + value
             def native_peak(n):
                 native = quant.predicted_gb(desc, "int8", n, megapixels, pictures)
                 return None if native is None else native + max(0., extra)
@@ -806,11 +840,12 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 selective_host_gib=selector_anchor+3*selector_block,
                 selective_gpu_gib=2*selector_block,
                 refined_native_peak=refined_native_peak,
-                history_by_precision={p: perf_reserve + corr.get(p, (0., ""))[0] for p in desc.precisions},
+                history_by_precision=history,
                 previews=previews, host_available_gib=host["host_available_gib"],
                 host_total_gib=host["host_total_gib"], direct_pin=quant.pin_swap_requested(),
                 preview_mp=run.get("preview_mp", 1.), calibrated_replay=calibrated_replay,
-                ema_host_gib=ema_host_gib + sf_backup_gib, matched_refined_26=matched_refined_26)
+                ema_host_gib=ema_host_gib + sf_backup_gib, matched_refined_26=matched_refined_26,
+                replay_anchor_model=replay_anchor_model)
             estimated, assessed = choose_replay_estimate(candidates,
                 Budget(free_gb, host["host_available_gib"], safety, REPLAY_HOST_MARGIN_GIB),
                 # Capacity policy applies to all eligible replay workloads,
@@ -848,7 +883,8 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     if estimated is not None:
         p, n = estimated.candidate.precision, estimated.candidate.swap
         used_refined_anchor = bool(matched_refined_26 and p == "refined_int4" and n == 26)
-        reason = ("Provisional matched RTX 4070 Ti PureSOAP replay-anchor estimate" if used_refined_anchor else
+        reason = ("Provisional measured replay-anchor estimate" if replay_anchor_model else
+                  "Provisional matched RTX 4070 Ti PureSOAP replay-anchor estimate" if used_refined_anchor else
                   "Provisional calibrated replay-anchor estimate" if calibrated_replay else "Provisional joint RAM/VRAM estimate from Phase 13–16 and exact block storage"
                   if run.get("global_replay") else
                   "Provisional Standard estimate: full checkpoint boundaries, replay anchor and native training floor; not a measured Standard peak")
@@ -884,6 +920,10 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                                   extra_gb={p: extra + perf_reserve + 2*selector_block + c for p, (c, _) in corr.items()}
                                   or (extra + perf_reserve + 2*selector_block), dit_path=dit,
                                   retire_krea_nf4=bool(run.get("retire_krea_nf4")))
+    if replay_history and swap == -1 and n >= 0:
+        keys = keys_for(n)
+        if estimated is not None:
+            corr = corrections_for(keys)
     correction_value = corr.get(p, (0.0, ""))[0]
     # The trainer preserves explicit swap; Auto NF4 on non-streaming families uses zero.
     base = quant.predicted_gb(desc, p, n, megapixels, pictures)
@@ -1126,7 +1166,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     # not a measured physical peak and cannot justify lowering the budget.
     train_reference = None
     preview_reference = None
-    if used_refined_anchor and phase_peaks is not None:
+    if (used_refined_anchor or replay_anchor_model) and phase_peaks is not None:
         # Learn against the actual corrected anchor so a later high-water
         # observation can raise this provisional launch estimate.
         train_reference = phase_peaks["train"]["gpu_gib"] - correction_value
@@ -1161,6 +1201,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                     REPLAY_DEVICE_ALLOWANCE_GIB if estimated is not None else None),
                 display_calibration=display_calibration,
                 matched_refined_replay_anchor=used_refined_anchor,
+                replay_anchor_model=replay_anchor_model and estimated is not None,
                 auto_no_fit=bool(auto_requested and over_budget), **host, host_peak_gib=(estimated.host_peak_gib + REPLAY_HOST_MARGIN_GIB
                 if estimated is not None else None), host_fit=host_fit, gpu_storage_fit=gpu_storage_fit,
                 provisional=estimated is not None, eligibility_reason=eligibility_reason,
