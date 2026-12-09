@@ -22,4 +22,5 @@ jobs:
           pip install -r checks/requirements.txt psutil
       - run: python -m compileall -q src/fizgig/web/vram_calibration.py src/fizgig/web/queue.py src/fizgig/web/server.py src/fizgig/families/train.py src/fizgig/krea2/refined_int4_archive.py
       - run: node --check src/fizgig/web/static/app.js
+      - run: node checks/test_ui_conservative_lifecycle.cjs && node checks/test_caption_studio_image.cjs
       - run: python -m pytest -q checks/test_vram_calibration_queue.py checks/test_numerical_safety.py checks/test_hardware_plan.py checks/test_vram_planner.py

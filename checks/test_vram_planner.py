@@ -749,10 +749,10 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
     assert hardware_plan.enforce_launch_assessment(results[15], manual_vram=True) == "manual_vram_warning"
     # Ordinary eager replay now uses signed optimizer differences against
     # the measured anchor for its launch estimate as well as the visualization.
-    def variant(opt, rank=32, args="", ema=.98):
+    def variant(opt, rank=32, args="", ema=.98, free=10.8):
         return vram_plan.shared_plan(desc,driver,"refined_int4",15,
             run={**run,"optimizer_type":opt,"network_dim":rank,"optimizer_args":args,"ema_decay":ema},
-            megapixels=1.,free_gb=10.8,card_gb=12.,margin_gb=1.0,use_history=False)
+            megapixels=1.,free_gb=free,card_gb=12.,margin_gb=1.0,use_history=False)
     ref = variant("muon_me")
     low = variant("adamw8bit")
     high = variant("muon")
@@ -762,7 +762,18 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
     assert low["replay_anchor_model"] and ref["replay_anchor_model"] and high["replay_anchor_model"]
     assert low["total_gb"] < ref["total_gb"] < high["total_gb"]
     assert not low["optimizer_unqualified"] and not high["optimizer_unqualified"]
-    assert not low["fits"] and not high["fits"]
+    # Signed memory savings can move the lighter optimizer across the fit
+    # boundary; it must not remain rejected by the old Muon-ME floor.
+    assert low["fits"] and low["total_gb"] <= 10.8
+    assert not ref["fits"] and not high["fits"]
+    assert 10.8 < ref["total_gb"] < high["total_gb"]
+    for opt, plan in (("adamw8bit",low),("muon_me",ref),("muon",high)):
+        limit = plan["total_gb"]
+        below = variant(opt,free=limit-.01)
+        above = variant(opt,free=limit+.01)
+        assert below["total_gb"] == pytest.approx(limit)
+        assert above["total_gb"] == pytest.approx(limit)
+        assert not below["fits"] and above["fits"], (opt,below["reason"],above["reason"])
     assert not ref["optimizer_unqualified"]
     assert ref["runtime_allowance_gib"] == hardware_plan.REPLAY_DEVICE_ALLOWANCE_GIB
     assert ref["display_runtime_allowance_gib"] == 0.
