@@ -59,8 +59,15 @@ const src = fs.readFileSync(process.env.STATIC + "/app.js", "utf8");
 const fn = (name) => { const i = src.indexOf("function " + name + "("); const a = src.lastIndexOf("\n", i) + 1;
   return src.slice(a, src.indexOf("\n}\n", i) + 3); };
 const code = src.match(/const \$ = \(id\)[^\n]*\n/)[0] + src.match(/const el = \(tag[\s\S]*?\n};\n/)[0] +
-  src.match(/function choiceAlias[\s\S]*?\n\}\n/)[0] + src.match(/function choiceText[\s\S]*?\n\}\n/)[0] +
-  src.match(/function choiceTip[\s\S]*?\n\}\n/)[0] + fn("renderSections") + fn("renderRow");
+  src.slice(src.indexOf("const TRAINING_MORE_FOLDERS="), src.indexOf("function trainingMoreFolderFor(")) +
+  src.slice(src.indexOf("const TRAINING_CORE_CARDS ="), src.indexOf("function trainingCoreSlot(")) +
+  src.slice(src.indexOf("const COMPACT_LEARNING_HELP_KEYS ="), src.indexOf("function renderRow(")) +
+  fn("advancedInto") + fn("explainParts") + fn("canonicalChoice") + fn("choiceAlias") + fn("choiceText") + fn("choiceTip") + fn("isVesper") + fn("renderSections") + fn("renderRow");
+// This fixture exercises schema rendering; the bento and VRAM planner have separate Chromium tests.
+let choicePicker = null; const pendingForms = new Set();
+const buildTrainingBento = () => {};
+const triggerCheckBlock = () => document.createElement("div");
+
 const FORM = JSON.parse(process.env.FORM);
 const S = {fam: {form: FORM}, values: Object.fromEntries(FORM.sections[0].rows.filter(Boolean).map((r) =>
   [r.key, r.kind === "check" ? !!r.default : (r.default ?? "")])), family: "krea2", secShut: {}};
@@ -72,9 +79,11 @@ for (const key of JSON.parse(process.env.KEYS)) {
   const row = document.querySelector(`.form-row[data-key="${key}"]`);
   const host = row && (row.querySelector("label.checkbox-label") || row.querySelector(".field-label"));
   const hint = row && [...row.querySelectorAll(".field-hint")].find((h) => !h.classList.contains("row-note"));
+  const help = row?.querySelector(".compact-setting-help");
   out[key] = row ? {
-    title: host ? host.title : "",
-    mark: !!(host && host.querySelector(".tip-mark")),
+    title: help ? help.title : host ? host.title : "",
+    mark: !!(help || (host && host.querySelector(".tip-mark"))),
+    compact: !!help,
     hint: hint ? hint.textContent : "",
     options: [...(row.querySelectorAll("select option") || [])].map((o) => [o.value, o.title || ""]),
   } : null;
@@ -99,7 +108,11 @@ def test_page_draws_a_hover_mark_on_each_optimizer_option():
     rows = _opt_rows(get_family("krea2"))
     for key in OPT_KEYS:
         got = out[key]
-        assert got and got["mark"] and got["title"] == rows[key]["tip"], key
+        assert got and got["mark"], key
+        if got["compact"]:
+            assert rows[key]["tip"] in got["title"], key
+        else:
+            assert got["title"] == rows[key]["tip"], key
         if key == "POLORA_COMPILE":
             assert got["hint"] == form.POLORA_COMPILE_HINT
         if key == "OPTIMIZER_TYPE":
