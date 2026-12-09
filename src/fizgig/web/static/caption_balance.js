@@ -116,7 +116,7 @@ const CaptionBalance=(()=>{
       config.inert=true;review.inert=true;tabs.inert=true;
       status.textContent="Preparing a separate dataset. Source files are unchanged.";
       try{
-        const r=await api("/api/dataset_balance/prepare",{schema:"tcr-workbench-recipe-v1",sourceFolder:c.folder,input:preparedResult.input,options:preparedResult.opts});
+        const r=await api("/api/dataset_balance/prepare",{schema:"tcr-workbench-recipe-v2",sourceFolder:c.folder,input:preparedResult.input,options:preparedResult.opts,plan:preparedResult.plan,schedule:preparedResult.schedule,legacy:preparedResult.legacy});
         if(!r.ok)throw Error(r.error||"Preparation failed.");
         status.textContent="Prepared: "+r.baseline+" originals + "+r.added+" repetitions.";
         const preparedBox=e("div",{class:"balance-section"},e("strong",{text:"Prepared training folder"}),e("p",{text:r.train}),
@@ -256,8 +256,8 @@ const CaptionBalance=(()=>{
           current.terminate();worker=null;
           if(data.error){status.textContent=data.error;return;}
           if(!c.valid()||signature!==c.signature()){status.textContent="Dataset changed; preview again.";return;}
-          const {plan,schedule}=data;
-          result={input,opts,signature};exportBtn.disabled=false;prepareBtn.disabled=false;
+          const {plan,schedule,legacy}=data;
+          result={input,opts,signature,plan,schedule,legacy};exportBtn.disabled=false;prepareBtn.disabled=false;
           const total=plan.baseline+plan.allocated,slots=schedule.entries.reduce((n,x)=>n+x.variants.length,0);
           const metric=(label,value)=>e("div",{},e("strong",{text:String(value)}),e("span",{class:"balance-muted",text:label}));
           out.append(e("div",{class:"balance-metrics"},metric("Original images",plan.baseline),metric("Prepared images",total),metric("Added repeats",plan.allocated),metric("Caption slots",slots)),

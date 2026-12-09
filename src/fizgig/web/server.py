@@ -4019,8 +4019,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8", extra=extra)
         if path == "/welcome.mp4":                  # the welcome popup's tour (it ships with Fizgig: no network)
             return self._stream(os.path.join(STATIC_DIR, "welcome_v8.mp4"), attachment=False)  # ranged: it seeks
-        if path in ("/tcr-planner.js", "/tcr-unified.js"):
-            filename = {"/tcr-planner.js": "planner.mjs", "/tcr-unified.js": "unified.mjs"}[path]
+        if path in ("/tcr-planner.js", "/tcr-unified.js", "/tcr-schedule.js"):
+            filename = {"/tcr-planner.js": "planner.mjs", "/tcr-unified.js": "unified.mjs", "/tcr-schedule.js": "schedule.mjs"}[path]
             return self._file(os.path.join(BASE_DIR, "scripts", "research", "tcr", filename), "application/javascript; charset=utf-8")
         if path in ("/caption_balance.js", "/caption_balance_worker.js", "/caption_balance.css", "/app.js", "/sample_blur.js", "/stream_prefs.js", "/push_notifications.js", "/caption_studio_tags.js", "/caption_studio_viz.js",
                     "/caption_studio_learning.js",
@@ -5224,7 +5224,7 @@ class Handler(BaseHTTPRequestHandler):
             from fizgig.web import dataset_balance
             try:
                 return self.json(dataset_balance.prepare(b, BASE_DIR))
-            except (ValueError, OSError, RuntimeError) as e:
+            except (ValueError, OSError, RuntimeError, KeyError, TypeError, IndexError) as e:
                 return self.json({"error": str(e)}, 400)
         if path == "/api/captions/scan_cancel":
             with _caption_scan_lock:

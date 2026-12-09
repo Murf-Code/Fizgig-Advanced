@@ -1,5 +1,7 @@
-"""In-app preparation bridge, exercised with real Node exporter and image files."""
+"""Native preparation using real browser planner output; no subprocess in materialization."""
 import hashlib
+import json
+import subprocess
 import sys
 import toml
 from unittest.mock import patch
@@ -23,12 +25,25 @@ with tempfile.TemporaryDirectory(prefix="balance test ") as tmp:
         (source / f"image{i}.txt").write_text(", ".join(tags) + "\n", encoding="utf-8")
         rows.append(dict(id=name, tags=tags, optionalTags=["background"], eligible=True, group=name))
     before = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in source.iterdir()}
-    body = {"schema": "tcr-workbench-recipe-v1", "sourceFolder": str(source),
+    body = {"schema": "tcr-workbench-recipe-v2", "sourceFolder": str(source),
             "input": {"images": rows}, "options": {"mode": "control", "epochs": 3,
             "plan": {"strength": 100, "targetTags": ["rare"]},
             "suppression": {"strength": 30, "tags": ["background"], "scope": "prepared-all",
                             "maxVariants": 4, "reserveEmpty": False}}}
-    result = prepare(body, repo)
+    # Node is used ONLY in CI to simulate the browser worker.
+    script = """import {planTCR} from './scripts/research/tcr/planner.mjs';
+import {unifiedSchedule} from './scripts/research/tcr/unified.mjs';
+import {captionSchedule} from './scripts/research/tcr/schedule.mjs';
+import fs from 'node:fs';
+const r=JSON.parse(fs.readFileSync(0,'utf8'));
+const plan=planTCR(r.input,r.options.plan);
+const schedule=unifiedSchedule(r.input,plan,{...r.options.suppression,epochs:r.options.epochs});
+const legacy=captionSchedule(r.input,plan,{epochs:schedule.epochs,seed:schedule.seed});
+console.log(JSON.stringify({plan,schedule,legacy}));"""
+    body.update(json.loads(subprocess.check_output(["node","--input-type=module","-e",script],
+                            input=json.dumps(body),text=True,cwd=repo)))
+    with patch("subprocess.Popen", side_effect=AssertionError("No runtime subprocess permitted")):
+        result = prepare(body, repo)
     assert result["ok"] and result["baseline"] == 20 and result["epochs"] == 3
     assert result["added"] > 0
     prepared = Path(result["root"])
@@ -77,7 +92,7 @@ with tempfile.TemporaryDirectory(prefix="balance test ") as tmp:
     bad = {**body, "input": {"images": rows[:-1]}}
     try:
         prepare(bad, repo)
-    except RuntimeError:
+    except ValueError:
         pass
     else:
         raise AssertionError("Missing reviewed image must fail")
