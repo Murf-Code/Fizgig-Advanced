@@ -535,8 +535,13 @@ try {
   assert.ok(coversIn().some(n=>Number(n.parent.attrs.opacity)>0&&Number(n.parent.attrs.opacity)<=1));
   assert.ok(coversIn().every(n=>{
     const caption=n.parent.children.find(c=>c.attrs.class==="studio-tb-cover-caption");
-    return caption&&caption.attrs["clip-path"]===n.attrs["clip-path"]&&
-      allIn(caption).some(c=>String(c.textContent||"").endsWith(" images"));
+    if(!caption||caption.attrs["clip-path"]!==n.attrs["clip-path"])return false;
+    const text=caption.children.find(c=>c.attrs["text-anchor"]==="middle");
+    const spans=text?.children||[],names=spans.slice(0,-1),count=spans[spans.length-1];
+    return names.length>0&&names.every(c=>c.attrs.fill&&c.attrs.fill!=="#fff"&&
+      c.attrs.stroke==="#fff"&&Number(c.attrs["stroke-width"])>0)&&
+      text.attrs.fill==="#fff"&&count?.attrs.fill===undefined&&
+      String(count?.textContent||"").endsWith(" images");
   }));
   assert.ok(coversIn().every(n=>/size=(128|256|512|768)$/.test(n.attrs.href)));
   for(let i=0;i<14;i++)wheelPreview(1);

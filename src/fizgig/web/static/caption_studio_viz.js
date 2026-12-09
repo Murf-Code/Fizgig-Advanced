@@ -1639,7 +1639,9 @@ const CaptionStudioViz = (() => {
       v.coverText.setAttribute("stroke-width",font*.10);
       v.coverText.replaceChildren();
       lines.forEach((line,i)=>{
-        const span=make("tspan",{x:0,y:top+font*(1.05+i*1.16)},v.coverText);
+        const span=make("tspan",{x:0,y:top+font*(1.05+i*1.16),
+          fill:n.color,stroke:"#fff","stroke-opacity":1,"stroke-width":font*.055,
+          "stroke-linejoin":"round"},v.coverText);
         span.textContent=line;
       });
       const sub=make("tspan",{x:0,y:top+font*(1.05+lines.length*1.16),
