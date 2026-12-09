@@ -409,3 +409,84 @@ def test_paired_score_uses_each_preview_round_not_latest_epoch_prompt(tmp_path):
     sidecar.write_text(sp.sidecar_text(_pairs((0, "dog", "x.png")), ["dog"], str(data)))
     assert sp.score_pass(str(samples), embed_fn=lambda _: [1, 0]) == 1
     assert set(gl.read(str(samples))["paired"]) == {second}
+
+
+def test_removing_one_active_slot_prunes_only_its_badges(tmp_path, monkeypatch):
+    monkeypatch.setattr(sp, "kick", lambda _: None)
+    for name in ("x.png", "y.png", "run_e000001_00_1_1.png", "run_e000001_01_1_1.png",
+                 "other_e000001_01_1_1.png"):
+        _img(tmp_path / name, 1)
+    root = str(tmp_path)
+    a, b = (0, "a", "x.png"), (1, "b", "y.png")
+    assert sp.update(root, "run", "a\nb", _pairs(a, b), root) == 2
+    assert sp.update(root, "other", "a\nb", _pairs(b), root) == 1
+    assert sp.score_pass(root, embed_fn=lambda _: [1, 0]) == 3
+    gl._write(root, "run", ["face.png"], "live", {"face.png": 0.4})
+    before = gl.read(root)["paired"]
+    assert sp.update(root, "run", "a\nb", _pairs(a), root) == 1
+    assert gl.read(root)["paired"] == {f: row for f, row in before.items() if f != "run_e000001_01_1_1.png"}
+    assert gl.read(root, "run")["scores"] == {"face.png": 0.4}
+    assert sp.update(root, "run", "a\nb", "", root) == 0
+    assert sp.score_pass(root, embed_fn=lambda _: 1 / 0) == 0
+    assert "run_e000001_00_1_1.png" in gl.read(root)["paired"]
+
+
+def test_repick_during_embed_rejects_old_score_and_queues_refresh(tmp_path, monkeypatch):
+    import threading
+
+    name = "run_e000001_00_1_1.png"
+    for f in ("x.png", "y.png", name):
+        _img(tmp_path / f, 1)
+    root = str(tmp_path)
+    started, release, refreshed = (threading.Event() for _ in range(3))
+    pass_results = []
+    actual_pass = sp.score_pass
+
+    def embed(path):
+        if path.endswith("x.png"):
+            started.set()
+            assert release.wait(5)
+            return [1, 0]
+        return [0, 1] if path.endswith("y.png") else [0.6, 0.8]
+
+    def score(*args):
+        pass_results.append(actual_pass(*args, embed_fn=embed))
+        if len(pass_results) >= 2:
+            refreshed.set()
+
+    monkeypatch.setattr(sp, "score_pass", score)
+    try:
+        assert sp.update(root, "run", "a", _pairs((0, "a", "x.png")), root) == 1
+        assert started.wait(5)
+        assert sp.update(root, "run", "a", _pairs((0, "a", "y.png")), root) == 1
+        assert not gl.read(root).get("paired")
+    finally:
+        release.set()
+    assert refreshed.wait(5)
+    assert pass_results == [0, 1]
+    row = gl.read(root)["paired"][name]
+    assert row["image"] == "y.png" and row["score"] == 0.8
+
+
+def test_reference_replaced_during_embed_retires_old_badge(tmp_path, monkeypatch):
+    monkeypatch.setattr(sp, "kick", lambda _: None)
+    root = str(tmp_path)
+    ref = tmp_path / "x.png"
+    sample = tmp_path / "run_e000001_00_1_1.png"
+    _img(ref, 1)
+    _img(sample, 1)
+    sp.update(root, "run", "a", _pairs((0, "a", "x.png")), root)
+    assert sp.score_pass(root, embed_fn=lambda _: [1, 0]) == 1
+    _img(sample, 2)  # make the cached row require a refresh
+
+    def changed(path):
+        if path == str(sample):
+            replacement = tmp_path / "new.png"
+            _img(replacement, 3)
+            os.replace(replacement, ref)
+        return [1, 0]
+
+    assert sp.score_pass(root, embed_fn=changed) == 0
+    assert gl.read(root)["paired"] == {}
+    assert sp.score_pass(root, embed_fn=lambda _: [1, 0]) == 1
+    assert gl.read(root)["paired"][sample.name]["identity"]["reference"] == sp._file_identity(ref)

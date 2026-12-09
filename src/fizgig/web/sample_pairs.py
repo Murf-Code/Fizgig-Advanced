@@ -18,6 +18,7 @@ PICS = (".png", ".jpg", ".jpeg", ".webp")
 _SAMPLE = re.compile(r"^(?P<run>.+)_e(?P<epoch>\d{6})_(?P<idx>\d{2})_")
 _lock = threading.Lock()
 _busy = set()
+_refresh = set()
 _model = {}
 
 
@@ -122,6 +123,39 @@ def _file_identity(path):
             st.st_size, st.st_mtime_ns, st.st_ctime_ns]
 
 
+def _pairings(samples_dir, run):
+    return {p["index"]: p for p in read_sidecar(samples_dir, run)
+            if type(p.get("index")) is int and isinstance(p.get("path"), str) and p["path"] and p.get("hash")}
+
+
+def _ref_identity(pair, cache):
+    path = pair["path"]
+    if path not in cache:
+        try:
+            cache[path] = _file_identity(path)
+        except (OSError, TypeError, ValueError):
+            cache[path] = None
+    return cache[path]
+
+
+def _keep_current_scores(scores, run, pairs):
+    """Invalidate this run's changed or removed active slots, not other runs."""
+    refs = {}
+    keep = set(scores)
+    if not pairs:           # completely off: preserve history until re-enabled
+        return keep
+    for name, row in scores.items():
+        m = _SAMPLE.match(name)
+        if not m or m["run"] != run:
+            continue
+        pair = pairs.get(int(m["idx"]))
+        ident = (row or {}).get("identity") or {}
+        ref = _ref_identity(pair, refs) if pair else None
+        if ref is None or ident.get("reference") != ref or ident.get("prompt") != pair["hash"]:
+            keep.discard(name)
+    return keep
+
+
 def score_pass(samples_dir, embed_fn=embed):
     """Score every not-yet-scored preview of a paired prompt in the folder; returns how many were added. A preview
     whose epoch recorded a different prompt at that index (a live prompt change) is skipped."""
@@ -140,13 +174,15 @@ def score_pass(samples_dir, embed_fn=embed):
             continue
         run, ep, idx = m["run"], str(int(m["epoch"])), int(m["idx"])
         if run not in side:
-            side[run] = {p["index"]: p for p in read_sidecar(samples_dir, run)}
+            side[run] = _pairings(samples_dir, run)
             rec[run] = _epoch_prompts(samples_dir, run)
             rounds[run] = round_prompts(samples_dir, run)
         p = side[run].get(idx)
         if not p:
-            # Preserve scores when paired mode is off; the user can toggle it
-            # back on without discarding the gallery's historical results.
+            # Active plans can remove individual slots. A completely empty
+            # plan instead means paired mode is off; keep its history.
+            if side[run]:
+                keep.discard(f)
             continue
         prompt = picture_prompt(rounds[run], f, int(ep), idx)
         if prompt is None:
@@ -172,19 +208,50 @@ def score_pass(samples_dir, embed_fn=embed):
         if key not in refs:
             refs[key] = embed_fn(p["path"])
         e = embed_fn(sample)
-        # Do not publish a score for pixels that changed during inference.
-        try:
-            if _file_identity(p["path"]) != ref_id or _file_identity(sample) != sample_id:
-                keep.discard(f)
-                continue
-        except OSError:
-            keep.discard(f)
-            continue
         new[f] = {"score": round(float(sum(a * b for a, b in zip(refs[key], e))), 4),
                   "image": os.path.basename(p["path"]), "index": idx, "identity": identity}
-    if new or set(done) - keep:
-        gl.merge_paired(samples_dir, new, keep)
-    return len(new)
+
+    # Re-read the pairing at publication, not just the pixels: the picker
+    # can change or clear the slot during embedding. Serialize publication
+    # with update() so the newly selected pairing cannot receive an old score.
+    with _lock:
+        scores = gl.read(samples_dir).get("paired") or {}
+        current = {run: _pairings(samples_dir, run) for run in side}
+        keep_current = set(scores)
+        for name in set(done) - keep:
+            m = _SAMPLE.match(name)
+            run = m["run"] if m else None
+            if scores.get(name) == done[name] and (
+                    not os.path.isfile(os.path.join(samples_dir, name)) or
+                    (run in current and current[run] == side[run])):
+                keep_current.discard(name)
+        for run, pairs in current.items():
+            if pairs != side[run]:
+                keep_current.intersection_update(_keep_current_scores(scores, run, pairs))
+
+        valid, refs = {}, {}
+        for f, row in new.items():
+            m = _SAMPLE.match(f)
+            pair = current[m["run"]].get(row["index"])
+            ident = row["identity"]
+            ref = _ref_identity(pair, refs) if pair else None
+            if ref != ident["reference"] or pair["hash"] != ident["prompt"]:
+                if current[m["run"]] and scores.get(f) == done.get(f):
+                    cached = (scores.get(f) or {}).get("identity") or {}
+                    if ref is None or cached.get("prompt") != pair["hash"] or cached.get("reference") != ref:
+                        keep_current.discard(f)
+                continue
+            try:
+                same_sample = _file_identity(os.path.join(samples_dir, f)) == ident["sample"]
+            except OSError:
+                same_sample = False
+            if same_sample:
+                valid[f] = row
+            elif scores.get(f) == done.get(f):
+                keep_current.discard(f)
+        if valid or set(scores) - keep_current:
+            gl.merge_paired(samples_dir, valid, keep_current)
+    return len(valid)
 
 
 def update(samples_dir, run, prompts, pairs, dataset_dir):
@@ -192,17 +259,33 @@ def update(samples_dir, run, prompts, pairs, dataset_dir):
     launch rule: written when something is paired, emptied when nothing is and a file exists - then score."""
     if not samples_dir or not run or os.path.basename(str(run)) != str(run) or not os.path.isdir(samples_dir):
         raise ValueError("No samples folder for this run yet.")
+    from fizgig.web import gallery_likeness as gl
+
     text = sidecar_text(pairs, prompts, dataset_dir)
-    n = len(json.loads(text)["pairs"])
+    resolved = {p["index"]: p for p in json.loads(text)["pairs"]}
+    n = len(resolved)
     side = sidecar(samples_dir, run)
-    if n or os.path.exists(side):
-        tmp = side + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(text)
-        os.replace(tmp, side)
+    with _lock:
+        if n or os.path.exists(side):
+            tmp = side + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(text)
+            os.replace(tmp, side)
+        if n:
+            scores = gl.read(samples_dir).get("paired") or {}
+            keep = _keep_current_scores(scores, run, resolved)
+            if set(scores) - keep:
+                gl.merge_paired(samples_dir, {}, keep)
+            key = _folder_key(samples_dir)
+            if key in _busy:
+                _refresh.add(key)
     if n:
         kick(samples_dir)
     return n
+
+
+def _folder_key(samples_dir):
+    return os.path.normcase(os.path.realpath(samples_dir))
 
 
 def kick(samples_dir):
@@ -210,17 +293,21 @@ def kick(samples_dir):
     if not samples_dir or not os.path.isdir(samples_dir) or not any(
             f.startswith(".pairs_") for f in os.listdir(samples_dir)):
         return
+    key = _folder_key(samples_dir)
     with _lock:
-        if samples_dir in _busy:
+        if key in _busy:
             return
-        _busy.add(samples_dir)
+        _busy.add(key)
 
     def go():
-        try:
-            score_pass(samples_dir)
-        except Exception as e:      # a broken model download must not take the gallery down
-            print(f"[likeness] paired scoring stopped: {e}", flush=True)
-        finally:
+        while True:
+            try:
+                score_pass(samples_dir)
+            except Exception as e:      # a broken model download must not take the gallery down
+                print(f"[likeness] paired scoring stopped: {e}", flush=True)
             with _lock:
-                _busy.discard(samples_dir)
+                if key not in _refresh:
+                    _busy.discard(key)
+                    return
+                _refresh.discard(key)
     threading.Thread(target=go, daemon=True).start()

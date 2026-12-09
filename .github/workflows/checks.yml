@@ -199,6 +199,8 @@ jobs:
           node checks/test_studio_tab_ownership.cjs
           node checks/test_studio_mix_rank_ui.cjs
           node checks/test_studio_bulk_nudge.cjs
+      - name: Paired preview reference and score lifecycle regression
+        run: python -m pytest --durations=10 checks/test_sample_pairs.py -q
       - name: Studio primary hot-swap and render metadata regression (#394)
         run: python -m pytest --durations=10 checks/test_studio_primary_swap_advanced.py -q
       - name: Stop/pause lifecycle boundary regression
