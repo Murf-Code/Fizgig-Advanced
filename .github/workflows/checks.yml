@@ -38,6 +38,8 @@ jobs:
           pip install bitsandbytes==0.50.2
       - name: Frozen block streaming and family swap capability
         run: python -m pytest -q checks/test_frozen_block_stream.py checks/test_block_swap_row.py checks/test_slow_step.py checks/test_swap_memory.py
+      - name: ROCm device, attention and installer regressions
+        run: python -m pytest -q checks/test_rocm_device_helpers.py checks/test_rocm_device_pin.py checks/test_rocm_sdpa_masks.py checks/test_rocm_miopen_switch.py checks/test_rocm_installer.py checks/test_rocm_bnb_pick.py checks/test_krea2_rocm_attention.py
       - name: Smart and Balance Buckets CPU and toggle regressions
         run: |
           python -m pytest --durations=10 -q checks/test_smart_bucketing.py checks/test_balance_buckets.py checks/test_balance_integration.py

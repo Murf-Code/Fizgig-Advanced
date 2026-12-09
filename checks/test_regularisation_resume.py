@@ -233,3 +233,32 @@ def test_v4_real_manager_rotates_starved_small_bucket():
                 donors.add(tuple(sorted(manager.quota[r] for r, _ in rows[:2])))
         assert small_seen == ({"reg:576_0", "reg:576_1", "reg:576_2"} if mode == "fractional-v4" else set())
         assert donors == ({(0, 2)} if mode == "fractional-v4" else set())
+
+
+@pytest.mark.parametrize("batch_size,cap", [(2,1),(4,5),(8,9),(8,17)])
+def test_capped_regularisation_mixed_media_and_balance_resume(batch_size,cap):
+    """Balanced subject batches must not pad capped regularisation or mix media."""
+    rows = [((512,512),19), ((448,576),3), (("clip",512,512),5), (("audio",512,512),2)]
+    group, shared = _group(batch_size, rows=rows)
+    manager = group.datasets[1].batch_manager
+    manager.balance_buckets = True
+    manager.reindex()
+    _limit(group, cap, reg.DEFAULT)
+    assert not manager.balance_buckets
+    expected_steps = len(manager)
+    for epoch in range(1,31):
+        batches = _batches(group, shared, epoch, bool(epoch%2), epoch)
+        actual = [b for b in batches if b and b[0].startswith("reg:")]
+        assert len(actual) == expected_steps
+        keys = [key for batch in actual for key in batch]
+        assert len(keys) == len(set(keys)) == cap
+        assert all(len(b)==1 for b in actual if "reg:clip_" in b[0] or "reg:audio_" in b[0])
+    meta = {"epoch":30, "batch_size":batch_size,
+            "regularisation_schedule":reg.snapshot(group,reg.DEFAULT,cap)}
+    restarted, rs = _group(batch_size,seed=999,reverse=True,rows=rows)
+    restarted.datasets[1].batch_manager.balance_buckets = True
+    restarted.datasets[1].batch_manager.reindex()
+    mode=reg.prepare(restarted,cap,meta,batch_size)
+    _limit(restarted,cap,mode)
+    assert Counter(_batches(group,shared,31,False,31)) == Counter(
+        _batches(restarted,rs,31,True,999))
