@@ -12,6 +12,7 @@ from fizgig.utils import gpu_backend
 
 def test_explicit_disable(monkeypatch):
     monkeypatch.setenv("FIZGIG_MIOPEN", "0")
+    monkeypatch.setattr(torch.version, "hip", "test", raising=False)
     monkeypatch.setattr(torch.backends.cudnn, "enabled", True)
     gpu_backend.miopen_switch()
     assert torch.backends.cudnn.enabled is False
@@ -43,3 +44,12 @@ def test_windows_launcher_prefers_actual_database_when_present():
     libraries_share = 'MIOPEN_SYSTEM_DB_PATH=!ROCM_SP!\\_rocm_sdk_libraries\\share\\miopen\\db'
     assert launcher.index(bin_fallback) < launcher.index(devel_share) < launcher.index(libraries_share)
     assert 'if /I not "!GPU_ARCH!"=="gfx1100" (' in launcher
+
+
+def test_mistaken_amd_launcher_cannot_disable_cuda_cudnn(monkeypatch):
+    monkeypatch.setenv("FIZGIG_GPU_BACKEND", "rocm")
+    monkeypatch.setenv("FIZGIG_MIOPEN", "0")
+    monkeypatch.setattr(gpu_backend, "is_rocm_build", lambda _: False)
+    monkeypatch.setattr(torch.backends.cudnn, "enabled", True)
+    gpu_backend.miopen_switch()
+    assert torch.backends.cudnn.enabled is True

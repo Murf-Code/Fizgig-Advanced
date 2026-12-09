@@ -204,7 +204,7 @@ jobs:
       - name: Stop/pause lifecycle boundary regression
         run: python -m pytest --durations=10 checks/test_stop_stage_boundary.py checks/test_stop_paused.py -q
       - name: AMD MIOpen opt-in and Windows DB fallback (#389)
-        run: python -m pytest --durations=10 checks/test_rocm_miopen_switch.py -q
+        run: python -m pytest --durations=10 checks/test_rocm_miopen_switch.py checks/test_rocm_device_helpers.py checks/test_rocm_sdpa_masks.py checks/test_rocm_device_pin.py -q
       - name: All browser scripts are served by HTTP routes
         run: node checks/test_web_static_routes.cjs
       - name: Caption Studio tag-query unit checks

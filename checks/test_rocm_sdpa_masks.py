@@ -49,3 +49,14 @@ def test_nvidia_untouched(monkeypatch):
     before = F.scaled_dot_product_attention
     gpu_backend.fix_rocm_sdpa_masks()
     assert F.scaled_dot_product_attention is before
+
+
+def test_rocm_version_marker_installs_mask_fix_without_hip_field(monkeypatch):
+    monkeypatch.setattr(torch.version, "hip", None, raising=False)
+    monkeypatch.setattr(torch.version, "rocm", "test", raising=False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    real = F.scaled_dot_product_attention
+    monkeypatch.setattr(F, "scaled_dot_product_attention", real)
+    gpu_backend.fix_rocm_sdpa_masks()
+    assert F.scaled_dot_product_attention is not real
+    assert F.scaled_dot_product_attention._fizgig_rocm

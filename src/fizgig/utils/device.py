@@ -17,11 +17,16 @@ def fp8_scaled_mm_supported(device: Optional[Union[str, torch.device]] = None) -
     back to the dequantize-to-bf16 path — for them this returns False and the
     fast path is never entered, so training/inference behaves exactly as today.
     """
-    if not torch.cuda.is_available():
+    from fizgig.utils.gpu_backend import is_rocm_build
+    # NVIDIA SM numbering is not a ROCm capability probe. Use the existing
+    # dequantization path on HIP until the scaled-mm implementation is qualified.
+    if is_rocm_build(torch) or not torch.cuda.is_available():
         return False
     if device is not None:
-        dev = torch.device(device) if isinstance(device, str) else device
-        index = dev.index if dev.type == "cuda" else None
+        dev = torch.device(device)
+        if dev.type != "cuda":
+            return False
+        index = dev.index
     else:
         index = None
     try:
@@ -31,11 +36,15 @@ def fp8_scaled_mm_supported(device: Optional[Union[str, torch.device]] = None) -
     return (major, minor) >= (8, 9)
 
 
-def card_free_vram_gb(index: int = 0) -> Optional[float]:
+def card_free_vram_gb(index: Optional[int] = None) -> Optional[float]:
     """Free VRAM on the whole card in GB, as the NVIDIA driver counts it - including what other apps and the desktop
     hold, which this process's own CUDA view can't see on Windows (WDDM virtualizes memory per process). None when
     NVML isn't there. Matched to this process's CUDA device by UUID, so CUDA_VISIBLE_DEVICES is honoured."""
+    from fizgig.utils.gpu_backend import is_rocm_build
+    if is_rocm_build(torch):
+        return None  # NVML is NVIDIA-only, including on mixed-vendor PCs.
     try:
+        index = torch.cuda.current_device() if index is None else index
         import pynvml
         pynvml.nvmlInit()
         uuid = str(torch.cuda.get_device_properties(index).uuid)
@@ -59,7 +68,8 @@ def plannable_free_vram(device: Optional[Union[str, torch.device]] = None) -> fl
     idx = None
     if device is not None:
         idx = torch.device(device).index
-    free_b, total_b = torch.cuda.mem_get_info(idx if idx is not None else 0)
+    idx = torch.cuda.current_device() if idx is None else idx
+    free_b, total_b = torch.cuda.mem_get_info(idx)
     free = free_b / 1e9
     sim = os.environ.get("FIZGIG_SIM_VRAM_GB", "").strip()
     if sim:
@@ -81,10 +91,11 @@ def apply_sim_vram_cap(device: Optional[Union[str, torch.device]] = None):
     if not sim or not torch.cuda.is_available():
         return
     try:
-        idx = torch.device(device).index if device is not None else 0
-        total = torch.cuda.mem_get_info(idx or 0)[1] / 1e9
+        idx = torch.device(device).index if device is not None else None
+        idx = torch.cuda.current_device() if idx is None else idx
+        total = torch.cuda.mem_get_info(idx)[1] / 1e9
         frac = min(1.0, (float(sim) * 0.995) / total)
-        torch.cuda.set_per_process_memory_fraction(frac, idx or 0)
+        torch.cuda.set_per_process_memory_fraction(frac, idx)
         logger.warning(f"[sim] FIZGIG_SIM_VRAM_GB={sim}: allocator capped at "
                        f"{frac * total:.1f} GB — this process behaves like a {sim} GB card.")
     except Exception as exc:
@@ -152,9 +163,9 @@ def synchronize_device(device: Optional[Union[str, torch.device]]):
         device = torch.device(device)
 
     if device.type == "cuda":
-        torch.cuda.synchronize()
+        torch.cuda.synchronize(device)
     elif device.type == "xpu":
-        torch.xpu.synchronize()
+        torch.xpu.synchronize(device)
     elif device.type == "mps":
         torch.mps.synchronize()
 
