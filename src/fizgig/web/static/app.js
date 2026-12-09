@@ -24037,24 +24037,55 @@ function tabRunScroll(name) {
   if (name === "outputs") { S.runsToCurrent = true; return false; }   // loadRuns scrolls once the list is drawn
   return false;
 }
-// Anchor the Samples visit rather than racing the saved-position restoration.
-// Re-align after the gallery read, but never after a different tab visit or user scroll.
+// Anchor the Samples visit while its form/gallery are settling. Layout shifts
+// are not manual scrolls; only actual user input or navigation cancels the anchor.
 function scrollToSamplePreviews(loading) {
+  S._cancelSampleScroll?.();
   const revision=S._tabScrollRevision=(S._tabScrollRevision||0)+1;
-  const pane=document.querySelector(".notebook-pane");
-  const position=()=>[pane?.scrollTop||0,window.scrollY];
-  const valid=()=>revision===S._tabScrollRevision&&activeTab()==="samples";
-  let at=null;
-  const go=()=>{
-    if(!valid())return;
-    if(at&&position().some((p,i)=>Math.abs(p-at[i])>2))return;
-    $("galleryCard")?.scrollIntoView({block:"start",behavior:"instant"});
-    at=position();
+  const controller=new AbortController();
+  let frame=0, settle=0, deadline=0, observer=null;
+  const valid=()=>!controller.signal.aborted&&revision===S._tabScrollRevision&&activeTab()==="samples";
+  const stop=()=>{
+    controller.abort();
+    if(frame)cancelAnimationFrame(frame);
+    clearTimeout(settle);clearTimeout(deadline);
+    observer?.disconnect();
+    if(S._cancelSampleScroll===stop)S._cancelSampleScroll=null;
   };
-  requestAnimationFrame(go);
-  Promise.resolve(loading).catch(()=>{}).then(()=>requestAnimationFrame(()=>requestAnimationFrame(go)));
+  S._cancelSampleScroll=stop;
+  const go=()=>{
+    frame=0;
+    if(!valid()){stop();return;}
+    const card=$("galleryCard"),pane=document.querySelector(".notebook-pane");
+    if(!card)return;
+    if(pane&&pane.scrollHeight>pane.clientHeight&&getComputedStyle(pane).overflowY!=="visible"){
+      // Explicitly target the desktop content pane, not the outer page.
+      pane.scrollTop+=card.getBoundingClientRect().top-pane.getBoundingClientRect().top-pane.clientTop;
+    }else card.scrollIntoView({block:"start",behavior:"auto"});
+  };
+  const schedule=()=>{if(valid()&&!frame)frame=requestAnimationFrame(go);};
+  const opts={capture:true,passive:true,signal:controller.signal};
+  for(const event of ["wheel","touchstart","pointerdown"])window.addEventListener(event,stop,opts);
+  window.addEventListener("keydown",e=>{
+    if(["ArrowUp","ArrowDown","PageUp","PageDown","Home","End"," ","Tab"].includes(e.key))stop();
+  },opts);
+  if(typeof ResizeObserver==="function"){
+    observer=new ResizeObserver(schedule);
+    for(const id of ["samplesForm","galleryCard","tab-samples"]){
+      const node=$(id);if(node)observer.observe(node);
+    }
+  }
+  schedule();
+  deadline=setTimeout(stop,32000);
+  Promise.resolve(loading).catch(()=>{}).then(()=>{
+    if(!valid())return;
+    schedule();
+    // Re-align after asynchronous layout changes, then release the anchor.
+    settle=setTimeout(()=>{if(valid())go();stop();},1200);
+  });
 }
 function restoreTabScroll(name,pane,py,wy) {
+  S._cancelSampleScroll?.();
   const revision=S._tabScrollRevision=(S._tabScrollRevision||0)+1;
   const put=()=>{if(pane)pane.scrollTop=py;window.scrollTo(0,wy);};
   // A delayed retry belongs only to this visit. Leaving and returning to the
@@ -24071,18 +24102,18 @@ function restoreTabScroll(name,pane,py,wy) {
   },250);
   again(10);
 }
-function showTab(name) {
+function showTab(name,{forcePreview=false}={}) {
   if(name!==activeTab())closeChoicePicker({immediate:true});
   if(name!=="captions")S.cap?.studioStatusClose?.();
   if(name!=="prep"&&meDialogVisible()){
     if(meDialogDismissing)return;
-    void meDialogDismiss().then(ok=>{if(ok)showTab(name);});
+    void meDialogDismiss().then(ok=>{if(ok)showTab(name,{forcePreview});});
     return;
   }
   if (name !== "captions" && S.cap?.imageEditing) {
     // Don't hide the canvas while a save or GPU image operation is unfinished.
     if(S.cap.imageClosing)return;
-    captionImageClose().then(ok=>{if(ok)showTab(name);}).catch(e=>{
+    captionImageClose().then(ok=>{if(ok)showTab(name,{forcePreview});}).catch(e=>{
       $("captionImageWorkspaceNote").textContent=e.message;
     });
     return;
@@ -24110,7 +24141,8 @@ function showTab(name) {
     if (b.dataset.tab === name) b.scrollIntoView({block: "nearest", inline: "nearest"});
   });
   document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === "tab-" + name));
-  const previewsOnEntry=name==="samples"&&training();
+  S._cancelSampleScroll?.();
+  const previewsOnEntry=name==="samples"&&(forcePreview||training());
   if (previewsOnEntry) S._tabScrollRevision=(S._tabScrollRevision||0)+1;
   else if (!was || was.id !== "tab-" + name) {
     const [py, wy] = name === "prefs" ? [0, 0] : S.tabScroll["tab-" + name] || [0, 0];   // Preferences: always its top
@@ -25094,10 +25126,9 @@ function wire() {
   $("likClear").addEventListener("click", () => likenessSet([]));
   document.querySelectorAll("#galleryView button").forEach((b) => b.addEventListener("click", () => {
     S.galleryView = b.dataset.view; loadGallery(); }));
-  $("btnViewPreviews").addEventListener("click", async () => {   // the Samples tab, at its previews
+  $("btnViewPreviews").addEventListener("click", () => {   // the Samples tab, at its previews
     S.galleryFor=currentRunName(); S.galleryRun=currentRunName();
-    showTab("samples");
-    if (!training()) scrollToSamplePreviews(loadGallery());
+    showTab("samples",{forcePreview:true});
   });
   $("btnQueue").addEventListener("click", async () => {
     try {
