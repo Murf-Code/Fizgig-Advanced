@@ -549,6 +549,37 @@ try {
     }
   }
 
+  // A dense focus retains the same bearings and all pairwise distances
+  // up to a single scale factor throughout real camera zoom gestures.
+  {
+    const m=Viz.tagbenchModel(Array.from({length:119},(_,i)=>({tags:["anchor","peer_"+i]})));
+    const map=Viz.tagbenchConstellation(m,()=>{},"anchor",{
+      relationsForTag:()=>new Map(m.nodes.filter(n=>n.tag!=="anchor").map(n=>[n.tag,1]))
+    });
+    const root=map.children[1],saved=map.snapshotMap();
+    map.resumeMap({...saved,zoom:3.2,pan:{x:0,y:0}});
+    const coords=()=>new Map(allIn(map).filter(n=>n.attrs["data-tag"]).map(n=>[
+      n.attrs["data-tag"],n.attrs.transform.slice(10,-1).split(" ").map(Number)]));
+    const base=coords(),anchor=base.get("anchor"),initial=map.snapshotMap();
+    const wheel=direction=>root.handlers.wheel({deltaY:direction,clientX:500,clientY:350,
+      target:{closest:()=>null},preventDefault(){}});
+    for(let i=0;i<16;i++){
+      wheel(1);
+      const current=coords(),factor=Viz.focusSpacingFactor(map.snapshotMap().zoom,saved.overviewZoom)/
+        Viz.focusSpacingFactor(initial.zoom,saved.overviewZoom);
+      assert.deepEqual(current.get("anchor"),anchor);
+      for(const [tag,p] of base){
+        const q=current.get(tag);
+        assert.ok(Math.abs(q[0]-anchor[0]-(p[0]-anchor[0])*factor)<1e-8);
+        assert.ok(Math.abs(q[1]-anchor[1]-(p[1]-anchor[1])*factor)<1e-8);
+      }
+    }
+    map.resumeMap(initial);
+    assert.deepEqual([...coords()],[...base]);
+    assert.deepEqual(map.snapshotMap().positions,initial.positions);
+    map.dispose();
+  }
+
   // Dragging on an orb or relationship pans without selecting or opening it.
   {
     const oldRAF=global.requestAnimationFrame,oldCancel=global.cancelAnimationFrame;
