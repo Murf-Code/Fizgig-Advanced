@@ -1,6 +1,7 @@
 // Deterministic, offline caption schedule; no trainer imports.
 export function captionSchedule(input, plan, options={}) {
-  const epochs=options.epochs??8,seed=options.seed??42;
+  const epochs=options.epochs??8,seed=options.seed??42,maxVariants=options.maxVariants??8;
+  if(!Number.isSafeInteger(maxVariants)||maxVariants<1||maxVariants>32)throw Error("maxVariants must be 1–32");
   if(!Number.isSafeInteger(epochs)||epochs<1||epochs>100)throw Error("epochs must be 1–100");
   if(!Number.isSafeInteger(seed)||seed<0||seed>0xffffffff)throw Error("seed must be uint32");
   if(plan.allocated!==plan.additions.length||epochs*plan.allocated>250000)throw Error("schedule exceeds 250,000 entry-epochs");
@@ -42,6 +43,7 @@ export function captionSchedule(input, plan, options={}) {
   const account=(keys,d)=>{for(const k of keys)adjust(counts,k,d);for(const c of hit(keys))adjust(pairs,c.key,d)};
   const feasible=keys=>keys.every(k=>caps.has(k)&&get(counts,k)<caps.get(k))&&hit(keys).every(c=>get(pairs,c.key)<c.cap);
   const previous=entries.map(e=>e.initial);
+  const pools=entries.map(e=>new Set([JSON.stringify(e.initial)]));
   for(const keys of previous){if(!feasible(keys))throw Error("Initial plan exceeds caption ceiling");account(keys,1)}
   const snapshots=[];
   for(let epoch=1;epoch<=epochs;epoch++){
@@ -58,7 +60,7 @@ export function captionSchedule(input, plan, options={}) {
           const keys=e.keys.filter(k=>s.has(k));
           if(keys.length>=e.keys.length||![...e.core].every(k=>s.has(k)))return;
           const key=JSON.stringify(keys);
-          if(key===oldKey||seen.has(key)||!feasible(keys))return;
+          if(key===oldKey||seen.has(key)||!feasible(keys)||(!pools[i].has(key)&&pools[i].size>=maxVariants))return;
           seen.add(key);choices.push({keys,key});
         };
         // Bounded single additions/removals plus swaps (max 16x16).
@@ -71,11 +73,11 @@ export function captionSchedule(input, plan, options={}) {
         choices.sort((a,b)=>score(b)-score(a)||hash(seed+"|"+epoch+"|"+e.id+"|"+a.key)-hash(seed+"|"+epoch+"|"+e.id+"|"+b.key)||cmp(a.key,b.key));
         const next=choices[0]?.keys??old;
         if(!feasible(next))throw Error("No feasible fallback");
-        previous[i]=next;account(next,1);
+        previous[i]=next;pools[i].add(JSON.stringify(next));account(next,1);
         if(JSON.stringify(next)!==oldKey)changed++;
       }
     }
     snapshots.push({epoch,changed,entries:entries.map((e,i)=>variant(e,previous[i])),captionAdded:[...counts].filter(([,v])=>v>0).sort(([a],[b])=>cmp(a,b)),conjunctionAdded:[...pairs].filter(([,v])=>v>0).sort(([a],[b])=>cmp(a,b))});
   }
-  return {schema:"tcr-caption-schedule-v1",mode:"offline-preview-only",seed,epochs,entries:entries.length,snapshots,limitations:["Only extra entries vary; original captions and image identities remain fixed.","Ceilings apply per prepared dataset snapshot, not actual training sampler exposures.","No runtime refresh or caption writes are performed by the schedule."]};
+  return {schema:"tcr-caption-schedule-v1",mode:"offline-preview-only",seed,epochs,maxVariants,entries:entries.length,snapshots,pools:entries.map((e,i)=>({id:e.id,variants:[...pools[i]].map(k=>variant(e,JSON.parse(k)))})),limitations:["Only extra entries vary; original captions and image identities remain fixed.","Ceilings apply per prepared dataset snapshot, not actual training sampler exposures.","No runtime refresh or caption writes are performed by the schedule."]};
 }

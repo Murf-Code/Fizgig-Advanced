@@ -5,6 +5,8 @@ export function planTCR(input, options = {}) {
   const norm=x=>{if(typeof x!=="string"||!x.trim()||/[\r\n,]/.test(x))throw Error("Expected nonempty single tag");return x.trim().toLowerCase().replace(/_/g," ").replace(/\s+/g," ")};
   const integer=(x,name,min,max)=>{if(!Number.isSafeInteger(x)||x<min||x>max)throw Error("Invalid "+name);return x};
   const strength=integer(options.strength??30,"strength",0,100),maxPercent=integer(options.maxExtraPercent??20,"maxExtraPercent",0,100),perSource=integer(options.perSource??2,"perSource",1,10),minSupport=integer(options.minSupport??3,"minSupport",2,100);
+  const scoring=options.scoring??"hybrid",relativeGuard=options.relativeGuard??true;
+  if(!["legacy","cabs","hybrid"].includes(scoring)||typeof relativeGuard!=="boolean")throw Error("Invalid research scoring");
   if(!Array.isArray(input.images))throw Error("images array required");
   // A known duplicate/source family must never straddle training and holdout.
   const splits=new Map();
@@ -39,6 +41,22 @@ export function planTCR(input, options = {}) {
     posts.get(t).add(r.id);groups.get(t).add(r.group);
   }
   const count=t=>posts.get(t)?.size??0,prevalence=t=>n?count(t)/n:0;
+  // SCUMBLE: log-domain geometric/arithmetic mean ratio of imbalance ratios.
+  // The adjusted diagnostic uses distinct source groups and excludes ubiquitous tags;
+  // it is deliberately not the published raw SCUMBLE metric.
+  const maxSupport=Math.max(1,...[...posts.values()].map(x=>x.size));
+  const maxGroups=Math.max(1,...[...groups.values()].map(x=>x.size));
+  const concurrence=(keys,adjusted=false)=>{
+    if(adjusted)keys=keys.filter(t=>prevalence(t)<0.95);
+    if(keys.length<2)return 0;
+    const ratios=keys.map(t=>adjusted?maxGroups/groups.get(t).size:maxSupport/count(t));
+    return Math.max(0,Math.min(1,1-Math.exp(ratios.reduce((a,b)=>a+Math.log(b),0)/ratios.length)/(ratios.reduce((a,b)=>a+b,0)/ratios.length)));
+  };
+  const rawByTag=new Map(),adjustedByTag=new Map();
+  for(const r of rows){
+    r.scumble=concurrence(r.keys);r.adjusted=concurrence(r.keys,true);
+    for(const t of r.keys){rawByTag.set(t,(rawByTag.get(t)??0)+r.scumble);adjustedByTag.set(t,(adjustedByTag.get(t)??0)+r.adjusted)}
+  }
   // Provisional caps, not established learning or safety limits.
   const capFor=k=>{const p=n?k/n:0;return Math.min(budget,Math.max(Math.floor(budget*p),p<0.5?Math.floor(k*(1-p)*0.5):0))};
   const caps=new Map([...posts].map(([t,s])=>[t,capFor(s.size)]));
@@ -108,13 +126,27 @@ export function planTCR(input, options = {}) {
     &&get(explicit,c.target)<targets.get(c.target);
   const score=c=>{
     let gain=0;
-    for(const t of c.keys)if(targets.has(t))gain+=(1-prevalence(t))*Math.max(0,1-get(explicit,t)/targets.get(t));
-    return (gain+0.25*(1-c.cp))/(1+get(source,c.r.group))-0.05*c.keys.reduce((s,t)=>s+prevalence(t),0);
+    for(const t of c.keys)if(targets.has(t)){
+      const rarity=scoring==="legacy"?1-prevalence(t):Math.min(4,Math.sqrt(maxSupport/count(t)));
+      gain+=rarity*Math.max(0,1-get(explicit,t)/targets.get(t));
+    }
+    const context=scoring==="legacy"?0.25*(1-c.cp):0.35*(1-c.cp);
+    const concurrenceBonus=scoring==="hybrid"?0.5*c.r.adjusted:0;
+    return (gain+context+concurrenceBonus)/(1+get(source,c.r.group))-0.05*c.keys.reduce((s,t)=>s+prevalence(t),0);
   };
   // Scores only decrease as exposure rises; lazy heap stores upper bounds.
   const heap=[],better=(a,b)=>a.s>b.s||(a.s===b.s&&a.c.order<b.c.order);
   function push(x){let i=heap.length;heap.push(x);while(i){const p=(i-1)>>1;if(!better(heap[i],heap[p]))break;[heap[i],heap[p]]=[heap[p],heap[i]];i=p}}
   function pop(){const top=heap[0],last=heap.pop();if(heap.length){heap[0]=last;let i=0;for(;;){let j=i*2+1;if(j>=heap.length)break;if(j+1<heap.length&&better(heap[j+1],heap[j]))j++;if(!better(heap[j],heap[i]))break;[heap[i],heap[j]]=[heap[j],heap[i]];i=j}}return top}
+  const dominant=[...posts].filter(([,ids])=>ids.size*2>=n).map(([t,ids])=>[t,ids.size]);
+  const dominantPairs=[...conjunctions.values()].filter(c=>c.baseline*2>=n);
+  // A prefix is admissible only if actual added entries do not raise the prevalence
+  // of any dominant tag/conjunction, in either caption or source-tag proxy counts.
+  // Integer cross-products avoid rounding at equality. A shortfall is acceptable.
+  const safePrefix=k=>!relativeGuard||(
+    dominant.every(([t,b])=>get(explicit,t)*n<=b*k&&get(visual,t)*n<=b*k)&&
+    dominantPairs.every(c=>get(ep,c.key)*n<=c.baseline*k&&get(vp,c.key)*n<=c.baseline*k));
+  let lastSafe=0;
   if(limit)for(const c of candidates)if(feasible(c))push({c,s:score(c)});
   while(selected.length<limit&&heap.length){
     const {c}=pop();if(!feasible(c))continue;
@@ -124,7 +156,19 @@ export function planTCR(input, options = {}) {
     for(const k of c.expPairs)inc(ep,k);for(const k of c.visPairs)inc(vp,k);
     inc(source,c.r.group);
     selected.push({source:c.r.id,group:c.r.group,target:c.target,caption:c.keys.map(t=>c.r.labels.get(t)).join(", "),tags:c.keys,visualProxyTags:c.r.keys,context:c.cohort,contextPrevalence:c.cp,augmentation:{status:"not-qualified",flip:false,materialized:false}});
+    if(safePrefix(selected.length))lastSafe=selected.length;
   }
-  const stats=[...posts].sort(([a],[b])=>cmp(a,b)).map(([tag,ids])=>({tag,baseline:ids.size,distinctGroups:groups.get(tag).size,cap:caps.get(tag),captionAdded:get(explicit,tag),visualProxyAdded:get(visual,tag),beforeFraction:prevalence(tag),afterCaptionFraction:(ids.size+get(explicit,tag))/(n+selected.length),afterVisualProxyFraction:(ids.size+get(visual,tag))/(n+selected.length)}));
-  return {schema:"tcr-pretraining-plan-v1",mode:"plan-only",options:{strength,maxExtraPercent:maxPercent,perSource,minSupport},baseline:n,maximumBudget:budget,requested:limit,allocated:selected.length,unused:limit-selected.length,candidateCount:candidates.length,eligibleSources:rows.filter(r=>r.eligible&&r.optional.size).length,targets:[...targets.keys()].sort(cmp),additions:selected,tags:stats,conjunctions:[...conjunctions.values()].sort((a,b)=>cmp(a.key,b.key)).map(x=>({...x,captionAdded:get(ep,x.key),visualProxyAdded:get(vp,x.key)})),sourceCounts:[...source].sort(([a],[b])=>cmp(a,b)),limitations:["Counts are per prepared entry, not trainer sampling or learned weights.","Visual exposure is a proxy from reviewed source tags, not measured pixels.","Only reviewed optional tags may be omitted; only explicitly eligible sources may be repeated.","Only supplied and candidate-context conjunctions are tracked.","No image operations or export; flips disabled pending qualified text detection and review.","All ceilings and rarity rules are provisional CPU research settings."]};
+  const beforeGuard=selected.length;
+  // Roll back to the longest feasible prefix. Prefix semantics retain monotonic strength,
+  // although a feasible non-prefix solution could exist (not a global optimum).
+  while(selected.length>lastSafe){
+    const a=selected.pop();
+    for(const t of a.tags)explicit.set(t,get(explicit,t)-1);
+    for(const t of a.visualProxyTags)visual.set(t,get(visual,t)-1);
+    for(const k of present(a.tags))ep.set(k,get(ep,k)-1);
+    for(const k of present(a.visualProxyTags))vp.set(k,get(vp,k)-1);
+    source.set(a.group,get(source,a.group)-1);
+  }
+  const stats=[...posts].sort(([a],[b])=>cmp(a,b)).map(([tag,ids])=>({tag,baseline:ids.size,distinctGroups:groups.get(tag).size,cap:relativeGuard&&ids.size*2>=n?Math.min(caps.get(tag),Math.floor(ids.size*selected.length/n)):caps.get(tag),rawScumble:rawByTag.get(tag)/ids.size,adjustedConcurrence:adjustedByTag.get(tag)/ids.size,captionAdded:get(explicit,tag),visualProxyAdded:get(visual,tag),beforeFraction:prevalence(tag),afterCaptionFraction:(ids.size+get(explicit,tag))/(n+selected.length),afterVisualProxyFraction:(ids.size+get(visual,tag))/(n+selected.length)}));
+  return {schema:"tcr-pretraining-plan-v1",mode:"plan-only",options:{strength,maxExtraPercent:maxPercent,perSource,minSupport,scoring,relativeGuard},diagnostics:{beforeGuard,guardRemoved:beforeGuard-selected.length,meanScumble:n?rows.reduce((a,r)=>a+r.scumble,0)/n:0,meanAdjustedConcurrence:n?rows.reduce((a,r)=>a+r.adjusted,0)/n:0},baseline:n,maximumBudget:budget,requested:limit,allocated:selected.length,unused:limit-selected.length,candidateCount:candidates.length,eligibleSources:rows.filter(r=>r.eligible&&r.optional.size).length,targets:[...targets.keys()].sort(cmp),additions:selected,tags:stats,conjunctions:[...conjunctions.values()].sort((a,b)=>cmp(a.key,b.key)).map(x=>({...x,cap:relativeGuard&&x.baseline*2>=n?Math.min(x.cap,Math.floor(x.baseline*selected.length/n)):x.cap,captionAdded:get(ep,x.key),visualProxyAdded:get(vp,x.key)})),sourceCounts:[...source].filter(([,n])=>n>0).sort(([a],[b])=>cmp(a,b)),limitations:["Counts are per prepared entry, not trainer sampling or learned weights.","Visual exposure is a proxy from reviewed source tags, not measured pixels.","Only reviewed optional tags may be omitted; only explicitly eligible sources may be repeated.","Only supplied and candidate-context conjunctions are tracked.","No image operations or export; flips disabled pending qualified text detection and review.","All ceilings and rarity rules are provisional CPU research settings."]};
 }
