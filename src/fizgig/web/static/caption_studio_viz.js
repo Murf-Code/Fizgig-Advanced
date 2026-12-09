@@ -955,6 +955,44 @@ const CaptionStudioViz = (() => {
     }
     return rows;
   }
+  // Each visible orb has an independent deadline, while the map owns only
+  // one pending timeout. Hidden or removed covers never accumulate catch-up work.
+  function coverSlideClock(advance,now=()=>performance.now(),random=()=>Math.random()){
+    const due=new Map();
+    let timer=null,timerAt=Infinity;
+    const delay=()=>1200+Math.floor(random()*1601); // 1.2–2.8 s, mean 2 s
+    function cancel(){
+      if(timer!==null)clearTimeout(timer);
+      timer=null;timerAt=Infinity;
+    }
+    function stop(){cancel();due.clear();}
+    function schedule(){
+      let next=Infinity;
+      for(const deadline of due.values())next=Math.min(next,deadline);
+      if(next===timerAt)return;
+      cancel();
+      if(!Number.isFinite(next))return;
+      timerAt=next;
+      timer=setTimeout(()=>{
+        timer=null;timerAt=Infinity;
+        const time=now();
+        for(const [tag,deadline] of due){
+          if(deadline>time)continue;
+          due.set(tag,time+delay());
+          advance(tag);
+        }
+        schedule();
+      },Math.max(1,Math.ceil(next-now())));
+    }
+    function sync(tags){
+      const active=new Set(tags);
+      for(const tag of due.keys())if(!active.has(tag))due.delete(tag);
+      const time=now();
+      for(const tag of active)if(!due.has(tag))due.set(tag,time+delay());
+      schedule();
+    }
+    return {sync,stop};
+  }
   function coverZoomLevels(overview){
     const start=Math.max(1.1,Math.min(2.2,overview*1.45));
     return {start,end:Math.min(3.2,Math.max(start+.6,overview*2))};
@@ -1050,7 +1088,7 @@ const CaptionStudioViz = (() => {
     let closingWheel=null;
     const temporaryTags=new Set(),focusEdges=new Map();
     const focusedTags=new Set();
-    let typeScale=1,packed=false,coverTimer=null;
+    let typeScale=1,packed=false;
     const activeCovers=new Set();
     const atlas=model.atlas||constellationAtlas(model.nodes,model.all,model.edges);
     let lossData=null,lossEnabled=false,lossPending=false,qualityEnabled=false;
@@ -1529,32 +1567,22 @@ const CaptionStudioViz = (() => {
         "font-size":font*.74,"font-weight":550},v.coverText);
       sub.textContent=count;
     }
-    function stopCoverTimer(){
-      if(coverTimer!==null)clearInterval(coverTimer);
-      coverTimer=null;
+    function coversVisible(){
+      return !disposed&&!packed&&!collection&&stage.isConnected&&!document.hidden&&
+        (typeof stage.getClientRects!=="function"||stage.getClientRects().length>0)&&!reduced();
     }
+    const coverClock=coverSlideClock(tag=>{
+      if(!coversVisible()){stopCoverTimer();return;}
+      const v=visual.get(tag),count=options.coverCountForTag?.(tag);
+      if(!activeCovers.has(tag)||!v?.cover||!(count>1)){syncCoverTimer();return;}
+      v.coverFrame=((v.coverFrame||0)+1)%count;
+      const src=options.coverForTag(tag,v.coverFrame,v.coverSize||128);
+      if(src&&src!==v.coverSrc){v.cover.setAttribute("href",src);v.coverSrc=src;}
+    });
+    function stopCoverTimer(){coverClock.stop();}
     function syncCoverTimer(){
-      const visible=!disposed&&!packed&&!collection&&stage.isConnected&&!document.hidden&&
-        (typeof stage.getClientRects!=="function"||stage.getClientRects().length>0);
-      if(!visible||!options.coverCountForTag||reduced()||
-        ![...activeCovers].some(tag=>options.coverCountForTag(tag)>1)){
-        stopCoverTimer();return;
-      }
-      if(coverTimer!==null)return;
-      // One timer for visible covers only, no graph redraw or relayout.
-      coverTimer=setInterval(()=>{
-        if(disposed||packed||collection||!stage.isConnected||document.hidden||
-          (typeof stage.getClientRects==="function"&&!stage.getClientRects().length)||reduced()){
-          stopCoverTimer();return;
-        }
-        for(const tag of activeCovers){
-          const v=visual.get(tag),count=options.coverCountForTag(tag);
-          if(!v?.cover||count<2)continue;
-          v.coverFrame=((v.coverFrame||0)+1)%count;
-          const src=options.coverForTag(tag,v.coverFrame,v.coverSize||128);
-          if(src&&src!==v.coverSrc){v.cover.setAttribute("href",src);v.coverSrc=src;}
-        }
-      },2000);
+      if(!coversVisible()||!options.coverCountForTag){stopCoverTimer();return;}
+      coverClock.sync([...activeCovers].filter(tag=>visual.get(tag)?.cover&&options.coverCountForTag(tag)>1));
     }
     const visibilityChanged=()=>syncCoverTimer();
     document.addEventListener?.("visibilitychange",visibilityChanged);
@@ -2163,7 +2191,7 @@ const CaptionStudioViz = (() => {
     return stage;
   }
 
-  return Object.freeze({buildGraph,waterfall,constellation,colorForTag,setTagbenchPalette,tagbenchModel,tagbenchWaterfall,tagbenchConstellation,waterfallScale,waterfallColumns,constellationPrefs,elasticOffset,constellationAtlas,summarizeAtlasLoss,lossTone,captionWarnings,tagDirection,tagArrow,auraDensity,auraCache,auraPaintAlpha,mergeAuraFields,coverZoomLevels,coverZoomOpacity,countRadius,communityEnvelope,overviewBlend,coverResolution,coverLabelLines});
+  return Object.freeze({buildGraph,waterfall,constellation,colorForTag,setTagbenchPalette,tagbenchModel,tagbenchWaterfall,tagbenchConstellation,waterfallScale,waterfallColumns,constellationPrefs,elasticOffset,constellationAtlas,summarizeAtlasLoss,lossTone,captionWarnings,tagDirection,tagArrow,auraDensity,auraCache,auraPaintAlpha,mergeAuraFields,coverZoomLevels,coverZoomOpacity,countRadius,communityEnvelope,overviewBlend,coverResolution,coverLabelLines,coverSlideClock});
 })();
 // A classic WebWorker can import this existing pure graph implementation
 // without maintaining a second constellation algorithm.
