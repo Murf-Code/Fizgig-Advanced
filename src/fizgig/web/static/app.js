@@ -15721,8 +15721,30 @@ function refStrength(t) { const x = Number(String(t).trim()); return String(t).t
 // a seed box: its number (0 is a seed too), 42 when it holds none
 function seedOf(id) { const n = parseInt($(id).value, 10); return Number.isFinite(n) ? n : 42; }
 
+// All blocks +/-: the same grid as the sliders, leaving locks, donor
+// strengths, and the primary enable state alone (upstream Fizgig #441).
+function studioNudgeBlocks(blocks, locks, touched, step, min, max) {
+  let changed = false;
+  for (const [id, b] of Object.entries(blocks)) {
+    const current = Number(b.ps);
+    if (locks.has(id) || (touched && !touched.has(id)) || !Number.isFinite(current)) continue;
+    const next = Math.max(min, Math.min(max, Math.round((current + step) * 20) / 20)) || 0;
+    if (next !== current) { b.ps = next; changed = true; }
+  }
+  return changed;
+}
 function studioBulk(kind) {
   const L = S.st.layout;
+  if (kind === "up" || kind === "down") {
+    if (!L) return;
+    const frank = studioFrankAsked();
+    const touched = S.st.ready ? S.st.primaryBlocks : null;
+    if (studioNudgeBlocks(S.st.blocks, S.st.locks, touched, kind === "up" ? 0.05 : -0.05,
+                          frank ? 0 : -3, frank ? 1 : 3)) {
+      studioSync(); studioCommit(); studioSchedule(); stRemember();
+    }
+    return;
+  }
   // Min / Max as the desktop reads them: within the sliders' -3..3, a box that isn't a number its default, in order
   const bound = (id, d) => { const t = $(id).value.trim(), x = Number(t);
     return t === "" || !isFinite(x) ? d : Math.max(studioFrankAsked() ? 0 : -3,

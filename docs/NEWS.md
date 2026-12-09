@@ -2,6 +2,8 @@
 
 ## Fizgig Advanced development (unreleased)
 
+**Studio: All blocks + / −.** Nudge all unlocked, applicable primary strengths by 0.05 with one undo step. The donor and each block’s enabled/disabled setting stay as they are. Adapted from Peter Neill ([@shootthesound](https://github.com/shootthesound)) in [upstream Fizgig](https://github.com/shootthesound/Fizgig/commit/8ae69af2), with thanks to [DarkAlchy for #441](https://github.com/shootthesound/Fizgig/issues/441).
+
 **Fixed seeds for individual Samples prompts.** End one or more prompt lines with `--seed 77` to reuse that seed in every training preview round. Unmarked lines still follow the normal Seed setting. Use the same seed on a with-trigger and without-trigger pair to compare them. Adapted from Peter Neill ([@shootthesound](https://github.com/shootthesound)) in [upstream Fizgig](https://github.com/shootthesound/Fizgig/commit/9a996539), with thanks to [NiceDragon8066 for #420](https://github.com/shootthesound/Fizgig/issues/420).
 
 **Optional compact Studio exports.** Use **Compact eligible epoch and LoRA mixes** when saving. This can reduce rank and file size while targeting at least 99.9% retained weight-update energy before export rounding. Leave it off to keep the existing exact export. Adapted from Peter Neill ([@shootthesound](https://github.com/shootthesound)) in [upstream Fizgig](https://github.com/shootthesound/Fizgig/commit/f7f0bc41), with thanks to [CognitiveDiffusion for #411](https://github.com/shootthesound/Fizgig/issues/411).
