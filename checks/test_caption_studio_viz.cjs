@@ -481,7 +481,8 @@ try {
   assert.deepEqual(outerDiscs.map(n=>n.x),[0,300,350]);
   // Spacing grows smoothly at lower zooms, independently of cover opacity.
   for(const overview of [.2,.6,1,1.6]){
-    const close=Viz.coverZoomLevels(overview).end;
+    const previousStart=Math.max(1.1,Math.min(2.2,overview*1.45));
+    const close=Math.min(3.2,Math.max(previousStart+.6,overview*2));
     assert.equal(Viz.focusSpacingFactor(close,overview),1);
     assert.ok(Viz.focusSpacingFactor(overview,overview)>1);
     let last=1;
@@ -817,10 +818,10 @@ assert.equal(Viz.coverZoomOpacity(5,1),1);
 for(const fit of [.2,.35,.7,1,1.6]){
   const prior=Math.max(1.1,Math.min(2.2,fit*1.45));
   const next=Viz.coverZoomLevels(fit);
-  assert.ok(Math.abs(next.start-fit-.6*(prior-fit))<1e-9);
-  assert.equal(next.end,Math.min(3.2,Math.max(prior+.6,fit*2)));
+  assert.equal(next.start,fit);
+  assert.ok(Math.abs(next.end-fit-.6*(prior-fit))<1e-9);
   assert.equal(Viz.coverZoomOpacity(fit,fit),0);
-  assert.ok(Viz.coverZoomOpacity(prior,fit)>0);
+  assert.equal(Viz.coverZoomOpacity(fit+.6*(prior-fit),fit),1);
   assert.equal(Viz.coverZoomOpacity(next.end,fit),1);
 }
 console.log("Consistent zoom-gated image previews and opacity fade passed");

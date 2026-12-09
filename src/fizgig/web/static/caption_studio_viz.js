@@ -936,7 +936,10 @@ const CaptionStudioViz = (() => {
   // Independent of thumbnail visibility: open up the focused neighborhood
   // as more of it enters view. The multiplier is bounded and continuous.
   function focusSpacingFactor(zoom,overview){
-    const close=coverZoomLevels(overview).end,wide=Math.min(close*.8,Math.max(.001,overview*.65));
+    // Keep focus spacing independent of the earlier thumbnail fade.
+    const previousStart=Math.max(1.1,Math.min(2.2,overview*1.45));
+    const close=Math.min(3.2,Math.max(previousStart+.6,overview*2));
+    const wide=Math.min(close*.8,Math.max(.001,overview*.65));
     const t=Math.max(0,Math.min(1,(close-zoom)/(close-wide)));
     return 1+.6*t*t*(3-2*t);
   }
@@ -1062,10 +1065,9 @@ const CaptionStudioViz = (() => {
   }
   function coverZoomLevels(overview){
     const previousStart=Math.max(1.1,Math.min(2.2,overview*1.45));
-    // Start the crossfade 40% sooner from the fitted overview, without
-    // changing its full-opacity endpoint or the focus-spacing curve.
-    const start=overview+.6*(previousStart-overview);
-    return {start,end:Math.min(3.2,Math.max(previousStart+.6,overview*2))};
+    // Fade immediately after leaving the fitted overview, reaching full
+    // opacity at the previous crossfade's starting zoom.
+    return {start:overview,end:overview+.6*(previousStart-overview)};
   }
   function coverZoomOpacity(zoom,overview){
     const {start,end}=coverZoomLevels(overview);
