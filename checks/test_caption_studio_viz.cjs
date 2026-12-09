@@ -658,6 +658,25 @@ try {
     assert.equal(root.children[root.children.length-1],caption);
     assert.equal(caption.attrs.visibility,"visible");
     assert.equal(caption.children[1].children[0].textContent,"2");
+    const readCenter=()=>caption.attrs.transform.slice(10,-1).split(" ").map(Number);
+    const beforeCursor=caption.attrs.transform;
+    orb.handlers.pointermove({clientX:480,clientY:330});
+    assert.notEqual(caption.attrs.transform,beforeCursor);
+    const firstCenter=readCenter(),box=caption.children[0],hw=Number(box.attrs.width)/2,hh=Number(box.attrs.height)/2;
+    assert.ok(firstCenter[0]-hw>=480+14-1e-8);
+    assert.ok(firstCenter[1]-hh>=330+14-1e-8);
+    let movementWrites=[];
+    for(const node of [line,otherLine,...glow.children]){
+      const original=node.setAttribute;
+      node.setAttribute=function(...args){movementWrites.push(args);return original.apply(this,args);};
+    }
+    orb.handlers.pointermove({clientX:500,clientY:350});
+    assert.deepEqual(readCenter(),firstCenter.map(n=>n+20));
+    assert.equal(movementWrites.length,0);
+    orb.handlers.pointermove({clientX:620,clientY:430});
+    const corner=readCenter();
+    assert.ok(corner[0]+hw<=625&&corner[1]+hh<=437.5);
+    assert.ok(corner[0]+hw<=620-14+1e-8||corner[1]+hh<=430-14+1e-8);
     let repeatedWrites=0;
     for(const node of allIn(map)){
       const original=node.setAttribute;
@@ -700,6 +719,12 @@ try {
   // True circle area, not just center position, controls off-screen tags.
   {
     const bounds={left:0,top:0,right:100,bottom:100};
+    for(const x of [0,5,50,95,100])for(const y of [0,5,50,95,100]){
+      const p=Viz.cursorCaptionPosition({x,y},bounds,30,16,8,2);
+      assert.ok(p&&p.x>=17&&p.x<=83&&p.y>=10&&p.y<=90);
+      assert.ok(Math.abs(p.x-x)>=23-1e-8||Math.abs(p.y-y)>=16-1e-8);
+    }
+    assert.equal(Viz.cursorCaptionPosition({x:50,y:50},bounds,100,16,8,2),null);
     assert.equal(Viz.orbOutsideFraction({x:50,y:50},10,bounds),0);
     assert.equal(Viz.orbOutsideFraction({x:0,y:50},10,bounds),.5);
     assert.equal(Viz.orbOutsideFraction({x:-20,y:50},10,bounds),1);

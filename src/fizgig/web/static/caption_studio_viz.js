@@ -400,6 +400,26 @@ const CaptionStudioViz = (() => {
     }
     return Math.max(0,Math.min(1,1-area/(Math.PI*r*r)));
   }
+  function cursorCaptionPosition(p,b,width,height,gap,pad){
+    if(!p||!Number.isFinite(p.x)||!Number.isFinite(p.y)||
+      width+2*pad>b.right-b.left||height+2*pad>b.bottom-b.top)return null;
+    const hw=width/2,hh=height/2;
+    const clamp=(n,lo,hi)=>Math.max(lo,Math.min(hi,n));
+    const fits=q=>q.x-hw>=b.left+pad&&q.x+hw<=b.right-pad&&q.y-hh>=b.top+pad&&q.y+hh<=b.bottom-pad;
+    // Prefer below-right; flip at viewport boundaries. The badge never
+    // takes pointer events, and its offset stays in screen pixels.
+    const candidates=[
+      {x:p.x+gap+hw,y:p.y+gap+hh},{x:p.x-gap-hw,y:p.y+gap+hh},
+      {x:p.x+gap+hw,y:p.y-gap-hh},{x:p.x-gap-hw,y:p.y-gap-hh}
+    ];
+    const direct=candidates.find(fits);
+    if(direct)return direct;
+    for(const q of candidates){
+      const c={x:clamp(q.x,b.left+hw+pad,b.right-hw-pad),y:clamp(q.y,b.top+hh+pad,b.bottom-hh-pad)};
+      if(Math.abs(c.x-p.x)>=hw+gap-1e-9||Math.abs(c.y-p.y)>=hh+gap-1e-9)return c;
+    }
+    return null;
+  }
   function edgeCaptionPosition(route,b,discs,width,height,pad){
     if(!route||width+2*pad>b.right-b.left||height+2*pad>b.bottom-b.top)return null;
     const halfW=width/2,halfH=height/2;
@@ -1439,7 +1459,7 @@ const CaptionStudioViz = (() => {
     const wheelPause=180,wheelExitDistance=40;
     let closingWheel=null;
     const temporaryTags=new Set(),focusEdges=new Map(),edgeHoles=new Map();
-    let hoveredPeer=null,focusedPeer=null,linkedHighlight=null;
+    let hoveredPeer=null,focusedPeer=null,linkedHighlight=null,hoverCursor=null;
     const hoverOwners=new WeakMap();
     // A single reusable glow, painted with ordinary SVG strokes instead
     // of a GPU filter inside the full-viewport connection mask.
@@ -1786,10 +1806,20 @@ const CaptionStudioViz = (() => {
       const chars=Array.from(tag),name=offscreen?(chars.length>maxChars?chars.slice(0,maxChars-1).join("")+"…":tag):"";
       const suffix=name?" · "+name:"";
       const width=(Array.from(count+suffix).length*.8+1)*font+2*pad,height=font*1.35+2*pad;
-      const discs=[...focusedTags].map(tag=>{
-        const node=at.get(tag);return {...position(node),r:radius(node)+11/zoom};
-      });
-      const spot=edgeCaptionPosition(edge.route,bounds,discs,width,height,pad);
+      let spot=null;
+      if(tag===hoveredPeer&&hoverCursor){
+        // Reproject the last client coordinate after camera movement.
+        const cursor=point(hoverCursor);
+        spot=cursorCaptionPosition(cursor,bounds,width,height,14/scalePixels(),pad);
+      }
+      if(!spot){
+        // Keyboard inspection and pinned relationships retain the
+        // existing unobstructed route-relative placement.
+        const discs=[...focusedTags].map(tag=>{
+          const node=at.get(tag);return {...position(node),r:radius(node)+11/zoom};
+        });
+        spot=edgeCaptionPosition(edge.route,bounds,discs,width,height,pad);
+      }
       if(!spot){paintAttr(captionOverlay,"visibility","hidden");return;}
       if(captionCount.textContent!==count)captionCount.textContent=count;
       if(captionTag.textContent!==suffix)captionTag.textContent=suffix;
@@ -1835,16 +1865,30 @@ const CaptionStudioViz = (() => {
       }
       return null;
     }
-    function setHoverPeer(tag,keyboard=false){
+    function rememberHoverCursor(e){
+      if(!Number.isFinite(e?.clientX)||!Number.isFinite(e?.clientY))return false;
+      if(hoverCursor?.clientX===e.clientX&&hoverCursor?.clientY===e.clientY)return false;
+      hoverCursor={clientX:e.clientX,clientY:e.clientY};
+      return true;
+    }
+    function setHoverPeer(tag,keyboard=false,event=null){
       const peer=focusEdges.has(tag)?tag:null;
       if(keyboard){if(focusedPeer===peer)return;focusedPeer=peer;}
-      else{if(hoveredPeer===peer)return;hoveredPeer=peer;}
+      else{
+        const moved=peer&&rememberHoverCursor(event);
+        if(!peer)hoverCursor=null;
+        if(hoveredPeer===peer){if(moved)paintEdgeCaption(peer);return;}
+        hoveredPeer=peer;
+      }
       paintFocusEdges();
     }
     function bindEdgeHover(el,tag){
       hoverOwners.set(el,tag);
-      el.addEventListener("pointerenter",()=>setHoverPeer(tag));
-      el.addEventListener("pointerleave",e=>{if(hoveredPeer===tag)setHoverPeer(hoverPeerFor(e?.relatedTarget));});
+      el.addEventListener("pointerenter",e=>setHoverPeer(tag,false,e));
+      el.addEventListener("pointerleave",e=>{if(hoveredPeer===tag)setHoverPeer(hoverPeerFor(e?.relatedTarget),false,e);});
+      el.addEventListener("pointermove",e=>{
+        if(hoveredPeer===tag&&rememberHoverCursor(e)&&!drag)paintEdgeCaption(tag);
+      });
       el.addEventListener("focusin",()=>setHoverPeer(tag,true));
       el.addEventListener("focusout",e=>{if(focusedPeer===tag&&!el.contains(e.relatedTarget))setHoverPeer(hoverPeerFor(e.relatedTarget),true);});
     }
@@ -2435,7 +2479,7 @@ const CaptionStudioViz = (() => {
     }
     function layoutNeighborhood(){
       focusedTags.clear();focusEdges.clear();edgeLayer.replaceChildren();
-      edgeHoles.clear();maskHoles.replaceChildren();hoveredPeer=null;focusedPeer=null;
+      edgeHoles.clear();maskHoles.replaceChildren();hoveredPeer=null;focusedPeer=null;hoverCursor=null;
       paintAttr(visual.get(linkedHighlight)?.linkedRing,"opacity",0);linkedHighlight=null;
       paintAttr(edgeGlow,"visibility","hidden");
       paintAttr(captionOverlay,"visibility","hidden");
@@ -2663,7 +2707,10 @@ const CaptionStudioViz = (() => {
         wake();
       }else{
         const scale=scalePixels();pan={x:drag.px-dx/scale,y:drag.py-dy/scale};view();drawStrands();placeLabels();
-        if(focusEdges.size)paintEdgeCaption(hoveredPeer||focusedPeer||activePair);
+        if(focusEdges.size){
+          if(hoveredPeer)rememberHoverCursor(e);
+          paintEdgeCaption(hoveredPeer||focusedPeer||activePair);
+        }
       }
     });
     function release(e,cancel=false){
@@ -2827,7 +2874,7 @@ const CaptionStudioViz = (() => {
     return stage;
   }
 
-  return Object.freeze({buildGraph,waterfall,constellation,colorForTag,setTagbenchPalette,tagbenchModel,tagbenchWaterfall,tagbenchConstellation,waterfallScale,waterfallColumns,constellationPrefs,elasticOffset,constellationAtlas,summarizeAtlasLoss,lossTone,captionWarnings,tagDirection,tagArrow,tagHueKey,bundledEdgeRoute,orbOutsideFraction,edgeCaptionPosition,routeArrow,focusedLineStyle,auraDensity,auraCache,auraPaintAlpha,mergeAuraFields,coverZoomLevels,coverZoomOpacity,nebulaStyle,nebulaFocusPoint,countRadius,communityEnvelope,overviewBlend,coverResolution,coverLabelLines,coverSlideClock,scopedCoverSamples,focusSpacingFactor,focusSpreadOffset,separateFocusPeers,focusLayoutOffsets,scaleFocusLayout,focusSpreadSpring});
+  return Object.freeze({buildGraph,waterfall,constellation,colorForTag,setTagbenchPalette,tagbenchModel,tagbenchWaterfall,tagbenchConstellation,waterfallScale,waterfallColumns,constellationPrefs,elasticOffset,constellationAtlas,summarizeAtlasLoss,lossTone,captionWarnings,tagDirection,tagArrow,tagHueKey,bundledEdgeRoute,orbOutsideFraction,cursorCaptionPosition,edgeCaptionPosition,routeArrow,focusedLineStyle,auraDensity,auraCache,auraPaintAlpha,mergeAuraFields,coverZoomLevels,coverZoomOpacity,nebulaStyle,nebulaFocusPoint,countRadius,communityEnvelope,overviewBlend,coverResolution,coverLabelLines,coverSlideClock,scopedCoverSamples,focusSpacingFactor,focusSpreadOffset,separateFocusPeers,focusLayoutOffsets,scaleFocusLayout,focusSpreadSpring});
 })();
 // A classic WebWorker can import this existing pure graph implementation
 // without maintaining a second constellation algorithm.
