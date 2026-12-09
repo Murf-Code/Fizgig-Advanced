@@ -78,6 +78,7 @@ jobs:
             server=""
           }
           trap cleanup EXIT
+          failed=0
           for revision in baseline candidate; do
             if [[ "$revision" == baseline ]]; then checkout="$root/audit-baseline"; else checkout="$root"; fi
             for variant in fixed rotating graph-only preview-only; do
@@ -87,10 +88,14 @@ jobs:
               server=$!
               curl -fsS --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:18947/ >/dev/null
               cd "$root"
-              FIZGIG_STRESS_VARIANT="$variant" FIZGIG_STRESS_OUTPUT="$root/profiles/$revision-$variant.json" node checks/profile_desktop_renderer.cjs
+              if ! FIZGIG_STRESS_VARIANT="$variant" FIZGIG_STRESS_OUTPUT="$root/profiles/$revision-$variant.json" node checks/profile_desktop_renderer.cjs; then
+                echo "::error::Profile failed: $revision/$variant (retaining results and continuing)"
+                failed=1
+              fi
               cleanup
             done
           done
+          exit "$failed"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
