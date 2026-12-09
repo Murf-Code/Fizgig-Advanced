@@ -19,8 +19,10 @@ from PIL import Image
 from fizgig.utils.upright import open_upright, upright_size
 
 from fizgig.dataset.masks import is_mask_file
+from fizgig.dataset.picture_formats import training_extensions
 
-IMAGE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp', '.tiff', '.tif', '.avif'}
+# Prep also accepts conversion-only inputs; keep them out of training.
+IMAGE_EXTENSIONS = set(training_extensions()) | {".gif", ".tiff", ".tif"}
 LOOK_EXTS = ('.png', '.jpg', '.jpeg', '.webp', '.bmp')
 MODES = ("Auto Prep (Face Crops)", "Resize Only", "Face Crop Only", "Detail Crops (Style)")
 FACE_MODES = ("Auto Prep (Face Crops)", "Face Crop Only")
@@ -280,17 +282,15 @@ def atomic_png_save(img, output_path):
 
 def source_stats(folder, max_sample=40):
     """(image count, median area, median size) of the folder's top-level images, from headers only (cheap)."""
-    exts = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
     try:
-        files = [os.path.join(folder, f) for f in os.listdir(folder) if os.path.splitext(f)[1].lower() in exts
-                 and not is_mask_file(f)]
+        files = image_files(folder)
     except OSError:
         return 0, None, None
     sizes = []
     for p in files[:max_sample]:
         try:
             with Image.open(p) as im:
-                sizes.append(upright_size(im))
+                sizes.append(upright_size(im, p))
         except Exception:
             pass
     if not sizes:

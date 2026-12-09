@@ -72,3 +72,58 @@ def test_missing_configured_turbo_preview_is_reported(tmp_path):
     assert not any("file is missing" in p and missing in p for p in problems(missing, False))
     assert not any("file is missing" in p and speed.name in p for p in problems(""))
     assert missing in form.state(desc, values, speed_missing=missing)["notes"]["TURBO_MISSING"]
+
+
+def test_mixed_case_training_extensions_and_literal_stems(tmp_path):
+    from fizgig.dataset.image_dataset import glob_images
+    from fizgig.web import captions
+
+    names = ["plain.JpG", "bracket[1].AvIf", "mixed.PnG", "upper.WEBP"]
+    for name in names + ["mixed-masklabel.PnG", ".hidden.JPG", "movie.Mp4", "other.TiF"]:
+        (tmp_path / name).touch()
+    (tmp_path / "directory.JpG").mkdir()
+    for name in names:
+        (tmp_path / (os.path.splitext(name)[0] + ".txt")).touch()
+    assert glob_images(str(tmp_path), caption_extension=".txt") == sorted(str(tmp_path / n) for n in names)
+    assert glob_images(str(tmp_path)) == sorted(str(tmp_path / n) for n in names)
+    assert glob_images(str(tmp_path), base="bracket[1]") == [str(tmp_path / "bracket[1].AvIf")]
+    assert glob_images(str(tmp_path), base="missing") == []
+    assert glob_images(str(tmp_path), extra_extensions=(".mp4",)) == sorted(
+        str(tmp_path / n) for n in names + ["movie.Mp4"])
+    resized = tmp_path / "resized"
+    resized.mkdir()
+    (resized / "mixed.png").touch()
+    assert str(tmp_path / "mixed.PnG") not in glob_images(str(tmp_path))
+    assert set(os.path.basename(p) for p in captions.media_files(str(tmp_path), clips=False)) >= set(names)
+
+
+def test_prep_stats_include_all_conversion_inputs(tmp_path):
+    for name in ("a.AvIf", "b.GiF", "c.TiF", "d.PnG"):
+        Image.new("RGB", (64, 48), (100, 120, 140)).save(tmp_path / name)
+    (tmp_path / "e.jpg").mkdir()
+    Image.new("L", (64, 48), 255).save(tmp_path / "d-masklabel.png")
+    assert len(prep.image_files(str(tmp_path))) == 4
+    assert prep.source_stats(str(tmp_path)) == (4, 64 * 48, (64, 48))
+    assert set(training_extensions()) <= prep.IMAGE_EXTENSIONS
+
+
+def test_write_all_captions_uses_training_formats(tmp_path, monkeypatch):
+    from fizgig.web import server
+    from fizgig.web import caption_review
+
+    monkeypatch.setattr(server, "append_log", lambda *_: None)
+    monkeypatch.setattr(caption_review, "is_caption_locked", lambda *_: False)
+    stems = []
+    for i, ext in enumerate(training_extensions()):
+        stem = f"photo_{i}"
+        stems.append(stem)
+        (tmp_path / (stem + ext)).touch()
+    (tmp_path / "other.gif").touch()
+    (tmp_path / "not_a_photo.jpg").mkdir()
+    (tmp_path / "photo_0-masklabel.png").touch()
+    result = server.write_all_captions("test caption", str(tmp_path), ".txt")
+    assert result["written"] == len(stems)
+    assert {p.stem for p in tmp_path.glob("*.txt")} == set(stems)
+    assert all((tmp_path / (stem + ".txt")).read_text() == "test caption" for stem in stems)
+    assert server.write_all_captions("new caption", str(tmp_path), ".txt") == {
+        "exists": len(stems), "total": len(stems)}

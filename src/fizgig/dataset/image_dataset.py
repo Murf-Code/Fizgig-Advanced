@@ -144,13 +144,29 @@ def glob_images(directory: str, base: str = "*", caption_extension: Optional[str
     MiniMax H3, empty for everyone else. Opt-in per dataset so a stray .mp4 in a Klein folder is
     still skipped rather than opened as an image.
     """
+    # Match suffixes case-insensitively on every OS, including mixed case
+    # (.JpG, .AvIf). A single directory pass also avoids one glob per suffix.
+    # Preserve literal stem matching and the wildcard's hidden-file behavior.
+    extensions = {ext.lower() for ext in (*IMAGE_EXTENSIONS, *extra_extensions)}
     img_paths: list[str] = []
-    for ext in list(IMAGE_EXTENSIONS) + list(extra_extensions):
-        if base == "*":
-            img_paths.extend(glob.glob(os.path.join(glob.escape(directory), base + ext)))
-        else:
-            img_paths.extend(glob.glob(glob.escape(os.path.join(directory, base + ext))))
-    img_paths = [p for p in set(img_paths) if not is_mask_file(p)]      # photo-masklabel.png is photo.png's mask
+    try:
+        with os.scandir(directory or ".") as entries:
+            for entry in entries:
+                stem, ext = os.path.splitext(entry.name)
+                if ext.lower() not in extensions or is_mask_file(entry.name):
+                    continue
+                if base == "*":
+                    if entry.name.startswith("."):
+                        continue
+                elif os.path.normcase(stem) != os.path.normcase(base):
+                    continue
+                try:
+                    if entry.is_file():
+                        img_paths.append(os.path.join(directory, entry.name))
+                except OSError:
+                    continue
+    except OSError:
+        pass
     _gone = superseded_stems(directory)                 # trained from Image Prep's resized/ copy instead
     img_paths = [p for p in img_paths if os.path.splitext(os.path.basename(p))[0] not in _gone]
 
@@ -283,7 +299,7 @@ def source_stamp(path) -> str:
         stamp = f"{st.st_size}:{int(st.st_mtime)}"
     except (OSError, TypeError):
         return ""
-    if os.path.splitext(str(path))[1].lower() in (".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".png"):
+    if os.path.splitext(str(path))[1].lower() in (*training_extensions(), ".tif", ".tiff"):
         try:
             from fizgig.utils.upright import orientation
             with Image.open(path) as im:

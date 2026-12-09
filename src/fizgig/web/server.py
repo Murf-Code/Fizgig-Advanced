@@ -612,8 +612,9 @@ def write_all_captions(text, folder, ext, overwrite=False):
         raise ValueError('Type the line first, e.g. "Apply my concert grade."')
     if not os.path.isdir(folder):
         raise ValueError("Set the training folder on the Start tab first.")
-    photos = sorted(f for f in os.listdir(folder) if os.path.splitext(f)[1].lower() in
-                    (".png", ".jpg", ".jpeg", ".webp", ".bmp") and not is_mask_file(f))
+    photos = sorted(f for f in os.listdir(folder)
+                    if os.path.splitext(f)[1].lower() in _TRAINING_PICTURES
+                    and not is_mask_file(f) and os.path.isfile(os.path.join(folder, f)))
     if not photos:
         raise ValueError(f"No photos in {folder}.")
     if not ext.startswith("."):
