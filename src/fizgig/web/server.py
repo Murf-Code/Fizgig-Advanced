@@ -2280,8 +2280,9 @@ def _start(family_key, values, image_folder, resume="", ft_continue=None, note="
 
 def _start_one(family_key, values, image_folder, resume, ft_continue, note, models, carry):
     with _lock:
-        if _run["proc"] is not None and _run["proc"].poll() is None or _run["state"] in ("starting", "running"):
-            return {"error": "A run is already going. Stop or pause it first."}
+        if (_run["proc"] is not None and _run["proc"].poll() is None
+                or _run["state"] in ("starting", "running") or _stop_pending(_run)):
+            return {"error": "A run is already going or stopping. Stop or pause it first."}
     if studio.holding_gpu():                    # Repair Studio's model leaves the GPU for the run
         append_log("Unloading Repair Studio's model to free the GPU for this run.\n")
         studio.stop_worker()
@@ -2340,7 +2341,7 @@ def _start_one(family_key, values, image_folder, resume, ft_continue, note, mode
         _run.update(state="starting", stage="", lora=inputs["LORA_NAME"], output_dir=out_dir, family=family_key,
                     values=dict(values), image_folder=image_folder, pause=False, save_stop=False, save_stop_note="", early_stop="",
                     resume="", resume_mode="", recaching=recaching, pending_pause_marker=pause_marker,
-                    training_accepted=False)
+                    training_accepted=False, stop_before_spawn=False)
     save_state({"last_run": {"family": family_key, "values": values, "image_folder": image_folder}})
     if _startup["offer"] or load_state().get("interrupted"):
         _startup_done()                              # a run is starting: the start-up question is answered
@@ -2362,8 +2363,9 @@ def _queue_starter(item):
     """For webqueue.start_next: (True, "") once the item's run has started; (False, "wait: ...") while the GPU is
     busy elsewhere (this run, a caption job); (False, why) when it can't start."""
     with _lock:
-        if _run["proc"] is not None and _run["proc"].poll() is None or _run["state"] in ("starting", "running"):
-            return False, "wait: a run is training here"
+        if (_run["proc"] is not None and _run["proc"].poll() is None
+                or _run["state"] in ("starting", "running") or _stop_pending(_run)):
+            return False, "wait: a run is training or stopping here"
     if captions.status()["state"] in ("loading", "running", "translating"):
         return False, "wait: captions are being made - the next run starts when they finish"
     try:
@@ -2471,20 +2473,35 @@ def _run_stages(stages, out_dir):
     activity = TrainingActivity()
     append_log(f"\n=== Fizgig run, {datetime.datetime.now():%Y-%m-%d %H:%M:%S} ===\n")
     with _lock:
-        _run["state"] = "running"
+        # Stop can be accepted after Start returns but before this watcher
+        # gets CPU time. Never resurrect that canceled launch.
+        stopped_before_start = _run["state"] == "stopped"
+        if not stopped_before_start:
+            _run["state"] = "running"
         _run["progress"] = None
         tracker = TrainingProgressTracker((_run.get("values") or {}).get("MAX_TRAIN_EPOCHS", 1))
         _run["started_at"] = time.time()
         _run["training_at"] = None             # the Training stage's start (the run summary's Training time)
         _stats["vram_peak"] = 0                # this run's peak, not the server's
         _stats["shared_gpu_peak_bytes"] = None
+    if stopped_before_start:
+        _consume_resumed_pause(out_dir)
+        history.end(_run.get("history_id"), "stopped", _run.get("progress"))
+        webqueue.on_run_ended("stopped", _run.get("lora"), _queue_starter)
+        with _lock:
+            _run.update(proc=None, stop_before_spawn=False, stage="")
+        append_log("\n■ Stopped before the first stage started.\n")
+        return
     push_notifications.emit("started", _run.get("lora"))
     for stage in stages:
         with _lock:
             if _run["state"] == "stopped":
+                # The watcher still owns the old, exited process until the
+                # stopped history and queue transition have been recorded.
                 _consume_resumed_pause(out_dir, lock_held=True)
                 history.end(_run.get("history_id"), "stopped", _run.get("progress"))
                 webqueue.on_run_ended("stopped", _run.get("lora"), _queue_starter)
+                _run.update(proc=None, stop_before_spawn=False, stage="")
                 return
             _run["stage"] = stage.name
             activity.reset()
@@ -2679,7 +2696,7 @@ def _stop_and_wait(timeout=20.0):
     deadline = time.monotonic() + timeout
     while True:
         with _lock:
-            if _run["proc"] is None:
+            if not _stop_pending(_run):
                 return True
         if time.monotonic() >= deadline:
             return False
@@ -2735,14 +2752,20 @@ def _save_stop_check(r):
 
 def _stop_pending(run):
     """A claimed Stop is not yet fully acknowledged by the stage watcher."""
-    return run.get("state") == "stopped" and run.get("proc") is not None
+    return run.get("state") == "stopped" and (
+        run.get("proc") is not None or bool(run.get("stop_before_spawn")))
 
 
 def _stop():
     with _lock:
         proc = _run["proc"]
-        if proc is None or _run["state"] not in ("starting", "running"):
+        if _run["state"] not in ("starting", "running"):
             return False
+        if proc is None:
+            if _run["state"] != "starting":
+                return False
+            _run.update(state="stopped", ended_at=time.time(), stop_before_spawn=True)
+            return True
         # A stage subprocess can exit just before the watcher clears it and
         # starts the next stage. Stop must still claim the run in that gap.
         alive = proc.poll() is None
