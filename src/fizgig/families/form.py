@@ -1482,7 +1482,7 @@ def _uncaptioned(folder, ext):
 
 
 def state(desc, values, image_folder="", captioner="", speed_file=False, checkpoint_file=False, base_file="",
-          checkpoint_path="", look_file=False, look_fetch=("", None), recaption_with=None):
+          checkpoint_path="", look_file=False, look_fetch=("", None), recaption_with=None, speed_missing=""):
     """What the current values hide, grey out or note (see the module docstring), and force: values the page sets
     (as the desktop unticks what automagic3 owns). captioner: the shared captioner's file when it is set and on disk
     (auto-recaption needs it); speed_file: the preview Turbo LoRA is set and on disk; checkpoint_file: the preview
@@ -1551,6 +1551,8 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
     ck_turbo = False                              # previews on a preview checkpoint that takes the Turbo LoRA
     hidden |= ({"TURBO_MISSING"} if speed_file else
                {"FAMILY_TURBO_STRENGTH", "FAMILY_TURBO_STEPS", "FAMILY_TURBO_PACE", "FAMILY_TURBO_ON"})
+    if speed_missing and desc.preview_speed():
+        notes["TURBO_MISSING"] = f"Preview Turbo LoRA file is missing: {speed_missing}. Re-select it in Preferences or clear the setting to use plain previews."
     if speed_file and desc.samples_turbo_pace:     # H3 with its Turbo on renders at the Turbo row's steps
         try:
             pace = float(str(values.get("FAMILY_TURBO_PACE", "") or round(100 * desc.preview_speed_defaults()[1])))
