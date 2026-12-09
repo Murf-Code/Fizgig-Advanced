@@ -528,3 +528,18 @@ def test_matched_refined_anchor_is_limited_to_observed_layout_and_keeps_phase_co
     standard = krea2_estimated_candidates(inventory,24.48,1.,global_replay=False,**kwargs)
     assert standard == krea2_estimated_candidates(inventory,24.48,1.,global_replay=False,
         matched_refined_26=True,**kwargs)
+
+
+def test_runtime_memory_estimates_are_advisory_but_storage_and_layout_are_not():
+    from fizgig.families.hardware_plan import enforce_launch_assessment
+    plan = dict(precision="refined_int4", swap=26, total_gb=12.91, free_gb=10.8,
+                host_fit=True, fits=False, auto_no_fit=True, provisional=True, reason="estimated shortfall")
+    assert enforce_launch_assessment(plan, advisory_estimates=True) == "estimate_warning"
+    assert enforce_launch_assessment(dict(plan, host_fit=False), advisory_estimates=True) == "estimate_warning"
+    assert enforce_launch_assessment(dict(plan, total_gb=None, free_gb=None), advisory_estimates=True) == "estimate_warning"
+    assert enforce_launch_assessment(dict(plan, fits=True, auto_no_fit=False), advisory_estimates=True) == "estimated_fit"
+    for change in (dict(gpu_storage_fit=False), dict(host_storage_fit=False),
+                   dict(eligibility_reason="incompatible"), dict(optimizer_unqualified=True),
+                   dict(swap=-1), dict(precision="auto")):
+        with pytest.raises(RuntimeError, match="Memory preflight"):
+            enforce_launch_assessment({**plan, **change}, advisory_estimates=True)

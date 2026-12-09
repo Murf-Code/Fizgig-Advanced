@@ -818,14 +818,27 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 # restricted to calibrated_replay.
                 precision=precision, swap=swap,
                 pressure_trial=bool(run.get("global_replay")))
-    # If all comparable candidates have known shortfalls, report the least
-    # over-budget candidate as no-fit. Do not silently select it.
-    if estimated is None and assessed and all(a.status == "no_fit" for a in assessed):
-        def deficit(a):
-            return (max(0., a.gpu_peak_gib+safety-free_gb)
-                    + max(0., a.host_peak_gib+REPLAY_HOST_MARGIN_GIB-host["host_available_gib"]))
-        if free_gb is not None and host["host_available_gib"] is not None:
-            estimated = min(assessed, key=deficit)
+    # Auto still prefers a fitting candidate. If no estimated fit exists,
+    # select the least-shortfall compatible layout, without claiming it fits.
+    # Prefer candidates whose exact storage lower bounds do not exceed live
+    # memory. Unknown telemetry is not itself a reason to abort.
+    if estimated is None and assessed:
+        from fizgig.families.hardware_plan import storage_shortfalls
+        host_free = host["host_available_gib"]
+        def fallback_key(a):
+            storage = krea2_replay_storage(full_joint_inventory, a.candidate.precision,
+                                          a.candidate.swap, megapixels, pictures)
+            hard = bool(storage_shortfalls(storage, free_gb, host_free))
+            if storage and host_free is not None:
+                hard = hard or storage["host_masters_gib"] + selector_anchor > host_free
+            gpu_deficit = max(0., a.gpu_peak_gib+safety-free_gb) if free_gb is not None else 0.
+            host_deficit = max(0., a.host_peak_gib+REPLAY_HOST_MARGIN_GIB-host_free) if host_free is not None else 0.
+            return (hard, gpu_deficit+host_deficit, -a.candidate.swap,
+                    a.candidate.precision != "int8")
+        known = [a for a in assessed if a.status in ("no_fit", "unknown")
+                 and a.gpu_peak_gib is not None and a.host_peak_gib is not None]
+        if known:
+            estimated = min(known, key=fallback_key)
     # For a manually requested layout, show its known peaks even if live
     # budget telemetry is missing. This never changes an unknown into a fit.
     if estimated is None and precision == "refined_int4" and swap >= 0 and len(assessed) == 1:
@@ -919,7 +932,8 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     # having room for the weights is not a complete phase memory estimate.
     from fizgig.families.hardware_plan import storage_shortfalls
     shortfalls = storage_shortfalls(components or display_storage, free_gb, host["host_available_gib"])
-    host_fit = False if "system RAM" in shortfalls else None
+    host_storage_fit = False if "system RAM" in shortfalls else None
+    host_fit = host_storage_fit
     gpu_storage_fit = False if "VRAM" in shortfalls else None
     for label in ("system RAM", "VRAM"):
         if label in shortfalls and (label != "VRAM" or gpu_storage_fit is False):
@@ -1037,7 +1051,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         # (not a total host peak); the remaining buffers are advisory.
         minimum = (components["host_masters_gib"] if components else 0.) + anchor
         if host["host_available_gib"] is not None and minimum > host["host_available_gib"]:
-            host_fit = False
+            host_storage_fit = host_fit = False
             reason += f"; system RAM: master weights and Selective anchors need at least {minimum:.2f} GiB"
     if cpu_ema:
         reason += "; CPU EMA uses system RAM; GPU allowance retained pending qualification"
@@ -1064,7 +1078,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         masters = (components or {}).get("host_masters_gib", host_components.get("offloaded_weights_gib", 0.))
         need = masters + sf_backup_gib
         if host["host_available_gib"] is not None and need > host["host_available_gib"]:
-            host_fit = False
+            host_storage_fit = host_fit = False
             reason += f"; schedule-free export and offloaded weights need {need:.2f} GiB host RAM"
     swap_memory = None
     if dit and desc.key != "krea2" and isinstance(n, int) and n > 0:
@@ -1097,6 +1111,11 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         and not eligibility_reason and host_fit is not False
         and total is not None and free_gb is not None
         and (p != "refined_int4" or (estimated is not None and host_fit is True)))
+    estimate_launch_allowed = bool(desc.key in ("krea2", "vimoo") and p not in ("auto", None, "")
+        and type(n) is int and n >= 0 and not eligibility_reason
+        and not (p == "refined_int4" and not packed_optimizer_supported(opt))
+        and not (p == "refined_int4" and (estimated is None or not exact))
+        and gpu_storage_fit is not False and host_storage_fit is not False)
     over_budget = ((total is not None and free_gb is not None and total > free_gb)
                    or host_fit is False or gpu_storage_fit is False)
     optimizer_inventory = (optimizer_components(desc, shapes, rank, opt, optimizer_args=args, exact=exact)
@@ -1135,6 +1154,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 ema_storage_gib=ema_storage, ema_on_cpu=cpu_ema,
                 ema_cpu_host_gib=ema_host_gib if cpu_ema and ema_host_gib else None,
                 manual_vram_advisory=manual_vram_advisory,
+                estimate_launch_allowed=estimate_launch_allowed, host_storage_fit=host_storage_fit,
                 launch_budget_display=estimated is not None and desc.key == "krea2",
                 runtime_allowance_gib=REPLAY_DEVICE_ALLOWANCE_GIB if estimated is not None else None,
                 display_runtime_allowance_gib=(0. if display_calibration else

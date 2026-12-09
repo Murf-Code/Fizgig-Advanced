@@ -947,7 +947,7 @@ def test_optimizer_panel_components_custom_swap_validation():
         assert launch.krea2_swap_problem(value)
 
 
-def test_optimizer_panel_components_auto_no_fit_cannot_launch(monkeypatch):
+def test_optimizer_panel_components_auto_no_fit_is_advisory_at_launch(monkeypatch):
     import pytest
     from fizgig.families import quant, hardware_plan
     shapes = [(3072,1536)] * 12
@@ -962,6 +962,8 @@ def test_optimizer_panel_components_auto_no_fit_cannot_launch(monkeypatch):
         run=dict(dit_path="mock",network_dim=32,network_type="lora",optimizer_type="muon_me"),
         megapixels=1.,free_gb=8.,card_gb=12.,margin_gb=1.,use_history=False)
     assert result["auto_no_fit"] and not result["fits"] and result["total_gb"]>8.
+    assert result["estimate_launch_allowed"]
+    assert hardware_plan.enforce_launch_assessment(result,advisory_estimates=True) == "estimate_warning"
     with pytest.raises(RuntimeError,match="Memory preflight"):
         hardware_plan.enforce_launch_assessment(result,require_auto_budget=True)
 

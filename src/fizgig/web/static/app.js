@@ -3169,7 +3169,7 @@ function blockSwapMemorySummary(plan) {
     add("System RAM",fmt(hostPeak)+" / "+fmt(hostFree)+" GiB free",plan.host_fit===false?"danger":"");
   } else if (hostFree !== null) add("System RAM","Peak unknown · "+fmt(hostFree)+" GiB free");
   else if (hostPeak !== null) add("System RAM",fmt(hostPeak)+" GiB · free unknown");
-  if (plan.host_fit === false) warn("Insufficient system RAM","danger");
+  if (plan.host_fit === false) warn(plan.estimate_launch_allowed ? "Estimated system RAM shortfall — launch allowed" : "Insufficient system RAM",plan.estimate_launch_allowed?"caution":"danger");
   if (plan.gpu_storage_fit === false && !(peak !== null && free !== null)) warn("Model weights exceed free VRAM","danger");
   if (plan.eligibility_reason) warn(plan.eligibility_reason,"danger");
   if (plan.reference_only) warn("Reference only — launch fit unverified");
@@ -3177,10 +3177,10 @@ function blockSwapMemorySummary(plan) {
   if (plan.conditional_preview) warn("Global replay preview only — current settings incompatible","danger");
   if (plan.optimizer_unqualified) warn("Optimizer memory model not supported for Refined INT4","danger");
   if (!plan.exact_targets) warn("Target map unverified");
-  if (plan.auto_no_fit) warn("Auto: no fitting configuration within the launch budget");
+  if (plan.auto_no_fit) warn(plan.estimate_launch_allowed ? "Auto: estimated shortfall — best available layout selected" : "Auto: no fitting configuration within the launch budget");
   if (launchOver !== null && launchOver > 1e-8)
-    warn("Launch safety budget: "+fmt(launchOver)+" GiB short"+(plan.manual_vram_advisory?" · manual launch allowed":""));
-  else if (plan.fits === false && !warnings.length) warn("Launch requirements not met");
+    warn("Launch safety budget: "+fmt(launchOver)+" GiB short"+(plan.estimate_launch_allowed?" · launch allowed":plan.manual_vram_advisory?" · manual launch allowed":""));
+  else if (plan.fits === false && !warnings.length) warn(plan.estimate_launch_allowed ? "Memory fit unverified — launch allowed" : "Launch requirements not met");
   const launchHeadroom = Number.isFinite(plan.peak_gb) && free !== null ? free - plan.peak_gb : headroom;
   if (launchHeadroom !== null && launchHeadroom >= 0 && launchHeadroom < .5 && !warnings.length)
     warn("Tight VRAM fit — usage may vary");
@@ -3560,12 +3560,12 @@ function vramSpillStatus(plan, c) {
     return {tone:"muted",text:"Spill risk unknown · free VRAM unavailable"};
   if (plan?.gpu_storage_fit === false || c.spillEstimate > 1e-8)
     return {tone:"danger",text:c.spillEstimate > 0
-      ? "Estimated to exceed dedicated VRAM"
+      ? (plan?.estimate_launch_allowed ? "Estimated VRAM spill risk · launch allowed" : "Estimated to exceed dedicated VRAM")
       : "Model storage exceeds free VRAM"};
-  if (plan?.eligibility_reason || plan?.host_fit === false)
+  if (plan?.eligibility_reason || (plan?.host_fit === false && !plan?.estimate_launch_allowed))
     return {tone:"muted",text:"Training blocked · see launch details"};
-  if (c.launchOver > 0 || plan?.auto_no_fit)
-    return {tone:"caution",text:plan?.manual_vram_advisory ?
+  if (c.launchOver > 0 || plan?.auto_no_fit || (plan?.estimate_launch_allowed && !plan?.fits))
+    return {tone:"caution",text:plan?.estimate_launch_allowed ? "Memory estimate unverified · launch allowed" : plan?.manual_vram_advisory ?
       "Estimated to fit in VRAM · manual launch warning" :
       "Estimated to fit in VRAM · launch safety budget not met"};
   const launchHeadroom = Number.isFinite(plan?.peak_gb) && Number.isFinite(plan?.free_gb)
@@ -3703,7 +3703,7 @@ function renderTotalVram(host, plan) {
   }
   if (plan.eligibility_reason) notice.append(el("div",{class:"total-vram-over",text:plan.eligibility_reason}));
   else if (plan.optimizer_unqualified) notice.append(el("div",{class:"total-vram-over",text:"Optimizer estimate only — Refined INT4 optimizer has no supported LoRA memory model to train."}));
-  if (plan.host_fit === false) notice.append(el("div",{class:"total-vram-over",text:"Insufficient system RAM"}));
+  if (plan.host_fit === false) notice.append(el("div",{class:plan.estimate_launch_allowed?"optimizer-vram-sub":"total-vram-over",text:plan.estimate_launch_allowed?"Estimated system RAM shortfall — launch allowed":"Insufficient system RAM"}));
   if (plan.gpu_storage_fit === false) notice.append(el("div",{class:"total-vram-over",text:"Model weights exceed free VRAM"}));
   if (plan.fits === false && plannerSummary.warnings.some(w=>w.text==="Launch requirements not met")) {
     notice.hidden=false;
@@ -3729,9 +3729,9 @@ function renderTotalVram(host, plan) {
   }
   if (c.launchOver > 0) summary.append(el("div",{class:"optimizer-vram-sub",
     text:fmt(c.launchOver)+" over launch budget (includes safety allowances)"+
-      (plan.manual_vram_advisory ? " · manual launch allowed" : "")}));
+      (plan.estimate_launch_allowed ? " · launch allowed" : plan.manual_vram_advisory ? " · manual launch allowed" : "")}));
   summary.append(el("div",{class:"optimizer-vram-sub",text:vramPlanLabel({...plan,auto_no_fit:false})+
-    (plan.auto_no_fit?" · candidate only":"")}));
+    (plan.auto_no_fit?(plan.estimate_launch_allowed?" · estimate warning":" · candidate only"):"")}));
   if (Number.isInteger(plan.pictures) && plan.pictures >= 1) {
     const batch = plan.batch_auto ? "Auto ("+plan.pictures+")" : String(plan.pictures);
     (plan.pictures>1&&plan.batch_memory_calibrated===false?node=>summary.append(node):diagnostic)(el("div",{class:"optimizer-vram-sub",text:"Batch size: "+batch+
@@ -4008,7 +4008,7 @@ function renderKreaBatchMemoryNote(plan) {
   if (plan && !plan.pending && !plan.busy && !plan.unavailable &&
       Number(S.values?.BATCH_SIZE) > 1 && !plan.reference_only && !plan.conditional_preview) {
     if (plan.auto_no_fit || (plan.fits === false && !plan.eligibility_reason)) {
-      message = "Memory estimate does not fit. Reduce batch size, rank or resolution, or inspect the memory details.";
+      message = plan.estimate_launch_allowed ? "Estimated memory shortfall — training can start. Monitor VRAM and RAM." : "Memory estimate does not fit. Reduce batch size, rank or resolution, or inspect the memory details.";
     } else if (plan.precision_auto && plan.precision === "refined_int4" && plan.fits) {
       message = "Auto selected Refined INT4 to fit available memory.";
     }

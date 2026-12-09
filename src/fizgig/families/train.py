@@ -2515,9 +2515,16 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 margin_gb=vram_margin_gb, gpu=_vram_gpu, previews=_vram_previews,
                 use_history=_vram_learn, include_adapter=_vram_learn)
             precision, blocks_to_swap, why = planned["precision"], planned["swap"], planned["reason"]
+            if desc.key in ("krea2", "vimoo") and not finetune:
+                from fizgig.families.hardware_plan import enforce_launch_assessment
+                if deferred_joint and not planned.get("provisional"):
+                    raise RuntimeError("Memory preflight: compatible joint layout could not be resolved; " + planned["reason"])
+                gate = enforce_launch_assessment(planned, advisory_estimates=True)
+                if gate == "estimate_warning":
+                    say(logger, "[vram] Estimated memory fit unverified; starting with "
+                        f"{precision}, {blocks_to_swap} swapped blocks. RAM spill or OOM is possible. "
+                        + planned["reason"], logging.WARNING)
             if deferred_joint:
-                if not planned.get("provisional") or not planned.get("fits"):
-                    raise RuntimeError("Memory preflight: fresh joint Auto has no verified fit; " + planned["reason"])
                 auto_joint_resolved = True
                 if precision != "refined_int4":
                     refined_int4_archive = None
@@ -2533,27 +2540,6 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     from fizgig.krea2.refined_int4_loader import check_device
                     check_device(device)
                     state_arch += ":refined-int4-v1"
-            if desc.key == "krea2":
-                from fizgig.families.hardware_plan import enforce_launch_assessment
-                _fixed_batch_joint = bsz > 1 and (global_replay or refined_base is not None)
-                if _fixed_batch_joint and not (planned.get("provisional") and planned.get("fits") and planned.get("host_fit") is True):
-                    raise RuntimeError("Memory preflight: fixed batched Krea 2 needs a known fitting joint GPU/RAM estimate; " + planned["reason"])
-                gate = enforce_launch_assessment(planned, qualification=bsz == 1 and refined_base is not None and
-                                          requested_precision != "auto" and requested_swap >= 0
-                                          and network_dim == 32 and _vram_mp <= 1.048576,
-                                          require_auto_budget=requested_precision == "auto" or requested_swap == -1
-                                              or auto_joint_resolved or _fixed_batch_joint,
-                                          manual_vram=not _fixed_batch_joint and requested_precision != "auto" and requested_swap >= 0
-                                              and not auto_joint_resolved and not batch_size_auto)
-                if gate == "manual_vram_warning":
-                    say(logger, f"[vram] Manual precision/block swap: conservative launch budget {planned['total_gb']:.2f} GiB "
-                                f"exceeds {planned['free_gb']:.2f} GiB free. Continuing at requested settings; dedicated-memory "
-                                "spillover, severe slowdown or CUDA OOM are possible.", logging.WARNING)
-                if auto_joint_resolved and not (planned.get("provisional") and planned.get("fits")):
-                    raise RuntimeError("Memory preflight: resolved Auto plan cannot be confirmed on current budgets")
-            if desc.key == "vimoo" and not finetune and (requested_precision == "auto" or requested_swap == -1):
-                from fizgig.families.hardware_plan import enforce_launch_assessment
-                enforce_launch_assessment(planned, require_auto_budget=True)
             if planned.get("fits") and planned.get("peak_gb") is not None and planned.get("free_gb") is not None:
                 headroom = planned["free_gb"] - planned["peak_gb"]
                 if headroom < 0.5:
@@ -2634,7 +2620,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     megapixels=_vram_mp, pictures=bsz, margin_gb=vram_margin_gb, gpu=_vram_gpu,
                     previews=_vram_previews, use_history=_vram_learn, include_adapter=_vram_learn)
                 from fizgig.families.hardware_plan import enforce_launch_assessment
-                enforce_launch_assessment(planned)
+                gate = enforce_launch_assessment(planned, advisory_estimates=True)
+                if gate == "estimate_warning":
+                    say(logger, "[vram] Updated Auto precision has an unverified memory fit; continuing. "
+                        + planned["reason"], logging.WARNING)
                 _vram_adapter = planned["extra_gb"]
                 _vram_corr = planned["corrections"]
 
