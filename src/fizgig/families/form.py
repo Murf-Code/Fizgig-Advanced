@@ -1291,6 +1291,10 @@ def apply_preset(desc, values, preset, whole=False):
         for key in ("VALIDATION_HOLDOUT", "MAX_TRAIN_EPOCHS", "ENABLE_CACHE"):
             if key in values:
                 out[key] = values[key]
+            else:
+                # An absent field retains its effective default. A preset must
+                # not inject a conflicting cache/schedule setting into a sparse run.
+                out.pop(key, None)
     # Presets can also enter or leave Schedule-Free without running the
     # browser's optimizer dropdown handler. Explicit preset values win.
     snapshot_key = "__prodigyplus_previous"

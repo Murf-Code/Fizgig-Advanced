@@ -938,6 +938,11 @@ class Krea2Driver(FamilyDriver):
             untxt, untxtmask = self._text(neg_cond, device)
         x0 = (noise if noise is not None else self.initial_noise(seed, width, height)).to(device, DTYPE)
         img, pos, mask = prepare(x0, txt.shape[1], patch, txtmask)
+        # Report the first packed preview's actual denoising rather than
+        # assuming that finite RGB pixels imply a working base model.
+        diagnose = bool(getattr(dit, "_refined_int4", False) and not getattr(self, "_packed_sample_reported", False))
+        initial = img if diagnose else None
+        first_velocity = None
         if guided:
             _, unpos, unmask = prepare(x0, untxt.shape[1], patch, untxtmask)
         x1, x2 = (256 // 16) ** 2, (1280 // 16) ** 2
@@ -952,7 +957,19 @@ class Krea2Driver(FamilyDriver):
                 if guided:
                     u = dit(img=img, context=untxt, t=t, pos=unpos, mask=unmask)
                     v = u + cfg * (v - u)
+                if diagnose and i == 0:
+                    first_velocity = float(v.detach().float().square().mean().sqrt())
                 img = img + (tp - tc) * v
+        if diagnose:
+            from fizgig.training.numerical_safety import require_finite, NumericalError
+            require_finite(img, "Refined INT4 preview latents")
+            delta = float((img.float() - initial.float()).square().mean().sqrt())
+            logging.getLogger(__name__).info(
+                "[refined-int4 sample] steps=%d cfg=%g guided=%s sigma=%g->%g first velocity RMS=%g latent change RMS=%g",
+                steps, cfg, guided, ts[0], ts[-1], first_velocity or 0., delta)
+            if len(ts) > 1 and ts[0] != ts[-1] and delta == 0.:
+                raise NumericalError("[numerical safety] Refined INT4 preview did not change its initial noise")
+            self._packed_sample_reported = True
         from einops import rearrange
         return rearrange(img, "b (h w) (c ph pw) -> b c 1 (h ph) (w pw)", ph=patch, pw=patch,
                          h=height // 16, w=width // 16)

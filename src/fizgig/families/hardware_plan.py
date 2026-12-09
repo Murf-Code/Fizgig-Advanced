@@ -318,13 +318,16 @@ REPLAY_RESOLUTION_SLOPE = {
 
 
 def replay_workload_growth(precision, rank, megapixels, adjustment_gib):
-    """Positive-only rank/area extrapolation; no measured joint high-rank
-    high-resolution run. Use the larger of empirical rank growth and the
-    Matrix planner's actual optimizer/LoRA delta, not their sum.
+    """Provisional rank/area extrapolation. Use the smaller measured positive
+    resolution slope below the anchor, never the high-resolution allowance.
     """
     rank_delta = (REPLAY_R64_RESERVED_MIB[precision]/1024 - REPLAY_RESERVED_ANCHOR_GIB[precision])
     rank_growth = max(0., (rank-32)/32)*rank_delta
-    resolution_growth = max(0., megapixels-REPLAY_ANCHOR_MP)*REPLAY_RESOLUTION_SLOPE[precision]
+    area_delta = megapixels - REPLAY_ANCHOR_MP
+    observed_slope = max(0., (REPLAY_1248_RESERVED_MIB[precision]/1024 -
+        REPLAY_RESERVED_ANCHOR_GIB[precision]) / (1248**2/1e6 - REPLAY_ANCHOR_MP))
+    slope = REPLAY_RESOLUTION_SLOPE[precision] if area_delta >= 0 else min(observed_slope, REPLAY_RESOLUTION_SLOPE[precision])
+    resolution_growth = area_delta * slope
     return max(0., adjustment_gib, rank_growth), resolution_growth
 def replay_precision_delta(inventory, swap, megapixels, rank):
     """Provisional refined-minus-native training peak delta, not a device peak.
@@ -398,8 +401,11 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
         if p == "refined_int4" and not refined_available:
             continue
         adjustment, resolution_growth = replay_workload_growth(p, rank, megapixels, adjustment_gib)
+        if not global_replay:
+            resolution_growth = max(0., resolution_growth)
         # Signed optimizer deltas are relative to the measured Muon-ME anchor.
         adjustment += optimizer_growth_gib if replay_anchor_model and global_replay and pictures == 1 else max(0., optimizer_growth_gib)
+        host_adjustment = max(0., adjustment)
         anchor = krea2_replay_storage(inventory, p, 26, megapixels)
         if anchor is None:
             continue
@@ -446,12 +452,12 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
             preview_gpu = gpu + (1.0 + 4.*preview_growth if previews else 0.)
             host_train = (c["host_masters_gib"] + c["host_staging_max_gib"]
                           + (c["host_replay_modeled_gib"] if global_replay else 0.) + aux
-                          + REPLAY_HOST_ALLOWANCE_GIB + adjustment + max(0., selective_host_gib) + max(0., ema_host_gib))
+                          + REPLAY_HOST_ALLOWANCE_GIB + host_adjustment + max(0., selective_host_gib) + max(0., ema_host_gib))
             # Loader builds a CPU model before moving unswapped blocks.
             # Native can stream RAW on low RAM; include the RAW full-load
             # estimate only when modeling that optional path separately.
             host_load = (c["main_weights_gib"] + c["host_staging_max_gib"]
-                         + aux + REPLAY_HOST_ALLOWANCE_GIB + adjustment)
+                         + aux + REPLAY_HOST_ALLOWANCE_GIB + host_adjustment)
             native_load_mode = None
             if p == "int8":
                 # The loader's 6 decimal GB headroom is not the planner's
@@ -478,13 +484,13 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
                 duplicate = existing + c["host_masters_gib"]
                 reserve = max(6., host_total_gib*.15)
                 if duplicate + reserve + c["main_weights_gib"]/28 <= host_available_gib:
-                    host_load = max(host_load, duplicate + REPLAY_HOST_ALLOWANCE_GIB + adjustment)
+                    host_load = max(host_load, duplicate + REPLAY_HOST_ALLOWANCE_GIB + host_adjustment)
             host_preview = host_train
             if previews:
                 # Small-card decode may park the DiT and optimizer tensors on
                 # CPU. Charge the full main-weight footprint, not only masters.
                 host_preview = max(host_train, c["main_weights_gib"] + aux
-                                   + REPLAY_HOST_ALLOWANCE_GIB + adjustment + max(0., selective_host_gib) + max(0., ema_host_gib))
+                                   + REPLAY_HOST_ALLOWANCE_GIB + host_adjustment + max(0., selective_host_gib) + max(0., ema_host_gib))
                 host_preview += 1. + 2.*preview_growth
             candidates.append(Candidate(p, n, (
                 PhasePeak(gpu, host_load), PhasePeak(gpu, host_train),
