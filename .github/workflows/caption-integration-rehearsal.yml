@@ -11,18 +11,19 @@ permissions:
 
 jobs:
   reconcile:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - name: Reconcile caption-only changes against pinned WIP
+        id: reconcile
         shell: bash
         run: |
           set -euo pipefail
           export BASE=e9e6de7546dbdf2e3ac522a4dccf24e788fef895
-          export WIP=bbe98d095fd72be6c89e4866114897df056c6fc6
+          export WIP=9999b0d9d4392e5393f984d285d94dff958d2b70
           export EXP=2f41498ca986e2ec825dca99db52562c75a414f6
           export REPORT="$RUNNER_TEMP/caption-integration"
           mkdir -p "$REPORT/conflicts"
@@ -102,11 +103,52 @@ jobs:
               else:
                   out.parent.mkdir(parents=True, exist_ok=True)
                   out.write_bytes(result)
+          # Scope all newly moved explorer code to the run-specific workspace,
+          # not the currently configured Start-tab dataset. The render function
+          # only reads these values; training configuration is never mutated.
+          app = pathlib.Path("src/fizgig/web/static/app.js")
+          js = app.read_text()
+          start = js.index("function renderCaptionStudio(")
+          end = js.index("\nfunction ", start + 10)
+          chunk = js[start:end]
+          chunk = chunk.replace("S.imageFolder", "capFolder()").replace("S.family", "capFamily()").replace("capExt()", "capWorkspaceExt()")
+          # Same folder can be reviewed for two runs: keep graph/camera/palette
+          # caches separate even when paths and caption extensions coincide.
+          chunk = chunk.replace('String(capFolder()||"")+"|"+ext', 'captionMapKey(ext)')
+          chunk = chunk.replace('String(capFolder()||"")+"|"+capWorkspaceExt()', 'captionMapKey()')
+          # Scope the moved palette, graph dataset, snapshot and return state consistently.
+          if 'captionMapKey(ext)' not in chunk or 'captionMapKey()' not in chunk:
+              raise RuntimeError("Expected scoped Constellation keys")
+          chunk = chunk.replace('learningFilter.hidden=view==="constellation"||!learningCheck.checked;', 'learningFilter.hidden=view==="constellation"||!learningCheck.checked;\n    learningSort.hidden=learningFilter.hidden;')
+          js = js[:start] + chunk + js[end:]
+          helper = 'const capWorkspaceExt=()=>S.cap.lossReview?.ext||capExt();'
+          assert helper in js
+          js = js.replace(helper, helper + '\nconst captionMapKey=(ext=capWorkspaceExt())=>String(capFolder()||"")+"|"+ext+(S.cap.lossReview?.id?"|run:"+S.cap.lossReview.id:"");')
+          app.write_text(js)
+          # Exercise the actual browser route and the three explorer modes.
+          browser = pathlib.Path("checks/test_caption_loss_review_browser.cjs")
+          bs = browser.read_text()
+          marker = '    await page.getByRole("button",{name:"Back to Start dataset"}).click();'
+          assert marker in bs
+          bs = bs.replace(marker, '''    await page.locator('#captionsGrid [data-view="constellation"]').click();
+              await page.waitForFunction(()=>document.querySelector(".studio-tb-constellation")?.dataset.mapKey);
+              assert.equal(await page.locator(".studio-tb-constellation").getAttribute("data-map-key"),old+"|.cap|run:run-old");
+              await page.locator('#captionsGrid [data-view="waterfall"]').click();
+              await page.locator('#captionsGrid .studio-tb-waterfall').waitFor();
+              await page.locator('#captionsGrid [data-view="list"]').click();
+              await editor.waitFor();
+              await expectOrder(names);
+              assert.equal(await page.evaluate(()=>capFolder()),old);
+              assert.deepEqual(await page.evaluate(()=>[S.imageFolder,S.values.DATASET_CAPTION_EXT]),[start,".txt"]);
+          ''' + marker)
+          browser.write_text(bs)
           # Adapt the experiment's VM fixture to the WIP dataset resolver.
           # This keeps the graph refresh assertions and tests the real production function.
           fixture = pathlib.Path("checks/test_caption_constellation_refresh.cjs")
           source = fixture.read_text()
           source = source.replace("const ctx={S,Date,", "const ctx={S,capFolder:()=>S.imageFolder,Date,")
+          source = source.replace('"S","fullStage","capExt","mountedExploreView"', '"S","fullStage","captionMapKey","mountedExploreView"')
+          source = source.replace('()=>".txt","constellation"', '()=>S.imageFolder+"|.txt","constellation"').replace('()=>".txt","waterfall"', '()=>S.imageFolder+"|.txt","waterfall"')
           fixture.write_text(source)
           (report / "results.json").write_text(json.dumps(results, indent=2))
           for path, state in results.items():
@@ -156,10 +198,11 @@ jobs:
           python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
           python -m pip install -r checks/requirements.txt
           for f in src/fizgig/web/static/*.js; do node --check "$f"; done
-          npm install --no-save --package-lock=false jsdom@24.1.3
+          npm install --no-save --package-lock=false jsdom@24.1.3 playwright@1.51.1
           export FIZGIG_JSDOM="$(npm root)"
           failures=0
           for f in checks/test_caption*.cjs; do
+            case "$f" in *_browser.cjs) continue;; esac
             echo "::group::$f"
             if node "$f"; then echo "PASS: $f"; else echo "FAIL: $f"; failures=$((failures+1)); fi
             echo "::endgroup::"
@@ -167,3 +210,13 @@ jobs:
           python -m pytest -q checks/test_caption*.py || failures=$((failures+1))
           echo "Failed suites: $failures"
           test "$failures" -eq 0
+      - name: Run real browser loss review and explorer navigation
+        if: always() && steps.reconcile.outcome == 'success'
+        run: |
+          npx playwright install --with-deps chromium
+          export FIZGIG_USER_DATA="$(mktemp -d)"
+          python fizgig.py --web --host 127.0.0.1 --port 18947 &
+          server=$!
+          trap 'kill "$server" || true' EXIT
+          curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:18947/ >/dev/null
+          node checks/test_caption_loss_review_browser.cjs
