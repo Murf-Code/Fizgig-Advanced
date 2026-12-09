@@ -1348,6 +1348,11 @@ const CaptionStudioViz = (() => {
   }
   function coverZoomOpacity(zoom,overview,focused=false){
     const {start,end}=coverZoomLevels(overview,focused);
+    // Repeated reciprocal wheel steps can land a few ulps above a
+    // threshold. Avoid keeping a visually invisible preview active.
+    const epsilon=8*Number.EPSILON*Math.max(1,Math.abs(zoom),Math.abs(start),Math.abs(end));
+    if(zoom<=start+epsilon)return 0;
+    if(zoom>=end-epsilon)return 1;
     const t=Math.max(0,Math.min(1,(zoom-start)/(end-start)));
     return t*t*(3-2*t);
   }

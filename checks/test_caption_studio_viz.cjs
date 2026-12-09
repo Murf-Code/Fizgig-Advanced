@@ -140,7 +140,12 @@ try {
   const gallery=root=>allIn(root).find(node=>node.className==="studio-tb-collection");
   const tiles=root=>allIn(root).filter(node=>node.className==="studio-tb-flow-tile");
   const map=atlas.children[1],mapView=map.attrs.viewBox;
-  assert.ok(!allIn(atlas).some(node=>node.attrs.href==="/cover"),"No selected-node exception at overview zoom");
+  const focusFit=atlas.snapshotMap().overviewZoom;
+  const focusStart=Viz.coverZoomLevels(focusFit,true).start;
+  atlas.resumeMap({...atlas.snapshotMap(),zoom:focusStart});
+  assert.ok(allIn(atlas).filter(node=>node.attrs.href==="/cover").every(n=>Number(n.parent.attrs.opacity)===0),"No visible previews below focused fade threshold");
+  atlas.resumeMap({...atlas.snapshotMap(),zoom:focusFit});
+  assert.ok(allIn(atlas).some(node=>node.attrs.href==="/cover"&&Number(node.parent.attrs.opacity)>0),"Focused previews start earlier");
   byLabel(atlas,"View images tagged paws").handlers.click();
   assert.equal(tiles(gallery(atlas)).length,50);
   assert.equal(map.inert,true);
@@ -979,10 +984,12 @@ try {
       waterfallScale:()=>80,
       openWaterfall:(tag,peer,state)=>{waterfallState={tag,peer,state};}
     });
+    const initial=rotating.snapshotMap();
+    rotating.resumeMap({...initial,zoom:Viz.coverZoomLevels(initial.overviewZoom,true).start});
     rotating.isConnected=true;
     rotating.setPreferences({elasticity:0});
     assert.equal(starts,0);
-    assert.ok(!allIn(rotating).some(node=>node.attrs.href==="/slide-0"));
+    assert.ok(allIn(rotating).filter(node=>node.attrs.href==="/slide-0").every(n=>Number(n.parent.attrs.opacity)===0));
     // Wheel zoom is immediate even with motion enabled. Keep the pointer at
     // the camera center and outside the selected node to avoid Waterfall.
     const rotSvg=rotating.children[1];
@@ -1099,6 +1106,8 @@ for(const fit of [.2,.35,.7,1,1.6]){
   assert.equal(Viz.coverZoomOpacity(fit,fit),0);
   assert.equal(Viz.coverZoomOpacity(fit+.45*(prior-fit),fit),1);
   assert.equal(Viz.coverZoomOpacity(next.end,fit),1);
+  assert.equal(Viz.coverZoomOpacity(fit+4*Number.EPSILON,fit),0);
+  assert.equal(Viz.coverZoomOpacity(next.end-4*Number.EPSILON,fit),1);
   const focused=Viz.coverZoomLevels(fit,true);
   assert.equal(focused.start,fit*.94);
   assert.equal(Viz.coverZoomOpacity(focused.start,fit,true),0);
