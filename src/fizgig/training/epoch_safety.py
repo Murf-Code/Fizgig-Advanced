@@ -42,6 +42,7 @@ class TransactionalEMA(EMAWeights):
     @torch.no_grad()
     def swap_in(self):
         self.assert_raw()
+        self.sync()  # a worker failure must occur before any raw-weight transaction starts
         self._backup = [p.detach().to("cpu", copy=True) for p in self.params]
         try:
             for p, shadow in zip(self.params, self.shadow):
