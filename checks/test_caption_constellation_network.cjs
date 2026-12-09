@@ -138,18 +138,31 @@ for(const groupCount of [2,4,6,10]){
   assert.deepEqual(nodes.map(n=>[n.tag,n.group,n.count]),uncolored.nodes.map(n=>[n.tag,n.group,n.count]));
   assert.deepEqual(nodes,Viz.tagbenchModel(colorRows,{tagColors}).nodes);
   let same=0;
+  const groupGap=new Map(),touches=new Map(nodes.map(n=>[n.color,new Set()]));
   for(const a of nodes){
     let nearest=null,distance=Infinity;
     if(tagColors[a.tag])assert.equal(a.color,tagColors[a.tag]);
     for(const b of nodes){
       if(a===b)continue;
       const d=Math.hypot(a.x-b.x,a.y-b.y);
-      assert.ok(d+1e-6>=Viz.countRadius(a.count,max)+Viz.countRadius(b.count,max)+16);
+      const gap=d-Viz.countRadius(a.count,max)-Viz.countRadius(b.count,max);
+      assert.ok(gap+1e-6>=16);
+      if(a.color!==b.color){
+        assert.ok(gap+1e-6>=22);
+        groupGap.set(a.color,Math.min(groupGap.get(a.color)??Infinity,gap));
+        if(gap<=32)touches.get(a.color).add(b.color);
+      }
       if(d<distance){nearest=b;distance=d;}
     }
     if(nearest.color===a.color)same++;
   }
-  assert.ok(same/nodes.length>=.9,"At least 90% of nearest neighbors should match in this cross-colored fixture");
+  // A tighter, contiguous mass intentionally allows more mixed boundary
+  // neighbors than the former widely separated circular envelopes.
+  assert.ok(same/nodes.length>=.8,"Color neighborhoods remain recognizable");
+  assert.ok([...groupGap.values()].every(gap=>gap<32),"Every color neighborhood should meet another");
+  const visited=new Set(),queue=[[...touches.keys()][0]];
+  while(queue.length){const key=queue.pop();if(visited.has(key))continue;visited.add(key);queue.push(...touches.get(key));}
+  assert.equal(visited.size,touches.size,"All color groups form one connected mass");
 }
 console.log("Color neighborhood cohesion, topology preservation, spacing and determinism passed");
 

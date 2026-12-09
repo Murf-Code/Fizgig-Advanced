@@ -796,6 +796,43 @@ const CaptionStudioViz = (() => {
       }
       g.px=x;g.py=y;placed.push(g);
     }
+    // Enclosing circles are a safe starting layout, not hard borders.
+    // Compact whole neighborhoods until their actual orb outlines meet.
+    // Irregular edges interlock with a slightly wider gap than the
+    // internal 16-unit spacing, retaining identifiable color boundaries.
+    const clearance=22;
+    for(let pass=0;pass<24;pass++){
+      const cx=buckets.reduce((s,g)=>s+g.px*g.rows.length,0)/nodes.length;
+      const cy=buckets.reduce((s,g)=>s+g.py*g.rows.length,0)/nodes.length;
+      let moved=0;
+      for(const g of buckets){
+        const dx=cx-g.px,dy=cy-g.py,d=Math.hypot(dx,dy);
+        if(d<.05)continue;
+        const angle=Math.atan2(dy,dx);
+        let best=null,score=0;
+        for(const turn of [0,-Math.PI/6,Math.PI/6,-Math.PI/3,Math.PI/3]){
+          const ux=Math.cos(angle+turn),uy=Math.sin(angle+turn);
+          const projection=dx*ux+dy*uy;
+          let travel=projection;
+          for(const h of buckets){
+            if(h===g)continue;
+            for(const a of g.rows)for(const b of h.rows){
+              const x=h.px+b.x-g.px-a.x,y=h.py+b.y-g.py-a.y;
+              const along=x*ux+y*uy;
+              if(along<=0)continue;
+              const r=a.r+b.r+clearance,across=x*uy-y*ux;
+              if(Math.abs(across)>=r)continue;
+              // Swept-circle contact prevents tunneling through neighbors.
+              travel=Math.min(travel,Math.max(0,along-Math.sqrt(Math.max(0,r*r-across*across))));
+            }
+          }
+          const gain=travel*(2*projection-travel);
+          if(gain>score+1e-9){score=gain;best={x:ux*travel,y:uy*travel,travel};}
+        }
+        if(best){g.px+=best.x;g.py+=best.y;moved+=best.travel;}
+      }
+      if(moved<.05)break;
+    }
     for(const g of buckets)for(const n of g.rows){
       nodes[n.i].x=g.px+n.x;nodes[n.i].y=g.py+n.y;
     }
