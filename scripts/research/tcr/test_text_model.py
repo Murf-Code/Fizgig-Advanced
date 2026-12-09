@@ -41,5 +41,27 @@ with tempfile.TemporaryDirectory() as d:
     p=root/"clean.png";im.save(p);r=detector.scan(p)
     assert r["status"]!="unavailable",r
     cases.append({"case":"clean-shape","status":r["status"],"peak":r["peak"],"coverage":r["coverage"],"falseBlock":r["status"]!="clear"})
-    import json
+    # End-to-end gate before allocation. Intentionally optimistic manual
+    # review cannot override positive text inference. The copied test files
+    # represent an adversarial fixture, not distinct training evidence.
+    import json, os, shutil, subprocess
+    src=root/"source";src.mkdir()
+    rows=[]
+    for i in range(30):
+        f=src/f"i{i:02}.png";shutil.copyfile(root/"large.png",f)
+        tags=["trigger","wolf","feral" if i<5 else "anthro","forest"]
+        f.with_suffix(".txt").write_text(", ".join(tags)+"\n",encoding="utf-8")
+        rows.append({"id":f.name,"tags":tags,"optionalTags":tags[1:],"eligible":True,
+                     "flipApproved":{"imageSha256":digest(f),"textFreeReviewed":True,"mirrorSafeReviewed":True},
+                     "geometryApproved":{"imageSha256":digest(f),"regions":[[.2,.2,.7,.7]],"operations":["crop"]}})
+    manifest=root/"review.json";manifest.write_text(json.dumps({"images":rows}),encoding="utf-8")
+    cli=Path(__file__).with_name("prepare_cli.mjs")
+    env={**os.environ,"TCR_TEXT_MODEL":str(root/"ppocr.onnx"),"TCR_PYTHON":sys.executable}
+    for mode in ("flip","geometric"):
+        dest=root/("blocked-"+mode)
+        subprocess.run(["node",str(cli),"prepare",str(src),str(manifest),str(dest),"100","2",mode],
+                       env={**env,"TCR_AUTO_PROTECT":"1"},check=True,capture_output=True,text=True)
+        m=json.loads((dest/"tcr"/"manifest.json").read_text())
+        assert m["baseline"]==30 and m["added"]==0 and m["augmentationReview"]["blocked"]==30,m
     print("PP-OCR actual inference:",json.dumps(cases))
+    print("Actual detector export gate: all 30 text-positive flip sources and 30 unresolved geometry sources blocked")
