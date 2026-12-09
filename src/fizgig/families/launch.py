@@ -300,6 +300,11 @@ def reg_folder(desc, st):
     return ft_reg_dir(desc, st) or lora_reg_dir(desc, st)
 
 
+def lora_reg_caption(desc, st):
+    """Optional caption for missing or empty regularisation captions."""
+    return _s(st.get("FAMILY_REG_CAPTION")) if lora_reg_on(desc, st) else ""
+
+
 def _lora_reg_mult(st):
     try:
         return max(0.0, float(str(st.get("FAMILY_REG_MULT", "") or 1.0)))
@@ -350,9 +355,9 @@ def lora_reg_problems(desc, st):
         out.append(f"{what}: the folder {reg} has no pictures in it")
         return out
     none = [n for n, t in caps.items() if t is None or not t.strip()]
-    if none:
+    if none and not lora_reg_caption(desc, st):
         out.append(f"{what}: {len(none)} of the {len(caps)} regularisation pictures have no caption "
-                   f"({', '.join(none[:3])}{', ...' if len(none) > 3 else ''}). Caption them first: make that folder "
+                   f"({', '.join(none[:3])}{', ...' if len(none) > 3 else ''}). Set Caption for pictures without one, or caption them first: make that folder "
                    f"the training folder on Start, caption on the Captions tab without a trigger word, then switch "
                    f"back.")
     return out
@@ -366,7 +371,8 @@ def lora_reg_warnings(desc, st):
         return []
     pat = re.compile(r"(?<!\w)" + re.escape(trig) + r"(?!\w)", re.I)
     caps = _reg_captions(reg, _s(st.get("caption_ext")) or _s(st.get("DATASET_CAPTION_EXT")) or ".txt")
-    has = [n for n, t in caps.items() if t and pat.search(t)]
+    fallback = lora_reg_caption(desc, st)
+    has = [n for n, t in caps.items() if pat.search(t.strip() if t and t.strip() else fallback)]
     if not has:
         return []
     return [f"{len(has)} regularisation caption{'s use' if len(has) != 1 else ' uses'} your trigger word '{trig}' "
@@ -2210,6 +2216,10 @@ def dataset_toml(desc, inputs, cache_suffix=""):
         if root:
             lines.append(f'cache_directory = "{(cache_dir_for(root, reg) + cache_suffix).replace(chr(92), "/")}"')
         lines.append("is_reg = true")
+        if lora_reg_caption(desc, inputs):
+            # JSON string escaping also handles line breaks and control characters in TOML basic strings.
+            import json
+            lines.append("default_caption = " + json.dumps(lora_reg_caption(desc, inputs), ensure_ascii=False))
     return "\n".join(lines) + "\n"
 
 
