@@ -121,7 +121,7 @@ console.log("Form retry coalescing, earlier deadline and stale generation passed
 (()=>{
   const S={},timers=[],pane={scrollTop:0};let max=0,positions=[];
   const window={scrollY:0,scrollTo:(x,y)=>{positions.push(y);window.scrollY=Math.min(y,max);}};
-  const restore=new Function("S","window","$","setTimeout",cut("function restoreTabScroll(","function showTab(name)")+"return restoreTabScroll;")(
+  const restore=new Function("S","window","$","setTimeout",cut("function restoreTabScroll(","function showTab(name,")+"return restoreTabScroll;")(
     S,window,()=>({classList:{contains:()=>true}}),cb=>timers.push(cb));
   restore("training",pane,0,100);const old=timers.shift();
   restore("samples",pane,0,0);restore("training",pane,0,200);max=500;
