@@ -162,7 +162,15 @@ def _inventory(source, rows):
         if caption is None:
             raise ValueError("Missing caption: " + n)
         cb = _stable(caption)
-        text = cb.decode("utf-8-sig").strip()
+        # Match Caption Workbench's decoder, using the same stable bytes
+        # already captured for source identity validation.
+        if cb[:2] in (b"\xff\xfe",b"\xfe\xff"):
+            text=cb.decode("utf-16",errors="replace").strip()
+        else:
+            try:
+                text=cb.decode("utf-8-sig").strip()
+            except UnicodeDecodeError:
+                text=cb.decode("cp1252",errors="replace").strip()
         if split == "train":
             tags = r["tags"]
             if (not isinstance(tags,list) or not 1<=len(tags)<=256 or

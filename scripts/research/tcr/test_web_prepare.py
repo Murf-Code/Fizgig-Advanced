@@ -27,6 +27,7 @@ with tempfile.TemporaryDirectory(prefix="balance test ") as tmp:
     messy="trigger,trigger,rare,\n background, background,"
     (source/"image0.txt").write_text(messy+"\n",encoding="utf-8")
     rows[0]["sourceCaption"]=messy
+    (source/"image1.txt").write_bytes("trigger, rare, background\r\n".encode("utf-16"))
     before = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in source.iterdir()}
     body = {"schema": "tcr-workbench-recipe-v2", "sourceFolder": str(source),
             "input": {"images": rows}, "options": {"mode": "control", "epochs": 3,
@@ -53,6 +54,7 @@ console.log(JSON.stringify({plan,schedule,legacy}));"""
     assert prepared.parent == source.parent and prepared != source
     assert Path(result["train"]) == prepared / "train"
     assert (prepared/"train"/"image0.txt").read_text().strip()=="trigger, rare, background"
+    assert (prepared/"train"/"image1.txt").read_text(encoding="utf-8").strip()=="trigger, rare, background"
     assert result["readySha256"] == hashlib.sha256((prepared / "READY.json").read_bytes()).hexdigest()
     assert {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in source.iterdir()} == before
     assert not busy()
