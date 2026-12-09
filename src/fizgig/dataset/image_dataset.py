@@ -893,8 +893,10 @@ class ImageDirectoryDatasource:
         caption_replace=None,
         extra_reference_directory: Optional[str] = None,
         holdout=(set(), False),
+        default_caption: Optional[str] = None,
     ):
         import re
+        self.default_caption = str(default_caption or "").strip() or None
         self.caption_replace = [(re.compile(r"(?<!\w)" + re.escape(str(a)) + r"(?!\w)", re.I), str(b))
                                 for a, b in (caption_replace or []) if str(a)]
         self.image_directory = image_directory
@@ -910,7 +912,7 @@ class ImageDirectoryDatasource:
 
         logger.info(f"glob images in {self.image_directory}")
         self.image_paths = glob_images(self.image_directory,
-                                       caption_extension=(None if self.captions_optional
+                                       caption_extension=(None if self.captions_optional or self.default_caption
                                                           else self.caption_extension),
                                        extra_extensions=self.extra_extensions)
         _held, _only = holdout
@@ -1061,11 +1063,14 @@ class ImageDirectoryDatasource:
     def get_caption(self, idx: int) -> Tuple[str, str]:
         image_path = self.image_paths[idx]
         caption_path = os.path.splitext(image_path)[0] + self.caption_extension if self.caption_extension else ""
-        if self.captions_optional and not (caption_path and os.path.isfile(caption_path)):
+        if not (caption_path and os.path.isfile(caption_path)) and self.default_caption:
+            caption = self.default_caption
+        elif self.captions_optional and not (caption_path and os.path.isfile(caption_path)):
             return image_path, ""
-        with open(caption_path, "rb") as f:
-            raw = f.read()
-        caption = decode_caption(raw, caption_path).strip()
+        else:
+            with open(caption_path, "rb") as f:
+                raw = f.read()
+            caption = decode_caption(raw, caption_path).strip() or (self.default_caption or "")
         for pat, to in self.caption_replace:
             caption = pat.sub(lambda _m, t=to: t, caption)
         return image_path, caption
@@ -1153,6 +1158,7 @@ class ImageDataset(torch.utils.data.Dataset):
         loss_weight: float = 1.0,
         smart_bucket_plan: Optional[str] = None,
         balance_buckets: bool = False,
+        default_caption: Optional[str] = None,
         **kwargs,
     ):
         super().__init__()
@@ -1234,7 +1240,8 @@ class ImageDataset(torch.utils.data.Dataset):
                                                    control_directory, extra_extensions=_extra,
                                                    family=self.family, caption_replace=caption_replace,
                                                    extra_reference_directory=extra_reference_directory,
-                                                   holdout=(self.holdout_stems, self.holdout_only))
+                                                   holdout=(self.holdout_stems, self.holdout_only),
+                                                   default_caption=default_caption)
 
         if self.cache_directory is None:
             self.cache_directory = self.image_directory
