@@ -432,3 +432,55 @@ def test_krea2_experimental_ring_storage(monkeypatch, override, swap, slots, pre
     assert result["host_masters_gib"] == result["streamed_blocks"] * block
     assert result["host_staging_max_gib"] == slots * block
     assert result["host_replay_modeled_gib"] == baseline["host_replay_modeled_gib"]
+
+
+@pytest.mark.parametrize("expandable", [False, True])
+@pytest.mark.parametrize("precision", ["int8", "refined_int4", "bf16"])
+@pytest.mark.parametrize("swap", [0, 22, 26])
+def test_full_size_krea2_weight_storage_allocator_trace(monkeypatch, expandable, precision, swap):
+    """Exercise real projection sizes, not a real forward/training peak."""
+    from memsim_allocator import SimulatedCard, SimulatedOOM, GB
+    from fizgig.families.hardware_plan import krea2_replay_storage
+
+    monkeypatch.delenv("FIZGIG_EXPERIMENTAL_STREAM_RING", raising=False)
+    shapes = {"attn.wq": (6144, 6144), "attn.wk": (1536, 6144),
+              "attn.wv": (1536, 6144), "attn.gate": (6144, 6144),
+              "attn.wo": (6144, 6144), "mlp.up": (16384, 6144),
+              "mlp.gate": (16384, 6144), "mlp.down": (6144, 16384)}
+    inventory = [(f"blocks.{i}.{name}", shape)
+                 for i in range(28) for name, shape in shapes.items()]
+    storage = krea2_replay_storage(inventory, precision, swap, 1.0)
+    block_bytes = round(storage["main_weights_gib"] * GB) // 28
+
+    def allocate_weights(card):
+        # For streamed blocks the offloader allocates one flat buffer per
+        # GPU ring slot. Resident blocks use independent projection weights.
+        for i in range(28 - storage["streamed_blocks"]):
+            for name, (out_dim, in_dim) in shapes.items():
+                if precision == "refined_int4":
+                    size = out_dim * in_dim // 2 + 2 * out_dim * (in_dim // 64)
+                else:
+                    size = out_dim * in_dim * (2 if precision == "bf16" else 1)
+                card.allocate(("resident", i, name), size)
+        for slot in range(storage["ring_slots"]):
+            card.allocate(("ring", slot), block_bytes)
+
+    card = SimulatedCard(expandable=expandable)
+    allocate_weights(card)
+    assert card.allocated == round(storage["gpu_main_weights_gib"] * GB)
+    assert card.reserved >= card.allocated
+    # The allocator's modeled reservation, rather than payload alone, is
+    # the exact threshold for this allocation trace on a fresh simulated card.
+    limit = card.peak_reserved
+    fitting = SimulatedCard(limit, expandable=expandable)
+    allocate_weights(fitting)
+    assert fitting.peak_reserved == limit
+    with pytest.raises(SimulatedOOM):
+        allocate_weights(SimulatedCard(limit - 1, expandable=expandable))
+    # A synthetic temporary workspace must overlap the resident weights.
+    # This is intentionally not a calibrated training workspace.
+    card.reset_peaks()
+    card.allocate("synthetic_workspace", GB)
+    assert card.peak_allocated == round(storage["gpu_main_weights_gib"] * GB) + GB
+    card.release("synthetic_workspace")
+    assert card.allocated == round(storage["gpu_main_weights_gib"] * GB)
