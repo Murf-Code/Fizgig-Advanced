@@ -46,7 +46,16 @@ export function planTCR(input, options = {}) {
     const targets=new Set(options.targetTags.map(norm));
     const maximumBudget=[...posts.values()].reduce((m,s)=>Math.max(m,s.size),0);
     const requested=Math.floor(maximumBudget*strength/100);
-    const candidates=rows.filter(r=>r.eligible&&r.keys.some(t=>targets.has(t)));
+    const eligibleCandidates=rows.filter(r=>r.eligible&&r.keys.some(t=>targets.has(t)));
+    // Selected suppression tags that are protected/unreviewed cannot be
+    // removed from derivatives. Prefer the lowest unavoidable count for each
+    // boost target, preserving group round-robin and the shared repeat budget.
+    const suppressed=new Set((options.suppressionTags??[]).map(norm));
+    const conflict=r=>r.keys.reduce((n,t)=>n+Number(suppressed.has(t)&&!r.optional.has(t)&&!targets.has(t)),0);
+    const costs=new Map(eligibleCandidates.map(r=>[r,conflict(r)])),minByTarget=new Map();
+    for(const r of eligibleCandidates)for(const t of r.keys)if(targets.has(t))
+      minByTarget.set(t,Math.min(minByTarget.get(t)??Infinity,costs.get(r)));
+    const candidates=eligibleCandidates.filter(r=>r.keys.some(t=>targets.has(t)&&costs.get(r)===minByTarget.get(t)));
     const byGroup=new Map();
     for(const r of candidates){
       if(!byGroup.has(r.group))byGroup.set(r.group,[]);
@@ -74,9 +83,9 @@ export function planTCR(input, options = {}) {
     }));
     return {schema:"tcr-pretraining-plan-v1",mode:"plan-only",options:{strength,budgetMode:"max-tag"},
       baseline:n,maximumBudget,referenceTag,requested,allocated:additions.length,unused:requested-additions.length,
-      candidateCount:candidates.length,eligibleSources:candidates.length,targets:[...targets].sort(cmp),additions,tags,conjunctions:[],
+      candidateCount:eligibleCandidates.length,eligibleSources:candidates.length,targets:[...targets].sort(cmp),additions,tags,conjunctions:[],
       sourceCounts:[...sourceCounts].sort(([a],[b])=>cmp(a,b)),
-      diagnostics:{reason:!targets.size?"No boost tags selected":!candidates.length?"No eligible sources contain selected boost tags":null},
+      diagnostics:{reason:!targets.size?"No boost tags selected":!candidates.length?"No eligible sources contain selected boost tags":null,suppressionPreferenceExcluded:eligibleCandidates.length-candidates.length},
       limitations:["Shared additional-image budget equals the highest original tag count at 100% strength.","Only selected or reviewed optional tags can be omitted; other co-occurring concepts may gain exposure.","Counts are not learned model strength."]};
   }
   // SCUMBLE: log-domain geometric/arithmetic mean ratio of imbalance ratios.

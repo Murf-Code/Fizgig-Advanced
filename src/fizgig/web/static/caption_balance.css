@@ -70,13 +70,12 @@
 .dataset-balance-popup .balance-stack-track{height:12px;background:var(--checkbox-off,#ffffff0b);border-radius:6px;position:relative;display:flex;overflow:hidden;min-width:0}
 .dataset-balance-popup .balance-stack-original,.dataset-balance-popup .balance-stack-added{height:100%;flex:none;background:#8985d0}
 .dataset-balance-popup .balance-stack-added{background:#239e70}
-.dataset-balance-popup .balance-stack-loss{position:absolute;left:0;right:0;bottom:0;height:3px}
-.dataset-balance-popup .balance-stack-omitted{position:absolute;height:3px;background:#c29ae8}
+.dataset-balance-popup .balance-stack-omitted{height:100%;flex:none;background:#d65c65;transition:width 120ms ease-out}
 .dataset-balance-popup .balance-chart-legend{display:flex;gap:12px;flex-wrap:wrap;color:var(--muted,#aaa6bc);font-size:11px}
 .dataset-balance-popup .balance-chart-legend span{display:flex;align-items:center;gap:4px}
 .dataset-balance-popup .balance-chart-legend i{width:8px;height:8px;border-radius:50%;background:#8985d0}
 .dataset-balance-popup .balance-chart-legend i.added{background:#239e70}
-.dataset-balance-popup .balance-chart-legend i.omitted{background:#c29ae8}
+.dataset-balance-popup .balance-chart-legend i.omitted{background:#d65c65}
 .dataset-balance-popup .balance-exposure-totals{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .dataset-balance-popup .balance-exposure-totals>div{display:flex;flex-direction:column;gap:5px}
 .dataset-balance-popup .balance-exposure-totals strong{font-size:23px;font-variant-numeric:tabular-nums}
@@ -124,7 +123,7 @@
 .dataset-balance-popup .balance-exposure-panel .balance-other-tags{margin:12px 0 0;padding:0;border:0;background:none}
 .dataset-balance-popup .balance-other-tags summary{font-size:12px;color:var(--muted,#aaa6bc);cursor:pointer}
 .dataset-balance-popup .balance-live-graph.balance-graph-pending{opacity:1}
-@media(prefers-reduced-motion:reduce){.dataset-balance-popup .balance-stack-original,.dataset-balance-popup .balance-stack-added{transition:none}}
+@media(prefers-reduced-motion:reduce){.dataset-balance-popup .balance-stack-original,.dataset-balance-popup .balance-stack-added,.dataset-balance-popup .balance-stack-omitted{transition:none}}
 
 /* Strength is a percentage only. Actual repeat counts belong with the graph totals. */
 .dataset-balance-popup .balance-exposure-totals>.balance-repeat-total{grid-column:1/-1;display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:8px}
@@ -132,7 +131,7 @@
 
 /* Keep true proportional widths. Internal numbers disappear only when the
    segment cannot fit them; the exact outer count and hover title remain. */
-.dataset-balance-popup .balance-stack-original,.dataset-balance-popup .balance-stack-added{container-type:inline-size;display:flex;align-items:center;justify-content:center;overflow:hidden;min-width:0}
+.dataset-balance-popup .balance-stack-original,.dataset-balance-popup .balance-stack-added,.dataset-balance-popup .balance-stack-omitted{container-type:inline-size;display:flex;align-items:center;justify-content:center;overflow:hidden;min-width:0}
 .dataset-balance-popup .balance-segment-label{display:none;flex:none;white-space:nowrap;pointer-events:none;color:#101018;font-size:11px;font-weight:700;line-height:1;font-variant-numeric:tabular-nums}
 @container (min-width:18px){.dataset-balance-popup .balance-segment-label[data-chars="1"]{display:block}}
 @container (min-width:26px){.dataset-balance-popup .balance-segment-label[data-chars="2"]{display:block}}

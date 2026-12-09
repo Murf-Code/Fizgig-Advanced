@@ -71,6 +71,31 @@ for(const strength of [25,90]){
   assert.equal(view.max,axis);assert.equal(view.rows[0].tag,"anthro");
   assert.equal(view.rows.find(r=>r.tag==="fox").added,2*strength);
 }
+// Prefer clean boost sources without silently changing the requested repeat budget.
+const conflictData={images:[
+  {id:"a",tags:["context","rare"],optionalTags:[],eligible:true},
+  {id:"b",tags:["trigger","rare","context"],optionalTags:["context"],eligible:true},
+  {id:"c",tags:["trigger","rare"],optionalTags:[],eligible:true},
+  {id:"d",tags:["context","other"],optionalTags:[],eligible:true}
+]};
+for(const strength of [0,50,100]){
+  const opts={budgetMode:"max-tag",strength,targetTags:["rare"],suppressionTags:["context"]};
+  const preferred=planTCR(conflictData,opts);
+  assert.equal(preferred.allocated,Math.floor(3*strength/100));
+  assert.ok(preferred.additions.every(a=>a.source!=="a"&&!a.tags.includes("context")));
+  const scheduled=unifiedSchedule(conflictData,preferred,{tags:["context"],scope:"prepared-all",strength:100,epochs:3});
+  for(const ep of scheduled.snapshots){
+    const r=b.exposureView(preferred,scheduled,{plan:opts,suppression:{tags:["context"]}},ep.epoch).rows.find(r=>r.tag==="context");
+    assert.equal(r.added,0);assert.equal(r.retained,2);
+    assert.equal(r.retained+r.added+r.omitted+r.repeatOmitted,r.visual);
+  }
+}
+const both=planTCR(conflictData,{budgetMode:"max-tag",strength:100,targetTags:["rare","other"],suppressionTags:["context"]});
+assert.ok(both.additions.some(a=>a.target==="other"));assert.equal(both.allocated,3);
+const unavoidable=planTCR({images:[conflictData.images[0]]},{budgetMode:"max-tag",strength:100,targetTags:["rare"],suppressionTags:["context"]});
+assert.equal(unavoidable.allocated,1);assert.ok(unavoidable.additions[0].tags.includes("context"));
+const off=planTCR(conflictData,{budgetMode:"max-tag",strength:100,targetTags:["rare"],suppressionTags:[]});
+assert.ok(off.additions.some(a=>a.source==="a"));
 const p=planTCR(data,{strength:100,targetTags:["feral"]});assert(p.targets.every(t=>t==="feral")&&p.additions.every(a=>a.target==="feral"));
 const opts={plan:{targetTags:["feral"]},suppression:{tags:["anthro"]}};
 const schedule=unifiedSchedule(data,p,{tags:["anthro"],scope:"prepared-all",strength:30,epochs:3});
