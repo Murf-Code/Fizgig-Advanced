@@ -160,11 +160,11 @@ def main():
 
     logger.info("Encoding text prompts")
 
-    def encode(batch: List[ItemInfo]):
+    def encode(batch: List[ItemInfo], *, text_embedder=text_embedder):
         encode_and_save_batch(text_embedder, batch, device)
 
     process_batches(args, datasets, all_files, all_paths, encode)
-    del text_embedder
+    del encode, text_embedder
 
     post_process(datasets, all_files, all_paths, args.keep_cache)
 

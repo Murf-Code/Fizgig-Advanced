@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import torch
 import torch.nn as nn
@@ -23,6 +24,9 @@ from torch import Tensor
 
 from fizgig.krea2.attention import AttentionParams, attention as common_attention, native_gqa_available
 from fizgig.training import attn_probe
+
+if TYPE_CHECKING:
+    from fizgig.krea2.offloading import BlockSwapConfig
 
 
 @dataclass

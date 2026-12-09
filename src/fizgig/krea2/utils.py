@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Optional, Union
+from typing import TYPE_CHECKING, Optional, Union
 
 import torch
 
 from fizgig.krea2.model import SingleMMDiTConfig, SingleStreamDiT
 from fizgig.krea2.safetensors_utils import load_safetensors
+
+if TYPE_CHECKING:
+    from fizgig.krea2.embedder import Qwen3VLConditioner
 
 # Text-encoder imports are lazy (see _encoder_api) so the DiT loader + config can be used
 # without pulling in transformers' Qwen3-VL classes (and the heavy encoder module).

@@ -272,7 +272,7 @@ def cache_text(args, datasets, device):
 
     args.batch_size = _report_headroom(device, args.batch_size or 16, with_vision=bool(_refs))
 
-    def _encode(batch):
+    def _encode(batch, *, encoder=encoder):
         # Tight mode: defragment between forwards. The nvfp4 dequant wants ~0.5 GB fresh per
         # forward, Windows has no expandable_segments to consolidate with, and on a 16 GB
         # card nearly a GB can sit reserved-but-unallocated while the allocation fails
@@ -296,7 +296,7 @@ def cache_text(args, datasets, device):
                                          "be trained against")
 
     _uncond = encoder.encode("")[0].detach().cpu().contiguous()      # (L=1, 5120)
-    del encoder
+    del _encode, encoder
     post_process(datasets, all_files, all_paths, args.keep_cache)
 
     # One UNCONDITIONAL embed per cache dir (empty prompt -> the TE's single-pad fallback), so
