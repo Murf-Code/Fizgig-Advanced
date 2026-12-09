@@ -124,3 +124,48 @@ def from_schedule(schedule, settings, encoder_stamp, *, architecture):
     return {r["id"]: PlannedCache(r, [ep["assignment"][i] for ep in snapshots], settings,
                                   encoder_stamp, architecture=architecture)
             for i, r in enumerate(rows)}
+
+
+def prepared_adapters(prepared, settings, encoder_stamp, *, architecture):
+    """Bind an exported, hash-checked unified pool to ordinary prepared filenames.
+
+    Return {entry ID: (image filename, adapter)}. Cache paths and frozen
+    encoder calls remain explicit; this never scans or modifies active caches.
+    """
+    root = Path(prepared)
+    meta = root / "tcr"
+    ready = json.loads((root / "READY.json").read_text(encoding="utf-8"))
+    def checked(file, digest):
+        data = (meta / file).read_bytes()
+        if hashlib.sha256(data).hexdigest() != ready.get(digest):
+            raise ValueError("Prepared metadata hash mismatch: " + file)
+        return json.loads(data)
+    if ready.get("schema") != "tcr-ready-v1":
+        raise ValueError("Invalid prepared export")
+    manifest = checked("manifest.json", "manifestSha256")
+    if manifest.get("unifiedPool") != "unified-pool.json":
+        raise ValueError("No unified pool in prepared export")
+    schedule = checked("unified-pool.json", "unifiedSha256")
+    checked("plan.json", "planSha256")
+    checked("caption-schedule.json", "scheduleSha256")
+    adapters = from_schedule(schedule, settings, encoder_stamp, architecture=architecture)
+    original = {"original:" + r["source"]: (r["source"], r["imageSha256"], r["captionSha256"])
+                for r in manifest["originals"] if r["split"] == "train"}
+    derived = {"derived:" + str(i+1).zfill(6): (r["image"], r["imageSha256"], r["captionSha256"])
+               for i,r in enumerate(manifest["variants"])}
+    expected = {**original, **derived}
+    if set(expected) != set(adapters):
+        raise ValueError("Unified pool entry identity mismatch")
+    result = {}
+    for key, (filename, image_sha, caption_sha) in expected.items():
+        if Path(filename).name != filename or "\\" in filename or "/" in filename:
+            raise ValueError("Unsafe prepared filename")
+        image = root / "train" / filename
+        caption = image.with_suffix(".txt")
+        if (hashlib.sha256(image.read_bytes()).hexdigest() != image_sha
+                or hashlib.sha256(caption.read_bytes()).hexdigest() != caption_sha):
+            raise ValueError("Prepared file changed: " + filename)
+        if caption.read_text(encoding="utf-8-sig").strip() != adapters[key].base:
+            raise ValueError("Prepared base caption mismatch: " + filename)
+        result[key] = (filename, adapters[key])
+    return result

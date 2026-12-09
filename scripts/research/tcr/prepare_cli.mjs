@@ -2,9 +2,9 @@ import { readFile } from "node:fs/promises";
 import { prepareDataset, previewRefresh } from "./prepare.mjs";
 const [command,...args]=process.argv.slice(2);
 if(command==="prepare"){
-  const [source,manifest,output,strength="30",epochs="8",mode="photometric"]=args;
-  if(!source||!manifest||!output)throw Error("prepare SOURCE REVIEWED_JSON NEW_OUTPUT [strength] [epochs] [photometric|geometric|control]");
-  const m=await prepareDataset(source,JSON.parse(await readFile(manifest,"utf8")) ,output,{plan:{strength:Number(strength)},epochs:Number(epochs),mode,python:process.env.TCR_PYTHON||"python"});
+  const [source,manifest,output,strength="30",epochs="8",mode="photometric",suppressionFile]=args;
+  if(!source||!manifest||!output)throw Error("prepare SOURCE REVIEWED_JSON NEW_OUTPUT [strength] [epochs] [photometric|geometric|control] [suppression-options.json]");
+  const m=await prepareDataset(source,JSON.parse(await readFile(manifest,"utf8")) ,output,{plan:{strength:Number(strength)},epochs:Number(epochs),mode,...(suppressionFile?{suppression:JSON.parse(await readFile(suppressionFile,"utf8"))}:{}),python:process.env.TCR_PYTHON||"python"});
   console.log("Prepared "+m.baseline+" originals + "+m.added+" derivatives; training folder: "+output+"/train");
 }else if(command==="preview-refresh"){
   const [prepared,epoch,output]=args;

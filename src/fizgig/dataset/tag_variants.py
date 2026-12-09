@@ -228,7 +228,8 @@ def write_variants(encode: Callable[[list], list], te_path: str, caption: str, s
     have = {}                                   # caption text -> {key: tensor}
     md, keys = _header(path) if os.path.exists(path) else (None, [])
     if (md is not None and md.get("fizgig_tags") == "1" and _encoder_matches(te_path, md)
-            and (not planned or md.get("text_encoder") == _base_encoder(te_path))
+            and (not planned or (md.get("text_encoder") == _base_encoder(te_path)
+                                  and md.get("architecture") == arch))
             and (planned or not md.get("recipe", "").startswith("tcr-v1:"))):
         old = compact_text.load(path)
         try:

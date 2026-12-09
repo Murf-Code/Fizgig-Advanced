@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { planTCR } from "./planner.mjs";
 import { captionSchedule } from "./schedule.mjs";
+import { unifiedSchedule } from "./unified.mjs";
 
 const IMAGE_EXT=new Set([".png",".jpg",".jpeg",".webp",".bmp",".avif",".jxl"]);
 const stem=x=>path.parse(x).name;
@@ -97,6 +98,15 @@ export async function prepareDataset(sourceDir,input,outputDir,options={}){
   const effective={...input,images:input.images.map(r=>({...r,eligible:r.eligible===true&&(mode==="control"||(mode==="geometric"?!!r.geometryApproved:r.photometricApproved===true))}))};
   const plan=planTCR(effective,options.plan??{});
   const schedule=captionSchedule(effective,plan,{epochs:options.epochs??8,seed:options.seed??42});
+  const unified=options.suppression===undefined?null:unifiedSchedule(effective,plan,{
+    ...options.suppression,epochs:schedule.epochs,seed:schedule.seed});
+  // The unified pool's base text must agree with the ordinary caption file.
+  // Don't silently canonicalize original text (which can change conditioning).
+  if(unified)for(const e of unified.entries)if(e.kind==="original"){
+    const source=sources.get(e.source);
+    if(decoder.decode(source.captionBytes).trim()!==e.variants[0].caption)
+      throw Error("Unified pool requires exact reviewed caption text: "+e.source);
+  }
   const filenames=new Map(),variants=[];
   for(const [i,a] of plan.additions.entries()){
     const id=schedule.snapshots[0].entries[i].id,orig=sources.get(a.source);
@@ -156,9 +166,10 @@ export async function prepareDataset(sourceDir,input,outputDir,options={}){
     }
     await write(path.join(meta,"plan.json"),json(plan));
     await write(path.join(meta,"caption-schedule.json"),json(schedule));
-    const manifest={schema:"tcr-prepared-v1",mode,baseline:originals.filter(x=>x.split==="train").length,holdout:originals.filter(x=>x.split==="holdout").length,added:variants.length,epochs:schedule.epochs,seed:schedule.seed,originals,variants,limitations:["No trainer changes; select train folder as an ordinary dataset.","Prepared counts are not measured runtime sampling.","Photometric mode uses approved mild brightness/contrast. Geometry mode requires content-hash-bound reviewer regions, valid-content crop and aligned mask transforms. No flips.","Control mode copies original pixels intentionally for ablation.","Schedule is a review plan, not a live update mechanism.","No duplicate or qualified text detector or paired/reference dataset support; geometry supports reviewed aligned grayscale masks only."]};
+    if(unified)await write(path.join(meta,"unified-pool.json"),json(unified));
+    const manifest={schema:"tcr-prepared-v1",mode,unifiedPool:unified?"unified-pool.json":null,baseline:originals.filter(x=>x.split==="train").length,holdout:originals.filter(x=>x.split==="holdout").length,added:variants.length,epochs:schedule.epochs,seed:schedule.seed,originals,variants,limitations:["No trainer changes; select train folder as an ordinary dataset.","Prepared counts are not measured runtime sampling.","Photometric mode uses approved mild brightness/contrast. Geometry mode requires content-hash-bound reviewer regions, valid-content crop and aligned mask transforms. No flips.","Control mode copies original pixels intentionally for ablation.","Schedule is a review plan, not a live update mechanism.","No duplicate or qualified text detector or paired/reference dataset support; geometry supports reviewed aligned grayscale masks only."]};
     await write(path.join(meta,"manifest.json"),json(manifest));
-    await write(path.join(dest,"READY.json"),json({schema:"tcr-ready-v1",manifestSha256:sha(await readStable(path.join(meta,"manifest.json"))),planSha256:sha(await readStable(path.join(meta,"plan.json"))),scheduleSha256:sha(await readStable(path.join(meta,"caption-schedule.json")))}));
+    await write(path.join(dest,"READY.json"),json({schema:"tcr-ready-v1",manifestSha256:sha(await readStable(path.join(meta,"manifest.json"))),planSha256:sha(await readStable(path.join(meta,"plan.json"))),scheduleSha256:sha(await readStable(path.join(meta,"caption-schedule.json"))),...(unified?{unifiedSha256:sha(await readStable(path.join(meta,"unified-pool.json")))}:{})}));
     return manifest;
   }catch(e){await fs.rm(dest,{recursive:true,force:true});throw e}
 }

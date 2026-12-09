@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { prepareDataset, previewRefresh } from "./prepare.mjs";
 const dir=await fs.mkdtemp(path.join(os.tmpdir(),"tcr-test-"));
 const python=process.env.TCR_PYTHON||"python";
@@ -53,5 +54,31 @@ try{
   const control=await prepareDataset(src,input,path.join(dir,"control"),{mode:"control",plan:{strength:100},epochs:2,python});
   assert.ok(control.added>0);
   for(const v of control.variants)assert.deepEqual(await fs.readFile(path.join(dir,"control","train",v.image)),await fs.readFile(path.join(src,v.source)));
-  console.log(JSON.stringify({baseline:m.baseline,added:m.added,holdout:m.holdout,changes:patch.changes.length,controlAdded:control.added,checks:"export, source preservation, holdout/mask, photometric output, preview-only, stale caption, no overwrite, zero, approval and control"}));
+  // Separate fixture at sufficient resolution for geometric review.
+  const geo=path.join(dir,"geo");await fs.mkdir(geo);
+  const imageFixture=spawnSync(python,["-c",
+    "from PIL import Image, ImageDraw; from pathlib import Path; import sys; p=Path(sys.argv[1]); im=Image.new('RGB',(192,160),(35,45,65)); ImageDraw.Draw(im).rectangle((64,48,125,112),fill=(240,20,20)); im.save(p/'fixture.png'); m=Image.new('L',im.size,0); ImageDraw.Draw(m).rectangle((64,48,125,112),fill=255); m.save(p/'fixture-mask.png')",geo],{encoding:"utf8"});
+  assert.equal(imageFixture.status,0,imageFixture.stderr);
+  const imageBytes=await fs.readFile(path.join(geo,"fixture.png")),maskBytes=await fs.readFile(path.join(geo,"fixture-mask.png"));
+  await fs.unlink(path.join(geo,"fixture.png"));await fs.unlink(path.join(geo,"fixture-mask.png"));
+  const hash=b=>createHash("sha256").update(b).digest("hex");
+  const gRows=[];
+  for(const r of rows.filter(x=>x.split!=="holdout")){
+    await fs.writeFile(path.join(geo,r.id),imageBytes);
+    await fs.writeFile(path.join(geo,path.parse(r.id).name+".txt"),r.tags.join(", ")+"\n");
+    await fs.writeFile(path.join(geo,path.parse(r.id).name+"-masklabel.png"),maskBytes);
+    gRows.push({...r,geometryApproved:{imageSha256:hash(imageBytes),maskSha256:hash(maskBytes),regions:[[.33,.3,.66,.71]],operations:["crop","rotation","jitter"]}});
+  }
+  const gDest=path.join(dir,"geometry-export");
+  const gm=await prepareDataset(geo,{images:gRows,conjunctions:input.conjunctions},gDest,{mode:"geometric",plan:{strength:100},epochs:4,python,suppression:{tags:["anthro"],strength:30,scope:"prepared-all",maxVariants:4}});
+  assert.ok(gm.added>0);assert.ok(gm.variants.every(v=>v.augmentation.maskTransformed&&!v.augmentation.flip));
+  const ready=JSON.parse(await fs.readFile(path.join(gDest,"READY.json"),"utf8"));
+  const pool=await fs.readFile(path.join(gDest,"tcr","unified-pool.json"));
+  assert.equal(ready.unifiedSha256,hash(pool));
+  assert.equal(JSON.parse(pool).entries.length,gm.baseline+gm.added);
+  const bad=gRows.map(r=>({...r,geometryApproved:{...r.geometryApproved,imageSha256:"bad"}}));
+  const badDest=path.join(dir,"stale-geometry");
+  await assert.rejects(prepareDataset(geo,{images:bad},badDest,{mode:"geometric",plan:{strength:100},python}),/stale geometry review/);
+  await assert.rejects(fs.stat(badDest));
+  console.log(JSON.stringify({geometryAdded:gm.added,unifiedEntries:JSON.parse(pool).entries.length,baseline:m.baseline,added:m.added,holdout:m.holdout,changes:patch.changes.length,controlAdded:control.added,checks:"export, source preservation, holdout/mask, photometric output, preview-only, stale caption, no overwrite, zero, approval and control"}));
 }finally{await fs.rm(dir,{recursive:true,force:true})}
