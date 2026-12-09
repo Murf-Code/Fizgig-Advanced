@@ -120,6 +120,19 @@ def _augment_module(repo, name="augment"):
     return mod
 
 
+def _caption_tags(text):
+    tags,seen=[],set()
+    for part in re.split(r"[,\r\n]+",text):
+        tag=part.strip()
+        if not tag:
+            continue
+        key=_norm(tag)
+        if key not in seen:
+            seen.add(key)
+            tags.append(tag)
+    return tags
+
+
 def _inventory(source, rows):
     index = _index(source)
     masks = index.get("masks")
@@ -152,7 +165,8 @@ def _inventory(source, rows):
         text = cb.decode("utf-8-sig").strip()
         if split == "train":
             tags = r["tags"]
-            if not isinstance(tags, list) or not tags or text != ", ".join(tags):
+            if (not isinstance(tags,list) or not 1<=len(tags)<=256 or
+                    text!=r.get("sourceCaption",", ".join(tags)) or _caption_tags(text)!=tags):
                 raise ValueError("Caption changed after preview: " + n)
             keys = [_norm(t) for t in tags]
             optional = {_norm(t) for t in r.get("optionalTags", [])}
@@ -473,12 +487,15 @@ def prepare(recipe, repo_dir):
             if cb != r["caption_bytes"]:
                 raise ValueError("Caption changed after preview: " + name)
             image_sha = _write(folder/name, ib)
-            caption_sha = _write(folder/(Path(name).stem+".txt"), cb)
+            # Canonicalize only the prepared training copy. The native
+            # encoder verifies its base caption against the planned pool.
+            prepared_cb=(", ".join(r["row"]["tags"])+"\n").encode("utf-8") if r["split"]=="train" else cb
+            caption_sha = _write(folder/(Path(name).stem+".txt"), prepared_cb)
             mask = None
             if r["mask"]:
                 mask = {"file": _mask(name), "sha256": _write(folder/_mask(name), _stable(r["mask"]))}
             originals.append(dict(source=name, split=r["split"], group=r["group"],
-                                  imageSha256=image_sha, captionSha256=caption_sha, mask=mask))
+                                  imageSha256=image_sha, captionSha256=caption_sha, sourceCaptionSha256=_sha(cb), mask=mask))
         for i,a in enumerate(plan["additions"],1):
             name, r = a["source"], records[a["source"]]
             ident = f"tcr_{i:06d}"

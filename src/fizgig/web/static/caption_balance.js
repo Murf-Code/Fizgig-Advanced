@@ -77,16 +77,25 @@ const CaptionBalance=(()=>{
   }
   // Explicit bulk approval: selected suppression tags are optional, not
   // every rare tag. Each source remains individually editable in Review.
+  function captionTags(caption){
+    const tags=[],seen=new Set();
+    for(const part of caption.split(/[,\r\n]+/)){
+      const tag=part.trim();
+      if(!tag)continue;
+      const key=norm(tag);
+      if(!seen.has(key)){seen.add(key);tags.push(tag);}
+    }
+    return tags;
+  }
   function draftReview(items,marks,photo){
     const suppressed=new Set([...marks].filter(([,mode])=>mode==="suppress").map(([tag])=>norm(tag)));
     return {images:items.map(it=>{
       const caption=typeof it.caption==="string"?it.caption.trim():"";
-      const tags=caption.split(", ").map(t=>t.trim());
-      if(!caption||/[\r\n]/.test(caption)||tags.join(", ")!==caption||
-          tags.some(t=>!t||t.includes(","))||new Set(tags.map(norm)).size!==tags.length)
-        throw Error("Review needs nonempty, unique comma-separated tags: "+it.name);
-      return {id:it.name,tags,optionalTags:tags.slice(1).filter(t=>suppressed.has(norm(t))),
-        eligible:true,group:it.name,split:"train",photometricApproved:photo===true,centerSafe:false,mirrorSafe:false};
+      const tags=captionTags(caption);
+      const issue=!tags.length?"Missing or empty caption":tags.length>256?"More than 256 distinct tags":"";
+      return {id:it.name,tags,sourceCaption:caption,issue,normalized:!!tags.length&&caption!==tags.join(", "),
+        optionalTags:tags.slice(1).filter(t=>suppressed.has(norm(t))),
+        eligible:!issue,group:it.name,split:"train",photometricApproved:photo===true,centerSafe:false,mirrorSafe:false};
     })};
   }
   function reviewedInput(manifest,items,folder,ext,photo){
@@ -107,7 +116,10 @@ const CaptionBalance=(()=>{
       if(split!=="excluded"){
         if(groups.has(r.group)&&groups.get(r.group)!==split)throw Error("Source group crosses holdout boundary");
         groups.set(r.group,split);
-        if(!Array.isArray(r.tags)||!r.tags.length||!Array.isArray(r.optionalTags)||typeof it.caption!=="string"||it.caption.trim()!==r.tags.join(", "))throw Error("Caption no longer matches reviewed manifest: "+r.id);
+        const raw=typeof it.caption==="string"?it.caption.trim():"";
+        if(!Array.isArray(r.tags)||!r.tags.length||r.tags.length>256||!Array.isArray(r.optionalTags)||
+           raw!==(r.sourceCaption??r.tags.join(", "))||JSON.stringify(captionTags(raw))!==JSON.stringify(r.tags))
+          throw Error("Caption no longer matches reviewed manifest: "+r.id);
       }
       return {...r,eligible:r.eligible===true&&(!photo||r.photometricApproved===true)};
     });
@@ -220,13 +232,24 @@ const CaptionBalance=(()=>{
     function reviewRows(){
       reviewList.replaceChildren();
       const rows=s.manifest?.images||[];
-      reviewNote.textContent=rows.length?rows.length+" reviewed sources · "+rows.filter(r=>r.eligible).length+" eligible":"No source review yet.";
+      const describe=()=>rows.length?rows.length+" sources · "+rows.filter(r=>r.normalized).length+" captions to normalize in prepared copy · "+rows.filter(r=>r.issue&&r.split!=="excluded").length+" unresolved caption issues":"No source review yet.";
+      reviewNote.textContent=describe();
+      const issues=rows.filter(r=>r.issue);
+      if(issues.length){
+        const details=e("details",{open:""},e("summary",{text:issues.length+" caption issues"}));
+        for(const r of issues)details.append(e("p",{class:"balance-muted",text:r.id+" — "+r.issue+(r.split==="excluded"?" (excluded)":"")}));
+        details.append(btn("Exclude all unresolved captions",()=>{
+          for(const r of issues){r.split="excluded";r.eligible=false;}
+          invalidate();reviewRows();
+        }));
+        reviewList.append(details);
+      }
       if(!rows.length)return;
       const selected=new Set([...s.marks].filter(([,v])=>v==="boost").map(([t])=>t));
-      const visible=(s.crop||s.rotation||s.jitter||s.flip)&&selected.size?rows.filter(r=>r.tags.some(t=>selected.has(norm(t)))):rows;
+      const visible=(s.crop||s.rotation||s.jitter||s.flip)&&selected.size?rows.filter(r=>r.issue||r.tags.some(t=>selected.has(norm(t)))):rows;
       const pages=Math.max(1,Math.ceil(visible.length/40));
       page=Math.max(0,Math.min(page,pages-1));
-      const change=()=>{invalidate();reviewNote.textContent=rows.length+" reviewed sources · "+rows.filter(r=>r.eligible).length+" eligible";};
+      const change=()=>{invalidate();reviewNote.textContent=describe();};
       const items=new Map(c.items().map(it=>[it.name,it]));
       for(const r of visible.slice(page*40,(page+1)*40)){
         const group=e("input",{type:"text","aria-label":"Source group for "+r.id,value:r.group||""});
@@ -283,6 +306,8 @@ const CaptionBalance=(()=>{
       try{
         if(!c.valid())throw Error("Dataset changed. Reopen Dataset Balance.");
         ensureReview();reviewRows();
+        const issues=s.manifest.images.filter(r=>r.issue&&r.split!=="excluded");
+        if(issues.length){show("Review");status.textContent=issues.length+" captions need attention. Fix them in Caption Workbench or explicitly exclude them in Review.";return;}
         const opts=options(s),input=reviewedInput(s.manifest,c.items(),c.folder,c.ext,s.exposure||s.contrast),vocab=vocabulary();
         if([...opts.plan.targetTags,...opts.suppression.tags].some(t=>!vocab.has(t)))throw Error("Selected tag no longer exists.");
         const signature=c.signature();status.textContent="Calculating feasible allocation…";
@@ -299,6 +324,7 @@ const CaptionBalance=(()=>{
           const total=plan.baseline+plan.allocated,slots=schedule.entries.reduce((n,x)=>n+x.variants.length,0);
           const metric=(label,value)=>e("div",{},e("strong",{text:String(value)}),e("span",{class:"balance-muted",text:label}));
           out.append(e("div",{class:"balance-metrics"},metric("Original images",plan.baseline),metric("Prepared images",total),metric("Added repeats",plan.allocated),metric("Caption slots",slots)),
+            e("p",{class:"balance-muted",text:input.images.filter(r=>r.normalized&&r.split==="train").length+" captions normalized in prepared copy · "+input.images.filter(r=>r.split==="excluded").length+" images explicitly excluded."}),
             e("p",{class:"balance-muted",text:plan.unused+" unused repeat budget · "+schedule.epochs+" planned epochs. Counts are planned, not learned model strength."}));
           function scale(label,lo,hi,color,detail){
             const bar=e("span",{class:"balance-scale-fill "+color});
@@ -370,5 +396,5 @@ const CaptionBalance=(()=>{
     dialog.addEventListener("keydown",ev=>{if(ev.key!=="Escape")ev.stopPropagation();});
     invalidate();chips();show("Configure");dialog.showModal();
   }
-  return {state,restore,persist,flush,set,mark,options,draftReview,reviewedInput,icon,open,isOpen:()=>!!active?.dialog.open};
+  return {state,restore,persist,flush,set,mark,options,captionTags,draftReview,reviewedInput,icon,open,isOpen:()=>!!active?.dialog.open};
 })();

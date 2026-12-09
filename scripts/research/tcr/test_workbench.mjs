@@ -40,7 +40,15 @@ const review=b.draftReview(items,new Map([["anthro","suppress"],["trigger","supp
 assert.equal(review.images[0].optionalTags.join(","),"anthro");
 assert.equal(review.images[0].photometricApproved,true);
 assert.equal(review.images[0].group,"a.png");
-assert.throws(()=>b.draftReview([{...items[0],caption:"trigger,trigger"}],new Map(),false),/comma-separated/);
+const messy=[{...items[0],caption:"trigger,trigger,  anthro,\n anthro, " }]; 
+const cleaned=b.draftReview(messy,new Map(),false);
+assert.equal(cleaned.images[0].tags.join(", "),"trigger, anthro");
+assert.equal(cleaned.images[0].normalized,true);
+assert.equal(b.reviewedInput(cleaned,messy,"C:/test",".txt",false).images[0].eligible,true);
+assert.throws(()=>b.reviewedInput(cleaned,[{...messy[0],caption:"trigger, anthro"}],"C:/test",".txt",false),/matches/);
+const blanks=b.draftReview([{...items[0],caption:" , "},{...items[0],name:"b.png",caption:""}],new Map(),false);
+assert.equal(blanks.images.filter(r=>r.issue).length,2);
+assert.equal(blanks.images[0].split,"train");
 const data={images:Array.from({length:300},(_,i)=>{const tags=["trigger",i%5===0?"fox":"wolf",i<30?"feral":"anthro",i%7===0?"blue eyes":"brown eyes",i%11===0?"red fur":"gray fur",i%17===0?"snow":"forest"];return {id:"img"+i,tags,optionalTags:tags.slice(1),eligible:true}})};
 assert.equal(planTCR(data,{strength:100,targetTags:[]}).allocated,0);
 const p=planTCR(data,{strength:100,targetTags:["feral"]});assert(p.targets.every(t=>t==="feral")&&p.additions.every(a=>a.target==="feral"));
