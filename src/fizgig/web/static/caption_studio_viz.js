@@ -972,43 +972,57 @@ const CaptionStudioViz = (() => {
     }
     return rows;
   }
-  // Each visible orb has an independent deadline, while the map owns only
-  // one pending timeout. Hidden or removed covers never accumulate catch-up work.
-  function coverSlideClock(advance,now=()=>performance.now(),random=()=>Math.random()){
-    const due=new Map();
-    let timer=null,timerAt=Infinity;
-    const delay=()=>1200+Math.floor(random()*1601); // 1.2–2.8 s, mean 2 s
-    function cancel(){
+  // Keep one timer and change only a random subset of visible, rotating
+  // orbs per cycle. Small groups still progress (minimum one orb).
+  function coverSlideClock(advance,random=()=>Math.random()){
+    let active=new Set(),timer=null;
+    function stop(){
       if(timer!==null)clearTimeout(timer);
-      timer=null;timerAt=Infinity;
+      timer=null;active.clear();
     }
-    function stop(){cancel();due.clear();}
     function schedule(){
-      let next=Infinity;
-      for(const deadline of due.values())next=Math.min(next,deadline);
-      if(next===timerAt)return;
-      cancel();
-      if(!Number.isFinite(next))return;
-      timerAt=next;
+      if(timer!==null||!active.size)return;
       timer=setTimeout(()=>{
-        timer=null;timerAt=Infinity;
-        const time=now();
-        for(const [tag,deadline] of due){
-          if(deadline>time)continue;
-          due.set(tag,time+delay());
-          advance(tag);
+        timer=null;
+        const tags=[...active],count=Math.max(1,Math.floor(tags.length*.30));
+        // Partial Fisher-Yates shuffle: uniformly choose without replacement.
+        for(let i=0;i<count;i++){
+          const j=i+Math.floor(random()*(tags.length-i));
+          [tags[i],tags[j]]=[tags[j],tags[i]];
+          if(active.has(tags[i]))advance(tags[i]);
         }
         schedule();
-      },Math.max(1,Math.ceil(next-now())));
+      },1200+Math.floor(random()*1601));
     }
     function sync(tags){
-      const active=new Set(tags);
-      for(const tag of due.keys())if(!active.has(tag))due.delete(tag);
-      const time=now();
-      for(const tag of active)if(!due.has(tag))due.set(tag,time+delay());
+      active=new Set(tags);
+      if(!active.size){stop();return;}
       schedule();
     }
     return {sync,stop};
+  }
+  // Build bounded cover reservoirs for one exact AND scope, rather than
+  // filtering the global eight samples (which may miss valid shared images).
+  // Only rows with actual thumbnails enter the pool.
+  function scopedCoverSamples(rows,scope=[]){
+    const pools=new Map(),seen=new Map();
+    const required=scope.map(lower);
+    for(const row of rows){
+      if(!Number.isInteger(row.coverIndex))continue;
+      const tags=new Set(Array.from(row.tags||[],lower).filter(Boolean));
+      if(!required.every(tag=>tags.has(tag)))continue;
+      for(const tag of tags){
+        const n=(seen.get(tag)||0)+1;seen.set(tag,n);
+        let pool=pools.get(tag);
+        if(!pool){pool=[];pools.set(tag,pool);}
+        if(pool.length<8)pool.push(row.coverIndex);
+        else{
+          const slot=(Math.imul(n,0x9e3779b1)>>>0)%n;
+          if(slot>0&&slot<8)pool[slot]=row.coverIndex;
+        }
+      }
+    }
+    return pools;
   }
   function coverZoomLevels(overview){
     const start=Math.max(1.1,Math.min(2.2,overview*1.45));
@@ -1107,6 +1121,7 @@ const CaptionStudioViz = (() => {
     const focusedTags=new Set();
     let typeScale=1,packed=false;
     const activeCovers=new Set();
+    let coverScope=[];
     const atlas=model.atlas||constellationAtlas(model.nodes,model.all,model.edges);
     let lossData=null,lossEnabled=false,lossPending=false,qualityEnabled=false;
     const packedLoss=[],packedWarnings=[],alignedGroups=[];
@@ -1551,7 +1566,7 @@ const CaptionStudioViz = (() => {
         // Retain a higher tier until the node leaves view to avoid
         // repeated requests when the user scrolls around a tier boundary.
         const size=Math.max(requested,v.coverSize||0);
-        const coverSrc=coverOpacity>0?options.coverForTag?.(n.tag,v.coverFrame||0,size):null;
+        const coverSrc=coverOpacity>0?options.coverForTag?.(n.tag,v.coverFrame||0,size,coverScope):null;
         if(coverSrc){
           v.coverSize=size;
           showCover(n,v,coverSrc,coverOpacity,pixels);
@@ -1637,16 +1652,16 @@ const CaptionStudioViz = (() => {
     }
     const coverClock=coverSlideClock(tag=>{
       if(!coversVisible()){stopCoverTimer();return;}
-      const v=visual.get(tag),count=options.coverCountForTag?.(tag);
+      const v=visual.get(tag),count=options.coverCountForTag?.(tag,coverScope);
       if(!activeCovers.has(tag)||!v?.cover||!(count>1)){syncCoverTimer();return;}
       v.coverFrame=((v.coverFrame||0)+1)%count;
-      const src=options.coverForTag(tag,v.coverFrame,v.coverSize||128);
+      const src=options.coverForTag(tag,v.coverFrame,v.coverSize||128,coverScope);
       if(src&&src!==v.coverSrc){v.cover.setAttribute("href",src);v.coverSrc=src;}
     });
     function stopCoverTimer(){coverClock.stop();}
     function syncCoverTimer(){
       if(!coversVisible()||!options.coverCountForTag){stopCoverTimer();return;}
-      coverClock.sync([...activeCovers].filter(tag=>visual.get(tag)?.cover&&options.coverCountForTag(tag)>1));
+      coverClock.sync([...activeCovers].filter(tag=>visual.get(tag)?.cover&&options.coverCountForTag(tag,coverScope)>1));
     }
     const visibilityChanged=()=>syncCoverTimer();
     document.addEventListener?.("visibilitychange",visibilityChanged);
@@ -1952,6 +1967,11 @@ const CaptionStudioViz = (() => {
     function selectNeighborhood(tag){
       if(!picked&&tag)overviewCamera={zoom,pan:{...pan}};
       camera=null;picked=tag;activePair=null;rarePage=0;
+      const nextScope=tag?[...new Set([...branchTrail,tag])]:[];
+      if(JSON.stringify(nextScope)!==JSON.stringify(coverScope)){
+        stopCoverTimer();coverScope=nextScope;
+        for(const v of visual.values())v.coverFrame=0;
+      }
       if(tag){
         globalShared=options.relationsForTag?.(tag)||relationMap(tag);
         const related=branchTrail.length>1?(options.relationsForTag?.(tag,branchTrail)||globalShared):globalShared;
@@ -2255,7 +2275,7 @@ const CaptionStudioViz = (() => {
     return stage;
   }
 
-  return Object.freeze({buildGraph,waterfall,constellation,colorForTag,setTagbenchPalette,tagbenchModel,tagbenchWaterfall,tagbenchConstellation,waterfallScale,waterfallColumns,constellationPrefs,elasticOffset,constellationAtlas,summarizeAtlasLoss,lossTone,captionWarnings,tagDirection,tagArrow,auraDensity,auraCache,auraPaintAlpha,mergeAuraFields,coverZoomLevels,coverZoomOpacity,countRadius,communityEnvelope,overviewBlend,coverResolution,coverLabelLines,coverSlideClock,focusSpreadOffset,focusSpreadSpring});
+  return Object.freeze({buildGraph,waterfall,constellation,colorForTag,setTagbenchPalette,tagbenchModel,tagbenchWaterfall,tagbenchConstellation,waterfallScale,waterfallColumns,constellationPrefs,elasticOffset,constellationAtlas,summarizeAtlasLoss,lossTone,captionWarnings,tagDirection,tagArrow,auraDensity,auraCache,auraPaintAlpha,mergeAuraFields,coverZoomLevels,coverZoomOpacity,countRadius,communityEnvelope,overviewBlend,coverResolution,coverLabelLines,coverSlideClock,scopedCoverSamples,focusSpreadOffset,focusSpreadSpring});
 })();
 // A classic WebWorker can import this existing pure graph implementation
 // without maintaining a second constellation algorithm.
