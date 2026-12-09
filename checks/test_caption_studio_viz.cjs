@@ -490,8 +490,8 @@ try {
   for(let i=1;i<chain.length;i++){
     const offset=chainOffsets.get("chain"+i);
     const gap=offset.x-priorDisplacement;
-    assert.ok(Math.abs(offset.x-i*250*(.35-.125*i/5))<1e-8);
-    assert.ok(gap>25&&gap<priorGap);
+    assert.ok(Math.abs(offset.x-i*250*(.30-.11*i/5))<1e-8);
+    assert.ok(gap>20&&gap<priorGap);
     assert.equal(offset.y,0);
     priorGap=gap;priorDisplacement=offset.x;
   }
@@ -508,10 +508,10 @@ try {
     for(let i=0;i<=100;i++){
       const zoom=close-(close-overview*.65)*i/100;
       const factor=Viz.focusSpacingFactor(zoom,overview);
-      assert.ok(factor>=last-1e-9&&factor<=1.6+1e-9);
+      assert.ok(factor>=last-1e-9&&factor<=1.45+1e-9);
       last=factor;
     }
-    assert.ok(Math.abs(last-1.6)<1e-9);
+    assert.ok(Math.abs(last-1.45)<1e-9);
   }
   const wider=Viz.separateFocusPeers(outerDiscs,new Map(),1,1,1.6);
   assert.ok(wider.get("outer-b").x>spaced.get("outer-b").x);
@@ -887,10 +887,15 @@ for(const fit of [.2,.35,.7,1,1.6]){
   const prior=Math.max(1.1,Math.min(2.2,fit*1.45));
   const next=Viz.coverZoomLevels(fit);
   assert.equal(next.start,fit);
-  assert.ok(Math.abs(next.end-fit-.6*(prior-fit))<1e-9);
+  assert.ok(Math.abs(next.end-fit-.45*(prior-fit))<1e-9);
   assert.equal(Viz.coverZoomOpacity(fit,fit),0);
-  assert.equal(Viz.coverZoomOpacity(fit+.6*(prior-fit),fit),1);
+  assert.equal(Viz.coverZoomOpacity(fit+.45*(prior-fit),fit),1);
   assert.equal(Viz.coverZoomOpacity(next.end,fit),1);
+  const focused=Viz.coverZoomLevels(fit,true);
+  assert.equal(focused.start,fit*.94);
+  assert.equal(Viz.coverZoomOpacity(focused.start,fit,true),0);
+  assert.ok(Viz.coverZoomOpacity(fit,fit,true)>0);
+  assert.equal(Viz.coverZoomOpacity(next.end,fit,true),1);
 }
 console.log("Consistent zoom-gated image previews and opacity fade passed");
 

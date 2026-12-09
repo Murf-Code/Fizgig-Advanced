@@ -941,7 +941,7 @@ const CaptionStudioViz = (() => {
     const close=Math.min(3.2,Math.max(previousStart+.6,overview*2));
     const wide=Math.min(close*.8,Math.max(.001,overview*.65));
     const t=Math.max(0,Math.min(1,(close-zoom)/(close-wide)));
-    return 1+.6*t*t*(3-2*t);
+    return 1+.45*t*t*(3-2*t);
   }
   function focusSpreadOffset(dx,dy,anchorRadius,peerRadius,scale,strength,angle=0,spacing=1){
     const d=Math.hypot(dx,dy),gap=(d-anchorRadius-peerRadius)*scale;
@@ -993,8 +993,8 @@ const CaptionStudioViz = (() => {
       if(offset.x||offset.y)offsets.set(n.tag,offset);
     }
     const separated=separateFocusPeers(discs,offsets,1,1);
-    // Integrate a gradually declining radial gap rate: 35% near the
-    // anchor, 10% at the farthest peer. Displacement remains cumulative
+    // Integrate a gradually declining radial gap rate: 30% near the
+    // anchor, 8% at the farthest peer. Displacement remains cumulative
     // and strictly increasing, rather than pulling outer orbs inward.
     const farthest=Math.max(1,...discs.slice(1).map(n=>{
       const o=separated.get(n.tag)||{x:0,y:0};
@@ -1005,7 +1005,7 @@ const CaptionStudioViz = (() => {
       const o=separated.get(n.tag)||{x:0,y:0};
       const dx=n.x-anchor.x+o.x,dy=n.y-anchor.y+o.y;
       const t=Math.min(1,Math.hypot(dx,dy)/farthest);
-      const extra=.35-.125*t;
+      const extra=.30-.11*t;
       const x=o.x+dx*extra,y=o.y+dy*extra;
       if(x||y)target.set(n.tag,{x,y});
     }
@@ -1104,14 +1104,15 @@ const CaptionStudioViz = (() => {
     }
     return pools;
   }
-  function coverZoomLevels(overview){
+  function coverZoomLevels(overview,focused=false){
     const previousStart=Math.max(1.1,Math.min(2.2,overview*1.45));
-    // Fade immediately after leaving the fitted overview, reaching full
-    // opacity at the previous crossfade's starting zoom.
-    return {start:overview,end:overview+.6*(previousStart-overview)};
+    // Preserve the solid unselected overview. A focused map can begin
+    // revealing previews slightly before its fitted zoom, and both modes
+    // reach full opacity earlier.
+    return {start:overview*(focused?.94:1),end:overview+.45*(previousStart-overview)};
   }
-  function coverZoomOpacity(zoom,overview){
-    const {start,end}=coverZoomLevels(overview);
+  function coverZoomOpacity(zoom,overview,focused=false){
+    const {start,end}=coverZoomLevels(overview,focused);
     const t=Math.max(0,Math.min(1,(zoom-start)/(end-start)));
     return t*t*(3-2*t);
   }
@@ -1646,7 +1647,7 @@ const CaptionStudioViz = (() => {
       };
       if(atlasOpacity>=.999){finish();return;}
       const boxes=[];
-      const coverOpacity=options.coverForTag?coverZoomOpacity(zoom,overviewZoom):0;
+      const coverOpacity=options.coverForTag?coverZoomOpacity(zoom,overviewZoom,!!picked):0;
       const pixels=coverOpacity>0?scalePixels():0;
       const dpr=window.devicePixelRatio||1;
       // Avoid unnecessary layout reads or thumbnail requests at overview zoom.
