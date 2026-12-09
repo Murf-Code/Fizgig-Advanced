@@ -3,7 +3,8 @@ import sys
 import tempfile
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
-from text_detector import TextDetector, ensure_model
+from text_detector import TextDetector, ensure_model, digest
+from augment import reviewed_flip
 
 with tempfile.TemporaryDirectory() as d:
     root=Path(d)
@@ -25,12 +26,20 @@ with tempfile.TemporaryDirectory() as d:
         assert record==detector.scan(p),"unstable cached inference"
         cases.append({"case":name,"status":record["status"],"peak":record["peak"],"coverage":record["coverage"]})
         # Clear on an obvious large/rotated example is a hard failure.
-        if name in ("large","rotated"):
+        if name in ("large","rotated","small-signature","lower-contrast"):
             assert record["status"]!="clear",record
+            approval={"imageSha256":digest(p),"textFreeReviewed":True,"mirrorSafeReviewed":True}
+            try:
+                reviewed_flip(p,root/"must-not-flip.png",approval,detector)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Actual detector allowed a text-positive flip")
+            assert not (root/"must-not-flip.png").exists()
     im=Image.new("RGB",(768,512),(235,235,235));draw=ImageDraw.Draw(im)
     draw.ellipse((90,120,360,430),fill=(65,110,160))
     p=root/"clean.png";im.save(p);r=detector.scan(p)
     assert r["status"]!="unavailable",r
-    cases.append({"case":"clean-shape","status":r["status"],"peak":r["peak"],"coverage":r["coverage"]})
+    cases.append({"case":"clean-shape","status":r["status"],"peak":r["peak"],"coverage":r["coverage"],"falseBlock":r["status"]!="clear"})
     import json
     print("PP-OCR actual inference:",json.dumps(cases))

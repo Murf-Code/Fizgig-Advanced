@@ -61,8 +61,10 @@ function helper(python,args){
 export async function prepareDataset(sourceDir,input,outputDir,options={}){
   const mode=options.mode??"photometric",python=options.python??"python";
   if(!["photometric","geometric","flip","control"].includes(mode))throw Error("Mode must be photometric, geometric, reviewed flip, or explicit control");
-  if(mode==="flip"&&!options.textModel)throw Error("Reviewed flip requires explicit pinned text model");
-  const textModel=mode==="flip"?await fs.realpath(options.textModel):null;
+  const autoProtect=mode==="geometric"&&options.autoProtect===true;
+  if((mode==="flip"||autoProtect)&&!options.textModel)throw Error("Reviewed flip or automatic region protection requires explicit pinned text model");
+  const textModel=(mode==="flip"||autoProtect)?await fs.realpath(options.textModel):null;
+  const samModel=autoProtect&&options.samModel?await fs.realpath(options.samModel):null;
   const src=await fs.realpath(sourceDir),parent=await fs.realpath(path.dirname(path.resolve(outputDir))),dest=path.join(parent,name(path.basename(path.resolve(outputDir))));
   if(inside(src,dest)||inside(dest,src))throw Error("Output must be separate from source");
   if(await exists(dest))throw Error("Output already exists");
@@ -98,6 +100,41 @@ export async function prepareDataset(sourceDir,input,outputDir,options={}){
   for(const e of actual)if(!seen.has(e.name.toLowerCase()))throw Error("Image missing from reviewed manifest: "+e.name);
   // No unapproved photometric transform; ordinary control is explicit.
   const effective={...input,images:input.images.map(r=>({...r,eligible:r.eligible===true&&(mode==="control"||(mode==="geometric"?!!r.geometryApproved:mode==="flip"?!!r.flipApproved&&r.flipApproved.textFreeReviewed===true&&r.flipApproved.mirrorSafeReviewed===true&&!r.tags.some(t=>/\b(text|signature|watermark|logo|lettering|left|right|asymmetr\w*|writing|speech bubble)\b/i.test(norm(t))):r.photometricApproved===true))}))};
+  // Scan before allocation: reject text-positive/unknown flip sources rather
+  // than abort the whole export after selecting them. Revalidate selected
+  // copied images at materialization. Geometry adds automatic regions to
+  // the reviewer-approved set, never removes one.
+  const reviewEvidence=new Map();
+  if(textModel){
+    const eligible=effective.images.filter(r=>r.eligible&&(r.split??"train")==="train");
+    if(eligible.length){
+      const jobs=eligible.map(r=>({id:r.id,source:sources.get(r.id).image,mask:sources.get(r.id).mask,
+          targetPrompts:autoProtect?(r.geometryApproved.targetPrompts??[]):[]}));
+      const call=spawnSync(python,[fileURLToPath(new URL("./text_detector.py",import.meta.url)),textModel,"-","-",...(samModel?[samModel]:[])],
+        {input:JSON.stringify(jobs),encoding:"utf8",windowsHide:true,maxBuffer:64*1024*1024});
+      if(call.error)throw call.error;
+      if(call.status!==0)throw Error("Text/region scan failed: "+(call.stderr||call.stdout));
+      const scanned=JSON.parse(call.stdout);
+      if(scanned.schema!=="tcr-text-region-review-v1"||scanned.records.length!==jobs.length)throw Error("Incomplete scan");
+      for(const r of scanned.records){if(reviewEvidence.has(r.id)||!sources.has(r.id))throw Error("Invalid scan identity");reviewEvidence.set(r.id,r)}
+      for(const r of eligible){
+        const e=reviewEvidence.get(r.id),approval=mode==="flip"?r.flipApproved:r.geometryApproved;
+        if(!e||e.text.imageSha256!==approval.imageSha256||e.maskSha256!==(approval.maskSha256??null))throw Error("Stale or missing augmentation approval: "+r.id);
+        if(mode==="flip"){
+          if(e.text.status!=="clear"||e.text.regions.length){r.eligible=false;e.decision="flip-blocked"}
+          else e.decision="reviewed-flip-eligible";
+        }else{
+          if(!["clear","text"].includes(e.text.status)||e.suggestedRegions.some(b=>b[0]===0&&b[1]===0&&b[2]===1&&b[3]===1)){
+            r.eligible=false;e.decision="geometry-blocked";
+          }else{
+            e.decision="geometry-regions-protected";
+            r.geometryApproved={...approval,regions:[...approval.regions,...e.suggestedRegions]};
+          }
+        }
+      }
+    }
+  }
+  const effectiveById=new Map(effective.images.map(r=>[r.id,r]));
   const plan=planTCR(effective,options.plan??{});
   const schedule=captionSchedule(effective,plan,{epochs:options.epochs??8,seed:options.seed??42});
   const unified=options.suppression===undefined?null:unifiedSchedule(effective,plan,{
@@ -142,7 +179,8 @@ export async function prepareDataset(sourceDir,input,outputDir,options={}){
       else {
         const job={source,target,index:i,seed:options.seed??42,mode};
         if(mode==="geometric"||mode==="flip"){
-          job.approval=mode==="flip"?x.r.flipApproved:x.r.geometryApproved;
+          const reviewed=effectiveById.get(v.source);
+          job.approval=mode==="flip"?reviewed.flipApproved:reviewed.geometryApproved;
           if(mode==="flip")job.textModel=textModel;
           if(v.mask){job.maskSource=path.join(train,maskName(v.source));job.maskTarget=path.join(train,v.mask)}
         }
@@ -170,7 +208,9 @@ export async function prepareDataset(sourceDir,input,outputDir,options={}){
     await write(path.join(meta,"plan.json"),json(plan));
     await write(path.join(meta,"caption-schedule.json"),json(schedule));
     if(unified)await write(path.join(meta,"unified-pool.json"),json(unified));
-    const manifest={schema:"tcr-prepared-v1",mode,unifiedPool:unified?"unified-pool.json":null,baseline:originals.filter(x=>x.split==="train").length,holdout:originals.filter(x=>x.split==="holdout").length,added:variants.length,epochs:schedule.epochs,seed:schedule.seed,originals,variants,limitations:["No trainer changes; select train folder as an ordinary dataset.","Prepared counts are not measured runtime sampling.","Photometric mode uses approved mild brightness/contrast. Geometry mode requires content-hash-bound reviewer regions, valid-content crop and aligned mask transforms. Reviewed flip requires fresh negative detection and explicit mirror-safety review.","Control mode copies original pixels intentionally for ablation.","Schedule is a review plan, not a live update mechanism.","No duplicate detector or paired/reference dataset support; detector recall not yet qualified; geometry supports reviewed aligned grayscale masks only."]};
+    if(reviewEvidence.size)await write(path.join(meta,"augmentation-review.json"),json({schema:"tcr-augmentation-review-v1",records:[...reviewEvidence.values()]}));
+    const manifest={schema:"tcr-prepared-v1",mode,automaticProtection:autoProtect,
+      augmentationReview:reviewEvidence.size?{file:"augmentation-review.json",sha256:sha(await readStable(path.join(meta,"augmentation-review.json"))),blocked:[...reviewEvidence.values()].filter(e=>e.decision.endsWith("-blocked")).length}:null,unifiedPool:unified?"unified-pool.json":null,baseline:originals.filter(x=>x.split==="train").length,holdout:originals.filter(x=>x.split==="holdout").length,added:variants.length,epochs:schedule.epochs,seed:schedule.seed,originals,variants,limitations:["Select train folder as ordinary dataset, or opt into the separately qualified exact-schedule research pilot.","Prepared counts are not measured runtime sampling.","Photometric mode uses approved mild brightness/contrast. Geometry mode requires content-hash-bound reviewer regions, valid-content crop and aligned mask transforms. Reviewed flip requires fresh negative detection and explicit mirror-safety review.","Control mode copies original pixels intentionally for ablation.","Schedule is a review plan, not a live update mechanism.","No duplicate detector or paired/reference dataset support; detector recall not yet qualified; geometry supports reviewed aligned grayscale masks only."]};
     await write(path.join(meta,"manifest.json"),json(manifest));
     await write(path.join(dest,"READY.json"),json({schema:"tcr-ready-v1",manifestSha256:sha(await readStable(path.join(meta,"manifest.json"))),planSha256:sha(await readStable(path.join(meta,"plan.json"))),scheduleSha256:sha(await readStable(path.join(meta,"caption-schedule.json"))),...(unified?{unifiedSha256:sha(await readStable(path.join(meta,"unified-pool.json")))}:{})}));
     return manifest;

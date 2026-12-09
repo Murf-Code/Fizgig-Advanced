@@ -209,7 +209,7 @@ if __name__=="__main__":
         if len(extra)!=1:raise ValueError("Specify at most one existing SAM model path")
         from fizgig.dataset.sammask import segmenter
         seg=segmenter(extra[0],log=lambda *_:None)
-    jobs=json.loads(Path(jobs_file).read_text(encoding="utf-8"))
+    jobs=json.load(sys.stdin) if jobs_file=="-" else json.loads(Path(jobs_file).read_text(encoding="utf-8"))
     detector=TextDetector(model)
     rows=[]
     for j in jobs:
@@ -217,5 +217,9 @@ if __name__=="__main__":
         semantic=semantic_proposals(j["source"],j.get("targetPrompts",[]),seg) if seg is not None else None
         rows.append({"id":j["id"],"text":r,"semantic":semantic,"suggestedRegions":protected_regions(j["source"],j.get("mask"),r,semantic["regions"] if semantic else None),
                      "maskSha256":digest(j["mask"]) if j.get("mask") else None,"requiresReview":True})
-    with open(output,"x",encoding="utf-8") as f:
-        json.dump({"schema":"tcr-text-region-review-v1","records":rows},f,indent=2)
+    result={"schema":"tcr-text-region-review-v1","records":rows}
+    if output=="-":
+        print(json.dumps(result))
+    else:
+        with open(output,"x",encoding="utf-8") as f:
+            json.dump(result,f,indent=2)
