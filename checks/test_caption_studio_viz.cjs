@@ -605,6 +605,8 @@ try {
     for(const strength of [0,.25,.5,.75,1]){
       const dense=Math.min(1,Math.max(0,(count-8)/72));
       const style=Viz.focusedLineStyle(count,strength);
+      assert.equal(style.width,1.25+9.5*strength);
+      assert.equal(Viz.focusedLineStyle(count,strength,false,true).width,style.width);
       assert.ok(Math.abs(style.opacity-1.2*(.36+.38*strength)*(1-.45*dense))<1e-9);
       assert.equal(Viz.focusedLineStyle(count,strength,true).opacity,1);
       assert.ok(Math.abs(Viz.focusedLineStyle(count,strength,false,true).opacity-style.opacity*.90)<1e-9);
@@ -641,6 +643,7 @@ try {
     assert.ok(Math.abs(Number(otherLine.attrs["stroke-opacity"])-base*.90)<1e-9);
     assert.equal(glow.attrs.visibility,"visible");
     assert.ok(glow.children.every(path=>path.attrs.d===line.attrs.d));
+    assert.ok(glow.children.every(path=>Number(path.attrs["stroke-width"])>Number(line.attrs["stroke-width"])));
     // The caption is above the masked edges and orbs, not inside the mask.
     assert.equal(root.children[root.children.length-1],caption);
     assert.equal(caption.attrs.visibility,"visible");

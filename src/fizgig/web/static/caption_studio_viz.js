@@ -426,7 +426,8 @@ const CaptionStudioViz = (() => {
   }
   function focusedLineStyle(count,strength,highlighted=false,isolated=false){
     const dense=Math.min(1,Math.max(0,(count-8)/72)),s=Math.min(1,Math.max(0,strength));
-    const width=(1.1+3.4*s)*(1-.42*dense),opacity=Math.min(.9,1.2*(.36+.38*s)*(1-.45*dense));
+    // Restore the original association-weighted thickness. Density only affects opacity.
+    const width=1.25+9.5*s,opacity=Math.min(.9,1.2*(.36+.38*s)*(1-.45*dense));
     return {width:highlighted?Math.max(2,width*1.3):width,
       opacity:highlighted?1:isolated?opacity*.90:opacity};
   }
@@ -1690,9 +1691,13 @@ const CaptionStudioViz = (() => {
       }
       const glowing=focusEdges.get(linked);
       paintAttr(edgeGlow,"visibility",glowing?.routePath?"visible":"hidden");
-      if(glowing?.routePath)for(const path of glowPaths){
-        paintAttr(path,"d",glowing.routePath);
-        paintAttr(path,"stroke",at.get(linked).color);
+      if(glowing?.routePath){
+        const width=focusedLineStyle(focusEdges.size,glowing.strength||0,true).width;
+        glowPaths.forEach((path,i)=>{
+          paintAttr(path,"d",glowing.routePath);
+          paintAttr(path,"stroke",at.get(linked).color);
+          paintAttr(path,"stroke-width",width+(i===0?5:2.5));
+        });
       }
       for(const [tag,edge] of focusEdges){
         const highlighted=isolated===tag||(!isolated&&activePair===tag);
