@@ -98,21 +98,26 @@ def test_optimizer_selection_and_form_preflight():
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_resume_preserves_mixed_precision_optimizer_state(dtype):
-    g = torch.Generator().manual_seed(24)
-    p = torch.nn.Parameter(torch.randn(48, 40, generator=g).to(dtype))
-    opt = make([p])
-    for i in range(6):
-        p.grad = torch.randn(p.shape, generator=g).to(dtype)
+    import io
+
+    g = torch.Generator().manual_seed(70)
+    p = torch.nn.Parameter((torch.randn(48, 40, generator=g) * .05).to(dtype))
+    opt = ProdigyPlusScheduleFree([p], d0=1e-3, stochastic_rounding=False)
+    for _ in range(20):
+        p.grad = (torch.randn(p.shape, generator=g) + .25).to(dtype)
         opt.step()
     q = torch.nn.Parameter(p.detach().clone())
-    resumed = make([q])
-    resumed.load_state_dict(copy.deepcopy(opt.state_dict()))
+    resumed = ProdigyPlusScheduleFree([q], d0=1e-3, stochastic_rounding=False)
+    snapshot = io.BytesIO()
+    torch.save(opt.state_dict(), snapshot)
+    snapshot.seek(0)
+    resumed.load_state_dict(torch.load(snapshot, map_location="cpu", weights_only=True))
     for key, value in opt.state[p].items():
         if torch.is_tensor(value):
             assert resumed.state[q][key].dtype == value.dtype
             assert torch.equal(resumed.state[q][key], value)
-    for i in range(8):
-        grad = torch.randn(p.shape, generator=g).to(dtype)
+    for _ in range(20):
+        grad = (torch.randn(p.shape, generator=g) + .25).to(dtype)
         p.grad, q.grad = grad.clone(), grad.clone()
         opt.step()
         resumed.step()

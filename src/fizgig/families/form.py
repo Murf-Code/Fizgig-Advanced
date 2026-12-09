@@ -1283,6 +1283,25 @@ def apply_preset(desc, values, preset, whole=False):
             p.setdefault("MAX_TIMESTEP", ts[1])
     model_keys = {o.key for o in desc.options if o.tab == "model"}
     out = {**values, **{k: v for k, v in p.items() if k not in model_keys}}
+    # Presets can also enter or leave Schedule-Free without running the
+    # browser's optimizer dropdown handler. Explicit preset values win.
+    snapshot_key = "__prodigyplus_previous"
+    preserved = ("LEARNING_RATE", "ADAPTIVE_LR", "FAMILY_EMA", "FAMILY_EMA_CPU", "MAX_GRAD_NORM")
+    if whole:
+        out.pop(snapshot_key, None)
+    elif "OPTIMIZER_TYPE" in p:
+        before = str(values.get("OPTIMIZER_TYPE") or "").strip().lower()
+        after = str(out.get("OPTIMIZER_TYPE") or "").strip().lower()
+        if after == "prodigyplus" and before != after:
+            out[snapshot_key] = {"optimizer": before, "settings": {k: values[k] for k in preserved if k in values}}
+        elif after != "prodigyplus" and before == "prodigyplus":
+            snapshot = out.pop(snapshot_key, None)
+            if isinstance(snapshot, dict) and isinstance(snapshot.get("settings"), dict):
+                for key in preserved:
+                    saved = snapshot["settings"].get(key)
+                    if (key not in p and type(saved) in (str, bool, int, float)
+                            and (key != "LEARNING_RATE" or snapshot.get("optimizer") == after)):
+                        out[key] = saved
     if any(k in p for k in BUCKET_MODE_KEYS):
         try:
             normalize_bucket_values(p)

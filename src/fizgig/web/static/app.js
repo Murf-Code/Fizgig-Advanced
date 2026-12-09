@@ -2752,8 +2752,8 @@ function blockPicker(r, wrap) {
   return wrap;
 }
 
-const PRODIGY_PLUS_DEFAULT_ARGS = "d0=1e-5 weight_decay=0.01 use_orthograd=True eps=None";
 const PRODIGY_DEFAULT_ARGS = "decouple=True weight_decay=0.01 d_coef=1.0 use_bias_correction=True safeguard_warmup=True";
+const PRODIGY_PLUS_DEFAULT_ARGS = "d0=1e-5 weight_decay=0.01 use_orthograd=True eps=None";
 const PRODIGY_ONLY_KEYS = new Set(["decouple", "d_coef", "use_bias_correction", "safeguard_warmup",
   "d0", "beta3", "growth_rate", "slice_p", "fsdp_in_use"]);
 const MUON_DEFAULT_ARGS = "adjust_lr_fn=match_rms_adamw weight_decay=0.01 momentum=0.95 nesterov=True ns_steps=5";
@@ -2823,6 +2823,20 @@ function rememberedOptimizerArgs(values, key) {
   const held = values.__opt_args;
   return held && Object.hasOwn(held, key) && typeof held[key] === "string" ? held[key] : undefined;
 }
+const PRODIGY_PLUS_INACTIVE_KEYS = ["LEARNING_RATE","ADAPTIVE_LR","FAMILY_EMA","FAMILY_EMA_CPU","MAX_GRAD_NORM"];
+function rememberPreProdigyPlus(values, optimizer) {
+  values.__prodigyplus_previous = {optimizer, settings:Object.fromEntries(
+    PRODIGY_PLUS_INACTIVE_KEYS.filter(k=>Object.hasOwn(values,k)).map(k=>[k,values[k]]))};
+}
+function leaveProdigyPlus(values, nextOptimizer) {
+  const previous = values.__prodigyplus_previous;
+  delete values.__prodigyplus_previous;
+  const restored = PRODIGY_PLUS_INACTIVE_KEYS.filter(k=>
+    (k!=="LEARNING_RATE"||previous?.optimizer===nextOptimizer)&&
+    ["string","boolean","number"].includes(typeof previous?.settings?.[k]));
+  for(const k of restored) values[k]=previous.settings[k];
+  return restored;
+}
 function pickVesper() {
   // Preserve the canonical WIP recipe for existing checkpoints, planner, queue and CLI.
   // Suggest a starting LR and retain the user’s Adaptive LR choice; do not change model/rank/seed settings.
@@ -2830,12 +2844,13 @@ function pickVesper() {
     syncInputs(["OPTIMIZER_TYPE"]); return;
   }
   rememberOptimizerArgs(S.values);
+  const restored = optimizerDisplayValue(S.values)==="prodigyplus" ? leaveProdigyPlus(S.values,"vesper_me") : [];
   const values = {OPTIMIZER_TYPE:"lora_tsd", OPTIMIZER_ARGS:rememberedOptimizerArgs(S.values,"vesper_me") ?? VESPER_ARGS, LEARNING_RATE:"0.005",
     FAMILY_EMA:"0.98 (recommended)", KREA2_SELECTIVE_COMPENSATION:false,
     VALIDATION_EARLY_STOP:false, STAGE_MP:"Off",
     GRADIENT_ACCUMULATION:"1", MAX_GRAD_NORM:"0", LR_SCHEDULER:"constant", LR_WARMUP_STEPS:"0"};
   Object.assign(S.values, values);
-  syncInputs(Object.keys(values));
+  syncInputs([...new Set([...restored,...Object.keys(values)])]);
   refreshStateSoon(); saveStateSoon();
 }
 const TSD_DEFAULT_ARGS = {magnitude_scale: "3"};   // filled in Optimizer Args when picked (as PoLoRA's)
@@ -2938,6 +2953,7 @@ function onValue(r, val) {
     if (opt !== "soap" && opt !== "puresoap") curArgs = _stripOptKeys(curArgs, "", SOAP_ONLY_KEYS);
     if (opt !== "lora_tsd") curArgs = _stripOptKeys(curArgs, "", TSD_ONLY_KEYS);
     if (opt === "prodigyplus") {
+      if (prevOpt !== opt) rememberPreProdigyPlus(S.values, wasVesper ? "vesper_me" : prevOpt);
       Object.assign(S.values, {LEARNING_RATE:"1.0", ADAPTIVE_LR:false, FAMILY_EMA:"Off", FAMILY_EMA_CPU:false,
                               MAX_GRAD_NORM:"0", OPTIMIZER_ARGS:curArgs || PRODIGY_PLUS_DEFAULT_ARGS});
       syncInputs(["LEARNING_RATE","ADAPTIVE_LR","FAMILY_EMA","FAMILY_EMA_CPU","MAX_GRAD_NORM","OPTIMIZER_ARGS"]);
@@ -3005,6 +3021,7 @@ function onValue(r, val) {
       }
       if (touched.length) syncInputs(touched);
     }
+    if (prevOpt === "prodigyplus" && opt !== prevOpt) syncInputs(leaveProdigyPlus(S.values,opt));
     if (switched && remembered !== undefined) {
       S.values.OPTIMIZER_ARGS = remembered;
       syncInputs(["OPTIMIZER_ARGS"]);
@@ -3959,7 +3976,7 @@ function renderSystemRam(host, plan) {
 function memoryEstimateIdentity(kind) {
   // Keep unknown/new settings conservative. Only exclude fields known not to
   // contribute to batch_plan.request/run_for or its model/GPU dependencies.
-  const unrelated = new Set(["__preset","__opt_args","SAMPLE_SEED","SAMPLE_STEPS","SAMPLE_CFG_SCALE",
+  const unrelated = new Set(["__preset","__opt_args","__prodigyplus_previous","SAMPLE_SEED","SAMPLE_STEPS","SAMPLE_CFG_SCALE",
     "SAMPLE_EVERY_N_EPOCHS","SAMPLE_LATER","SAMPLE_UNTIL_EPOCH","SAMPLE_EVERY_AFTER"]);
   const values = Object.fromEntries(Object.entries(S.values || {}).filter(([key])=>!unrelated.has(key)));
   // The planner uses prompt presence, not its text. Resolution and enabled

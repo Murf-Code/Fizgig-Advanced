@@ -176,13 +176,14 @@ def test_cpu_ema_saved_setting_launch_and_planner(tmp_path):
     dit = tmp_path / "dit.safetensors"
     dit.touch()
     model = next(m for m in desc.model_files if m.role == "dit")
-    files = {model.key: str(dit)}
+    files = {model.pref_key: str(dit)}
     values = {**form.DEFAULTS, "FAMILY_EMA": "0.98 (recommended)", "FAMILY_EMA_CPU": True}
     assert "FAMILY_EMA_CPU" not in form.state(desc, values)["hidden"]
     assert form.to_preset(desc, values)["FAMILY_EMA_CPU"] is True
     assert batch_plan.run_for(desc, values, files)["ema_on_cpu"]
     inputs = form.inputs(desc, values, models=files, python="python", repo_dir=str(tmp_path),
                          image_folder=str(tmp_path), cache_root=str(tmp_path), samples_dir=str(tmp_path))
+    inputs.update(DATASET_CONFIG=str(tmp_path / "dataset.toml"), LORA_OUTPUT_DIR=str(tmp_path))
     cmd = launch.train_command(desc, inputs, launch.LaunchPlan())
     assert cmd[cmd.index("--ema_device")+1] == "cpu"
     off = {**values, "FAMILY_EMA": "Off"}

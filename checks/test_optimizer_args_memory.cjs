@@ -42,3 +42,25 @@ S.values=JSON.parse(JSON.stringify(S.values));
 pick("torch.optim.SGD");
 assert.equal(S.values.OPTIMIZER_ARGS,"momentum=0.9 nesterov=True");
 console.log("Per-optimizer recipes, Vesper separation and state roundtrip passed.");
+
+// Trying Schedule-Free must not overwrite the existing training settings.
+const previous={FAMILY_EMA:"0.99",FAMILY_EMA_CPU:true,MAX_GRAD_NORM:"1.5",
+  ADAPTIVE_LR:true,LEARNING_RATE:"0.00042"};
+S.values={OPTIMIZER_TYPE:"adamw",OPTIMIZER_ARGS:"betas=0.9,0.99",...previous};
+pick("prodigyplus");
+assert.equal(S.values.FAMILY_EMA,"Off");
+assert.equal(S.values.FAMILY_EMA_CPU,false);
+assert.equal(S.values.MAX_GRAD_NORM,"0");
+assert.equal(S.values.ADAPTIVE_LR,false);
+S.values.OPTIMIZER_ARGS="weight_decay=0.02";
+S.values=JSON.parse(JSON.stringify(S.values)); // draft save/reopen
+pick("adamw");
+for(const [key,value] of Object.entries(previous))assert.equal(S.values[key],value,key);
+assert.equal(S.values.OPTIMIZER_ARGS,"betas=0.9,0.99");
+assert.equal(S.values.__prodigyplus_previous,undefined);
+pick("prodigyplus");
+assert.equal(S.values.OPTIMIZER_ARGS,"weight_decay=0.02");
+pick("puresoap");
+assert.equal(S.values.LEARNING_RATE,"0.00025","another optimizer keeps its own starting rate");
+assert.equal(S.values.MAX_GRAD_NORM,"1.5");
+assert.equal(S.values.FAMILY_EMA,"0.99");

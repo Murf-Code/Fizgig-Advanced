@@ -144,3 +144,22 @@ def test_legacy_stripping_cannot_hide_invalid_arguments(inputs, raw, problem):
     parameter = torch.nn.Parameter(torch.ones(4, 4))
     with pytest.raises(ValueError, match=problem):
         create_optimizer("adamw", [parameter], .001, raw)
+
+
+def test_schedule_free_preset_switch_restores_settings_unless_preset_overrides():
+    from fizgig.families import form
+    from fizgig.families.registry import get
+
+    desc = get("krea2")
+    original = {**form.DEFAULTS, "OPTIMIZER_TYPE": "adamw", "LEARNING_RATE": "0.00042",
+                "FAMILY_EMA": "0.99", "FAMILY_EMA_CPU": True, "MAX_GRAD_NORM": "1.5", "ADAPTIVE_LR": True}
+    entering = form.apply_preset(desc, original, {"OPTIMIZER_TYPE": "prodigyplus"})
+    active = {**entering, **form.state(desc, entering)["force"]}
+    assert active["FAMILY_EMA"] == "Off"
+    assert active["MAX_GRAD_NORM"] == "0"
+    assert "__prodigyplus_previous" not in form.to_preset(desc, active)
+    leaving = form.apply_preset(desc, active, {"OPTIMIZER_TYPE": "adamw", "MAX_GRAD_NORM": "2"})
+    assert "__prodigyplus_previous" not in leaving
+    for key in ("LEARNING_RATE", "FAMILY_EMA", "FAMILY_EMA_CPU", "ADAPTIVE_LR"):
+        assert leaving[key] == original[key], key
+    assert leaving["MAX_GRAD_NORM"] == "2"
