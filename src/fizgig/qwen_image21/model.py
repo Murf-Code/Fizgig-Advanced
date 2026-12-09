@@ -395,10 +395,12 @@ class QwenImage21DiT(nn.Module):
         return image_ids, target
 
     def forward(self, hidden_states, encoder_hidden_states, timestep, img_shapes, img_mask,
-                encoder_hidden_states_mask=None):
+                encoder_hidden_states_mask=None, token_keep=None):
         """hidden_states [B, N, 64] packed target latents (condition images first if any); encoder_hidden_states
         [B, L, 4096]; timestep [B] in [0, 1] (= sigma); img_shapes [[(1, h, w), ...]]; img_mask [B, L + target/4]
-        True at image slots. Returns [B, joint_len, 64]; the caller keeps the last N rows."""
+        True at image slots. Returns [B, joint_len, 64]; the caller keeps the last N rows.
+        With token_keep, retain the full prefix and selected target rows at their original positions.
+        Adapted from upstream Fizgig 5fe6cb1c (Apache-2.0)."""
         batch = hidden_states.shape[0]
         hidden_states = self.img_in(hidden_states)
         enc = self.txt_in(encoder_hidden_states)
@@ -448,6 +450,17 @@ class QwenImage21DiT(nn.Module):
 
         prefix_len = int((~target_token_mask).sum())
         segments = prefix_segments(image_ids, prefix_len)
+        if token_keep is not None:
+            if batch != 1:
+                raise ValueError("Kept tokens require one training image.")
+            sel = torch.cat((torch.arange(prefix_len, device=joint.device),
+                             prefix_len + token_keep.to(joint.device)))
+            joint = joint.index_select(1, sel)
+            rotary = rotary.index_select(0, sel)
+            if key_valid is not None:
+                key_valid = key_valid.index_select(1, sel)
+            if mod_mask is not None:
+                mod_mask = mod_mask.index_select(0, sel)
 
         blocks = list(self.transformer_blocks) if self.blocks_to_swap else None
         for index, block in enumerate(self.transformer_blocks):
