@@ -131,3 +131,30 @@ def test_h3_packed_ring_inventory_includes_quant_metadata_and_classic_fallback(p
     assert result["preview_rebuild_reserve_gib"]*GIB == payload
     header.pop("blocks.49.mlp.fc2.weight")
     assert minimax_swap_estimate(header,50,swap,precision) is None
+
+
+def test_swap_header_supports_indexed_and_unindexed_shards(tmp_path):
+    import json
+    from safetensors.torch import save_file
+    from fizgig.families.swap_memory import read_swap_header
+
+    first = tmp_path / "model-00001-of-00002.safetensors"
+    second = tmp_path / "model-00002-of-00002.safetensors"
+    save_file({"blocks.0.q.weight":torch.empty(8,16,dtype=torch.bfloat16)},str(first))
+    save_file({"blocks.1.q.weight":torch.empty(8,16,dtype=torch.bfloat16)},str(second))
+    expected = read_swap_header(tmp_path)
+    assert set(expected) == {"blocks.0.q.weight","blocks.1.q.weight"}
+    assert expected["blocks.0.q.weight"]["shape"] == [8,16]
+    save_file({"blocks.0.q.weight":torch.empty(2,2)},str(tmp_path/"other.safetensors"))
+    with pytest.raises(ValueError,match="Ambiguous"):
+        read_swap_header(tmp_path)
+    index = tmp_path / "model.safetensors.index.json"
+    mapping = {"blocks.0.q.weight":first.name,"blocks.1.q.weight":second.name}
+    index.write_text(json.dumps({"weight_map":mapping}))
+    assert read_swap_header(tmp_path) == expected
+    index.write_text(json.dumps({"weight_map":{**mapping,"missing":second.name}}))
+    with pytest.raises(ValueError,match="Incomplete"):
+        read_swap_header(tmp_path)
+    index.write_text(json.dumps({"weight_map":{**mapping,"blocks.1.q.weight":"../outside.safetensors"}}))
+    with pytest.raises(ValueError,match="Invalid"):
+        read_swap_header(tmp_path)

@@ -10,6 +10,58 @@ import os
 GIB = 2**30
 
 
+def read_swap_header(path):
+    """Read a single file or a loader-compatible shard directory, headers only.
+
+    An index names the authoritative shards and tensors; do not accidentally
+    count unrelated checkpoints or metadata. Without an index, ambiguous
+    duplicate tensor names are unknown rather than silently overwritten.
+    """
+    import json
+    from fizgig.utils.st_meta import read_header
+
+    if not os.path.isdir(path):
+        return read_header(path)
+    entries = sorted(os.listdir(path))
+    indexes = [name for name in entries if name.endswith(".safetensors.index.json")]
+    if indexes:
+        if len(indexes) != 1:
+            raise ValueError("Ambiguous safetensors indexes")
+        with open(os.path.join(path, indexes[0]), "rb") as stream:
+            raw = stream.read((16 << 20)+1)
+        if len(raw) > 16 << 20:
+            raise ValueError("Oversized safetensors index")
+        mapping = json.loads(raw)["weight_map"]
+        if not isinstance(mapping, dict) or not mapping:
+            raise ValueError("Invalid safetensors index")
+        grouped = {}
+        for name, shard in mapping.items():
+            if (not isinstance(shard, str) or shard != os.path.basename(shard)
+                    or not shard.endswith(".safetensors") or shard not in entries):
+                raise ValueError("Invalid safetensors shard path")
+            grouped.setdefault(shard, []).append(name)
+        out = {}
+        for shard, names in grouped.items():
+            head = read_header(os.path.join(path, shard))
+            for name in names:
+                if name == "__metadata__" or name not in head:
+                    raise ValueError("Incomplete safetensors index")
+                out[name] = head[name]
+        return out
+    out = {}
+    shards = [name for name in entries if name.endswith(".safetensors")]
+    if not shards:
+        raise ValueError("No safetensors shards")
+    for shard in shards:
+        for name, meta in read_header(os.path.join(path, shard)).items():
+            if name == "__metadata__":
+                continue
+            if name in out:
+                raise ValueError("Ambiguous safetensors tensor names")
+            out[name] = meta
+    return out
+
+
 def exchange_storage(blocks, swap, *, pinned=False, previews=False):
     """Plan the shared classic exchange offloader for one ordered block group.
 

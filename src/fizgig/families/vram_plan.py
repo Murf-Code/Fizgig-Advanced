@@ -1045,10 +1045,9 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
             reason += f"; schedule-free export and offloaded weights need {need:.2f} GiB host RAM"
     swap_memory = None
     if dit and desc.key != "krea2" and isinstance(n, int) and n > 0:
-        from fizgig.families.swap_memory import header_swap_estimate
-        from fizgig.utils.st_meta import read_header
+        from fizgig.families.swap_memory import header_swap_estimate, read_swap_header
         try:
-            swap_memory = header_swap_estimate(desc, driver, read_header(dit), p, n, previews=previews,
+            swap_memory = header_swap_estimate(desc, driver, read_swap_header(dit), p, n, previews=previews,
                                                send_only=bool(run.get("send_only_swap", True)))
         except Exception:
             pass  # Unsupported or incomplete headers stay unknown.

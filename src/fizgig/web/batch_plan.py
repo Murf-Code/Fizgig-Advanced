@@ -567,12 +567,11 @@ def preview_plan_result(desc, driver, run, req, shared, *, free, card_gb):
     # census as the shared planner without changing its calibrated total.
     if desc.key in ("minimax", "minimax_image") and not result.get("swap_memory"):
         try:
-            from fizgig.families.swap_memory import header_swap_estimate
-            from fizgig.utils.st_meta import read_header
+            from fizgig.families.swap_memory import header_swap_estimate, read_swap_header
             n, p = result.get("swap"), result.get("precision")
             path = run.get("dit_path")
             if path and isinstance(n, int) and n > 0:
-                storage = header_swap_estimate(desc, driver, read_header(path), p, n, previews=True)
+                storage = header_swap_estimate(desc, driver, read_swap_header(path), p, n, previews=True)
                 if storage is not None:
                     result["swap_memory"] = storage
                     result["host_components"] = dict(result.get("host_components") or {})
