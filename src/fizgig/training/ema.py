@@ -30,8 +30,8 @@ class EMAWeights:
         self.n = 0
         self.params = [p for p in network.parameters() if p.requires_grad]
         # Inspired by upstream Fizgig #422 (531004f2). This first Advanced
-        # implementation copies snapshots synchronously, then overlaps CPU averaging
-        # with training. No CUDA event or worker can race the next raw-weight update.
+        # implementation uses pinned snapshots and a completion event on the
+        # training stream. The CPU worker never reads a pending device transfer.
         self.on_cpu = bool(on_cpu)
         self._job = None
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="fizgig-ema") if self.on_cpu else None
@@ -73,6 +73,41 @@ class EMAWeights:
             s.mul_(decay).add_(p.detach().float(), alpha=1.0 - decay)
 
     @torch.no_grad()
+    def _snapshots(self):
+        """Independent snapshots, with CUDA copies ordered on the current training stream.
+
+        The next optimizer update on that stream cannot race these reads. Only
+        one batch can be outstanding: update(), swap_in() and close() join it.
+        CPU-only training uses ordinary independent copies.
+        """
+        snapshots = [torch.empty_like(p, device="cpu", pin_memory=True) if p.is_cuda
+                     else p.detach().to(device="cpu", copy=True) for p in self.params]
+        streams = {}
+        try:
+            for p, snap in zip(self.params, snapshots):
+                if p.is_cuda:
+                    stream = torch.cuda.current_stream(p.device)
+                    streams[p.device] = stream
+                    snap.copy_(p.detach(), non_blocking=True)
+                    p.detach().record_stream(stream)
+            events = []
+            for stream in streams.values():
+                event = torch.cuda.Event()
+                event.record(stream)
+                events.append(event)
+            return snapshots, events
+        except BaseException:
+            # Drain any copies already submitted before dropping their buffers.
+            for stream in streams.values():
+                stream.synchronize()
+            raise
+
+    def _average_after_copy(self, snapshots, events, decay):
+        for event in events:
+            event.synchronize()
+        self._average(self._shadow, snapshots, decay)
+
+    @torch.no_grad()
     def update(self):
         self.sync()
         if self.on_cpu and self._pool is None:
@@ -80,9 +115,13 @@ class EMAWeights:
         n = self.n + 1
         d = min(self.decay, (1 + n) / (self.ramp + n))
         if self.on_cpu:
-            # Independent copies, in original dtype; no full FP32 GPU temporary.
-            snapshots = [p.detach().to(device="cpu", copy=True) for p in self.params]
-            self._job = self._pool.submit(self._average, self._shadow, snapshots, d)
+            snapshots, events = self._snapshots()
+            try:
+                self._job = self._pool.submit(self._average_after_copy, snapshots, events, d)
+            except BaseException:
+                for event in events:
+                    event.synchronize()
+                raise
         else:
             self._average(self._shadow, self.params, d)
         self.n = n
