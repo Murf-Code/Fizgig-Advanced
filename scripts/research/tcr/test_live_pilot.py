@@ -77,4 +77,42 @@ with tempfile.TemporaryDirectory() as d:
         reject(lambda:PreparedPilot([ds],model,"sdxl"))
         reject(lambda:PreparedPilot([ds],model,"anima",prepared=str(root),ready_hash="0"*64))
         assert pilot.contract==resumed.contract
+
+    # Krea 2 native strict cache admission, actual batch loader, explicit
+    # per-job parameters and compact variable-length conditioning.
+    def krea_encode(caps):
+        out=[]
+        for text in caps:
+            n=4 if text==base else 3
+            h=torch.zeros(n,12,2560)
+            h[:2]=1. if text==base else 2.
+            m=torch.zeros(n,dtype=torch.bool);m[:2]=True
+            out.append({"hidden_states":h,"attention_mask":m})
+        return out
+    from fizgig.dataset import compact_text
+    kitems=[]
+    for i in range(2):
+        latent=cache/f"img{i}_0064x0064_krea2drv.safetensors"
+        te=cache/f"img{i}_krea2drv_te.safetensors"
+        save_file({"latent_8x8":torch.zeros(16,8,8)},str(latent),metadata={"architecture":"krea2drv","vae_encoder":stamp})
+        compact_text.save({"cond__"+k:v for k,v in krea_encode([base])[0].items()},str(te),
+                          {"architecture":"krea2drv","caption1":base,"text_encoder":stamp},True)
+        it=ItemInfo(f"img{i}",base,(64,64),(64,64),latent_cache_path=str(latent))
+        it.text_encoder_output_cache_path=str(te);kitems.append(it)
+    kpilot=PreparedPilot([ds],model,"krea2drv",prepared=str(root),ready_hash=identity)
+    assert kpilot.build(kitems,krea_encode,compact=True)==2
+    assert kpilot.build(kitems,krea_encode,compact=True)==0
+    kb=BucketBatchManager({(64,64):kitems},2);ds.batch_manager=kb
+    kb.krea2_text_stamp=kb.krea2_vae_stamp=stamp
+    kpilot.install()
+    for epoch,want in ((1,[1.,2.]),(2,[2.,1.]),(3,[1.,2.])):
+        kb.epoch=epoch
+        batch=kb[0]
+        assert [float(t[0,0,0]) for t in batch["cond__hidden_states"]]==want
+        assert batch["caption_pick"]==["orig" if v==1. else 1 for v in want]
+    kresume=PreparedPilot([ds],model,"krea2drv",prepared=str(root),ready_hash=identity)
+    require_resume(kresume.contract,kpilot.contract,True)
+    kresume.install();kb.epoch=2
+    assert [float(t[0,0,0]) for t in kb[0]["cond__hidden_states"]]==[2.,1.]
+    reject(lambda:require_resume(kresume.contract,pilot.contract,True))
 print("Prepared pilot: native batch caption selection, reuse, resume contract, inventory, and strict load rejection passed")

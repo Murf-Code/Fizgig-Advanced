@@ -1,5 +1,10 @@
 """In-app preparation bridge, exercised with real Node exporter and image files."""
 import hashlib
+import sys
+import toml
+from unittest.mock import patch
+from fizgig.families import form, launch
+from fizgig.families.registry import get
 from pathlib import Path
 import tempfile
 from PIL import Image
@@ -11,10 +16,10 @@ with tempfile.TemporaryDirectory(prefix="balance test ") as tmp:
     source = root / "source images"
     source.mkdir()
     rows = []
-    for i in range(10):
+    for i in range(20):
         name = f"image{i}.png"
         Image.new("RGB", (32, 32), (80, 100, 120)).save(source / name)
-        tags = ["trigger", "rare" if i < 2 else "common", "background"]
+        tags = ["trigger", "rare" if i < 4 else "common", "background"]
         (source / f"image{i}.txt").write_text(", ".join(tags) + "\n", encoding="utf-8")
         rows.append(dict(id=name, tags=tags, optionalTags=["background"], eligible=True, group=name))
     before = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in source.iterdir()}
@@ -24,13 +29,51 @@ with tempfile.TemporaryDirectory(prefix="balance test ") as tmp:
             "suppression": {"strength": 30, "tags": ["background"], "scope": "prepared-all",
                             "maxVariants": 4, "reserveEmpty": False}}}
     result = prepare(body, repo)
-    assert result["ok"] and result["baseline"] == 10 and result["epochs"] == 3
+    assert result["ok"] and result["baseline"] == 20 and result["epochs"] == 3
+    assert result["added"] > 0
     prepared = Path(result["root"])
     assert prepared.parent == source.parent and prepared != source
     assert Path(result["train"]) == prepared / "train"
     assert result["readySha256"] == hashlib.sha256((prepared / "READY.json").read_bytes()).hexdigest()
     assert {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in source.iterdir()} == before
     assert not busy()
+    # Same form/launch path as Start, queue and resume; model files here
+    # are placeholders, so mock only external start admission checks.
+    for family in ("anima", "krea2"):
+        desc = get(family)
+        values = {"DATASET_BALANCE_ENABLED": True,
+                  "DATASET_BALANCE_PLAN": {"root": result["root"], "readySha256": result["readySha256"]},
+                  "MAX_TRAIN_EPOCHS": "3", "VALIDATION_HOLDOUT": False,
+                  "SAMPLE_ENABLED": False, "LORA_NAME": "testbalance",
+                  "LORA_OUTPUT_DIR": str(root), "DATASET_CONFIG": str(root / "dataset.toml"),
+                  "FAMILY_PRECISION": "BF16"}
+        models = {m.pref_key: str(root / (m.pref_key + ".safetensors")) for m in desc.model_files}
+        for p in models.values():
+            Path(p).touch()
+        inputs = form.inputs(desc, values, models=models, python=sys.executable,
+                             repo_dir=str(repo), image_folder=result["train"],
+                             cache_root=str(root), samples_dir=str(root))
+        with patch.object(launch, "start_problems", return_value=[]):
+            plan = launch.plan(desc, inputs)
+        assert not plan.problems, plan.problems
+        assert [s.name for s in plan.stages] == ["Cache Preparation", "Text Encoder Caching", "Training"]
+        cfg = toml.loads(plan.dataset_toml)
+        assert cfg["general"]["caption_variants"] == cfg["general"]["caption_variant_cap"] == 4
+        assert Path(cfg["datasets"][0]["cache_directory"]) == prepared / "cache"
+        for stage in plan.stages:
+            assert stage.cmd[stage.cmd.index("--tcr_prepared") + 1] == str(prepared)
+            assert stage.cmd[stage.cmd.index("--tcr_ready_sha256") + 1] == result["readySha256"]
+        cmd = plan.stages[-1].cmd
+        assert cmd[cmd.index("--text_encoder") + 1] == desc.model_path("text_encoder", models.get)
+        for change in ({"image_folder": str(source)}, {"TAG_SHUFFLE": True},
+                       {"MAX_TRAIN_EPOCHS": 4}, {"DATASET_BALANCE_PLAN": {"root": str(prepared), "readySha256": "0"*64}}):
+            with patch.object(launch, "start_problems", return_value=[]):
+                rejected = launch.plan(desc, {**inputs, **change})
+            assert rejected.problems and not rejected.stages, change
+        with patch.object(launch, "start_problems", return_value=[]):
+            ordinary = launch.plan(desc, {**inputs, "DATASET_BALANCE_ENABLED": False})
+        assert not ordinary.problems
+        assert all("--tcr_prepared" not in stage.cmd for stage in ordinary.stages)
     bad = {**body, "input": {"images": rows[:-1]}}
     try:
         prepare(bad, repo)

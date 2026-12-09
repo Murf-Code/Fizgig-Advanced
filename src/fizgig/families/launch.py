@@ -1700,8 +1700,8 @@ def train_command(desc, inputs, plan):
                     cmd += [flag, _model(st, desc, role)]
         else:
             cmd.append("--slider_pairs")
-    if desc.key == "krea2" and "--text_encoder" not in cmd:
-        cmd += ["--text_encoder", _model(st, desc, "text_encoder")]  # verify cache provenance even without previews
+    if (desc.key == "krea2" or st.get("_tcr_root")) and "--text_encoder" not in cmd:
+        cmd += ["--text_encoder", _model(st, desc, "text_encoder")]  # exact schedule provenance even without previews
     if "--dop" in cmd and "--text_encoder" not in cmd:
         cmd += ["--text_encoder", _model(st, desc, "text_encoder")]   # the swapped captions are encoded at the start
     if desc.options:
