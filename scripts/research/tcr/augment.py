@@ -1,8 +1,9 @@
-"""Research-only, explicitly approved photometric variants.
+"""Research-only reviewed photometric and geometric variants.
 
-No flips, geometric operations or semantic claims. Reject unsuitable images
-instead of silently producing identical copies. Run by prepare.mjs.
+No flips (text detection not qualified), no semantic safety claims. Reject
+unsuitable images instead of silently producing identical copies.
 """
+import hashlib
 import json
 import math
 import random
@@ -35,11 +36,113 @@ def augment(source, target, index, seed):
         # Exclusive create, preserve dimensions and ICC, no mirrored text.
         with open(target, "xb") as f:
             out.save(f, format="PNG", **({"icc_profile": icc} if icc else {}))
-        return
+        return {"mode": "photometric", "flip": False, "ev": ev, "contrast": contrast}
     raise ValueError(f"No nonidentity transform within clipping bound: {source}")
+
+
+
+def file_hash(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def geometric(source, target, index, seed, approval, mask_source=None, mask_target=None):
+    """One inverse-affine resampling of image and optional corresponding mask.
+
+    Reviewer-supplied normalized rectangles must cover every target-bearing
+    feature and other caption-critical content. Bounds are a retention check,
+    not automated semantic verification. Rotation requires a valid-content crop.
+    """
+    if not isinstance(approval, dict) or approval.get("imageSha256") != file_hash(source):
+        raise ValueError("Missing or stale geometry review")
+    operations = approval.get("operations")
+    if (not isinstance(operations, list) or not operations or len(set(operations)) != len(operations)
+            or not set(operations) <= {"crop", "rotation", "jitter"} or "crop" not in operations):
+        raise ValueError("Geometry requires approved crop; no flip allowed")
+    regions = approval.get("regions")
+    if not isinstance(regions, list) or not regions:
+        raise ValueError("Reviewed target/content regions required")
+    for box in regions:
+        if (not isinstance(box, list) or len(box) != 4
+                or any(type(v) not in (float, int) or not math.isfinite(v) for v in box)
+                or not 0 <= box[0] < box[2] <= 1 or not 0 <= box[1] < box[3] <= 1):
+            raise ValueError("Invalid reviewed region")
+    with Image.open(source) as im:
+        if im.mode != "RGB" or getattr(im, "n_frames", 1) != 1 or im.getexif().get(274, 1) != 1:
+            raise ValueError("Only reviewed single-frame RGB with normal orientation")
+        im.load()
+        original = im.copy()
+        icc = im.info.get("icc_profile")
+    w, h = original.size
+    if min(w, h) < 64:
+        raise ValueError("Geometry requires at least 64 pixels on both axes")
+    mask = None
+    if (mask_source is None) != (mask_target is None):
+        raise ValueError("Mask source and destination must be paired")
+    if mask_source is not None:
+        if approval.get("maskSha256") != file_hash(mask_source):
+            raise ValueError("Missing or stale mask review")
+        with Image.open(mask_source) as m:
+            if m.size != original.size or m.mode not in ("1", "L") or getattr(m, "n_frames", 1) != 1:
+                raise ValueError("Only aligned grayscale masks are supported")
+            mask = m.convert("L")
+    elif approval.get("maskSha256") is not None:
+        raise ValueError("Reviewed mask is missing")
+    rng = random.Random((int(seed) << 32) ^ int(index) ^ 0x13C5)
+    cx, cy = w / 2, h / 2
+    # output -> source coordinates. Pixel-edge rectangle check keeps the
+    # bicubic footprint away from any padding (2px conservative margin).
+    for _ in range(64):
+        scale = rng.uniform(1.045, 1.12)
+        angle = rng.choice((-1, 1)) * rng.uniform(0.7, 5) if "rotation" in operations else 0.
+        dx = rng.uniform(-0.025, 0.025) * w if "jitter" in operations else 0.
+        dy = rng.uniform(-0.025, 0.025) * h if "jitter" in operations else 0.
+        theta = math.radians(angle)
+        a, b = math.cos(theta) / scale, -math.sin(theta) / scale
+        d, e = -b, a
+        c, f = cx + dx - a * cx - b * cy, cy + dy - d * cx - e * cy
+        matrix = (a, b, c, d, e, f)
+        def inv(x, y):
+            return a*x+b*y+c, d*x+e*y+f
+        corners = [inv(x, y) for x in (0, w) for y in (0, h)]
+        if any(not (2 <= x <= w-2 and 2 <= y <= h-2) for x, y in corners):
+            continue
+        determinant = a*e-b*d
+        def forward(x, y):
+            return (e*(x-c)-b*(y-f))/determinant, (-d*(x-c)+a*(y-f))/determinant
+        if any(not (1 <= ox <= w-1 and 1 <= oy <= h-1)
+               for x0,y0,x1,y1 in regions
+               for x in (x0*w,x1*w) for y in (y0*h,y1*h)
+               for ox,oy in [forward(x,y)]):
+            continue
+        out = original.transform((w,h), Image.Transform.AFFINE, matrix,
+                                 resample=Image.Resampling.BICUBIC)
+        if ImageChops.difference(original, out).getbbox() is None:
+            continue
+        if mask is not None:
+            binary = set(mask.getextrema()) <= {0,255} and sum(mask.histogram()[1:255]) == 0
+            outmask = mask.transform((w,h), Image.Transform.AFFINE, matrix,
+                                     resample=Image.Resampling.NEAREST if binary else Image.Resampling.BILINEAR)
+            if mask.getbbox() and not outmask.getbbox():
+                continue
+        with open(target, "xb") as fobj:
+            out.save(fobj, format="PNG", **({"icc_profile": icc} if icc else {}))
+        if mask is not None:
+            with open(mask_target, "xb") as fobj:
+                outmask.save(fobj, format="PNG")
+        return {"mode":"geometric", "flip":False, "scale":scale, "rotationDegrees":angle,
+                "jitterPixels":[dx,dy], "inverseAffine":list(matrix),
+                "reviewedRegions":regions, "maskTransformed":mask is not None}
+    raise ValueError("No valid-content geometry preserving every reviewed region")
 
 
 if __name__ == "__main__":
     jobs = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    results = []
     for job in jobs:
-        augment(job["source"], job["target"], job["index"], job["seed"])
+        if job.get("mode") == "geometric":
+            result = geometric(job["source"], job["target"], job["index"], job["seed"],
+                               job["approval"], job.get("maskSource"), job.get("maskTarget"))
+        else:
+            result = augment(job["source"], job["target"], job["index"], job["seed"])
+        results.append({"index": job["index"], **result})
+    print(json.dumps(results))

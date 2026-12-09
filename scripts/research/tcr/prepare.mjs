@@ -55,10 +55,11 @@ function helper(python,args){
   const p=spawnSync(python,[fileURLToPath(new URL("./augment.py",import.meta.url)),...args],{encoding:"utf8",windowsHide:true,maxBuffer:8*1024*1024});
   if(p.error)throw p.error;
   if(p.status!==0)throw Error("Image preparation failed: "+(p.stderr||p.stdout||String(p.status)).trim());
+  return JSON.parse(p.stdout);
 }
 export async function prepareDataset(sourceDir,input,outputDir,options={}){
   const mode=options.mode??"photometric",python=options.python??"python";
-  if(!["photometric","control"].includes(mode))throw Error("Mode must be photometric or explicit control");
+  if(!["photometric","geometric","control"].includes(mode))throw Error("Mode must be photometric, geometric, or explicit control");
   const src=await fs.realpath(sourceDir),parent=await fs.realpath(path.dirname(path.resolve(outputDir))),dest=path.join(parent,name(path.basename(path.resolve(outputDir))));
   if(inside(src,dest)||inside(dest,src))throw Error("Output must be separate from source");
   if(await exists(dest))throw Error("Output already exists");
@@ -93,7 +94,7 @@ export async function prepareDataset(sourceDir,input,outputDir,options={}){
   }
   for(const e of actual)if(!seen.has(e.name.toLowerCase()))throw Error("Image missing from reviewed manifest: "+e.name);
   // No unapproved photometric transform; ordinary control is explicit.
-  const effective={...input,images:input.images.map(r=>({...r,eligible:r.eligible===true&&(mode==="control"||r.photometricApproved===true)}))};
+  const effective={...input,images:input.images.map(r=>({...r,eligible:r.eligible===true&&(mode==="control"||(mode==="geometric"?!!r.geometryApproved:r.photometricApproved===true))}))};
   const plan=planTCR(effective,options.plan??{});
   const schedule=captionSchedule(effective,plan,{epochs:options.epochs??8,seed:options.seed??42});
   const filenames=new Map(),variants=[];
@@ -126,25 +127,36 @@ export async function prepareDataset(sourceDir,input,outputDir,options={}){
       const a=schedule.snapshots[0].entries[i],x=sources.get(v.source);
       const source=path.join(train,v.source),target=path.join(train,v.image);
       if(mode==="control")await fs.copyFile(source,target,1); // COPYFILE_EXCL
-      else jobs.push({source,target,index:i,seed:options.seed??42});
+      else {
+        const job={source,target,index:i,seed:options.seed??42,mode};
+        if(mode==="geometric"){
+          job.approval=x.r.geometryApproved;
+          if(v.mask){job.maskSource=path.join(train,maskName(v.source));job.maskTarget=path.join(train,v.mask)}
+        }
+        jobs.push(job);
+      }
       await write(path.join(train,v.caption),a.caption+"\n");
-      if(v.mask)await fs.copyFile(path.join(train,maskName(v.source)),path.join(train,v.mask),1);
+      if(v.mask&&mode!=="geometric")await fs.copyFile(path.join(train,maskName(v.source)),path.join(train,v.mask),1);
+      if(mode==="control")v.augmentation={mode:"control",flip:false};
     }
     if(jobs.length){
       const jobfile=path.join(meta,"augmentation-jobs.json");
       await write(jobfile,json(jobs));
-      helper(python,[jobfile]);
+      const outcomes=helper(python,[jobfile]);
+      if(!Array.isArray(outcomes)||outcomes.length!==jobs.length)throw Error("Incomplete augmentation results");
+      for(const x of outcomes){if(!variants[x.index]||variants[x.index].augmentation||x.mode!==mode||x.flip!==false)throw Error("Invalid augmentation result");variants[x.index].augmentation=x;}
       // Absolute temporary paths are not needed in the portable review manifest.
       await fs.unlink(jobfile);
     }
     for(const v of variants){
+      if(!v.augmentation)throw Error("Missing augmentation provenance");
       v.imageSha256=sha(await readStable(path.join(train,v.image)));
       v.captionSha256=sha(await readStable(path.join(train,v.caption)));
       if(v.mask)v.maskSha256=sha(await readStable(path.join(train,v.mask)));
     }
     await write(path.join(meta,"plan.json"),json(plan));
     await write(path.join(meta,"caption-schedule.json"),json(schedule));
-    const manifest={schema:"tcr-prepared-v1",mode,baseline:originals.filter(x=>x.split==="train").length,holdout:originals.filter(x=>x.split==="holdout").length,added:variants.length,epochs:schedule.epochs,seed:schedule.seed,originals,variants,limitations:["No trainer changes; select train folder as an ordinary dataset.","Prepared counts are not measured runtime sampling.","Photometric mode uses only explicitly approved RGB inputs with mild brightness/contrast; no flip, crop or rotation.","Control mode copies original pixels intentionally for ablation.","Schedule is a review plan, not a live update mechanism.","No duplicate or text detector, mask geometry changes, or paired/reference dataset support."]};
+    const manifest={schema:"tcr-prepared-v1",mode,baseline:originals.filter(x=>x.split==="train").length,holdout:originals.filter(x=>x.split==="holdout").length,added:variants.length,epochs:schedule.epochs,seed:schedule.seed,originals,variants,limitations:["No trainer changes; select train folder as an ordinary dataset.","Prepared counts are not measured runtime sampling.","Photometric mode uses approved mild brightness/contrast. Geometry mode requires content-hash-bound reviewer regions, valid-content crop and aligned mask transforms. No flips.","Control mode copies original pixels intentionally for ablation.","Schedule is a review plan, not a live update mechanism.","No duplicate or qualified text detector or paired/reference dataset support; geometry supports reviewed aligned grayscale masks only."]};
     await write(path.join(meta,"manifest.json"),json(manifest));
     await write(path.join(dest,"READY.json"),json({schema:"tcr-ready-v1",manifestSha256:sha(await readStable(path.join(meta,"manifest.json"))),planSha256:sha(await readStable(path.join(meta,"plan.json"))),scheduleSha256:sha(await readStable(path.join(meta,"caption-schedule.json")))}));
     return manifest;

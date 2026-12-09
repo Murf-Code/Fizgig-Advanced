@@ -29,3 +29,4 @@ jobs:
       - run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
       - run: python -m pip install safetensors
       - run: PYTHONPATH=src python scripts/research/tcr/test_cache_bridge.py
+      - run: python scripts/research/tcr/test_geometry.py

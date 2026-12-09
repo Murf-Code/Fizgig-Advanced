@@ -1,0 +1,11 @@
+import { readFile,writeFile } from "node:fs/promises";
+import { planTCR } from "./planner.mjs";
+import { unifiedSchedule } from "./unified.mjs";
+import { exactSmall } from "./exact.mjs";
+const [inputFile,optionsFile,output]=process.argv.slice(2);
+if(!inputFile||!optionsFile||!output)throw Error("Usage: node unified_cli.mjs reviewed-input.json options.json new-preview.json");
+const input=JSON.parse(await readFile(inputFile,"utf8")),options=JSON.parse(await readFile(optionsFile,"utf8"));
+const plan=planTCR(input,options.plan??{});
+const schedule=unifiedSchedule(input,plan,options.suppression??{});
+const exact=options.plan?.exactAudit===true?exactSmall(plan.exactModel,plan.additions):null;
+await writeFile(output,JSON.stringify({plan,schedule,exact},null,2)+"\n",{flag:"wx"});
