@@ -172,14 +172,40 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Install browser and DOM fixtures
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install browser, DOM and local server fixtures
         run: |
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -r checks/requirements.txt
+          python -m pip install bitsandbytes==0.50.2
           npm install --no-save --package-lock=false jsdom@24.1.3 playwright@1.51.1
           npx playwright install --with-deps chromium
           echo "FIZGIG_JSDOM=$(npm root)" >> "$GITHUB_ENV"
       - name: Run every checked-in JavaScript regression independently
         shell: bash
+        env:
+          CUDA_VISIBLE_DEVICES: '-1'
+          PYTHONPATH: src
         run: |
+          export FIZGIG_USER_DATA="$(mktemp -d)"
+          python -m fizgig.web.server --host 127.0.0.1 --port 18947 > browser-server.log 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true' EXIT
+          ready=0
+          for i in $(seq 1 120); do
+            if curl -fsS --max-time 2 http://127.0.0.1:18947/ > /dev/null; then
+              ready=1
+              break
+            fi
+            if ! kill -0 "$server_pid" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          if [ "$ready" != 1 ]; then
+            cat browser-server.log
+            exit 1
+          fi
           failed=0
           for file in checks/test_*.cjs; do
             echo "::group::$file"
@@ -197,5 +223,7 @@ jobs:
         if: always()
         with:
           name: branch-js-audit
-          path: js-audit.txt
+          path: |
+            js-audit.txt
+            browser-server.log
           if-no-files-found: warn
