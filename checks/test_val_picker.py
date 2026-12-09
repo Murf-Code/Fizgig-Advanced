@@ -12,8 +12,7 @@ JSDOM_DIRS = [p for p in (os.environ.get("FIZGIG_JSDOM"), "/tmp/jsd/node_modules
 HARNESS = r"""
 const {JSDOM} = require("jsdom"); const fs = require("fs");
 const html = fs.readFileSync(process.env.STATIC + "/index.html", "utf8");
-const modal = html.match(/<div class="modal-backdrop" id="likModal">[\s\S]*?\n  <\/div>\n/)[0];
-const dom = new JSDOM("<body>" + modal + "</body>");
+const dom = new JSDOM(html, {url:"http://localhost/"});
 global.window = dom.window; global.document = dom.window.document;
 const src = fs.readFileSync(process.env.STATIC + "/app.js", "utf8");
 const fn = (name) => { const i = src.indexOf("function " + name + "("); const a = src.lastIndexOf("\n", i) + 1;
@@ -21,7 +20,7 @@ const fn = (name) => { const i = src.indexOf("function " + name + "("); const a 
 const code = src.match(/const \$ = \(id\)[^\n]*\n/)[0] + src.match(/const el = \(tag[\s\S]*?\n};\n/)[0] +
   src.match(/const LIK_PICS = [^\n]*\n/)[0] + fn("trainImagesUrl") + fn("likenessPicker") + fn("likGridShow") + fn("likenessMarks");
 const items = ["a.png", "b.png", "c.png", "d.jpg"].map((n) => ({name: n, path: "/d/" + n}));
-const S = {lik: {picked: []}, imageFolder: "/d", family: "krea2"};
+const S = {lik: {picked: []}, imageFolder: "/d", galDataset: "/d", family: "krea2"};
 const TOKEN = "t", capExt = () => ".txt", api = async () => ({items});
 eval(code + "; global.likenessPicker = likenessPicker;");
 const fig = (n) => document.querySelector(`#likGrid figure[data-name="${n}"]`);
