@@ -1630,6 +1630,9 @@ def train_command(desc, inputs, plan):
         ema = str(st.get("FAMILY_EMA", "") or desc.ema_default).split(" ")[0]
         if ema != "Off":
             cmd += ["--ema_decay", ema]
+            if not (slider_on(desc, st) or ft_on(desc, st)):
+                cpu = str(st.get("FAMILY_EMA_CPU") or "").lower() in ("1", "true", "on", "yes")
+                cmd += ["--ema_device", "cpu" if cpu else "gpu"]
     if ft_on(desc, st):
         # Fine-tune > Optimizer is sent as --ft_optimizer above. Do not send the hidden LoRA
         # Optimizer Type (PoLoRA / Muon / …): the engine would ignore it, and the Run card / CLI
