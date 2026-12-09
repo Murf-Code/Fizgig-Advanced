@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
 import {planTCR} from "./planner.mjs";
+import {unifiedSchedule} from "./unified.mjs";
 const root="src/fizgig/web/static/";
 const source=fs.readFileSync(root+"caption_balance.js","utf8"),storage=new Map(),context={localStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)}};
 vm.runInNewContext(source+"\nthis.balance=CaptionBalance",context);
@@ -52,6 +53,19 @@ assert.equal(blanks.images[0].split,"train");
 const data={images:Array.from({length:300},(_,i)=>{const tags=["trigger",i%5===0?"fox":"wolf",i<30?"feral":"anthro",i%7===0?"blue eyes":"brown eyes",i%11===0?"red fur":"gray fur",i%17===0?"snow":"forest"];return {id:"img"+i,tags,optionalTags:tags.slice(1),eligible:true}})};
 assert.equal(planTCR(data,{strength:100,targetTags:[]}).allocated,0);
 const p=planTCR(data,{strength:100,targetTags:["feral"]});assert(p.targets.every(t=>t==="feral")&&p.additions.every(a=>a.target==="feral"));
+const opts={plan:{targetTags:["feral"]},suppression:{tags:["anthro"]}};
+const schedule=unifiedSchedule(data,p,{tags:["anthro"],scope:"prepared-all",strength:30,epochs:3});
+for(const ep of schedule.snapshots){
+  const view=b.exposureView(p,schedule,opts,ep.epoch);
+  assert.equal(view.total,p.baseline+p.allocated);
+  for(const r of view.rows){
+    const count=kind=>schedule.entries.filter((e,i)=>e.kind===kind&&e.variants[ep.assignment[i]].tags.includes(r.tag)).length;
+    assert.equal(r.retained,count("original"));assert.equal(r.added,count("derived"));
+    assert.equal(r.omitted,r.original-r.retained);
+  }
+  for(const g of view.examples)for(const r of g.repeats)assert.equal(r.variant,r.entry.variants[ep.assignment[schedule.entries.indexOf(r.entry)]]);
+}
+assert.match(source,/Traditional repetition/);assert.match(source,/Resulting additional caption exposures/);
 const app=fs.readFileSync(root+"app.js","utf8"),css=fs.readFileSync(root+"caption_balance.css","utf8");
 for(const action of ["Reset Balance","Boost Tag","Suppress Tag"])assert.equal(app.split('"'+action+'",()=>balanceAction').length-1,2);
 assert.match(source,/d\.body\.append\(dialog\)/);assert.match(source,/dialog\.showModal\(\)/);

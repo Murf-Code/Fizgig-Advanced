@@ -125,6 +125,25 @@ const CaptionBalance=(()=>{
     });
     return {...manifest,images};
   }
+  // All charts use the same actual epoch assignment that the trainer consumes.
+  // A repeat is not another caption slot, and an omitted tag is not a removed image.
+  function exposureView(plan,schedule,opts,epoch=1){
+    const snap=schedule.snapshots[epoch-1], counts=new Map(),groups=new Map();
+    const get=t=>{if(!counts.has(t))counts.set(t,{tag:t,original:0,retained:0,added:0,visual:0});return counts.get(t);};
+    for(const stat of plan.tags){const r=get(stat.tag);r.original=stat.baseline;r.visual=stat.baseline+stat.visualProxyAdded;}
+    for(const [i,entry] of schedule.entries.entries()){
+      const variant=entry.variants[snap.assignment[i]], row={entry,variant};
+      if(!groups.has(entry.source))groups.set(entry.source,{source:entry.source,original:null,repeats:[]});
+      const g=groups.get(entry.source);
+      if(entry.kind==="original")g.original=row;else g.repeats.push(row);
+      for(const t of variant.tags)get(t)[entry.kind==="original"?"retained":"added"]++;
+    }
+    const boost=new Set(opts.plan.targetTags),suppress=new Set(opts.suppression.tags);
+    const reference=[...counts.values()].filter(r=>!boost.has(r.tag)&&!suppress.has(r.tag)).sort((a,b)=>b.original-a.original||a.tag.localeCompare(b.tag)).slice(0,1);
+    const rows=[...reference,...[...boost,...suppress].map(get)].map(r=>({...r,omitted:r.original-r.retained,mode:boost.has(r.tag)?"boost":suppress.has(r.tag)?"suppress":"reference"}));
+    const examples=[...groups.values()].filter(g=>g.original&&(g.repeats.length||g.original.variant.tags.length!==g.original.entry.baseTags.length)).sort((a,b)=>b.repeats.length-a.repeats.length||a.source.localeCompare(b.source));
+    return {rows,examples,total:plan.baseline+plan.allocated,max:Math.max(1,...rows.map(r=>Math.max(r.original,r.retained+r.added))),epoch};
+  }
   function open(c){
     if(active?.dialog.open)active.dialog.close();
     const s=state(c.key),d=document;
@@ -322,34 +341,85 @@ const CaptionBalance=(()=>{
           const {plan,schedule,legacy}=data;
           const pending={input,opts,signature,plan,schedule,legacy};
           const total=plan.baseline+plan.allocated,slots=schedule.entries.reduce((n,x)=>n+x.variants.length,0);
-          const metric=(label,value)=>e("div",{},e("strong",{text:String(value)}),e("span",{class:"balance-muted",text:label}));
-          out.append(e("div",{class:"balance-metrics"},metric("Original images",plan.baseline),metric("Prepared images",total),metric("Added repeats",plan.allocated),metric("Caption slots",slots)),
-            e("p",{class:"balance-muted",text:input.images.filter(r=>r.normalized&&r.split==="train").length+" captions normalized in prepared copy · "+input.images.filter(r=>r.split==="excluded").length+" images explicitly excluded."}),
-            e("p",{class:"balance-muted",text:plan.unused+" unused repeat budget · "+schedule.epochs+" planned epochs. Counts are planned, not learned model strength."}));
-          function scale(label,lo,hi,color,detail){
-            const bar=e("span",{class:"balance-scale-fill "+color});
-            bar.style.width=Math.max(0,Math.min(100,hi))+"%";
-            const range=e("span",{class:"balance-scale-range"});
-            range.style.left=Math.max(0,Math.min(100,lo))+"%";
-            range.style.width=Math.max(0,Math.min(100,hi)-Math.min(100,lo))+"%";
-            const fmt=n=>n.toFixed(1).replace(/\.0$/,"")+"%";
-            return e("div",{class:"balance-scale-row"},e("div",{class:"balance-line"},e("span",{text:label}),e("span",{text:fmt(lo)+(hi!==lo?"–"+fmt(hi):"")})),
-              e("div",{class:"balance-scale-track",role:"img","aria-label":label+": "+fmt(lo)+(hi!==lo?" to "+fmt(hi):"")},bar,range),
-              e("div",{class:"balance-muted",text:detail}));
+          const chart=e("div",{class:"balance-section balance-exposure-panel"});
+          const details=e("div",{class:"balance-section balance-caption-panel"});
+          const epochSelect=e("select",{"aria-label":"Preview epoch"},...schedule.snapshots.map(ep=>e("option",{value:String(ep.epoch),text:"Epoch "+ep.epoch})));
+          const graph=e("div"),comparison=e("div");
+          const selectedBoost=new Set(opts.plan.targetTags),selectedSuppress=new Set(opts.suppression.tags);
+          const fmt=n=>n.toLocaleString();
+          const pct=plan.baseline?100*plan.allocated/plan.baseline:0;
+          const metric=(label,value)=>e("div",{},e("span",{class:"balance-muted",text:label}),e("strong",{text:value}));
+          function strengthControl(label,prop){
+            const value=e("output",{text:s[prop]+"%"});
+            const r=e("input",{type:"range",min:"0",max:"100",value:String(s[prop]),"aria-label":label+" preview"});
+            r.addEventListener("input",()=>{value.textContent=r.value+"%";prepareBtn.disabled=true;result=null;});
+            r.addEventListener("change",()=>{
+              s[prop]=Number(r.value);
+              const original=config.querySelector('input[aria-label="'+label+'"]');
+              if(original){original.value=r.value;original.dispatchEvent(new Event("input"));}
+              run();
+            });
+            return e("div",{class:"balance-slider balance-preview-slider"},e("div",{class:"balance-line"},e("strong",{text:label}),value),r,e("div",{class:"balance-scale-axis"},e("span",{text:"Off"}),e("span",{text:"Moderate"}),e("span",{text:"Maximum"})));
           }
-          for(const tag of new Set([...opts.plan.targetTags,...opts.suppression.tags])){
-            const stat=plan.tags.find(x=>x.tag===tag);
-            const before=stat?.baseline??0,counts=schedule.snapshots.map(ep=>ep.assignment.reduce((n,j,i)=>n+Number(schedule.entries[i].variants[j].tags.includes(tag)),0));
-            const min=Math.min(...counts),max=Math.max(...counts),visual=before+(stat?.visualProxyAdded??0);
-            const frac=(n,d)=>d?100*n/d:0,mode=opts.plan.targetTags.includes(tag)?"boost":"suppress";
-            const card=e("div",{class:"balance-section balance-tag-preview"},
-              e("div",{class:"balance-line"},e("strong",{text:tag}),e("span",{class:"balance-preview-mode "+mode,text:mode==="boost"?"Boost":"Suppress"})),
-              scale("Original caption exposure",frac(before,plan.baseline),frac(before,plan.baseline),"before",before+" / "+plan.baseline+" images"),
-              scale("Planned caption exposure",frac(min,total),frac(max,total),mode,min+"–"+max+" / "+total+" per epoch"),
-              scale("Image exposure estimate",frac(visual,total),frac(visual,total),"visual",visual+" / "+total+" (source-tag proxy)"));
-            card.append(e("div",{class:"balance-scale-axis"},e("span",{text:"0%"}),e("span",{text:"25%"}),e("span",{text:"50%"}),e("span",{text:"75%"}),e("span",{text:"100%"})));
-            out.append(card);
+          const controls=e("div",{},strengthControl("Repetition Strength","rep"),strengthControl("Suppression Strength","sup"));
+          // A costly image preview must finish before changing the plan again.
+          controls.inert=opts.mode!=="control";
+          chart.append(e("h3",{text:"Targeted Concept Repetition"}),controls,e("div",{class:"balance-chart-divider"}),
+            e("div",{class:"balance-line"},e("span",{class:"balance-muted",text:"Caption exposures per epoch"}),epochSelect),graph,
+            e("div",{class:"balance-chart-legend"},
+              e("span",{},e("i",{class:"original"}),"Original exposure"),e("span",{},e("i",{class:"added"}),"Targeted repeats"),
+              e("span",{},e("i",{class:"omitted"}),"Suppressed occurrences")),
+            e("div",{class:"balance-chart-divider"}),
+            e("div",{class:"balance-exposure-totals"},metric("Training exposures per epoch",fmt(total)),metric("Additional image workload","+"+pct.toFixed(1).replace(/\.0$/,"")+"%")),
+            e("p",{class:"balance-muted",text:fmt(plan.baseline)+" originals · "+fmt(plan.allocated)+" repeats · "+fmt(slots)+" caption slots · "+fmt(plan.unused)+" unused repeat budget. Counts are planned, not learned strength."}));
+          const tagChips=(caption,baseTags=null)=>{
+            const container=e("div",{class:"balance-caption-tags"}),tags=captionTags(caption),present=new Set(tags.map(norm));
+            for(const t of tags){const k=norm(t);container.append(e("span",{class:"balance-caption-tag"+(selectedBoost.has(k)?" boost":selectedSuppress.has(k)?" suppress":""),text:t}));}
+            if(baseTags)for(const t of baseTags)if(!present.has(norm(t)))container.append(e("span",{class:"balance-caption-tag omitted",text:t,title:"Omitted from this scheduled caption"}));
+            return container;
+          };
+          const captionRow=(label,caption,omitted=null)=>e("div",{class:"balance-caption-row"},e("span",{class:"balance-caption-label",text:label}),tagChips(caption,omitted));
+          let sourceChoice="";
+          function draw(){
+            const view=exposureView(plan,schedule,opts,Number(epochSelect.value)||1);
+            graph.replaceChildren();
+            for(const row of view.rows){
+              const retained=e("span",{class:"balance-stack-original"}),added=e("span",{class:"balance-stack-added"}),omitted=e("span",{class:"balance-stack-omitted"});
+              retained.style.width=100*row.retained/view.max+"%";
+              added.style.width=100*row.added/view.max+"%";
+              omitted.style.left=100*row.retained/view.max+"%";
+              omitted.style.width=100*row.omitted/view.max+"%";
+              // A separate thin omission track avoids overlapping actual added counts.
+              const track=e("div",{class:"balance-stack-track",role:"img","aria-label":row.tag+": "+row.retained+" original, "+row.added+" added, "+row.omitted+" omitted"},retained,added);
+              if(row.omitted)track.append(e("span",{class:"balance-stack-loss"},omitted));
+              const number=fmt(row.original)+(row.omitted?" − "+fmt(row.omitted):"")+(row.added?" + "+fmt(row.added):"");
+              graph.append(e("div",{class:"balance-stack-row"},e("div",{class:"balance-line"},e("span",{text:row.tag}),e("span",{class:"balance-stack-count",text:number})),track,
+                ...(row.mode==="suppress"?[e("div",{class:"balance-muted",text:fmt(row.retained+row.added)+" scheduled captions · "+fmt(row.visual)+" images with source tag (estimate)"})]:[])));
+            }
+            if(!view.rows.length)graph.append(e("p",{class:"balance-muted",text:"No tags to display."}));
+            comparison.replaceChildren();
+            if(!view.examples.length){comparison.append(e("p",{class:"balance-muted",text:"No repeated or changed captions in this epoch. The current allocation has not produced a caption comparison."}));return;}
+            const group=view.examples.find(g=>g.source===sourceChoice)||view.examples[0];sourceChoice=group.source;
+            const select=e("select",{"aria-label":"Example source image"},...view.examples.map(g=>e("option",{value:g.source,text:g.source+" ("+g.repeats.length+" repeats)"})));
+            select.value=sourceChoice;select.addEventListener("change",()=>{sourceChoice=select.value;draw();});
+            const original=group.original.entry.variants[0].caption,base=captionTags(original);
+            comparison.append(select,e("p",{class:"balance-muted",text:"Original image caption"}),tagChips(original),e("div",{class:"balance-chart-divider"}),
+              e("h4",{text:"Traditional repetition"}),captionRow("Original",original));
+            for(let i=0;i<group.repeats.length;i++)comparison.append(captionRow("Repeat "+(i+1),original));
+            comparison.append(e("div",{class:"balance-chart-divider"}),e("h4",{text:"Targeted repetition"}),captionRow("Original",group.original.variant.caption,base));
+            for(const [i,r] of group.repeats.entries())comparison.append(captionRow("Repeat "+(i+1),r.variant.caption,base));
+            comparison.append(e("div",{class:"balance-chart-divider"}),e("h4",{text:"Resulting additional caption exposures"}));
+            const counts=new Map();
+            for(const r of group.repeats)for(const t of r.variant.tags)counts.set(t,(counts.get(t)||0)+1);
+            const max=Math.max(1,...counts.values());
+            for(const t of base){const n=counts.get(norm(t))||0;if(!n)continue;const fill=e("span",{class:selectedBoost.has(norm(t))?"balance-stack-added":"balance-stack-original"});fill.style.width=100*n/max+"%";
+              comparison.append(e("div",{class:"balance-caption-exposure"},e("span",{text:t}),e("div",{class:"balance-stack-track"},fill),e("span",{text:"+"+n})));}
+            if(!counts.size)comparison.append(e("p",{class:"balance-muted",text:"No added repeats for this source; the scheduled original caption above shows suppression."}));
           }
+          epochSelect.addEventListener("change",draw);
+          details.append(e("h3",{text:"Caption comparison"}),e("p",{class:"balance-muted",text:"Actual scheduled captions for a source image and the selected epoch."}),comparison);
+          out.append(chart,details,e("p",{class:"balance-muted",text:input.images.filter(r=>r.normalized&&r.split==="train").length+" captions normalized in prepared copy · "+input.images.filter(r=>r.split==="excluded").length+" images explicitly excluded."}));
+          draw();
           const shortfall=schedule.snapshots.reduce((n,ep)=>n+ep.quotas.reduce((a,q)=>a+q.shortfall,0),0);
           report.textContent=shortfall+" unmet suppression occurrences across the planned schedule.";
           if(opts.mode!=="control"){
@@ -378,7 +448,7 @@ const CaptionBalance=(()=>{
             }catch(err){
               if(token===serial)status.textContent=err.message;
               return;
-            }finally{previewingImages=false;previewBtn.disabled=false;}
+            }finally{previewingImages=false;previewBtn.disabled=false;controls.inert=false;}
           }
           if(token!==serial||!c.valid()||signature!==c.signature())return;
           result=pending;prepareBtn.disabled=false;
@@ -396,5 +466,5 @@ const CaptionBalance=(()=>{
     dialog.addEventListener("keydown",ev=>{if(ev.key!=="Escape")ev.stopPropagation();});
     invalidate();chips();show("Configure");dialog.showModal();
   }
-  return {state,restore,persist,flush,set,mark,options,captionTags,draftReview,reviewedInput,icon,open,isOpen:()=>!!active?.dialog.open};
+  return {state,restore,persist,flush,set,mark,options,captionTags,exposureView,draftReview,reviewedInput,icon,open,isOpen:()=>!!active?.dialog.open};
 })();
