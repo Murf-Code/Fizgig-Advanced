@@ -298,7 +298,7 @@ const CaptionBalance=(()=>{
           bar.setAttribute("aria-label",track.getAttribute("aria-label"));
           // Keep the focused native slider in place during live recalculation.
           const existing=bar.querySelector(".balance-tag-range");
-          if(existing&&d.activeElement!==existing){existing.max=handle.max;existing.value=handle.value;}
+          if(existing){existing.max=handle.max;existing.value=handle.value;}
           if(existing){existing.disabled=!editable;existing.setAttribute("aria-valuetext",fmt(target)+" requested exposures");
             existing.oninput=()=>{node.querySelector(".balance-tag-request").textContent="Target "+fmt(Number(existing.value));existing.setAttribute("aria-valuetext",fmt(Number(existing.value))+" requested exposures");prepareBtn.disabled=true;result=null;};
             existing.onchange=()=>{if(!editable||preparing||previewingImages)return;const wasPreview=config.hidden;setTarget(c.key,row.tag,Number(existing.value),row.original);if(wasPreview)run();};
@@ -406,11 +406,12 @@ const CaptionBalance=(()=>{
         if(prior)for(const r of next.images){const old=prior.get(r.id);if(!old)continue;
           const before=new Set((oldAuto.get(r.id)??[]).map(norm)),after=new Set(r.optionalTags.map(norm)),manual=new Set(old.optionalTags.map(norm));
           const merged=r.tags.filter(t=>{const k=norm(t);return before.has(k)===after.has(k)?manual.has(k):after.has(k);});
-          for(const k of ["group","split","eligible","photometricApproved","centerSafe","mirrorSafe"])r[k]=old[k];
+          for(const k of ["group","split","eligible","centerSafe","mirrorSafe"])r[k]=old[k];
+          if(s.reviewPhoto===(s.exposure||s.contrast))r.photometricApproved=old.photometricApproved;
           r.optionalTags=merged;
         }
         s.reviewAuto=new Map(draftReview(c.items(),s.marks,s.exposure||s.contrast,options(s).suppression.releaseFirstTags).images.map(r=>[r.id,r.optionalTags]));
-        s.manifest=next;s.reviewSignature=c.signature();s.reviewKey=reviewKey();page=0;
+        s.manifest=next;s.reviewSignature=c.signature();s.reviewPhoto=s.exposure||s.contrast;s.reviewKey=reviewKey();page=0;
       }
     }
     function reviewRows(){
@@ -475,7 +476,7 @@ const CaptionBalance=(()=>{
         if(!c.valid())throw Error("Dataset changed. Reopen Dataset Balance.");
         const draft=draftReview(c.items(),s.marks,s.exposure||s.contrast,options(s).suppression.releaseFirstTags);
         reviewedInput(draft,c.items(),c.folder,c.ext,s.exposure||s.contrast);
-        s.manifest=draft;s.reviewSignature=c.signature();s.reviewAuto=new Map(draft.images.map(r=>[r.id,[...r.optionalTags]]));s.reviewKey=reviewKey();page=0;invalidate();reviewRows();
+        s.manifest=draft;s.reviewSignature=c.signature();s.reviewPhoto=s.exposure||s.contrast;s.reviewAuto=new Map(draft.images.map(r=>[r.id,[...r.optionalTags]]));s.reviewKey=reviewKey();page=0;invalidate();reviewRows();
         status.textContent="Review created. Correct groups, splits and source permissions as needed, then preview.";
       }catch(err){status.textContent=err.message;}
     });

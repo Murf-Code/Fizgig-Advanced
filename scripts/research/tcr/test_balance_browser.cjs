@@ -72,6 +72,14 @@ const server=http.createServer((req,res)=>{if(req.url==="/"){res.setHeader("Cont
   await live.getByRole("slider",{name:"Repetition Strength",exact:true}).focus();
   await page.keyboard.press("End");
   await page.waitForFunction(()=>{const graph=document.querySelector(".balance-live-graph");return !graph.classList.contains("balance-graph-pending")&&parseFloat(graph.querySelector('[data-tag=feral] .balance-stack-added').style.width)>0;});
+  const boostIndividual=live.getByRole("slider",{name:"Exposure target for feral",exact:true});
+  await boostIndividual.evaluate(el=>{el.value="70";el.dispatchEvent(new Event("input",{bubbles:true}));el.dispatchEvent(new Event("change",{bubbles:true}));});
+  await page.waitForFunction(()=>!document.querySelector(".balance-live-graph").classList.contains("balance-graph-pending"));
+  assert.equal(await live.locator(".balance-repeat-total strong").innerText(),"40 / 300");
+  assert.match(await live.locator(".balance-stack-row[data-tag=feral]").innerText(),/30 → 70/);
+  await live.locator(".balance-stack-row[data-tag=feral]").getByRole("button",{name:"Reset",exact:true}).click();
+  await page.waitForFunction(()=>!document.querySelector(".balance-live-graph").classList.contains("balance-graph-pending"));
+  assert.equal(await live.locator(".balance-repeat-total strong").innerText(),"300 / 300");
   const individual=live.getByRole("slider",{name:"Exposure target for context",exact:true});
   await individual.evaluate(el=>{el.value="10";el.dispatchEvent(new Event("input",{bubbles:true}));el.dispatchEvent(new Event("change",{bubbles:true}));});
   await page.waitForFunction(()=>!document.querySelector(".balance-live-graph").classList.contains("balance-graph-pending"));

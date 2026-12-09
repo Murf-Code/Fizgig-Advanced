@@ -77,17 +77,37 @@ export function planTCR(input, options = {}) {
       const pool=buckets.map(([g,rs])=>[g,rs.filter(r=>r.keys.includes(t)&&costs.get(r)===minByTarget.get(t))]).filter(([,rs])=>rs.length);
       if(pool.length)pools.set(t,pool);
     }
+    // Re-evaluate co-target preference only when the set of unmet manual
+    // targets changes. Avoid overfilling a satisfied target if alternatives
+    // exist, and favor sources that advance multiple still-unmet targets.
+    const deficit=t=>Math.max(0,(manual.get(t)??0)-count(t)-(explicit.get(t)??0));
+    let poolGeneration="",preferredPools=new Map();
+    function preferredPool(t){
+      const pending=[...manual.keys()].filter(k=>deficit(k)>0).sort(cmp),generation=JSON.stringify(pending);
+      if(generation!==poolGeneration){poolGeneration=generation;preferredPools=new Map();}
+      if(preferredPools.has(t))return preferredPools.get(t);
+      const unmet=new Set(pending);
+      const base=pools.get(t);
+      let bestOver=Infinity,bestGain=-1;
+      const scored=base.map(([g,rs])=>[g,rs.map(r=>{
+        let over=0,gain=0;
+        for(const k of r.keys)if(manual.has(k)){if(unmet.has(k))gain++;else over++;}
+        if(over<bestOver||over===bestOver&&gain>bestGain){bestOver=over;bestGain=gain;}
+        return {r,over,gain};
+      })]);
+      const preferred=scored.map(([g,rs])=>[g,rs.filter(x=>x.over===bestOver&&x.gain===bestGain).map(x=>x.r)]).filter(([,rs])=>rs.length);
+      preferredPools.set(t,preferred);return preferred;
+    }
     let globalUsed=0;
     if(buckets.length)for(let i=0;i<requested;i++){
       let group,r,target;
       if(manual.size){
-        const deficit=t=>Math.max(0,(manual.get(t)??0)-count(t)-(explicit.get(t)??0));
         const pending=[...manual.keys()].filter(t=>pools.has(t)&&deficit(t)>0).sort((a,b)=>deficit(b)-deficit(a)||cmp(a,b));
         const globals=[...globalTargets].filter(t=>pools.has(t)).sort((a,b)=>(explicit.get(a)??0)-(explicit.get(b)??0)||cmp(a,b));
         target=pending[0]??(globalUsed<globalBudget?globals[0]:null);
         if(!target)break;
         if(!pending.length)globalUsed++;
-        const pool=pools.get(target),j=cursor.get(target)??0;cursor.set(target,j+1);
+        const pool=preferredPool(target),j=cursor.get(target)??0;cursor.set(target,j+1);
         const bucket=pool[j%pool.length];group=bucket[0];r=bucket[1][Math.floor(j/pool.length)%bucket[1].length];
       }else{
         const bucket=buckets[i%buckets.length];group=bucket[0];r=bucket[1][Math.floor(i/buckets.length)%bucket[1].length];

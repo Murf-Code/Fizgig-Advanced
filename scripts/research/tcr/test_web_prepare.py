@@ -60,6 +60,26 @@ console.log(JSON.stringify({plan,schedule,legacy}));"""
     assert not busy()
     key,settings=validated_settings("dataset|.txt",dict(rep=60,sup=30,epochs=20,slots=4,exposure=True,contrast=False,crop=True,rotation=False,jitter=False,flip=False,marks=[["Rare","boost"]]))
     assert settings["marks"]==[["rare","boost"]] and settings["crop"] is True
+    _, manual_settings=validated_settings(key,{**settings,"overrides":[["Rare",8]]})
+    assert manual_settings["overrides"]==[["rare",8]]
+    # Prepare the exact equalizer schedule, including a released first tag.
+    from copy import deepcopy
+    manual=deepcopy(body)
+    manual["options"]["plan"].update(strength=0,boostTargets=[["rare",8]],releaseFirstTags=["trigger"])
+    manual["options"]["suppression"].update(tags=["trigger"],finalExposure=True,
+        exposureTargets=[["trigger",8]],releaseFirstTags=["trigger"])
+    for row in manual["input"]["images"]:
+        row["optionalTags"]=["trigger"]
+    manual.update(json.loads(subprocess.check_output(["node","--input-type=module","-e",script],
+                            input=json.dumps(manual),text=True,cwd=repo)))
+    for epoch in manual["schedule"]["snapshots"]:
+        captions=[e["variants"][k]["tags"] for e,k in zip(manual["schedule"]["entries"],epoch["assignment"])]
+        assert sum("rare" in c for c in captions)==8
+        assert sum("trigger" in c for c in captions)==8
+    with patch("subprocess.Popen",side_effect=AssertionError("No runtime subprocess permitted")):
+        manual_result=prepare(manual,repo)
+    assert manual_result["added"]==4
+    assert {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in source.iterdir()} == before
     # Actual native image preview and immutable proof through Apply.
     from copy import deepcopy
     from PIL import ImageDraw

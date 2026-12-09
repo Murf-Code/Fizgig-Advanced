@@ -114,6 +114,18 @@ for(const ep of eqlSchedule.snapshots){
 const reloadEqualizer={localStorage:context.localStorage};vm.runInNewContext(source+"\nthis.balance=CaptionBalance",reloadEqualizer);
 assert.equal(reloadEqualizer.balance.state("equalizer").overrides.get("context"),1);
 b.clearTarget("equalizer","context");assert.equal(eq.overrides.has("context"),false);
+// Meeting one manual request must not accidentally overshoot a satisfied
+// co-target when a cleaner source for the remaining request is available.
+const overlap={images:[
+  {id:"a",tags:["trigger","alpha","beta"],eligible:true},
+  {id:"b",tags:["trigger","alpha"],eligible:true},
+  {id:"c",tags:["trigger","beta"],eligible:true},
+  {id:"d",tags:["trigger"],eligible:true}
+]};
+const exact=planTCR(overlap,{budgetMode:"max-tag",strength:0,targetTags:["alpha","beta"],boostTargets:[["alpha",3],["beta",5]]});
+assert.equal(exact.allocated,3);
+assert.equal(exact.tags.find(t=>t.tag==="alpha").captionAdded,1);
+assert.equal(exact.tags.find(t=>t.tag==="beta").captionAdded,3);
 const p=planTCR(data,{strength:100,targetTags:["feral"]});assert(p.targets.every(t=>t==="feral")&&p.additions.every(a=>a.target==="feral"));
 const opts={plan:{targetTags:["feral"]},suppression:{tags:["anthro"]}};
 const schedule=unifiedSchedule(data,p,{tags:["anthro"],scope:"prepared-all",strength:30,epochs:3});
