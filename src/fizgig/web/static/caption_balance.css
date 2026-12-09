@@ -162,3 +162,15 @@
 .dataset-balance-popup .balance-tag-target-line:has(.balance-tag-request:empty):has(.balance-tag-reset[hidden]){display:none}
 .dataset-balance-popup .balance-tag-reset{border:0;background:none;color:inherit;cursor:pointer;font-size:12px;text-decoration:underline;padding:2px 0}
 .dataset-balance-popup .balance-tag-reset[hidden]{display:none}
+
+/* Apply feedback stays next to the footer, outside the scrolling preview. */
+.dataset-balance-popup .balance-apply-status{flex:none;overflow-wrap:anywhere}
+.dataset-balance-popup .balance-apply-status[data-tone=busy]{color:var(--warning,#e1c16b)}
+.dataset-balance-popup .balance-apply-status[data-tone=error]{color:var(--danger,#ed8791);font-weight:600}
+.dataset-balance-popup .balance-apply-status[data-tone=ready],.dataset-balance-popup .balance-apply-status[data-tone=success]{color:var(--success,#70c69a)}
+.dataset-balance-popup .balance-apply-progress{flex:none;height:3px;overflow:hidden;border-radius:3px;background:var(--border,#ffffff25)}
+.dataset-balance-popup .balance-apply-progress[hidden]{display:none}
+.dataset-balance-popup .balance-apply-progress::before{content:"";display:block;width:35%;height:100%;background:var(--warning,#e1c16b);border-radius:3px;animation:balance-apply-busy 1.35s ease-in-out infinite alternate}
+@keyframes balance-apply-busy{from{transform:translateX(-30%)}to{transform:translateX(215%)}}
+@media(prefers-reduced-motion:reduce){.dataset-balance-popup .balance-apply-progress::before{animation:none;width:100%}}
+.balance-applied-confirmation{color:var(--success,#70c69a);font-size:13px;line-height:1.45;margin:5px 0;overflow-wrap:anywhere}

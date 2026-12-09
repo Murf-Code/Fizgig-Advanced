@@ -10,7 +10,9 @@ const items=Array.from({length:300},(_,i)=>({name:"img"+i+".png",path:"/fixture/
 const key="/fixture|.txt";
 CaptionBalance.set(key,"feral","boost");CaptionBalance.set(key,"context","suppress");
 CaptionBalance.state(key).rep=100;CaptionBalance.state(key).epochs=3;
-document.getElementById("launch").onclick=()=>CaptionBalance.open({key,folder:"/fixture",ext:".txt",launcher:document.getElementById("launch"),items:()=>items,tags:i=>i.caption.split(", "),valid:()=>true,signature:()=>JSON.stringify(items)});
+window.applied=[];window.activationFails=false;
+document.getElementById("launch").onclick=()=>CaptionBalance.open({key,folder:"/fixture",ext:".txt",launcher:document.getElementById("launch"),items:()=>items,tags:i=>i.caption.split(", "),valid:()=>true,signature:()=>JSON.stringify(items),
+  onPrepared:r=>{if(window.activationFails)throw Error("Fixture activation failed");window.applied.push(r);}});
 </script>`;
 const files={"/style.css":path.join(staticDir,"style.css"),"/caption_balance.css":path.join(staticDir,"caption_balance.css"),"/caption_balance.js":path.join(staticDir,"caption_balance.js"),"/caption_balance_worker.js":path.join(staticDir,"caption_balance_worker.js"),"/tcr-planner.js":path.join(__dirname,"planner.mjs"),"/tcr-unified.js":path.join(__dirname,"unified.mjs"),"/tcr-schedule.js":path.join(__dirname,"schedule.mjs")};
 const server=http.createServer((req,res)=>{if(req.url==="/"){res.setHeader("Content-Type","text/html; charset=utf-8");return res.end(fixture);}const file=files[req.url];if(!file){res.statusCode=404;return res.end();}res.setHeader("Content-Type",req.url.endsWith(".css")?"text/css; charset=utf-8":"text/javascript; charset=utf-8");res.end(read(file));});
@@ -137,7 +139,40 @@ const server=http.createServer((req,res)=>{if(req.url==="/"){res.setHeader("Cont
   await aug.getByRole("button",{name:"Previous",exact:true}).click();
   await page.waitForFunction(()=>document.querySelector(".balance-augmentation-preview")?.textContent.includes("1 / 3"));
   assert.deepEqual(await page.evaluate(()=>window.previewRequests),[0,1,0]);
+  // Actual Apply click path, not just an enabled-button assertion.
+  await page.evaluate(()=>{
+    const previous=window.api;window.prepareCalls=0;window.activationFails=true;
+    window.api=async(path,body)=>{
+      if(path==="/api/dataset_balance/settings")return new Promise(()=>{});
+      if(path==="/api/dataset_balance/prepare"){
+        window.prepareCalls++;
+        if(window.prepareCalls===1)throw Error("Fixture disk full");
+        return await new Promise(resolve=>{window.finishPrepare=()=>resolve({ok:true,root:"/balanced",source:"/fixture",train:"/balanced/train",readySha256:"a".repeat(64),baseline:300,added:0,epochs:3});});
+      }
+      return previous(path,body);
+    };
+  });
+  const apply=dialog.getByRole("button",{name:"Apply",exact:true});
+  await apply.click();
+  await dialog.getByText("Apply failed: Fixture disk full",{exact:true}).waitFor();
+  assert.equal(await apply.isEnabled(),true);
+  await apply.click();
+  await dialog.getByRole("button",{name:"Preparing…",exact:true}).waitFor();
+  assert.equal(await dialog.getByRole("progressbar",{name:"Preparing Dataset Balance"}).isVisible(),true);
+  assert.equal(await dialog.getByRole("button",{name:"Preparing…",exact:true}).isEnabled(),false);
+  assert.equal(await dialog.getByRole("button",{name:"Preview Changes",exact:true}).isEnabled(),false);
+  assert.equal(await page.evaluate(()=>document.querySelector(".balance-body").inert),true);
+  await page.evaluate(()=>window.finishPrepare());
+  await dialog.getByText(/Dataset prepared, but activation failed: Fixture activation failed/).waitFor();
+  assert.equal(await apply.isEnabled(),true);
+  assert.equal(await page.evaluate(()=>window.prepareCalls),2);
+  await page.evaluate(()=>{window.activationFails=false;});
+  await apply.click();
+  await dialog.waitFor({state:"detached"});
+  assert.equal(await page.evaluate(()=>window.prepareCalls),2);
+  assert.equal(await page.evaluate(()=>window.applied.length),1);
+  assert.equal(await page.evaluate(()=>window.applied[0].train),"/balanced/train");
   assert.deepEqual(errors,[]);
-  console.log("Real browser: stacked bars, caption comparison, epoch selector, strength replanning and non-reflowing overlay passed");
+  console.log("Real browser: stacked bars, caption comparison, epoch selector, strength replanning, non-reflowing overlay and Apply recovery passed");
  }finally{await browser.close();server.close();}
 })().catch(e=>{console.error(e);server.close();process.exitCode=1;});

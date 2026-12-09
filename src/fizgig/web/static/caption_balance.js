@@ -192,34 +192,63 @@ const CaptionBalance=(()=>{
       if(name==="Configure")queueLive();else cancelLive();
     }
     for(const name of Object.keys(views))tabs.append(btn(name,()=>show(name)));
-    const status=e("p",{class:"balance-muted",role:"status",text:"Choose your tags and augmentations, then preview."});
+    const status=e("p",{class:"balance-muted balance-apply-status",role:"status","aria-live":"polite","aria-atomic":"true",text:"Choose your tags and augmentations, then preview."});
+    const applyProgress=e("div",{class:"balance-apply-progress",hidden:"",role:"progressbar","aria-label":"Preparing Dataset Balance"});
+    function applyStatus(t,tone="neutral"){status.textContent=t;status.dataset.tone=tone;}
     const out=e("div"),report=e("p",{class:"balance-muted"});
     let worker=null,result=null,serial=0,preparing=false,previewingImages=false;
+    let preparedCopy=null;
     let liveWorker=null,liveTimer=null,liveSerial=0;
     const recipe=r=>({schema:"tcr-workbench-recipe-v2",sourceFolder:c.folder,input:r.input,options:r.opts,plan:r.plan,schedule:r.schedule,legacy:r.legacy,previewProofs:r.previewProofs});
     const prepareBtn=btn("Apply",async()=>{
-      if(preparing||previewingImages||!result||!c.valid()||result.signature!==c.signature()){invalidate();status.textContent="Dataset changed; preview again.";return;}
-      try{c.beforeApply?.();}catch(err){status.textContent=err.message;return;}
+      if(preparing||previewingImages)return;
+      if(!result||!c.valid()||result.signature!==c.signature()){invalidate();applyStatus("Dataset changed or preview is out of date. Preview Changes before applying.","error");return;}
+      try{c.beforeApply?.();}catch(err){applyStatus("Cannot apply: "+(err.message||String(err)),"error");return;}
       const preparedResult=result;
       preparing=true;prepareBtn.disabled=true;previewBtn.disabled=true;close.disabled=true;
-      config.inert=true;review.inert=true;tabs.inert=true;
-      status.textContent="Preparing a separate dataset. Source files are unchanged.";
+      body.inert=true;tabs.inert=true;
+      cancelLive();
+      dialog.setAttribute("aria-busy","true");
+      prepareBtn.textContent="Preparing…";applyProgress.hidden=false;
+      const started=Date.now(),planned=preparedResult.plan.baseline+preparedResult.plan.allocated;
+      applyStatus("Preparing "+planned.toLocaleString()+" training images and captions. Original files are unchanged.","busy");
+      let phase="preparing";
+      // Do not invent a percentage: the native materialization request
+      // currently returns only once its verified inventory is complete.
+      const timer=setInterval(()=>{
+        const seconds=Math.floor((Date.now()-started)/1000);
+        applyStatus(phase==="preparing"?"Preparing "+planned.toLocaleString()+" training images and captions… "+seconds+"s elapsed. Original files are unchanged.":"Dataset prepared. Activating training settings… "+seconds+"s elapsed.","busy");
+      },3000);
       try{
-        const r=await api("/api/dataset_balance/prepare",recipe(preparedResult));
-        if(!r.ok)throw Error(r.error||"Preparation failed.");
+        let r=preparedCopy?.preview===preparedResult?preparedCopy.response:null;
+        if(!r){
+          r=await api("/api/dataset_balance/prepare",recipe(preparedResult));
+          if(!r?.ok||!r.root||!r.train||!r.source||!r.readySha256)throw Error(r?.error||"Preparation returned no verified dataset.");
+          preparedCopy={preview:preparedResult,response:r};
+        }
         if(!c.valid()||preparedResult.signature!==c.signature())throw Error("Dataset changed during preparation. No training settings were changed.");
+        phase="activating";prepareBtn.textContent="Applying…";
+        applyStatus("Dataset prepared. Activating training settings…","busy");
+        // Preferences are independent of the materialized dataset. They
+        // must not block the handoff, even if their request stalls.
         persist(c.key);
-        await flush(c.key);
-        c.onPrepared(r);
+        flush(c.key).catch(err=>console.warn("Dataset Balance preferences could not be saved:",err));
+        await c.onPrepared(r);
+        applyStatus("Dataset Balance applied successfully.","success");
         dialog.close();
-      }catch(err){status.textContent=err.message;}
+      }catch(err){
+        const message=err?.message||String(err);
+        applyStatus(preparedCopy?.preview===preparedResult?"Dataset prepared, but activation failed: "+message+" — Apply again to retry activation without creating another copy.":"Apply failed: "+message,"error");
+      }
       finally{
-        preparing=false;prepareBtn.disabled=!result;previewBtn.disabled=false;close.disabled=false;
-        config.inert=false;review.inert=false;tabs.inert=false;
+        clearInterval(timer);applyProgress.hidden=true;dialog.removeAttribute("aria-busy");
+        preparing=false;prepareBtn.textContent="Apply";prepareBtn.disabled=!result;previewBtn.disabled=false;close.disabled=false;
+        body.inert=false;tabs.inert=false;
       }
     },"btn btn-accent");
     function invalidate(){
-      persist(c.key);serial++;worker?.terminate();worker=null;result=null;prepareBtn.disabled=true;out.replaceChildren();report.textContent="Preview required.";
+      persist(c.key);serial++;worker?.terminate();worker=null;result=null;preparedCopy=null;prepareBtn.disabled=true;out.replaceChildren();report.textContent="Preview required.";
+      if(dialog.open&&!preparing)applyStatus("Preview Changes to update the plan and enable Apply.");
       if(dialog.open&&!config.hidden&&!preparing)queueLive();
     }
     const boost=e("div",{class:"balance-chips"}),sup=e("div",{class:"balance-chips"});
@@ -654,14 +683,14 @@ const CaptionBalance=(()=>{
           }
           if(token!==serial||!c.valid()||signature!==c.signature())return;
           result=pending;prepareBtn.disabled=false;
-          status.textContent=plan.allocated===0&&opts.mode!=="control"?"No added repetitions: Apply will use the caption schedule only. Augmentation examples are not included in training.":"Apply creates a separate prepared dataset, enables the schedule and returns to Start. Validation holdout will be off for this fixed schedule.";
+          applyStatus(plan.allocated===0&&opts.mode!=="control"?"Preview ready. Apply will use the caption schedule only; demonstration augmentations are not included.":"Preview ready. Apply prepares the dataset, activates its schedule and returns to Start.","ready");
         };
         current.postMessage({input,options:opts});
       }catch(err){status.textContent=err.message;}
     }
     const previewBtn=btn("Preview Changes",run);
     body.append(config,preview,review);
-    dialog.append(e("header",{class:"balance-heading"},icon(),title,close),e("p",{class:"balance-muted",text:"Targeted repetition and randomized tag suppression."}),tabs,body,status,e("footer",{class:"balance-footer"},previewBtn,prepareBtn),e("p",{class:"balance-muted",text:"Original dataset is always preserved."}));
+    dialog.append(e("header",{class:"balance-heading"},icon(),title,close),e("p",{class:"balance-muted",text:"Targeted repetition and randomized tag suppression."}),tabs,body,status,applyProgress,e("footer",{class:"balance-footer"},previewBtn,prepareBtn),e("p",{class:"balance-muted",text:"Original dataset is always preserved."}));
     d.body.append(dialog);active={key:c.key,dialog,invalidate,chips};
     dialog.addEventListener("cancel",ev=>{if(preparing)ev.preventDefault();});
     dialog.addEventListener("close",()=>{cancelLive();invalidate();flush(c.key).catch(()=>{});dialog.remove();if(active?.dialog===dialog)active=null;c.launcher?.focus({preventScroll:true});});

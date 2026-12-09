@@ -2052,7 +2052,13 @@ function renderPlaced(place, host) {
   for (const sec of S.fam.form.sections)
     for (const r of sec.rows) if (r && r.place === place) host.append(renderRow(r));
   const pin=S.values.DATASET_BALANCE_PLAN;
-  if(place==="start_folder"&&pin?.source&&ctxKind()==="draft"){
+  if(place==="start_folder"&&pin?.source&&S.values.DATASET_BALANCE_ENABLED&&ctxKind()==="draft"){
+    const normalized=p=>String(p||"").replace(/\\/g,"/").replace(/\/+$/,"");
+    if(normalized(S.imageFolder)===normalized(pin.train||pin.root+"/train")){
+      const details=Number.isInteger(pin.baseline)&&Number.isInteger(pin.added)?
+        " — "+(pin.baseline+pin.added).toLocaleString()+" training images ("+pin.added.toLocaleString()+" repeats), "+S.values.MAX_TRAIN_EPOCHS+" epochs.":" — "+S.values.MAX_TRAIN_EPOCHS+" planned epochs.";
+      host.append(el("p",{class:"balance-applied-confirmation",role:"status",text:"Dataset Balance applied"+details+" Original dataset preserved. Ready for Start."}));
+    }
     host.append(el("div",{class:"field-row"},
       el("button",{type:"button",class:"btn btn-sm",text:"Edit original Dataset Balance",onclick:()=>{
         if(training()||S.run?.state==="paused")return;
@@ -21662,7 +21668,7 @@ function renderCaptionStudio(host,items,ext){
       },
       onPrepared:r=>{
         if(ctxKind()!=="draft"||training()||S.run?.state==="paused")throw Error("Training state changed during preparation; the current run was not modified.");
-        S.values.DATASET_BALANCE_PLAN={root:r.root,readySha256:r.readySha256,source:r.source,train:r.train};
+        S.values.DATASET_BALANCE_PLAN={root:r.root,readySha256:r.readySha256,source:r.source,train:r.train,baseline:r.baseline,added:r.added};
         S.values.DATASET_BALANCE_ENABLED=true;
         S.values.MAX_TRAIN_EPOCHS=String(r.epochs);
         S.values.VALIDATION_HOLDOUT=false;
