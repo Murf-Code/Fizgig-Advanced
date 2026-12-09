@@ -2,6 +2,7 @@
 (families/vram_plan.py, quant.plan's extra_gb, Preferences > Training memory > Safety margin)."""
 from types import SimpleNamespace
 
+import pytest
 import torch
 from safetensors.torch import save_file
 
