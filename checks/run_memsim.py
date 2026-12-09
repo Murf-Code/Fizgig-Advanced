@@ -34,11 +34,15 @@ def main():
     if (not all(math.isfinite(x) for x in (args.card, args.others, args.megapixels))
             or not 0 <= args.others < args.card or args.megapixels <= 0):
         parser.error("Invalid simulated capacity or image size")
-    forbidden = {"LORA_OUTPUT_DIR", "DATASET_CONFIG", "RESUME_STATE", "RESUME_STATE_DIR",
-                 "CONTEXT_LORA_PATH", "SAMPLE_CHECKPOINT", "SAVE_STATE", "SAVE_STATE_ON_TRAIN_END"}
-    if forbidden & values.keys():
+    forbidden = {"LORA_OUTPUT_DIR", "DATASET_CONFIG", "RESUME_STATE", "RESUME_STATE_DIR", "RESUME_TRAINING",
+                 "CONTEXT_LORA_PATH", "SAMPLE_CHECKPOINT", "SAVE_STATE", "SAVE_STATE_ON_TRAIN_END",
+                 "LORA_NAME", "MAX_TRAIN_EPOCHS", "DATASET_MEGAPIXELS", "COMPILE_BLOCKS"}
+    if forbidden & values.keys() or any(k.endswith(("_PATH", "_DIR", "_FOLDER", "_FILE")) for k in values):
         parser.error("External input/output paths and resume settings are not supported by the isolated simulator")
     with tempfile.TemporaryDirectory(prefix="fizgig-memsim-") as root:
+        # The real trainer has a different simulated-card environment cap.
+        # It must not override the allocator and capacity modeled here.
+        os.environ.pop("FIZGIG_SIM_VRAM_GB", None)
         os.environ["FIZGIG_MEMSIM_ISOLATED"] = "1"
         os.environ["FIZGIG_USER_DATA"] = os.path.join(root, "user_data")
         os.environ["HF_HUB_OFFLINE"] = "1"
@@ -46,11 +50,15 @@ def main():
         from memsim import CAN_RUN, run_launch
         if not CAN_RUN:
             parser.error("CUDA-enabled PyTorch and an NVIDIA device are required for full-model simulation")
-        result = run_launch(args.family, root, values, megapixels=args.megapixels,
-                            card_gb=args.card, others_gb=args.others, capped=not args.uncapped,
-                            expandable=args.expandable, with_room=not args.without_margin)
-        report = dict(vars(result))
-        report["error"] = repr(result.error) if result.error is not None else None
+        try:
+            result = run_launch(args.family, root, values, megapixels=args.megapixels,
+                                card_gb=args.card, others_gb=args.others, capped=not args.uncapped,
+                                expandable=args.expandable, with_room=not args.without_margin)
+            report = dict(vars(result))
+            report["error"] = repr(result.error) if result.error is not None else None
+        except Exception as exc:
+            # A rejected launch is a reported failure, not a missing report.
+            report = dict(error=repr(exc), stages={}, ooms=0, lines=[], stand_ins={})
         report["simulated"] = True
         report["qualified"] = False
         report["family"] = args.family
@@ -61,14 +69,14 @@ def main():
         report["card_gib"] = args.card
         report["external_gib"] = args.others
         report["preview_failed"] = any("preview failed" in line.lower() or "previews are off" in line.lower()
-                                       for line in result.lines)
+                                       for line in report["lines"])
         payload = json.dumps(report, indent=2)
         if args.output:
             args.output.write_text(payload + "\n", encoding="utf-8")
         else:
             print(payload)
         return int(bool(report["error"] or report["ooms"] or report["preview_failed"]
-                        or not report.get("stages")))
+                        or not report.get("stages") or any("nothing fits" in line.lower() for line in report["lines"])))
 
 
 if __name__ == "__main__":

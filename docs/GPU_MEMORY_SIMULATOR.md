@@ -29,3 +29,5 @@ The upstream calibration is historical, not evidence of accuracy for Advanced,
 especially Refined INT4, replay, new optimizers or custom block-swapping paths.
 No simulated result automatically modifies the live planner or calibration history.
 Native comparison is required before enabling that behavior.
+
+The launch planner runs inside the simulated device context, including the fake model file sizes. CPU CI also exercises the storage meter via PyTorch meta-tensor forward, backward, optimizer and view lifetimes. This verifies dispatch accounting, not CUDA kernel workspace accuracy.

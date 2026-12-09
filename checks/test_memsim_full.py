@@ -13,7 +13,7 @@ import sys
 import pytest
 import torch
 
-from memsim import HEADERS, CAN_RUN, load_header, read_header, write_model_file
+from memsim import CardMeter, HEADERS, CAN_RUN, load_header, read_header, write_model_file
 
 
 def test_header_fixture_inventory():
@@ -58,3 +58,56 @@ def test_full_model_launch_subprocess(tmp_path, family):
     assert report["error"] is None and report["ooms"] == 0 and not report["preview_failed"]
     assert any("train" in name.lower() for name in report["stages"])
     assert all(0 < allocated <= reserved for allocated, reserved in report["stages"].values())
+
+
+def test_meta_dispatch_counts_storage_lifetimes_and_views():
+    """Real torch dispatch and storage lifetimes, with no model data or CUDA."""
+    import gc
+    meter = CardMeter(cap=64 * 2**20, device_type="meta")
+    with meter:
+        base = torch.empty((1024, 1024), dtype=torch.float32, device="meta")
+        assert meter.now == 4 * 2**20
+        alias = base.view(-1)
+        assert meter.now == 4 * 2**20
+        independent = alias.clone()
+        assert meter.now == 8 * 2**20
+        del base
+        gc.collect()
+        assert meter.now == 8 * 2**20
+        del alias, independent
+        gc.collect()
+        assert meter.now == 0
+        meter.empty_cache()
+        assert meter.reserved == 0
+
+
+def test_meta_training_dispatch_tracks_forward_backward_and_adam_state():
+    import gc
+    meter = CardMeter(device_type="meta")
+    with meter:
+        model = torch.nn.Sequential(torch.nn.Linear(256, 128, device="meta"),
+                                    torch.nn.GELU(), torch.nn.Linear(128, 64, device="meta"))
+        opt = torch.optim.AdamW(model.parameters(), foreach=False, fused=False)
+        inputs = torch.randn(8, 256, device="meta")
+        resident = meter.now
+        meter.reset_peaks()
+        output = model(inputs)
+        loss = output.square().mean()
+        loss.backward()
+        assert all(p.grad is not None for p in model.parameters())
+        assert meter.peak > resident
+        opt.step()
+        assert len(opt.state) == len(list(model.parameters()))
+        assert meter.now > resident
+        opt.zero_grad(set_to_none=True)
+        del loss, output, inputs, opt, model
+        gc.collect()
+        meter.empty_cache()
+        assert meter.now == meter.reserved == 0
+
+
+def test_cli_blocks_external_resume_before_model_import():
+    cmd = [sys.executable, str(Path(__file__).with_name("run_memsim.py")), "krea2",
+           "--values", '{"RESUME_TRAINING":"external-state"}']
+    run = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    assert run.returncode != 0 and "External input/output paths" in run.stderr

@@ -29,7 +29,6 @@ points, each stage's peak, the previews' and the trainer's epoch figures - after
 Needs a torch built with CUDA and an NVIDIA card present: torch's method bindings set a CUDA device guard on a
 fake card tensor, so CUDA starts (a context on the card) - nothing runs or is allocated there (see REAL_CAP). On the
 CPU-only build some fake card tensors can't be made at all."""
-import bisect
 import contextlib
 import gzip
 import importlib
@@ -59,7 +58,7 @@ MB = 1 << 20
 # nothing on the real card (REAL_CAP), and run_launch checks it allocated nothing.
 CARD_PRESENT = False
 try:
-    CARD_PRESENT = torch.backends.cuda.is_built() and torch.cuda.is_available()
+    CARD_PRESENT = torch.version.hip is None and torch.backends.cuda.is_built() and torch.cuda.is_available()
 except Exception:                              # noqa: BLE001 - no driver
     pass
 REAL_CAP = 0.0005                              # of the real card: any real allocation past a few MB fails, loudly
@@ -93,8 +92,11 @@ class CardMeter(TorchDispatchMode):
     top / top_reserved are never reset. cap: bytes the card can give (None: no limit) - past it the allocator frees its
     cached free segments and tries again, then raises torch.OutOfMemoryError, as PyTorch does."""
 
-    def __init__(self, expandable=False, cap=None):
+    def __init__(self, expandable=False, cap=None, *, device_type="cuda"):
         super().__init__()
+        if device_type not in ("cuda", "meta"):
+            raise ValueError("CardMeter only measures fake CUDA or meta storage")
+        self.device_type = device_type
         self.cap = cap
         self.card = SimulatedCard(cap, expandable=expandable)
         self.live = {}
@@ -117,7 +119,7 @@ class CardMeter(TorchDispatchMode):
             self.card.release(("storage", key))
 
     def add(self, t):
-        if not isinstance(t, torch.Tensor) or t.device.type != "cuda":
+        if not isinstance(t, torch.Tensor) or t.device.type != self.device_type:
             return
         st = t.untyped_storage()
         key = id(st)
@@ -1038,28 +1040,35 @@ def run_launch(family, tmp, values=None, *, megapixels=1.0, card_gb=32.0, others
     v = {**form.DEFAULTS, "LORA_NAME": "sim", "LORA_OUTPUT_DIR": os.path.join(tmp, "out"), "MAX_TRAIN_EPOCHS": "1",
          "DATASET_MEGAPIXELS": f"{megapixels:g}", "DATASET_CONFIG": os.path.join(tmp, "dataset.toml"),
          "COMPILE_BLOCKS": "Off", "SAVE_STATE": False, "SAVE_STATE_ON_TRAIN_END": False, **(values or {})}
-    inp = form.inputs(desc, v, models=models, python=sys.executable,
-                      repo_dir=os.path.dirname(os.path.dirname(os.path.abspath(__file__))), image_folder=img,
-                      cache_root=os.path.join(tmp, "cache"), samples_dir=os.path.join(tmp, "samples"))
-    plan = launch.plan(desc, inp)
-    if plan.problems:
-        raise RuntimeError(f"the launch has problems: {plan.problems}")
-    for path, text in plan.files:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(text)
     log = _Lines()
     root = logging.getLogger()
     root.addHandler(log)
     old_level = root.level
     root.setLevel(logging.INFO)
     out = types.SimpleNamespace(stages={}, lines=log.lines, ooms=0, stand_ins={}, error=None)
-    if capped and with_room:
+    if real_models is None and capped and with_room:
         others_gb += margin(card_gb - others_gb)       # the margin held back, as another program's share would be
+    if real_models is None and not 0 <= others_gb < card_gb:
+        root.removeHandler(log)
+        root.setLevel(old_level)
+        raise ValueError("The simulated card has no usable memory after its margin")
     out.usable = card_gb - others_gb
     try:
         with (_RealCard().measuring() if real_models is not None
               else simulated_card(card_gb, others_gb, capped, expandable)) as m:
+            # Both planning and runtime must see the simulated card and model
+            # file sizes, not the physical card's memory or header-only sizes.
+            inp = form.inputs(desc, v, models=models, python=sys.executable,
+                              repo_dir=os.path.dirname(os.path.dirname(os.path.abspath(__file__))), image_folder=img,
+                              cache_root=os.path.join(tmp, "cache"), samples_dir=os.path.join(tmp, "samples"))
+            plan = launch.plan(desc, inp)
+            if plan.problems:
+                raise RuntimeError(f"the launch has problems: {plan.problems}")
+            for path, text in plan.files:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(text)
+            out.launch_stages = [st.name for st in plan.stages]
             for st in plan.stages:
                 mod = _STAGE_MODULES[os.path.basename(st.cmd[1])]
                 import gc
