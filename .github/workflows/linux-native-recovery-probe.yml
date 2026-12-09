@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/linux-native-recovery-probe.yml'
       - 'checks/native_qt_recovery_probe.py'
+      - 'checks/test_native_qt_recovery_probe.py'
       - 'src/fizgig/web/desktop_recovery.py'
 jobs:
   qt-webengine:
@@ -40,6 +41,10 @@ jobs:
             fi
           done
           xvfb-run -a python -c 'from PyQt6.QtWidgets import QApplication; a=QApplication([]); print("Qt platform:", a.platformName())'
+      - name: Verify owned renderer selection guards
+        env:
+          PYTHONPATH: src
+        run: python -m unittest discover -s checks -p test_native_qt_recovery_probe.py -v
       - name: Exercise actual Qt WebEngine renderer termination
         env:
           PYTHONPATH: src

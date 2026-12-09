@@ -4,15 +4,13 @@ A minimal same-origin page and a simulated independent trainer counter; no
 CUDA or physical compositor. Only terminate owned renderer subprocesses.
 """
 import os
+from pathlib import Path
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
 import psutil
-import webview
-
-from fizgig.web.desktop_recovery import DesktopRecovery, install_linux_hooks, renderer_process_kind
 
 PAGE = b"""<!doctype html><meta charset="utf-8"><body><h1>Native recovery probe</h1>
 <script>
@@ -50,18 +48,32 @@ def wait_until(pred, label, seconds=35):
     raise AssertionError("timed out: " + label)
 
 
-def renderers():
-    found = []
-    for p in psutil.Process().children(recursive=True):
-        try:
-            if renderer_process_kind(p.name(), p.cmdline()) == "content":
-                found.append(p)
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            continue
-    return found
+def owned_page_renderer(owner, pid, qt_executable, *, exclude=0):
+    """Find the exact Qt page's renderer, not a guessed Chromium child role."""
+    if pid <= 0 or pid == exclude or not qt_executable:
+        return None
+    try:
+        own_uid = owner.uids()
+        child = next((p for p in owner.children(recursive=True) if p.pid == pid), None)
+        if child is None or not child.is_running():
+            return None
+        uid = child.uids()
+        if (uid.real, uid.effective) != (own_uid.real, own_uid.effective):
+            return None
+        # Chromium's Linux zygote can rewrite or omit the argv --type
+        # argument. Qt reports the page's actual renderer PID on the GUI
+        # thread; prove that PID is our child running Qt's installed helper.
+        if not os.path.samefile(f"/proc/{pid}/exe", qt_executable):
+            return None
+        return child if child.is_running() else None
+    except (OSError, psutil.NoSuchProcess, psutil.AccessDenied):
+        return None
 
 
 def main():
+    import webview
+    from fizgig.web.desktop_recovery import DesktopRecovery, install_linux_hooks
+
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_port}/"
@@ -72,7 +84,8 @@ def main():
             counter[0] += 1
     threading.Thread(target=simulated_trainer, daemon=True).start()
     fallback, messages, ready_tokens, errors = [], [], [], []
-    page_pid = [0]
+    page_identity = [(0, None)]
+    owner = psutil.Process()
     def log(message):
         messages.append(message)
         print(message, flush=True)
@@ -99,34 +112,26 @@ def main():
             log("loaded observation unavailable: " + type(e).__name__)
     window.events.loaded += loaded
     def page_renderer(exclude=0):
-        pid = page_pid[0]
-        if pid <= 0 or pid == exclude:
-            return None
-        for child in psutil.Process().children(recursive=True):
-            if child.pid != pid:
-                continue
-            try:
-                # Qt may start spare renderers, and Linux comm can truncate
-                # executable names. Require the exact page PID, an owned
-                # child, and an explicit Chromium renderer command-line role.
-                if child.is_running() and "--type=renderer" in child.cmdline():
-                    return child
-            except (psutil.NoSuchProcess, psutil.AccessDenied):
-                pass
-        return None
+        pid, qt_executable = page_identity[0]
+        return owned_page_renderer(owner, pid, qt_executable, exclude=exclude)
 
     def kill_owned_renderer(exclude=0):
         try:
             proc = wait_until(lambda: page_renderer(exclude), "owned Qt page renderer")
         except AssertionError:
-            log(f"Qt page PID={page_pid[0]}; classified renderer PIDs={[p.pid for p in renderers()]}")
+            pid, qt_executable = page_identity[0]
+            child_pids = [p.pid for p in owner.children(recursive=True)]
+            log(f"Qt page PID={pid}; expected Qt helper available={bool(qt_executable and qt_executable.is_file())}; "
+                f"owned descendants={child_pids}")
             raise
-        pid = proc.pid
-        assert proc.is_running() and page_pid[0] == pid
-        assert pid in {p.pid for p in psutil.Process().children(recursive=True)}
+        # Recheck after waiting and compare psutil process identity, which
+        # includes the original process's creation time, to guard PID reuse.
+        current = page_renderer(exclude)
+        assert current is not None and current == proc and proc.is_running(), "page renderer changed before termination"
+        assert page_identity[0][0] == proc.pid, "Qt reported a different page renderer before termination"
         proc.kill()
-        log(f"terminated owned Qt page renderer pid={pid}")
-        return pid
+        log(f"terminated owned Qt page renderer pid={proc.pid}")
+        return proc.pid
     def driver():
         try:
             wait_until(lambda: ready_tokens and recovery.enabled, "initial ready")
@@ -169,13 +174,16 @@ def main():
 
         def init(instance, *a, **kw):
             original_init(instance, *a, **kw)
-            from qtpy.QtCore import QTimer
+            from qtpy.QtCore import QLibraryInfo, QTimer
+            qt_executable = Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.LibraryExecutablesPath)) / "QtWebEngineProcess"
+            if not qt_executable.is_file():
+                raise RuntimeError("QtWebEngineProcess is missing from Qt's libexec directory")
             page = instance.webview.page()
             timer = QTimer(page)
             def record_pid():
                 pid = int(page.renderProcessPid())
-                if pid != page_pid[0]:
-                    page_pid[0] = pid
+                if (pid, qt_executable) != page_identity[0]:
+                    page_identity[0] = (pid, qt_executable)
                     log(f"Qt page renderer PID={pid}")
             timer.timeout.connect(record_pid)
             timer.start(100)

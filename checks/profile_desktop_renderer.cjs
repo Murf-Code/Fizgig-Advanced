@@ -122,10 +122,11 @@ async function main(){
   const cdp=await page.context().newCDPSession(page), browserCDP=await browser.newBrowserCDPSession();
   let nativeSampling=false, tracing=false;
   const dumpEvents=[];
+  const {summarize,isMemoryTraceEvent}=require("./renderer_memory_trace.cjs");
   let traceDone;
   browserCDP.on("Tracing.dataCollected",event=>{
     for(const entry of event.value||[]) {
-      if(entry.args?.dumps || entry.cat===memoryTraceCategory || entry.ph==="M") dumpEvents.push(entry);
+      if(isMemoryTraceEvent(entry) || entry.cat===memoryTraceCategory || entry.ph==="M") dumpEvents.push(entry);
     }
   });
   browserCDP.on("Tracing.tracingComplete",event=>traceDone?.(event));
@@ -357,11 +358,10 @@ async function main(){
     };
     console.log("MEMORY TRACE",JSON.stringify(measurements.memoryTrace));
     if(fullBrowser){
-      const {summarize}=require("./renderer_memory_trace.cjs");
       measurements.allocatorAttribution=summarize(dumpEvents,samples);
       console.log("ALLOCATOR ATTRIBUTION",JSON.stringify({
         matched:measurements.allocatorAttribution.matchedSamples,samples:samples.length,
-        roots:measurements.allocatorAttribution.rows.map(r=>({phase:r.phase,tick:r.tick,roots:r.roots}))
+        unmatched:measurements.allocatorAttribution.unmatched,roots:measurements.allocatorAttribution.rows.map(r=>({phase:r.phase,tick:r.tick,roots:r.roots}))
       }));
     }
     console.log("NETWORK CAPTURE",JSON.stringify(capture.evidence));

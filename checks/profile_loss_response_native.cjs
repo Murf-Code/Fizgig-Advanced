@@ -5,7 +5,7 @@ const assert=require("node:assert/strict");
 const http=require("node:http");
 const fs=require("node:fs");
 const {chromium}=require("playwright");
-const {summarize}=require("./renderer_memory_trace.cjs");
+const {summarize,isMemoryTraceEvent}=require("./renderer_memory_trace.cjs");
 const mode=process.env.FIZGIG_RESPONSE_MODE||"json";
 const capture = require("./bounded_playwright_capture.cjs").boundPlaywrightCapture();
 const output=process.env.FIZGIG_STRESS_OUTPUT||"response-native.json";
@@ -44,7 +44,7 @@ async function main(){
     capture.verify();
     const cdp=await page.context().newCDPSession(page);
     bc=await browser.newBrowserCDPSession();
-    bc.on("Tracing.dataCollected",e=>events.push(...(e.value||[]).filter(x=>x.args?.dumps)));
+    bc.on("Tracing.dataCollected",e=>events.push(...(e.value||[]).filter(isMemoryTraceEvent)));
     bc.on("Tracing.tracingComplete",e=>traceDone?.(e));
     await bc.send("Tracing.start",{categories:"-*,disabled-by-default-memory-infra",transferMode:"ReportEvents"});
     tracing=true;
@@ -59,11 +59,12 @@ async function main(){
       // or fail explicitly rather than mixing unrelated processes.
       assert.equal(renderers.length,1,"ambiguous renderer identity");
       const renderer=osMemory(renderers[0].id);
+      const browserPids=info.processInfo.filter(p=>p.type.toLowerCase()==="browser").map(p=>p.id);
       const heap=await cdp.send("Runtime.getHeapUsage");
       const memoryDump=await bc.send("Tracing.requestMemoryDump",{deterministic:false,levelOfDetail:"detailed"});
       let native=null;
       try{const {profile}=await cdp.send("Memory.getSamplingProfile");native={samples:profile.samples.length,totalMiB:MiB(profile.samples.reduce((n,x)=>n+x.total,0))};}catch(e){native={error:e.message};}
-      const row={phase,tick:requests,processes:{renderer},heapMiB:MiB(heap.usedSize),memoryDump,native};
+      const row={phase,tick:requests,processes:{renderer,browser:{pids:browserPids}},heapMiB:MiB(heap.usedSize),memoryDump,native};
       samples.push(row);console.log("RESPONSE MEMORY",JSON.stringify(row));
     };
     await snapshot("initial");
@@ -102,7 +103,7 @@ async function main(){
     console.log("NETWORK CAPTURE",JSON.stringify(capture.evidence));
     fs.writeFileSync(output,JSON.stringify(result,null,2));
     fs.writeFileSync(output+".memory-trace.json",JSON.stringify({traceEvents:events}));
-    console.log("RESPONSE ATTRIBUTION",JSON.stringify({mode,matched:result.attribution.matchedSamples,samples:samples.length,traceDataLost:completion?.dataLossOccurred,
+    console.log("RESPONSE ATTRIBUTION",JSON.stringify({mode,matched:result.attribution.matchedSamples,samples:samples.length,traceDataLost:completion?.dataLossOccurred,unmatched:result.attribution.unmatched,
       roots:result.attribution.rows.map(r=>({phase:r.phase,roots:r.roots}))}));
     await browser?.close();server.close();
   }
