@@ -781,7 +781,8 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
             # the rank/resolution envelope, independent of optimizer and GPU name.
             replay_anchor_model = bool(include_adapter and run.get("global_replay") and pictures == 1
                 and 32 <= int(rank) <= 64 and 0 < megapixels <= 1248**2/1e6
-                and ema and not cpu_ema and str(run.get("compile_blocks") or "auto").lower() == "off"
+                # Replay Auto/Outside are eager at runtime, just like Off.
+                and ema and not cpu_ema and str(run.get("compile_blocks") or "auto").lower() in ("auto", "outside", "off")
                 and current["compile_gib"] == 0. and not perf_reserve
                 and not run.get("context_lora_path") and not run.get("training_adapter")
                 and not run.get("auto_batch") and not run.get("auto_reclaim")

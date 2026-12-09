@@ -261,7 +261,7 @@ assert.match(app,/addAction\("Add to Filter"/);
 assert.match(app,/menuAction\("Exclude from Filter"/);
 assert.match(app,/addAction\("Exclude from Filter"/);
 assert.match(app,/menuAction\(imageTagPicked\.size>1\?"Remove Selected Tags":"Remove Tag",\(\)=>void removePickedTags\(\),!editable\)/);
-assert.match(app,/addAction\(selectionState\.size>1\?"Remove Selected Tags":"Remove Tag",\(\)=>void deletePickedTags\(tag\)\)/);
+assert.match(app,/addAction\(selectionState\.size>1\?"Remove Selected Tags from All Images":[^\n]+\s*\(\)=>void removeAllTagSelection\(tag\)\)/);
 // The old window.confirm prompt was replaced by the scoped, keyboard-accessible
 // removal dialog. Check the actual confirmation branch, not deleted wording.
 assert.match(app,/if\(!\(await captionConfirmRemoval\(\{\s*title,detail,compact:true,confirmLabel:mode==="rename"\?"Rename":mode==="remove"\?"Remove":"Add",\s*destructive:mode==="remove"\s*\}\)\)\)return false/);
@@ -271,15 +271,15 @@ assert.match(app,/captionBulkTagChanges\(\s*affected,mode,old,newTag,drafts,S\.c
 assert.match(app,/const category=el\("details",\{class:"studio-tag-color-category"\}\)/);
 assert.match(css,/\.studio-tag-context-menu \.studio-tag-color-category>summary\{/);
 
-// Selected-tag deletion is scoped to one active/selected image group. Image
-// Tags can remove any number of selected tags, including the entire tag list.
+// All Tags and Constellation delete dataset-wide. Image Tags still removes
+// only its own selected tags, including the entire tag list.
 assert.match(app,/const picked=onlyTag\?new Set\(\[onlyTag\.toLowerCase\(\)\]\):new Set\(imageTagPicked\)/);
 assert.match(app,/captionTagRemovalConfirmation\(removing,\[ta\.value\]\)/);
 assert.match(app,/const deletePickedTags=async\(contextTag=null,graphTags=null\)=>/);
-assert.match(app,/const chosen=graphTags\?S\.cap\.items\.filter/);
-assert.match(app,/\):imageTargets\(\);/);
-assert.match(app,/Delete .*selected tag/);
-assert.doesNotMatch(app,/Delete .*selected tag\(s\) from all unlocked dataset captions/);
+assert.match(app,/const chosen=S\.cap\.items\.filter\(it=>studioCaptionMode\(it\)==="tags"/);
+assert.match(app,/Across the entire dataset: remove each selected tag wherever it occurs/);
+assert.match(app,/return deletePickedTags\(contextTag\)/);
+assert.match(app,/handled\(\);void removeAllTagSelection\(\);return;/);
 assert.match(app,/if\(!imageTagPicked\.has\(tag\.toLowerCase\(\)\)\)imageTagPicked\.clear\(\)/);
 assert.match(app,/if\(!selectionState\.has\(tag\)\)\{/);
 
