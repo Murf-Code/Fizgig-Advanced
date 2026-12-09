@@ -25,6 +25,11 @@ assert.equal(b.reviewedInput(manifest,items,"C:/test",".txt",false).images[0].el
 assert.equal(b.reviewedInput(manifest,items,"C:/test",".txt",true).images[0].eligible,false);
 assert.throws(()=>b.reviewedInput(manifest,[{...items[0],caption:"changed"}],"C:/test",".txt",false),/matches/);
 assert.throws(()=>b.reviewedInput({...manifest,images:[{...manifest.images[0],group:""}]},items,"C:/test",".txt",false),/group/);
+const review=b.draftReview(items,new Map([["anthro","suppress"],["trigger","suppress"]]),true);
+assert.equal(review.images[0].optionalTags.join(","),"anthro");
+assert.equal(review.images[0].photometricApproved,true);
+assert.equal(review.images[0].group,"a.png");
+assert.throws(()=>b.draftReview([{...items[0],caption:"trigger,trigger"}],new Map(),false),/comma-separated/);
 const data={images:Array.from({length:300},(_,i)=>{const tags=["trigger",i%5===0?"fox":"wolf",i<30?"feral":"anthro",i%7===0?"blue eyes":"brown eyes",i%11===0?"red fur":"gray fur",i%17===0?"snow":"forest"];return {id:"img"+i,tags,optionalTags:tags.slice(1),eligible:true}})};
 assert.equal(planTCR(data,{strength:100,targetTags:[]}).allocated,0);
 const p=planTCR(data,{strength:100,targetTags:["feral"]});assert(p.targets.every(t=>t==="feral")&&p.additions.every(a=>a.target==="feral"));

@@ -34,6 +34,20 @@ const CaptionBalance=(()=>{
       suppression:{strength:s.sup,tags:[...s.marks].filter(([,v])=>v==="suppress").map(([t])=>t),scope:"prepared-all",epochs:s.epochs,maxVariants:s.slots,reserveEmpty:false},
       mode:(s.exposure||s.contrast)?"photometric":"control",photometric:{exposure:!!s.exposure,contrast:!!s.contrast},epochs:s.epochs};
   }
+  // Explicit bulk approval: selected suppression tags are optional, not
+  // every rare tag. Each source remains individually editable in Review.
+  function draftReview(items,marks,photo){
+    const suppressed=new Set([...marks].filter(([,mode])=>mode==="suppress").map(([tag])=>norm(tag)));
+    return {images:items.map(it=>{
+      const caption=typeof it.caption==="string"?it.caption.trim():"";
+      const tags=caption.split(", ").map(t=>t.trim());
+      if(!caption||/[\r\n]/.test(caption)||tags.join(", ")!==caption||
+          tags.some(t=>!t||t.includes(","))||new Set(tags.map(norm)).size!==tags.length)
+        throw Error("Review needs nonempty, unique comma-separated tags: "+it.name);
+      return {id:it.name,tags,optionalTags:tags.slice(1).filter(t=>suppressed.has(norm(t))),
+        eligible:true,group:it.name,split:"train",photometricApproved:photo===true};
+    })};
+  }
   function reviewedInput(manifest,items,folder,ext,photo){
     if(ext!==".txt"||!Array.isArray(manifest?.images))throw Error("Import a reviewed .txt image manifest.");
     const paths=new Map(),root=String(folder).replace(/\\/g,"/").replace(/\/+$/,"");
@@ -72,7 +86,7 @@ const CaptionBalance=(()=>{
       const b=e("button",{type:"button",class:cls,text:label});b.addEventListener("click",fn);return b;
     }
     const dialog=e("dialog",{class:"dataset-balance-popup",role:"dialog","aria-labelledby":"datasetBalanceTitle"});
-    const close=btn("×",()=>dialog.close());close.setAttribute("aria-label","Close Dataset Balance");
+    const close=btn("×",()=>{if(!preparing)dialog.close();});close.setAttribute("aria-label","Close Dataset Balance");
     const title=e("h2",{id:"datasetBalanceTitle",text:"Dataset Balance"});
     const tabs=e("nav",{class:"balance-tabs","aria-label":"Dataset balance views"});
     const body=e("div",{class:"balance-body"});
@@ -83,9 +97,9 @@ const CaptionBalance=(()=>{
       for(const b of tabs.children)b.setAttribute("aria-pressed",String(b.textContent===name));
     }
     for(const name of Object.keys(views))tabs.append(btn(name,()=>show(name)));
-    const status=e("p",{class:"balance-muted",role:"status",text:"Import a reviewed manifest in Review before previewing."});
+    const status=e("p",{class:"balance-muted",role:"status",text:"Review source permissions before previewing."});
     const out=e("div"),report=e("p",{class:"balance-muted"});
-    let worker=null,result=null,serial=0;
+    let worker=null,result=null,serial=0,preparing=false;
     const save=(name,data)=>{
       const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)+"\n"],{type:"application/json"}));
       e("a",{href:url,download:name}).click();setTimeout(()=>URL.revokeObjectURL(url),1000);
@@ -95,8 +109,28 @@ const CaptionBalance=(()=>{
       save("tcr-preparation-recipe.json",{schema:"tcr-workbench-recipe-v1",sourceFolder:c.folder,input:result.input,options:result.opts});
       status.textContent="Recipe exported. Original images and captions unchanged.";
     },"btn btn-accent");
+    const prepareBtn=btn("Prepare dataset",async()=>{
+      if(preparing||!result||!c.valid()||result.signature!==c.signature()){invalidate();status.textContent="Dataset changed; preview again.";return;}
+      const preparedResult=result;
+      preparing=true;prepareBtn.disabled=true;exportBtn.disabled=true;previewBtn.disabled=true;close.disabled=true;
+      config.inert=true;review.inert=true;tabs.inert=true;
+      status.textContent="Preparing a separate dataset. Source files are unchanged.";
+      try{
+        const r=await api("/api/dataset_balance/prepare",{schema:"tcr-workbench-recipe-v1",sourceFolder:c.folder,input:preparedResult.input,options:preparedResult.opts});
+        if(!r.ok)throw Error(r.error||"Preparation failed.");
+        status.textContent="Prepared: "+r.baseline+" originals + "+r.added+" repetitions.";
+        const preparedBox=e("div",{class:"balance-section"},e("strong",{text:"Prepared training folder"}),e("p",{text:r.train}),
+          e("p",{class:"balance-muted",text:"Exact epoch suppression is not activated by preparation alone. The separate folder can be used for ordinary repetition training."}));
+        out.append(preparedBox);
+        c.onPrepared?.(r,preparedBox);
+      }catch(err){status.textContent=err.message;}
+      finally{
+        preparing=false;prepareBtn.disabled=!result;exportBtn.disabled=!result;previewBtn.disabled=false;close.disabled=false;
+        config.inert=false;review.inert=false;tabs.inert=false;
+      }
+    },"btn btn-accent");
     function invalidate(){
-      serial++;worker?.terminate();worker=null;result=null;exportBtn.disabled=true;out.replaceChildren();report.textContent="Preview required.";
+      serial++;worker?.terminate();worker=null;result=null;exportBtn.disabled=true;prepareBtn.disabled=true;out.replaceChildren();report.textContent="Preview required.";
     }
     const boost=e("div",{class:"balance-chips"}),sup=e("div",{class:"balance-chips"});
     function chips(){
@@ -143,21 +177,67 @@ const CaptionBalance=(()=>{
       advanced.append(e("label",{class:"balance-line"},e("span",{text:label}),n));
     }
     config.append(advanced);
+    const reviewList=e("div"),reviewNote=e("p",{class:"balance-muted"});
+    let page=0;
+    const reviewKey=()=>JSON.stringify([c.signature(),[...s.marks].sort(),s.exposure,s.contrast]);
+    function reviewRows(){
+      reviewList.replaceChildren();
+      const rows=s.manifest?.images||[];
+      reviewNote.textContent=rows.length?rows.length+" reviewed sources · "+rows.filter(r=>r.eligible).length+" eligible":"No source review yet.";
+      if(!rows.length)return;
+      const pages=Math.ceil(rows.length/40);
+      page=Math.max(0,Math.min(page,pages-1));
+      const change=()=>{invalidate();reviewNote.textContent=rows.length+" reviewed sources · "+rows.filter(r=>r.eligible).length+" eligible";};
+      for(const r of rows.slice(page*40,(page+1)*40)){
+        const group=e("input",{type:"text","aria-label":"Source group for "+r.id,value:r.group||""});
+        group.addEventListener("change",()=>{r.group=group.value.trim();change();});
+        const eligible=e("input",{type:"checkbox","aria-label":"Eligible "+r.id});eligible.checked=r.eligible===true;
+        eligible.addEventListener("change",()=>{r.eligible=eligible.checked;change();});
+        const split=e("select",{"aria-label":"Split for "+r.id},...["train","holdout","excluded"].map(v=>e("option",{value:v,text:v})));
+        split.value=r.split||"train";split.addEventListener("change",()=>{r.split=split.value;change();});
+        const photoOk=e("input",{type:"checkbox","aria-label":"Photometric approval "+r.id});photoOk.checked=r.photometricApproved===true;
+        photoOk.addEventListener("change",()=>{r.photometricApproved=photoOk.checked;change();});
+        const optional=e("input",{type:"text","aria-label":"Optional tags for "+r.id,value:(r.optionalTags||[]).join(", ")});
+        optional.addEventListener("change",()=>{r.optionalTags=optional.value.split(",").map(t=>t.trim()).filter(Boolean);change();});
+        reviewList.append(e("div",{class:"balance-review-row"},e("strong",{text:r.id}),e("p",{class:"balance-muted",text:(r.tags||[]).join(", ")}),
+          e("label",{class:"balance-line"},e("span",{text:"Optional tags"}),optional),
+          e("label",{class:"balance-line"},e("span",{text:"Source group"}),group),
+          e("label",{class:"balance-line"},e("span",{text:"Split"}),split),
+          e("label",{class:"balance-line"},e("span",{text:"Eligible"}),eligible),
+          e("label",{class:"balance-line"},e("span",{text:"Selected augmentation approved"}),photoOk)));
+      }
+      const back=btn("Previous",()=>{page--;reviewRows();}),next=btn("Next",()=>{page++;reviewRows();});
+      back.disabled=page===0;next.disabled=page===pages-1;
+      reviewList.append(e("div",{class:"balance-line"},back,e("span",{text:(page+1)+" / "+pages}),next));
+    }
+    const approve=btn("Approve selected tags and sources",()=>{
+      try{
+        if(!c.valid())throw Error("Dataset changed. Reopen Dataset Balance.");
+        const draft=draftReview(c.items(),s.marks,s.exposure||s.contrast);
+        reviewedInput(draft,c.items(),c.folder,c.ext,s.exposure||s.contrast);
+        s.manifest=draft;s.reviewKey=reviewKey();page=0;invalidate();reviewRows();
+        status.textContent="Review created. Correct groups, splits and source permissions as needed, then preview.";
+      }catch(err){status.textContent=err.message;}
+    });
     const file=e("input",{type:"file",accept:".json,application/json","aria-label":"Reviewed manifest"});
     file.addEventListener("change",async()=>{
       invalidate();const token=serial;s.manifest=null;
-      try{const data=file.files[0]?JSON.parse(await file.files[0].text()):null;if(token!==serial)return;s.manifest=data;status.textContent=data?"Manifest loaded. Preview validates it.":"No manifest loaded.";}
+      try{const data=file.files[0]?JSON.parse(await file.files[0].text()):null;if(token!==serial)return;s.manifest=data;s.reviewKey=reviewKey();page=0;reviewRows();status.textContent=data?"Manifest loaded. Preview validates it.":"No manifest loaded.";}
       catch(err){if(token===serial)status.textContent=err.message;}
     });
     const template=btn("Download review template",()=>{
       save("tcr-review-template.json",{images:c.items().map(it=>({id:it.name,tags:c.tags(it),optionalTags:[],eligible:false,group:"",split:"train",photometricApproved:false}))});
     });
-    review.append(e("div",{class:"balance-section"},e("strong",{text:"Source review"}),e("p",{class:"balance-muted",text:"Review optional tags, source groups, eligibility and holdout splits before preparation."}),file,template,report));
+    review.append(e("div",{class:"balance-section"},e("strong",{text:"Source review"}),
+      e("p",{class:"balance-muted",text:"Approve only after checking that the selected suppressed tags can be omitted. Each image initially has its own source group; group near-duplicates together below. All images initially train. If augmentation is selected, approval also includes those mild image changes."}),
+      approve,reviewNote,reviewList,e("details",{},e("summary",{text:"Import or export a review template"}),file,template),report));
+    reviewRows();
     preview.append(out);
     function run(){
       invalidate();show("Preview");const token=serial;
       try{
         if(!c.valid())throw Error("Dataset changed. Reopen Dataset Balance.");
+        if(!s.manifest||s.reviewKey!==reviewKey()){show("Review");throw Error("Review or re-approve the current tags and source permissions.");}
         const opts=options(s),input=reviewedInput(s.manifest,c.items(),c.folder,c.ext,s.exposure||s.contrast),vocab=vocabulary();
         if([...opts.plan.targetTags,...opts.suppression.tags].some(t=>!vocab.has(t)))throw Error("Selected tag no longer exists.");
         const signature=c.signature();status.textContent="Calculating feasible allocation…";
@@ -170,7 +250,7 @@ const CaptionBalance=(()=>{
           if(data.error){status.textContent=data.error;return;}
           if(!c.valid()||signature!==c.signature()){status.textContent="Dataset changed; preview again.";return;}
           const {plan,schedule}=data;
-          result={input,opts,signature};exportBtn.disabled=false;
+          result={input,opts,signature};exportBtn.disabled=false;prepareBtn.disabled=false;
           out.append(e("strong",{text:plan.baseline+" → "+(plan.baseline+plan.allocated)+" images"}));
           out.append(e("p",{class:"balance-muted",text:plan.allocated+" repetitions · "+plan.unused+" unused budget · "+schedule.entries.reduce((n,x)=>n+x.variants.length,0)+" planned caption slots"}));
           for(const tag of new Set([...opts.plan.targetTags,...opts.suppression.tags])){
@@ -180,17 +260,19 @@ const CaptionBalance=(()=>{
           }
           const shortfall=schedule.snapshots.reduce((n,ep)=>n+ep.quotas.reduce((a,q)=>a+q.shortfall,0),0);
           report.textContent=shortfall+" unmet suppression occurrences across the planned schedule.";
-          status.textContent="Preview ready. Export recipe for the research preparation CLI.";
+          status.textContent="Preview ready. Prepare a separate dataset or export the recipe."
         };
         current.postMessage({input,options:opts});
       }catch(err){status.textContent=err.message;}
     }
+    const previewBtn=btn("Preview Changes",run);
     body.append(config,preview,review);
-    dialog.append(e("header",{class:"balance-heading"},icon(),title,close),e("p",{class:"balance-muted",text:"Targeted repetition and randomized tag suppression."}),tabs,body,status,e("footer",{class:"balance-footer"},btn("Preview Changes",run),exportBtn),e("p",{class:"balance-muted",text:"Original dataset is always preserved."}));
+    dialog.append(e("header",{class:"balance-heading"},icon(),title,close),e("p",{class:"balance-muted",text:"Targeted repetition and randomized tag suppression."}),tabs,body,status,e("footer",{class:"balance-footer"},previewBtn,exportBtn,prepareBtn),e("p",{class:"balance-muted",text:"Original dataset is always preserved."}));
     d.body.append(dialog);active={key:c.key,dialog,invalidate,chips};
+    dialog.addEventListener("cancel",ev=>{if(preparing)ev.preventDefault();});
     dialog.addEventListener("close",()=>{invalidate();dialog.remove();if(active?.dialog===dialog)active=null;c.launcher?.focus({preventScroll:true});});
     dialog.addEventListener("keydown",ev=>{if(ev.key!=="Escape")ev.stopPropagation();});
     invalidate();chips();show("Configure");dialog.showModal();
   }
-  return {state,set,mark,options,reviewedInput,icon,open,isOpen:()=>!!active?.dialog.open};
+  return {state,set,mark,options,draftReview,reviewedInput,icon,open,isOpen:()=>!!active?.dialog.open};
 })();

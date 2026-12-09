@@ -5216,6 +5216,12 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, OSError) as e:
                 return self.json({"error": str(e)}, 400)
         b = self._body()
+        if path == "/api/dataset_balance/prepare":
+            from fizgig.web import dataset_balance
+            try:
+                return self.json(dataset_balance.prepare(b, BASE_DIR))
+            except (ValueError, OSError, RuntimeError) as e:
+                return self.json({"error": str(e)}, 400)
         if path == "/api/captions/scan_cancel":
             with _caption_scan_lock:
                 event = _caption_scans.get(str(b.get("id") or ""))

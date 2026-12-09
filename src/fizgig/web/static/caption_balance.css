@@ -30,3 +30,6 @@
 .dataset-balance-popup .balance-augment-options input{appearance:auto;accent-color:var(--accent,#9065e7);flex:none;width:16px;height:16px}
 .dataset-balance-popup .balance-augment-unavailable{opacity:.55}
 .dataset-balance-popup input[type=search]{color:var(--text,#e7e5f1);background:var(--panel,#171520);border:1px solid var(--border,#ffffff30);border-radius:8px;padding:7px}
+
+.dataset-balance-popup .balance-review-row{border-top:1px solid var(--border,#ffffff20);padding:10px 0;overflow-wrap:anywhere}
+.dataset-balance-popup .balance-review-row input[type=text],.dataset-balance-popup .balance-review-row select{color:var(--text,#e7e5f1);background:var(--panel,#171520);border:1px solid var(--border,#ffffff30);border-radius:8px;padding:5px;min-width:0;max-width:65%}
