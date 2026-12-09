@@ -259,6 +259,11 @@ def run_for(desc, values, files, *, margin_gb=None):
     except (ValueError, TypeError, OverflowError):
         accumulation = 1
     return {"dit_path": dit, "network_type": "lokr" if lokr else "lora",
+            "network_alpha": values.get("NETWORK_ALPHA"),
+            "portable_reference_ordinary": (desc.key in ("anima", "sdxl") and not lokr
+                and form._kind(desc, values) == "standard" and not launch.dop_on(desc, values)
+                and not launch.multi_person_on(desc, values) and not values.get("MASKED_TRAINING")
+                and str(values.get("STAGE_MP") or "Off").lower() == "off"),
             "gradient_accumulation_steps": accumulation,
             "gradient_checkpointing": True if values.get("keep_checkpointing") else "auto",
             "compile_blocks": str(values.get("COMPILE_BLOCKS") or "auto").lower() if desc.compiles else "auto",
