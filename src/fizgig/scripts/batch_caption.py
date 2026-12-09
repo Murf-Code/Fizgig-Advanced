@@ -28,7 +28,9 @@ import torch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
-IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tiff", ".tif", ".avif"}   # as the Captions tab (web/captions.py)
+from fizgig.dataset.picture_formats import training_extensions
+
+IMAGE_EXTENSIONS = set(training_extensions())
 VIDEO_EXTENSIONS = {".mp4"}
 
 
