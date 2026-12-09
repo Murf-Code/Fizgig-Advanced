@@ -38,6 +38,17 @@ class FolderIndex:
             self.rows = {(name, kind): (sig, value) for name, kind, sig, value in
                          self.conn.execute("SELECT name, kind, sig, value FROM metadata_v1 WHERE folder=?",
                                            (self.key,))}
+            # The directory snapshot is authoritative. Removed or renamed
+            # files should not accumulate indefinitely in this disposable
+            # index, increasing every subsequent scan's SQL and Python work.
+            stale = {name for name, kind in self.rows if name not in self.entries}
+            if stale:
+                with self.conn:
+                    self.conn.executemany(
+                        "DELETE FROM metadata_v1 WHERE folder=? AND name=?",
+                        ((self.key, name) for name in stale),
+                    )
+                self.rows = {k: v for k, v in self.rows.items() if k[0] not in stale}
         except (OSError, sqlite3.Error):
             self._disable()
 
