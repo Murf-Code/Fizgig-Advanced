@@ -62,7 +62,7 @@ const code = src.match(/const \$ = \(id\)[^\n]*\n/)[0] + src.match(/const el = \
   src.slice(src.indexOf("const TRAINING_MORE_FOLDERS="), src.indexOf("function trainingMoreFolderFor(")) +
   src.slice(src.indexOf("const TRAINING_CORE_CARDS ="), src.indexOf("function trainingCoreSlot(")) +
   src.slice(src.indexOf("const COMPACT_LEARNING_HELP_KEYS ="), src.indexOf("function renderRow(")) +
-  fn("advancedInto") + fn("explainParts") + fn("canonicalChoice") + fn("choiceAlias") + fn("choiceText") + fn("choiceTip") + fn("isVesper") + fn("renderSections") + fn("renderRow");
+  fn("advancedInto") + fn("explainParts") + fn("canonicalChoice") + fn("choiceAlias") + fn("choiceText") + fn("choiceTip") + fn("isVesper") + fn("fillCombo") + fn("renderSections") + fn("renderRow");
 // This fixture exercises schema rendering; the bento and VRAM planner have separate Chromium tests.
 let choicePicker = null; const pendingForms = new Set();
 const buildTrainingBento = () => {};
