@@ -96,7 +96,7 @@ def _phone_pass_take(p) -> bool:
 _login_fails: dict = {}    # client address -> (wrong guesses, locked until, last miss)
 _run = {"proc": None, "state": "idle", "stage": "", "lora": "", "output_dir": "", "family": "", "values": {},
         "image_folder": "", "pause": False, "save_stop": False, "save_stop_note": "",
-        "early_stop": ""}
+        "early_stop": "", "first_stage_pending": False, "stop_before_spawn": False}
 _log: list[tuple[int, str]] = []        # (line number, text), the last 5000
 _log_n = [0]
 _log_event = threading.Condition(_lock)
@@ -2341,7 +2341,7 @@ def _start_one(family_key, values, image_folder, resume, ft_continue, note, mode
         _run.update(state="starting", stage="", lora=inputs["LORA_NAME"], output_dir=out_dir, family=family_key,
                     values=dict(values), image_folder=image_folder, pause=False, save_stop=False, save_stop_note="", early_stop="",
                     resume="", resume_mode="", recaching=recaching, pending_pause_marker=pause_marker,
-                    training_accepted=False, stop_before_spawn=False)
+                    training_accepted=False, first_stage_pending=True, stop_before_spawn=False)
     save_state({"last_run": {"family": family_key, "values": values, "image_folder": image_folder}})
     if _startup["offer"] or load_state().get("interrupted"):
         _startup_done()                              # a run is starting: the start-up question is answered
@@ -2489,7 +2489,7 @@ def _run_stages(stages, out_dir):
         history.end(_run.get("history_id"), "stopped", _run.get("progress"))
         webqueue.on_run_ended("stopped", _run.get("lora"), _queue_starter)
         with _lock:
-            _run.update(proc=None, stop_before_spawn=False, stage="")
+            _run.update(proc=None, first_stage_pending=False, stop_before_spawn=False, stage="")
         append_log("\n■ Stopped before the first stage started.\n")
         return
     push_notifications.emit("started", _run.get("lora"))
@@ -2501,7 +2501,7 @@ def _run_stages(stages, out_dir):
                 _consume_resumed_pause(out_dir, lock_held=True)
                 history.end(_run.get("history_id"), "stopped", _run.get("progress"))
                 webqueue.on_run_ended("stopped", _run.get("lora"), _queue_starter)
-                _run.update(proc=None, stop_before_spawn=False, stage="")
+                _run.update(proc=None, first_stage_pending=False, stop_before_spawn=False, stage="")
                 return
             _run["stage"] = stage.name
             activity.reset()
@@ -2522,11 +2522,11 @@ def _run_stages(stages, out_dir):
                 skipped = _run["state"] == "stopped"
                 if not skipped:
                     proc = _popen(stage.cmd, run_id=_run.get("history_id"))
-                    _run["proc"] = proc
+                    _run.update(proc=proc, first_stage_pending=False)
         except OSError as e:
             append_log(f"✖ {stage.name} could not start: {e}\n" + _log_where())
             with _lock:
-                _run.update(state="failed", proc=None, ended_at=time.time())
+                _run.update(state="failed", proc=None, ended_at=time.time(), first_stage_pending=False)
             history.end(_run.get("history_id"), "failed", _run.get("progress"))
             push_notifications.emit("failed", _run.get("lora"))
             if not _resume_failed_before_training(out_dir):
@@ -2535,10 +2535,10 @@ def _run_stages(stages, out_dir):
         if skipped:
             _consume_resumed_pause(out_dir)
             append_log(f"\n■ Stopped before starting {stage.name}.\n")
-            with _lock:
-                _run["proc"] = None
             history.end(_run.get("history_id"), "stopped", _run.get("progress"))
             webqueue.on_run_ended("stopped", _run.get("lora"), _queue_starter)
+            with _lock:
+                _run.update(proc=None, first_stage_pending=False, stop_before_spawn=False)
             return
         mem = oom.Watch()                       # GPU / system-RAM messages, and the Auto plan the trainer chose
         for line in proc.stdout:
@@ -2638,9 +2638,11 @@ def _run_stages(stages, out_dir):
         # this terminal transition. Never overwrite an acknowledged Stop.
         stopped = _run["state"] == "stopped"
         if stopped:
-            _run.update(proc=None, stage="", resume="", resume_mode="")
+            _run.update(proc=None, stage="", resume="", resume_mode="",
+                        first_stage_pending=False, stop_before_spawn=False)
         else:
-            _run.update(state="paused" if paused else "completed", proc=None, stage="", ended_at=time.time())
+            _run.update(state="paused" if paused else "completed", proc=None, stage="", ended_at=time.time(),
+                        first_stage_pending=False, stop_before_spawn=False)
     if stopped:
         # A Pause's state file may have been written moments before Stop landed.
         # Otherwise restart could incorrectly resurrect the stopped run as paused.
@@ -2762,7 +2764,7 @@ def _stop():
         if _run["state"] not in ("starting", "running"):
             return False
         if proc is None:
-            if _run["state"] != "starting":
+            if _run["state"] != "starting" and not _run.get("first_stage_pending"):
                 return False
             _run.update(state="stopped", ended_at=time.time(), stop_before_spawn=True)
             return True

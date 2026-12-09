@@ -112,3 +112,31 @@ def test_stop_after_start_before_watcher_runs_never_launches(tmp_path, monkeypat
     assert ended == ["stopped", "queue:stopped"]
     assert run["state"] == "stopped" and run["proc"] is None
     assert not server._stop_pending(run)
+
+
+def test_stop_during_first_stage_announcement_before_spawn(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    run = dict(server._run, state="starting", proc=None, stage="", pause=False,
+               first_stage_pending=True, stop_before_spawn=False,
+               values={"MAX_TRAIN_EPOCHS": "1"}, lora="test", history_id="test",
+               pending_pause_marker=None)
+    monkeypatch.setattr(server, "_run", run)
+    started, ended = [], []
+    monkeypatch.setattr(server, "_popen", lambda *a, **kw: started.append(a))
+    monkeypatch.setattr(server.history, "end", lambda _id, result, progress: ended.append(result))
+    monkeypatch.setattr(server.webqueue, "on_run_ended",
+                        lambda result, lora, starter: ended.append("queue:" + result))
+    monkeypatch.setattr(server.push_notifications, "emit", lambda *a: None)
+
+    def log(message):
+        if message.startswith("\n▶"):
+            assert run["state"] == "running" and run["proc"] is None
+            assert server._stop()
+            assert server._stop_pending(run)
+    monkeypatch.setattr(server, "append_log", log)
+    server._run_stages([SimpleNamespace(name="Training", cmd=["unused"])], str(tmp_path))
+    assert started == []
+    assert ended == ["stopped", "queue:stopped"]
+    assert run["state"] == "stopped" and run["proc"] is None
+    assert not server._stop_pending(run) and not run["first_stage_pending"]
