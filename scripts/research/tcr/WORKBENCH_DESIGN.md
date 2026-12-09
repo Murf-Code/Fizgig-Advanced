@@ -37,3 +37,11 @@ image hashes, off-thread planning, cancellation/single-flight scans, lazy previe
 virtualized rows at 15k images, stale plan invalidation on caption/image edits. No synchronous
 full model scans during interactive filtering. Use text and shape, not color alone; existing
 theme and focus/keyboard semantics. All new UI requires user placement approval.
+
+## First Workbench UI (research branch only)
+
+User approved a simplified right-side popup overlapping the unchanged Workbench, including the existing tag panel. Use a scale icon for Dataset Balance. Image Tags and All Tags context menus have Boost Tag, Suppress Tag and Reset Balance (not Clear Balance); reset only removes a balancing assignment, never a tag or caption. Markers are separate from existing tag frequency/loss colors. Assignments are dataset-scoped and session-local; original source data stays unchanged. The native dialog is attached to document.body and shown in the top layer, with no Workbench grid insertion. Configure/Preview/Review views use the actual planner in a worker. Explicit targetTags restrict candidate targets; empty list means no targeted repetitions in this UI (legacy callers with no targetTags retain automatic targets). Reviewed manifest import is required before calculation; blank review template never grants eligibility. Export recipe invokes the existing research preparation CLI:
+```powershell
+node scripts/research/tcr/prepare_cli.mjs prepare-recipe "C:\Downloads\tcr-preparation-recipe.json" "C:\prepared-balanced"
+```
+This first UI does not materialize datasets directly or auto-launch training. Only control and approved photometric modes are exposed; geometry/flip remain separate research commands with review. Cache slot and epoch controls in Advanced Options are planning values and must match the existing native training cache settings. Browser and Windows desktop visual qualification pending. No changes to fizgig-wip.
