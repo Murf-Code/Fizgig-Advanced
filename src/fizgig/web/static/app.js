@@ -36,7 +36,7 @@ const el = (tag, attrs = {}, ...kids) => {
 function installFieldProximityBorders(doc) {
   const win=doc.defaultView;
   const metricSelector='#tab-training :is(.run-tile,.lg-metric)';
-  const actionSelector='#tab-training .training-live-actions :is(#btnQueue,#btnSampleNow,#btnSaveNow,#btnReclaimNow,#btnMove)';
+  const actionSelector='#tab-training .training-live-actions :is(#btnCalibrationStart,#btnQueue,#btnSampleNow,#btnSaveNow,#btnReclaimNow,#btnMove)';
   const selector='input:not([type]),input:is([type="text"],[type="number"],[type="password"],[type="search"],[type="email"],[type="url"],[type="tel"],[type="date"],[type="time"],[type="datetime-local"]),select,textarea,'+metricSelector+','+actionSelector;
   const range=60, offsets=Array.from({length:9},(_,i)=>(i-4)*15);
   const active=new Set();
@@ -6298,22 +6298,46 @@ function queueSummary(q, r) {
     el("a", {text: "See the queue", onclick: toQueue})].filter(Boolean));
 }
 
+// Research-only launcher: both entry points share one request and status.
+async function startVramCalibration() {
+  if (S.starting || S.stopPending) return;
+  S.starting = true;
+  const buttons = ["vramCalibrationStart", "btnCalibrationStart"].map($).filter(Boolean);
+  const cal = $("vramCalibrationStatus");
+  for (const btn of buttons) btn.disabled = true;
+  $("btnStart").disabled = true;
+  trainingActionNotice("Preparing VRAM calibration…", "warning");
+  if (cal) cal.textContent = "Preparing VRAM calibration…";
+  let message = "", failed = false;
+  try {
+    const r = await api("/api/calibration/start", {});
+    if (!r.ok) throw new Error(r.error || "Could not start VRAM calibration.");
+    message = "Calibration queued: " + r.total + " one-epoch runs. Estimated " +
+      r.estimate.low_minutes + "–" + r.estimate.high_minutes + " minutes.";
+    if (cal) cal.textContent = message + " Final log: " + r.log;
+    showProblems([], message);
+    S.trainingLeafAwaitStart = true;
+  } catch (e) {
+    failed = true;
+    message = e.message;
+    showProblems([message]);
+  } finally {
+    S.starting = false;
+    await pollRun();
+    renderWebQueue(S.run?.web_queue || {items: []});
+    if (failed && cal) cal.textContent = message;
+    trainingActionNotice(message, failed ? "error" : "success");
+  }
+}
+
 // the web UI's own queue: reorder, remove, start or hold
 function renderWebQueue(q) {
   const items = q.items || [];
-  const cal = $("vramCalibrationStatus"), btn = $("vramCalibrationStart");
-  if (btn && !btn._wired) {
-    btn._wired=true;
-    btn.onclick=async()=>{
-      btn.disabled=true;
-      try {
-        const r=await api("/api/calibration/start",{});
-        cal.textContent="Calibration queued: "+r.total+" one-epoch runs. Estimated "+
-          r.estimate.low_minutes+"–"+r.estimate.high_minutes+" minutes. Final log: "+r.log;
-        await pollRun();
-      } catch(e) { cal.textContent=e.message; }
-      finally { btn.disabled=false; }
-    };
+  const cal = $("vramCalibrationStatus");
+  for (const id of ["vramCalibrationStart", "btnCalibrationStart"]) {
+    const btn = $(id);
+    if (btn) btn.disabled = !!(S.starting || S.stopPending || S.run?.running ||
+      ["starting", "running", "pausing"].includes(S.run?.state));
   }
   if (cal && q.calibration) {
     const c=q.calibration;
@@ -25113,6 +25137,9 @@ function wire() {
   $("outFrom").addEventListener("change", renderOutputs);
   $("outTo").addEventListener("change", renderOutputs);
   $("btnStart").addEventListener("click", () => start("/api/start"));
+  for (const id of ["vramCalibrationStart", "btnCalibrationStart"]) {
+    $(id)?.addEventListener("click", startVramCalibration);
+  }
   $("galleryRun").addEventListener("change", () => { S.galleryRun = $("galleryRun").value; loadGallery(); });
   LIK_TITLE = $("likBtn").title;
   $("likBtn").addEventListener("click", () => likenessPicker());
