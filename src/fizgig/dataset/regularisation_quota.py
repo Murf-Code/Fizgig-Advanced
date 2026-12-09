@@ -60,3 +60,56 @@ class FixedStepQuota:
                         available.pop(i)
                         break
         return quota
+
+
+class RotatingStepQuota(FixedStepQuota):
+    """V4: give statically excluded buckets a chance via a whole-step exchange.
+
+    Start with the v3 draw to preserve exact cap and scheduler length. When
+    there is an excluded bucket, a donor can move its final batch into one
+    new batch in that bucket. Prefer the smallest such transfer and bias
+    donors toward surplus exposure. There is no claim of exact marginals or
+    of resolving all layouts: a layout that requires coordinated changes
+    across multiple steps is outside the sampler's local exchange policy.
+    """
+
+    def __init__(self, counts, batch_sizes, cap):
+        super().__init__(counts, batch_sizes, cap)
+        self.counts = dict(counts)
+        self.batch_sizes = dict(batch_sizes)
+        self.cap = cap
+        self.total = sum(counts.values())
+        # A zero floor is in the new-batch class. If that class draws
+        # anything, every member with a remainder already has a chance.
+        self.excluded = ([r for r in self.groups[1] if self.base[r] == 0]
+                         if not self.take[1] else [])
+
+    def draw(self, rng):
+        quota = super().draw(rng)
+        if not self.excluded:
+            return quota
+        final_batch = {r: (n - 1) % self.batch_sizes[r] + 1 for r, n in quota.items() if n}
+        amount = min(final_batch.values())
+        eligible = [r for r in self.excluded if amount <= min(self.counts[r], self.batch_sizes[r])]
+        total_weight = sum(self.remainder[r] for r in eligible)
+        if not total_weight:
+            return quota
+        # Each eligible bucket has a sub-one ideal exposure; opening a
+        # larger batch should be proportionately less frequent.
+        pick = rng.randrange(max(self.total * amount, total_weight))
+        if pick >= total_weight:
+            return quota
+        for receiver in eligible:
+            pick -= self.remainder[receiver]
+            if pick < 0:
+                break
+        donors = [(r, max(1, quota[r] * self.total - self.counts[r] * self.cap))
+                  for r, size in final_batch.items() if size == amount]
+        pick = rng.randrange(sum(w for _, w in donors))
+        for donor, weight in donors:
+            pick -= weight
+            if pick < 0:
+                quota[donor] -= amount
+                quota[receiver] += amount
+                break
+        return quota

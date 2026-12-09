@@ -137,3 +137,22 @@ def test_detail_crop_listing_matches_training_extensions(tmp_path):
     assert set(detail_crops.pictures(str(tmp_path))) == {
         str(i) + suffix for i, suffix in enumerate(training_extensions())
     }
+
+
+def test_only_real_resized_images_supersede_training_originals(tmp_path):
+    from fizgig.dataset.image_dataset import glob_images, superseded_stems
+
+    resized = tmp_path / "resized"
+    resized.mkdir()
+    for stem in ("keep", "replace"):
+        Image.new("RGB", (64, 48)).save(tmp_path / (stem + ".AvIf"))
+        (tmp_path / (stem + ".txt")).write_text("original caption")
+    (resized / "keep.PNG").mkdir()
+    (resized / "keep-masklabel.PNG").touch()
+    (resized / ".hidden.JPG").touch()
+    Image.new("RGB", (32, 24)).save(resized / "replace.PnG")
+    (resized / "replace.txt").write_text("resized caption")
+
+    assert superseded_stems(str(tmp_path)) == {"replace"}
+    assert glob_images(str(tmp_path), caption_extension=".txt") == [str(tmp_path / "keep.AvIf")]
+    assert glob_images(str(resized), caption_extension=".txt") == [str(resized / "replace.PnG")]

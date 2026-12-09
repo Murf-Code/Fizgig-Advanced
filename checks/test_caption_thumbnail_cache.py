@@ -103,3 +103,42 @@ def test_thumbnail_keeps_transparency_and_upright_avif(tmp_path, monkeypatch):
     expected = open_upright(path)
     expected.thumbnail((64, 64))
     assert _size(server._thumb(str(path), 64)) == expected.size
+
+
+def test_thumbnail_16bit_png_keeps_exact_transparent_sample_and_bypasses_old_cache(tmp_path, monkeypatch):
+    import hashlib
+    import numpy as np
+
+    path = tmp_path / "gray_alpha.png"
+    # 256 and 257 both normalize to 8-bit grey 1, but tRNS matches only 256.
+    array = np.repeat(np.array([[256, 257, 32768]], dtype=np.uint16), 16, axis=1)
+    array = np.repeat(array, 16, axis=0)
+    Image.fromarray(array).save(path, transparency=256)
+    monkeypatch.setattr(server, "user_file", lambda name: str(tmp_path / name))
+    server._thumbs.clear()
+
+    disk = tmp_path / "thumb_cache"
+    disk.mkdir()
+    stat = path.stat()
+    key = (str(path), stat.st_mtime_ns, stat.st_size, 32)
+    old_key = hashlib.sha256(("thumb-v4|" + repr(key)).encode("utf-8")).hexdigest()
+    Image.new("RGB", (32, 11), color="white").save(disk / (old_key + ".bin"), "JPEG")
+
+    encoded = server._thumb(str(path), 32)
+    with Image.open(io.BytesIO(encoded)) as thumb:
+        assert thumb.format == "PNG" and thumb.mode == "RGBA"
+        assert thumb.size == (32, 11)
+        assert thumb.getpixel((4, 5))[3] == 0
+        assert thumb.getpixel((16, 5)) == (1, 1, 1, 255)
+        assert thumb.getpixel((27, 5)) == (128, 128, 128, 255)
+    assert len(list(disk.glob("*.bin"))) == 2
+
+    server._thumbs.clear()
+    original_open = Image.open
+
+    def forbid_source(source, *args, **kwargs):
+        assert str(source) != str(path), "upgraded thumbnail should already be cached"
+        return original_open(source, *args, **kwargs)
+
+    monkeypatch.setattr(Image, "open", forbid_source)
+    assert server._thumb(str(path), 32) == encoded

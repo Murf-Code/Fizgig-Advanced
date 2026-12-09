@@ -4,7 +4,7 @@ import hashlib
 import json
 import random
 
-MODES = ("fixed-v1", "fractional-v1", "fractional-v2", "fractional-v3")
+MODES = ("fixed-v1", "fractional-v1", "fractional-v2", "fractional-v3", "fractional-v4")
 DEFAULT = MODES[-1]
 
 

@@ -60,8 +60,18 @@ def no_tensor_reads(monkeypatch):
 @pytest.mark.parametrize("bs,cap", [(1, 5), (4, 5)])
 @pytest.mark.parametrize("enabled", [False, True])
 def test_pause_resume_reconstructs_same_epoch_and_step_count(bs, cap, enabled):
-    group, shared = _group(bs)
-    mode = reg.prepare(group, cap, {}, bs)
+    _check_resume(bs, cap, enabled, None)
+
+
+@pytest.mark.parametrize("mode", ["fractional-v3", "fractional-v4"])
+def test_starvation_layout_checkpoint_parity(mode):
+    _check_resume(4, 3, True, mode, rows=(((512, 512), 8), ((448, 576), 8), ((576, 448), 3)))
+
+
+def _check_resume(bs, cap, enabled, requested, **kwargs):
+    group, shared = _group(bs, **kwargs)
+    mode = reg.prepare(group, cap, {"regularisation_schedule": {"mode": requested}} if requested else {}, bs)
+    assert mode == (requested or reg.DEFAULT)
     _limit(group, cap, mode)
     n = len(group)
     for epoch in (1, 2, 3):
@@ -74,7 +84,7 @@ def test_pause_resume_reconstructs_same_epoch_and_step_count(bs, cap, enabled):
         "mid_epoch": {"epoch": 4, "steps_per_epoch": n, "steps": len(done),
                       "batches": [[list(b), 0.5] for b in done],
                       "dataset_seeds": [ds.seed for ds in group.datasets]}}))
-    restarted, rs = _group(bs, seed=999, reverse=True)
+    restarted, rs = _group(bs, seed=999, reverse=True, **kwargs)
     resumed_mode = reg.prepare(restarted, cap, checkpoint, bs)
     _limit(restarted, cap, resumed_mode)
     actual = _batches(restarted, rs, 4, not enabled, 999)
@@ -93,7 +103,7 @@ def test_pause_resume_reconstructs_same_epoch_and_step_count(bs, cap, enabled):
     expected_next = _batches(group, shared, 5, enabled, 45)
     next_state = {"epoch": 4, "batch_size": bs,
                   "regularisation_schedule": reg.snapshot(group, mode, cap)}
-    boundary, bs_shared = _group(bs, seed=555, reverse=True)
+    boundary, bs_shared = _group(bs, seed=555, reverse=True, **kwargs)
     _limit(boundary, cap, reg.prepare(boundary, cap, next_state, bs))
     assert Counter(_batches(boundary, bs_shared, 5, not enabled, 123)) == Counter(expected_next)
 
@@ -167,8 +177,10 @@ def test_fractional_v3_avoids_fixed_fallback_and_rotates_both_classes():
 
 
 @pytest.mark.parametrize("seed", range(12))
-def test_fractional_v3_random_inventories_preserve_counts_and_steps(seed):
-    from fizgig.dataset.regularisation_quota import FixedStepQuota
+@pytest.mark.parametrize("v4", [False, True])
+def test_random_inventories_preserve_counts_and_steps(seed, v4):
+    from fizgig.dataset.regularisation_quota import FixedStepQuota, RotatingStepQuota
+    cls = RotatingStepQuota if v4 else FixedStepQuota
     rng = random.Random(seed)
     for _ in range(50):
         counts = {i:rng.randint(1,50) for i in range(rng.randint(1,20))}
@@ -177,7 +189,7 @@ def test_fractional_v3_random_inventories_preserve_counts_and_steps(seed):
         if total <= 1:
             continue
         cap = rng.randrange(1,total)
-        sampler = FixedStepQuota(counts,batches,cap)
+        sampler = cls(counts,batches,cap)
         steps = lambda q: sum((n+batches[r]-1)//batches[r] for r,n in q.items())
         initial = sampler.initial()
         for _ in range(5):
@@ -198,4 +210,26 @@ def test_uncapped_manager_keeps_legacy_order_fingerprint():
     assert all(ds.batch_manager.quota_mode == "fractional-v2" for ds in group.datasets)
     _limit(group,5,reg.DEFAULT)
     assert group.datasets[0].batch_manager.quota_mode == "fractional-v2"
-    assert group.datasets[1].batch_manager.quota_mode == "fractional-v3"
+    assert group.datasets[1].batch_manager.quota_mode == "fractional-v4"
+
+
+def test_v4_real_manager_rotates_starved_small_bucket():
+    rows = (((512, 512), 8), ((448, 576), 8), ((576, 448), 3))
+    for mode in ("fractional-v3", "fractional-v4"):
+        group, shared = _group(4, rows=rows)
+        _limit(group, 3, mode)
+        manager = group.datasets[1].batch_manager
+        assert len(manager) == 2
+        small_seen = set()
+        donors = set()
+        for epoch in range(1, 100):
+            batches = _batches(group, shared, epoch, False, epoch)
+            regular = [b for b in batches if b[0].startswith("reg:")]
+            keys = [k for b in regular for k in b]
+            assert len(regular) == 2 and len(keys) == len(set(keys)) == 3
+            small = {k for k in keys if k.startswith("reg:576_")}
+            if small:
+                small_seen.update(small)
+                donors.add(tuple(sorted(manager.quota[r] for r, _ in rows[:2])))
+        assert small_seen == ({"reg:576_0", "reg:576_1", "reg:576_2"} if mode == "fractional-v4" else set())
+        assert donors == ({(0, 2)} if mode == "fractional-v4" else set())

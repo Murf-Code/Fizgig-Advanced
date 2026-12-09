@@ -130,10 +130,24 @@ def superseded_stems(directory: str) -> set:
     """Stems of pictures in *directory* that Image Prep made a resized copy of (in its resized/ sub-folder): those
     train from the copy, so the full-size picture is left out here (no duplicates)."""
     d = os.path.join(directory or "", "resized")
-    if not directory or not os.path.isdir(d):
+    if not directory:
         return set()
-    return {os.path.splitext(f)[0] for f in os.listdir(d)
-            if os.path.splitext(f)[1].lower() in {e.lower() for e in IMAGE_EXTENSIONS} and not is_mask_file(f)}
+    exts = {e.lower() for e in IMAGE_EXTENSIONS}
+    stems = set()
+    try:
+        with os.scandir(d) as entries:
+            for entry in entries:
+                stem, ext = os.path.splitext(entry.name)
+                if entry.name.startswith(".") or ext.lower() not in exts or is_mask_file(entry.name):
+                    continue
+                try:
+                    if entry.is_file():
+                        stems.add(stem)
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    return stems
 
 
 def glob_images(directory: str, base: str = "*", caption_extension: Optional[str] = None,
@@ -573,17 +587,17 @@ class BucketBatchManager:
                                           for i in range(len(self.buckets[r])))
         self.bucket_batch_indices = [(r, i // self.bucket_batch(r)) for r, _, i, _ in self._balance_rows]
 
-    def limit(self, per_epoch: int, quota_mode="fractional-v3") -> int:
-        """At most per_epoch items an epoch (a LoRA's regularisation set, --reg_per_epoch). Each bucket gives its
-        share by its size: the whole part every epoch, and the leftover places go to buckets drawn afresh each epoch
-        in proportion to what's left of their share (shuffle), so a small bucket whose share is under one picture
-        still trains its fair part of the epochs (it was never picked: a fixed share of 0). The steps an epoch stay
-        the count made here (the run's totals hold), and the buckets' shuffle makes them a different handful each
-        time. Returns the items there are."""
+    def limit(self, per_epoch: int, quota_mode="fractional-v4") -> int:
+        """Cap a regularisation dataset without changing its epoch step count.
+
+        Capped runs sample fresh subsets. In v4, feasible whole-step exchanges
+        can give buckets that had zero chance under v3 some exposure.
+        Returns the uncapped number of items.
+        """
         total = sum(len(b) for b in self.buckets.values())
         if per_epoch <= 0 or per_epoch >= total:
             return total
-        if quota_mode not in ("fixed-v1", "fractional-v1", "fractional-v2", "fractional-v3"):
+        if quota_mode not in ("fixed-v1", "fractional-v1", "fractional-v2", "fractional-v3", "fractional-v4"):
             raise ValueError(f"Unknown regularisation quota mode: {quota_mode}")
         # A capped regularisation quota uses its own sampler, not padding.
         if self.balance_buckets:
@@ -592,16 +606,17 @@ class BucketBatchManager:
             self.reindex()
             logger.info("[balance buckets] capped regularisation keeps its native quota")
         self.quota_mode = quota_mode
-        if quota_mode in ("fractional-v2", "fractional-v3"):
+        if quota_mode in ("fractional-v2", "fractional-v3", "fractional-v4"):
             # Stable starting order across processes and filesystem enumeration orders.
             self.buckets = {r: sorted(self.buckets[r], key=lambda it: str(it.item_key)) for r in self.bucket_resos}
         self._raw = {r: per_epoch * len(self.buckets[r]) / total for r in self.bucket_resos}
         quota = {r: int(v) for r, v in self._raw.items()}
         for r in sorted(self.bucket_resos, key=lambda r: self._raw[r] - quota[r], reverse=True)[:per_epoch - sum(quota.values())]:
             quota[r] += 1                      # the count: largest remainders first, the shares add up to per_epoch
-        if quota_mode == "fractional-v3":
-            from fizgig.dataset.regularisation_quota import FixedStepQuota
-            self._quota_sampler = FixedStepQuota({r: len(self.buckets[r]) for r in self.bucket_resos},
+        if quota_mode in ("fractional-v3", "fractional-v4"):
+            from fizgig.dataset.regularisation_quota import FixedStepQuota, RotatingStepQuota
+            sampler = RotatingStepQuota if quota_mode == "fractional-v4" else FixedStepQuota
+            self._quota_sampler = sampler({r: len(self.buckets[r]) for r in self.bucket_resos},
                                                   {r: self.bucket_batch(r) for r in self.bucket_resos}, per_epoch)
             quota = self._quota_sampler.initial()
         self.quota = quota
@@ -616,7 +631,7 @@ class BucketBatchManager:
     def _draw_quota(self, rng):
         """This epoch's shares: each bucket's whole part, plus the leftover places by systematic sampling over the
         buckets in a random order, so a bucket gets one with a chance equal to its share's fraction."""
-        if self.quota_mode == "fractional-v3":
+        if self.quota_mode in ("fractional-v3", "fractional-v4"):
             self.quota = self._quota_sampler.draw(rng)
             self.bucket_batch_indices = self._indices(self.quota)
             if len(self.bucket_batch_indices) != self._n_batches:
