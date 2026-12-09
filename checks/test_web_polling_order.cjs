@@ -103,6 +103,30 @@ async function main(){
   spark(graph);assert.equal(draws,0);card.visible=true;spark(graph);assert.equal(draws,1);
   spark(graph);assert.equal(draws,1);doc.hidden=true;spark(null);assert.equal(draws,1);
   doc.hidden=false;spark(null);assert.equal(draws,2);
-  console.log("Poll cancellation/recovery, stale ordering, view deadlines, checkpoint and gallery identity, and hidden sparkline passed.");
+  const progressNodes=new Map();
+  const progressNode=id=>{
+    if(!progressNodes.has(id)) progressNodes.set(id,{style:{setProperty(k,v){this[k]=v;}},
+      dataset:{},parentElement:{dataset:{}},classList:{toggle(){}},
+      setAttribute(k,v){this[k]=v;}});
+    return progressNodes.get(id);
+  };
+  const progress=new Function("$","trainingMotionWatch","epochStepsLeft","trainingKeyedTiles",
+    extract("function showProgress(","// The CPU / GPU / disk readout")+"\nreturn showProgress;")(
+      progressNode,()=>{},()=>null,()=>{});
+  progress({percent:42.5,step:25,total_steps:100,epoch:1,total_epochs:4},"running","test");
+  assert.equal(progressNode("runBar").style.width,"42.5%");
+  assert.equal(progressNode("trainingFlatProgress").dataset.percent,"42.5");
+  progress({step:25,total_steps:100,epoch:1,total_epochs:4},"running","test");
+  assert.equal(progressNode("runBar").style.width,"25.0%");
+  assert.equal(progressNode("sideRunText").textContent,"Epoch 1/4 · 25%");
+  assert.equal(progressNode("trainingProgressPercent").textContent,"25%");
+  for(const p of [{}, {percent:NaN,step:5,total_steps:0},null]){
+    progress(p,"running","test");
+    assert.equal(progressNode("runBar").style.width,"0.0%");
+    assert.equal(progressNode("trainingProgressPercent").textContent,"0%");
+  }
+  progress(null,"completed","test");
+  assert.equal(progressNode("runBar").style.width,"100.0%");
+  console.log("Poll cancellation/recovery, stale ordering, view deadlines, checkpoint and gallery identity, hidden sparkline, and partial progress passed.");
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});
