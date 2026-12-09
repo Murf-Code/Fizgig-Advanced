@@ -160,7 +160,9 @@ def captioner_problem(path) -> str:
 
 
 CUSTOM_TASK = "Custom…"
-IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tiff", ".tif", ".avif"}   # every format training reads, and more
+from fizgig.dataset.picture_formats import training_extensions
+
+IMAGE_EXTS = set(training_extensions())
 
 
 def caption_ext(ext) -> str:
@@ -300,7 +302,7 @@ def selected_media(folder, requested):
         resolved = os.path.realpath(item)
         if os.path.dirname(resolved) not in inside or not os.path.isfile(resolved):
             raise ValueError("Selected media is missing or outside the chosen dataset.")
-        if os.path.splitext(resolved)[1].lower() not in IMAGE_EXTS | {".mp4", ".jxl"}:
+        if is_mask_file(resolved) or os.path.splitext(resolved)[1].lower() not in IMAGE_EXTS | {".mp4"}:
             raise ValueError("Selected file is not a supported image or video.")
         result.append(resolved)
     return list(dict.fromkeys(result))
