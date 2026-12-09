@@ -1715,7 +1715,7 @@ def _preview_flags(desc, st, plan, cmd):
     sp = desc.preview_speed()
     speed_path = (st.get("models") or {}).get(sp.pref_key, "") if sp and sp.pref_key else ""
     turbo_steps = None
-    if speed_path and os.path.exists(speed_path):
+    if speed_path and os.path.isfile(speed_path):
         dflt = desc.preview_speed_defaults()[1]
         try:
             if desc.samples_turbo_pace:        # H3's row: N steps at M% (the Steps box is the plain-model count)
@@ -2559,6 +2559,11 @@ def start_problems(desc, inputs):
     out += checks.network(v, lokr="lokr" in desc.network_types and str(v.get("NETWORK_TYPE", "")).startswith("LoKR"))
     out += checks.numbers(v)
     sm = v.get("samples") or {}
+    if sm.get("enabled"):
+        sp = desc.preview_speed()
+        speed_path = (v.get("models") or {}).get(sp.pref_key, "") if sp and sp.pref_key else ""
+        if speed_path and not os.path.isfile(speed_path):
+            out.append(f"Samples: {sp.name} file is missing: {speed_path}. Re-select it in Preferences or clear the setting to use plain previews.")
     if sm.get("enabled"):                # the Samples tab's boxes: "3,5" fell back to the default CFG with nothing said,
         for label, key, cast, least in (("Samples: CFG Scale", "cfg", float, 0),    # a seed was dropped, and steps
                                         ("Samples: Steps", "steps", int, 1),       # stopped the trainer at launch
