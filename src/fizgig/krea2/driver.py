@@ -232,14 +232,15 @@ class Krea2Driver(FamilyDriver):
     def _forward(self, dit, noised, t, cond, *, keep=None, gathered=None):
         """The DiT's velocity for a noised latent (B, 16, h, w) at t (B,), image tokens only."""
         from fizgig.krea2.sampling import prepare
+        from fizgig.families.thinning import gather_tokens
         device = noised.device
         txt, txtmask = self._text(cond, device) if gathered is None else gathered
         img, pos, mask = prepare(noised, txt.shape[1], dit.config.patch, txtmask)
         if keep is not None:
             n = img.shape[1]
-            img = img.index_select(1, keep)
-            pos = torch.cat((pos[:, :n].index_select(1, keep), pos[:, n:]), dim=1)
-            mask = torch.cat((mask[:, :n].index_select(1, keep), mask[:, n:]), dim=1)
+            img = gather_tokens(img, keep)
+            pos = torch.cat((gather_tokens(pos[:, :n], keep), pos[:, n:]), dim=1)
+            mask = torch.cat((gather_tokens(mask[:, :n], keep), mask[:, n:]), dim=1)
         with torch.autocast(device_type=device.type, dtype=DTYPE):
             return dit(img=img, context=txt, t=t.to(DTYPE), pos=pos, mask=mask)
 
@@ -608,6 +609,7 @@ class Krea2Driver(FamilyDriver):
         from fizgig.krea2.attention import AttentionParams
         from fizgig.krea2.model import temb
         from fizgig.krea2.sampling import patchify_block, prepare
+        from fizgig.families.thinning import gather_tokens
 
         if getattr(self, "_pending_block_local", None) is not None:
             raise RuntimeError("A previous block-local loss has not been backpropagated.")
@@ -629,12 +631,12 @@ class Krea2Driver(FamilyDriver):
         if keep is not None:
             # Preserve original positions and text; backward reuses compact boundaries.
             n = img.shape[1]
-            img = img.index_select(1, keep)
-            pos = torch.cat((pos[:, :n].index_select(1, keep), pos[:, n:]), dim=1)
-            mask = torch.cat((mask[:, :n].index_select(1, keep), mask[:, n:]), dim=1)
-            target = target.index_select(1, keep)
+            img = gather_tokens(img, keep)
+            pos = torch.cat((gather_tokens(pos[:, :n], keep), pos[:, n:]), dim=1)
+            mask = torch.cat((gather_tokens(mask[:, :n], keep), mask[:, n:]), dim=1)
+            target = gather_tokens(target, keep)
             if mask_weight is not None:
-                mask_weight = mask_weight.index_select(1, keep)
+                mask_weight = gather_tokens(mask_weight, keep)
 
         block_inputs = []
         with torch.no_grad(), torch.autocast(device_type=device.type, dtype=DTYPE):
@@ -762,6 +764,7 @@ class Krea2Driver(FamilyDriver):
         dtype order. training_loss draws noise and t; tests call this directly to compare with the original. per:
         each picture's own loss, (B,) (training_loss_batch)."""
         from fizgig.krea2.sampling import patchify_block
+        from fizgig.families.thinning import gather_tokens
         patch = dit.config.patch
         latent = latents.to(dtype=DTYPE)
         noise = noise.to(device=latent.device, dtype=DTYPE)
@@ -770,9 +773,9 @@ class Krea2Driver(FamilyDriver):
         noised = (1.0 - t_) * latent + t_ * noise
         target, _, _ = patchify_block(noise - latent, patch)
         if keep is not None:
-            if loss_mask is None or diff_ref is not None or diff_weight or latents.shape[0] != 1:
-                raise ValueError("Krea 2 background thinning needs a single masked, unpaired image.")
-            target = target.index_select(1, keep)
+            if loss_mask is None or diff_ref is not None or diff_weight:
+                raise ValueError("Krea 2 background thinning needs masked, unpaired images.")
+            target = gather_tokens(target, keep)
         extra = {"keep": keep, "gathered": gathered} if keep is not None or gathered is not None else {}
         base = prior_base(prior, loss_mask, lambda: self._forward(dit, noised, t, cond, **extra))
         pred = self._forward(dit, noised, t, cond, **extra)
@@ -789,7 +792,7 @@ class Krea2Driver(FamilyDriver):
         if loss_mask is not None:                                  # a token's weight: its patch's average
             mw = patchify_block(loss_mask.to(latent.device).float(), patch)[0].mean(dim=-1)
             if keep is not None:
-                mw = mw.index_select(1, keep)
+                mw = gather_tokens(mw, keep)
         if per:
             return picture_losses((pred.float() - target.float()).pow(2).mean(dim=-1), w, mw)
         if w is None and mw is None:
@@ -845,26 +848,34 @@ class Krea2Driver(FamilyDriver):
                             loss_mask=loss_mask, prior=prior, **thin_args)
         return loss, {"t": float(t.mean())}
 
-    def training_loss_batch(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, loss_mask=None):
+    def training_loss_batch(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, loss_mask=None,
+                            thinning_mask=None):
         """Batch Size above 1: each picture's noise and t drawn as training_loss draws them, picture by picture, then
         one loss_at over the batch. Captions stack as encoded (512 tokens + validity mask each); _text gathers each
         one's valid tokens and pads to the batch's longest with a mask, as the shared attention expects."""
-        if getattr(self, "_background_kept", 1.0) < 1 and torch.is_grad_enabled():
-            if latents.shape[0] != 1:
-                raise ValueError("Krea 2 background thinning requires training batch size 1.")
-            loss, info = self.training_loss(dit, latents, cond, generator, min_t=min_t, max_t=max_t, loss_mask=loss_mask)
-            return loss, {**info, "per": loss.reshape(1), "ts": [info["t"]]}
         patch = dit.config.patch
         n_tokens = (latents.shape[-2] // patch) * (latents.shape[-1] // patch)
-        noises, ts = [], []
+        from fizgig.families.thinning import select_tokens, equalize_token_counts
+        thin = getattr(self, "_background_kept", 1.0) < 1 and torch.is_grad_enabled() and loss_mask is not None
+        gathered = self._text(cond, latents.device) if thin else None
+        selection = loss_mask if thinning_mask is None else thinning_mask
+        if thin and selection.shape[0] != latents.shape[0]:
+            raise ValueError("Background masks must match the training batch.")
+        noises, ts, selections = [], [], []
         for i in range(latents.shape[0]):
             noises.append(torch.randn(latents[i:i + 1].shape, generator=generator))
             ts.append(self._sample_t(n_tokens, generator, min_t, max_t, self.timestep_spread))
+            if thin:
+                keep, _ = select_tokens(selection[i:i+1].to(latents.device), patch,
+                                        gathered[0].shape[1], generator, self._background_kept)
+                selections.append(keep)
         t = torch.cat(ts)
+        keep = equalize_token_counts(selections, n_tokens, latents.device) if thin else None
+        extra = {"keep": keep, "gathered": gathered} if thin else {}
         if self.global_replay and torch.is_grad_enabled():
-            per = self._block_local_training_loss(dit, latents, torch.cat(noises), t, cond, loss_mask=loss_mask, per=True)
+            per = self._block_local_training_loss(dit, latents, torch.cat(noises), t, cond, loss_mask=loss_mask, per=True, **extra)
         else:
-            per = self.loss_at(dit, latents, torch.cat(noises), t, cond, loss_mask=loss_mask, per=True)
+            per = self.loss_at(dit, latents, torch.cat(noises), t, cond, loss_mask=loss_mask, per=True, **extra)
         return per.mean(), {"t": float(t.mean()), "per": per, "ts": [float(v) for v in t]}
 
     def noise_latents(self, latents, generator, *, min_t=0.0, max_t=1.0):

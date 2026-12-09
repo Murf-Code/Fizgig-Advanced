@@ -2342,10 +2342,11 @@ def background_thinning_problem(desc, inputs):
     method = next((o for o in desc.options if o.key == "KREA2_TRAINING_METHOD"), None)
     if ((desc.key != "krea2" and method is not None and method.pick(vals.get(method.key, method.default)) != "Standard")
             or _s(inputs.get("BATCH_SIZE")).lower() == "auto"
-            or batch_size(desc, inputs) != 1 or str(inputs.get("NETWORK_TYPE") or "lora").lower().startswith("lokr")
+            or (desc.key != "krea2" and batch_size(desc, inputs) != 1) or str(inputs.get("NETWORK_TYPE") or "lora").lower().startswith("lokr")
             or dop_on(desc, inputs) or multi_person_on(desc, inputs) or face_weight(desc, inputs) is not None):
         mode = "LoRA" if desc.key == "krea2" else "Standard LoRA"
-        return (f"Background thinning needs {desc.display_name} {mode} and fixed Batch Size 1, without Face Boost, "
+        batch_label = "fixed batch size" if desc.key == "krea2" else "fixed Batch Size 1"
+        return (f"Background thinning needs {desc.display_name} {mode} and {batch_label}, without Face Boost, "
                 "DOP or Isolation. Choose All for this run or adjust those settings.")
     return ""
 

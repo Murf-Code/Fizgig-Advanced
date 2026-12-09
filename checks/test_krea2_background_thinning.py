@@ -179,8 +179,8 @@ def test_unsupported_options_throw_instead_of_silently_running_full():
             parse_background_kept(invalid)
     driver.set_options({"background_kept": .25})
     latent, cond, mask = data()
-    with pytest.raises(ValueError, match="batch size 1"):
-        driver.training_loss_batch(None, latent.expand(2, -1, -1, -1), cond, gen(), loss_mask=mask)
+    with pytest.raises(ValueError, match="masks must match"):
+        driver.training_loss_batch(_tiny_dit(patch=2), latent.expand(2, -1, -1, -1), cond, gen(), loss_mask=mask)
     with pytest.raises(ValueError, match="unpaired"):
         driver.training_loss(None, latent, cond, gen(), diff_ref=latent, loss_mask=mask)
 
@@ -228,3 +228,45 @@ def test_thinned_replay_matches_standard_loss_and_gradients(method, use_prior):
         full, _ = replay.training_loss(model, latent, cond, gen(), loss_mask=mask)
         baseline, _ = Krea2Driver().training_loss(model, latent, cond, gen(), loss_mask=mask)
     assert torch.equal(full, baseline)
+
+
+def test_equalize_per_picture_keeps_original_tokens():
+    from fizgig.families.thinning import equalize_token_counts, gather_tokens
+    keep = equalize_token_counts([torch.tensor([2, 5]), torch.tensor([1, 3, 6])], 8, "cpu")
+    assert keep.tolist() == [[0, 2, 5], [1, 3, 6]]
+    grid = torch.arange(16).reshape(2, 8)
+    assert gather_tokens(grid, keep).tolist() == [[0, 2, 5], [9, 11, 14]]
+    assert equalize_token_counts([torch.tensor([1]), None], 8, "cpu") is None
+
+
+@pytest.mark.parametrize("method", ["standard", "global_replay", "selective_global_replay"])
+def test_thinned_batch_matches_standard_batch_objective(method):
+    import copy
+    torch.manual_seed(7)
+    latent, cond, raw = data()
+    latents = torch.cat((latent, latent.flip(-1)))
+    masks = torch.cat((raw, raw.flip(-1)))
+    conds = {k: torch.cat((v, v)) for k, v in cond.items()}
+    direct_model = _tiny_dit(patch=2)
+    model = copy.deepcopy(direct_model)
+    direct, driver = Krea2Driver(), Krea2Driver()
+    direct.set_options({"background_kept": .25})
+    driver.set_options({"background_kept": .25, "training_method": method})
+    a, b = gen(), gen()
+    loss, info = direct.training_loss_batch(direct_model, latents, conds, a,
+                                           loss_mask=masks.clamp_min(.3), thinning_mask=masks)
+    actual, details = driver.training_loss_batch(model, latents, conds, b,
+                                                  loss_mask=masks.clamp_min(.3), thinning_mask=masks)
+    assert torch.equal(a.get_state(), b.get_state())
+    assert details["per"].shape == (2,)
+    torch.testing.assert_close(details["per"], info["per"].detach(), rtol=2e-3, atol=2e-3)
+    coeff = torch.tensor([.25, .75])
+    (info["per"] * coeff).sum().backward()
+    if driver.global_replay:
+        assert driver._pending_block_local["imglen"] < 240
+        driver.backward_training_loss(coefficients=coeff)
+    else:
+        (details["per"] * coeff).sum().backward()
+    for actual_block, expected_block in zip(model.blocks, direct_model.blocks):
+        torch.testing.assert_close(actual_block.mlp.gate.weight.grad,
+                                   expected_block.mlp.gate.weight.grad, rtol=2e-2, atol=2e-3)

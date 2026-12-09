@@ -71,3 +71,37 @@ def select_tokens(mask, patch, text_len, generator, keep_frac):
                                 device=generator.device)[:count_bg].cpu()
         inside = torch.cat((inside, background[picked])).sort().values
     return inside.to(mask.device), tokens
+
+
+def gather_tokens(tensor, keep):
+    """Gather shared or per-picture indices along the image-token dimension."""
+    if keep.ndim == 1:
+        return tensor.index_select(1, keep)
+    if keep.ndim != 2 or keep.shape[0] != tensor.shape[0]:
+        raise ValueError("Per-picture token indices must match the batch.")
+    index = keep.reshape(*keep.shape, *([1] * (tensor.ndim - 2)))
+    return tensor.gather(1, index.expand(-1, -1, *tensor.shape[2:]))
+
+
+def equalize_token_counts(selections, total, device):
+    """Pad shorter selections with real background tokens, never fake tokens.
+
+    All selected foreground survives. If any picture needs the complete
+    sequence, retain the full batch. Extra tokens are chosen in stable grid
+    order; the requested background fraction is a minimum in batched mode.
+    """
+    import torch
+    if not selections or any(s is None for s in selections):
+        return None
+    count = max(s.numel() for s in selections)
+    if count >= total:
+        return None
+    rows = []
+    for s in selections:
+        if s.numel() < count:
+            unused = torch.ones(total, dtype=torch.bool, device=s.device)
+            unused[s] = False
+            extra = unused.nonzero(as_tuple=True)[0][:count - s.numel()]
+            s = torch.cat((s, extra)).sort().values
+        rows.append(s.to(device))
+    return torch.stack(rows)

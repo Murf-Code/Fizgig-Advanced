@@ -1711,7 +1711,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 (("", "standard", "global_replay", "selective_global_replay", "selective_global_replay_h2d")
                  if desc.key == "krea2" else ("", "standard"))):
         mode = "LoRA" if desc.key == "krea2" else "Standard LoRA"
-        raise RuntimeError(f"Background thinning needs masked {desc.display_name} {mode}, fixed Batch Size 1, "
+        batch_label = "fixed batch size" if desc.key == "krea2" else "fixed Batch Size 1"
+        raise RuntimeError(f"Background thinning needs masked {desc.display_name} {mode}, {batch_label}, "
                            "without Face Boost, DOP, shared training or slider data. Choose All to use these settings.")
     driver = desc.load_driver()
     driver.set_options(dict(family_options or {}))      # before the data: an option may shape the dataset
@@ -2146,9 +2147,12 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         per, raw, tpic = [None] * n, [None] * n, [None] * n      # each picture's own, in the batch's order
         for ix, cond in groups:
             sel = torch.tensor(ix, device=latents.device)
+            raw_mask = batch.get("loss_mask")
+            thinning = ({"thinning_mask": raw_mask.index_select(0, sel.to(raw_mask.device))}
+                        if desc.key == "krea2" and background_kept < 1 and raw_mask is not None else {})
             l, info = driver.training_loss_batch(dit, latents.index_select(0, sel), cond, gen, min_t=min_timestep,
                                                  max_t=max_timestep,
-                                                 loss_mask=None if lm is None else lm.index_select(0, sel.to(lm.device)))
+                                                 loss_mask=None if lm is None else lm.index_select(0, sel.to(lm.device)), **thinning)
             total = total + l * (len(ix) / n)
             ts.append(float(info.get("t", 0.5)))
             if info.get("per") is not None:
@@ -2248,7 +2252,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             if _header.get("architecture") == state_arch or (desc.resumes_untagged_states and
                                                              "architecture" not in _header):
                 _reg_meta = _header
-    if background_kept < 1 and bsz != 1:
+    if background_kept < 1 and bsz != 1 and desc.key != "krea2":
         raise RuntimeError("Background thinning needs fixed Batch Size 1; choose All to use a larger batch.")
     if background_kept < 1:
         logger.info(f"[masks] background thinning: keeping {background_kept:.0%} of non-border background")

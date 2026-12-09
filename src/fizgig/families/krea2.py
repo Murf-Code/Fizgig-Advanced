@@ -109,7 +109,7 @@ KREA2 = FamilyDescription(
         choices=(("All", ""), ("Half", "background_kept=0.5"), ("Quarter", "background_kept=0.25")),
         default="All", section="masks", mode="lora",
         hint="Keep the subject and its border every step, and sample the outside background. "
-             "With masks, Standard or Global/Selective Replay LoRA and fixed batch 1. May change how the subject blends into its surroundings.",
+             "With masks and fixed-batch Standard or Global/Selective Replay LoRA. Batches retain enough tokens for every picture; may change how the subject blends into its surroundings.",
         summary="Background: {}",
     )),
     trigger_attention=True,           # training maps' trigger-word map (an experiment)
