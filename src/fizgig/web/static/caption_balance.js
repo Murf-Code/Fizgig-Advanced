@@ -251,12 +251,33 @@ const CaptionBalance=(()=>{
           if(!c.valid()||signature!==c.signature()){status.textContent="Dataset changed; preview again.";return;}
           const {plan,schedule}=data;
           result={input,opts,signature};exportBtn.disabled=false;prepareBtn.disabled=false;
-          out.append(e("strong",{text:plan.baseline+" → "+(plan.baseline+plan.allocated)+" images"}));
-          out.append(e("p",{class:"balance-muted",text:plan.allocated+" repetitions · "+plan.unused+" unused budget · "+schedule.entries.reduce((n,x)=>n+x.variants.length,0)+" planned caption slots"}));
+          const total=plan.baseline+plan.allocated,slots=schedule.entries.reduce((n,x)=>n+x.variants.length,0);
+          const metric=(label,value)=>e("div",{},e("strong",{text:String(value)}),e("span",{class:"balance-muted",text:label}));
+          out.append(e("div",{class:"balance-metrics"},metric("Original images",plan.baseline),metric("Prepared images",total),metric("Added repeats",plan.allocated),metric("Caption slots",slots)),
+            e("p",{class:"balance-muted",text:plan.unused+" unused repeat budget · "+schedule.epochs+" planned epochs. Counts are planned, not learned model strength."}));
+          function scale(label,lo,hi,color,detail){
+            const bar=e("span",{class:"balance-scale-fill "+color});
+            bar.style.width=Math.max(0,Math.min(100,hi))+"%";
+            const range=e("span",{class:"balance-scale-range"});
+            range.style.left=Math.max(0,Math.min(100,lo))+"%";
+            range.style.width=Math.max(0,Math.min(100,hi)-Math.min(100,lo))+"%";
+            const fmt=n=>n.toFixed(1).replace(/\.0$/,"")+"%";
+            return e("div",{class:"balance-scale-row"},e("div",{class:"balance-line"},e("span",{text:label}),e("span",{text:fmt(lo)+(hi!==lo?"–"+fmt(hi):"")})),
+              e("div",{class:"balance-scale-track",role:"img","aria-label":label+": "+fmt(lo)+(hi!==lo?" to "+fmt(hi):"")},bar,range),
+              e("div",{class:"balance-muted",text:detail}));
+          }
           for(const tag of new Set([...opts.plan.targetTags,...opts.suppression.tags])){
             const stat=plan.tags.find(x=>x.tag===tag);
-            const counts=schedule.snapshots.map(ep=>ep.assignment.reduce((n,j,i)=>n+Number(schedule.entries[i].variants[j].tags.includes(tag)),0));
-            out.append(e("div",{class:"balance-line"},e("span",{text:tag}),e("span",{text:(stat?.baseline??0)+" → "+Math.min(...counts)+"–"+Math.max(...counts)+" / epoch"})));
+            const before=stat?.baseline??0,counts=schedule.snapshots.map(ep=>ep.assignment.reduce((n,j,i)=>n+Number(schedule.entries[i].variants[j].tags.includes(tag)),0));
+            const min=Math.min(...counts),max=Math.max(...counts),visual=before+(stat?.visualProxyAdded??0);
+            const frac=(n,d)=>d?100*n/d:0,mode=opts.plan.targetTags.includes(tag)?"boost":"suppress";
+            const card=e("div",{class:"balance-section balance-tag-preview"},
+              e("div",{class:"balance-line"},e("strong",{text:tag}),e("span",{class:"balance-preview-mode "+mode,text:mode==="boost"?"Boost":"Suppress"})),
+              scale("Original caption exposure",frac(before,plan.baseline),frac(before,plan.baseline),"before",before+" / "+plan.baseline+" images"),
+              scale("Planned caption exposure",frac(min,total),frac(max,total),mode,min+"–"+max+" / "+total+" per epoch"),
+              scale("Image exposure estimate",frac(visual,total),frac(visual,total),"visual",visual+" / "+total+" (source-tag proxy)"));
+            card.append(e("div",{class:"balance-scale-axis"},e("span",{text:"0%"}),e("span",{text:"25%"}),e("span",{text:"50%"}),e("span",{text:"75%"}),e("span",{text:"100%"})));
+            out.append(card);
           }
           const shortfall=schedule.snapshots.reduce((n,ep)=>n+ep.quotas.reduce((a,q)=>a+q.shortfall,0),0);
           report.textContent=shortfall+" unmet suppression occurrences across the planned schedule.";

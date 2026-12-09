@@ -33,3 +33,14 @@
 
 .dataset-balance-popup .balance-review-row{border-top:1px solid var(--border,#ffffff20);padding:10px 0;overflow-wrap:anywhere}
 .dataset-balance-popup .balance-review-row input[type=text],.dataset-balance-popup .balance-review-row select{color:var(--text,#e7e5f1);background:var(--panel,#171520);border:1px solid var(--border,#ffffff30);border-radius:8px;padding:5px;min-width:0;max-width:65%}
+
+.dataset-balance-popup .balance-metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:12px}
+.dataset-balance-popup .balance-metrics>div{display:flex;flex-direction:column;gap:2px;border:1px solid var(--border,#ffffff20);border-radius:10px;padding:10px}
+.dataset-balance-popup .balance-metrics strong{font-size:24px;font-variant-numeric:tabular-nums}
+.dataset-balance-popup .balance-scale-row{margin:12px 0;font-size:12px}
+.dataset-balance-popup .balance-scale-track{height:8px;background:var(--border,#ffffff20);border-radius:5px;position:relative;overflow:hidden;margin:6px 0}
+.dataset-balance-popup .balance-scale-fill,.dataset-balance-popup .balance-scale-range{position:absolute;top:0;bottom:0;left:0;border-radius:5px;background:#8e899e}
+.dataset-balance-popup .balance-scale-fill.boost{background:#67c7a0}.dataset-balance-popup .balance-scale-fill.suppress{background:#9d82eb}.dataset-balance-popup .balance-scale-fill.visual{background:#d2a55e}
+.dataset-balance-popup .balance-scale-range{background:repeating-linear-gradient(135deg,#ffffff55 0 2px,transparent 2px 5px);border-radius:0}
+.dataset-balance-popup .balance-scale-axis{display:flex;justify-content:space-between;color:var(--muted,#aaa6bc);font-size:10px}
+.dataset-balance-popup .balance-preview-mode{font-size:12px;color:#b49af2}.dataset-balance-popup .balance-preview-mode.boost{color:#70d5a3}
