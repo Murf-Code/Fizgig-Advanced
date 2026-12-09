@@ -4,6 +4,7 @@ This is an opt-in integration primitive, not a model loader or download URL.
 The locked file is the exact Phase 9 archive subsequently used for training.
 """
 import hashlib
+import os
 from pathlib import Path
 
 ARCHIVE_SHA256 = "80364891a77bb0f0b8b2bf563eeedbf333644bbe0036df6349a3dee4054df251"
@@ -282,6 +283,8 @@ def available_archive(path):
 
 
 def ensure_local_archive(path):
+    if os.environ.get("FIZGIG_VRAM_CALIBRATION") == "1" and not available_archive(path):
+        raise RuntimeError("Calibration requires an installed Refined INT4 archive; downloads are disabled.")
     """Training-only first-use download of the exact locked release.
 
     The existing fetcher verifies SHA256 before linking Preferences; the

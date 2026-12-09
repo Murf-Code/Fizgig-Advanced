@@ -12,7 +12,7 @@ import time
 import uuid
 
 IMAGES = 24
-TERMINAL = {"finished", "failed", "not_started", "removed", "stopped"}
+TERMINAL = {"finished", "failed", "not_started", "removed", "stopped", "interrupted"}
 LOCK = threading.RLock()
 MARKER = "__vram_calibration"
 SCHEMA = 1
@@ -23,10 +23,20 @@ def root():
     return Path(USER_DATA) / "vram_calibration"
 
 
+def _json_safe(obj):
+    if isinstance(obj,float) and not math.isfinite(obj):
+        return None
+    if isinstance(obj,dict):
+        return {str(k):_json_safe(v) for k,v in obj.items()}
+    if isinstance(obj,(list,tuple)):
+        return [_json_safe(v) for v in obj]
+    return obj
+
+
 def _write(path, obj):
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(obj, indent=2, default=str, allow_nan=False), encoding="utf-8")
+    tmp.write_text(json.dumps(_json_safe(obj), indent=2, default=str, allow_nan=False), encoding="utf-8")
     os.replace(tmp, path)
 
 
@@ -205,7 +215,11 @@ def begin(families, *, hardware=None, revision=None):
 def _observations(path):
     rows = []
     if path and Path(path).is_file():
-        for line in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            lines = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            return rows
+        for line in lines:
             if "[calibration-json] " in line:
                 try:
                     row = json.loads(line.split("[calibration-json] ",1)[1])
@@ -250,8 +264,14 @@ def result(values, status, *, reason="", stats=None, log_path=None, progress=Non
         if log_path and Path(log_path).is_file():
             dest = folder/"logs"/(c["lora"]+".log")
             dest.parent.mkdir(exist_ok=True)
-            shutil.copyfile(log_path,dest)
-            c["log"] = str(dest.relative_to(folder))
+            try:
+                shutil.copyfile(log_path,dest)
+                c["log"] = str(dest.relative_to(folder))
+            except OSError as exc:
+                c["log_copy_error"] = str(exc)
+        if all(row["status"] in TERMINAL for row in report["cases"]):
+            report["completed_at"] = time.time()
+            report["wall_seconds"] = report["completed_at"]-report["created_at"]
         _write(folder/"report.json",report)
         _final_log(folder,report)
         if status=="finished":
@@ -262,6 +282,20 @@ def result(values, status, *, reason="", stats=None, log_path=None, progress=Non
                     (d/name).unlink(missing_ok=True)
                 except OSError:
                     pass
+
+
+def reconcile(items):
+    """A restart never relaunches an interrupted benchmark case silently."""
+    with LOCK:
+        folder, report = _load()
+        if report is None:
+            return
+        pending = {_case_id(i.get("values")) for i in items}
+        for c in report["cases"]:
+            if c["status"] == "queued" and c["id"] not in pending:
+                logs = sorted((root().parent/"logs").glob("*_"+c["lora"][:80]+".log"))
+                result(c["values"],"interrupted",reason="Application restarted before case outcome was recorded",
+                       log_path=str(logs[-1]) if logs else None)
 
 
 def summary():
@@ -276,4 +310,5 @@ def summary():
         done = sum(c["status"] in TERMINAL for c in cases)
         return dict(id=report["id"], total=len(cases), done=done, counts=counts,
                     complete=done==len(cases), estimate=report["estimate"],
+                    wall_seconds=report.get("wall_seconds"),
                     report=str(folder/"report.json"), log=str(folder/"final.log"))

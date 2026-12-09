@@ -2338,8 +2338,9 @@ def _start_one(family_key, values, image_folder, resume, ft_continue, note, mode
                 f.write(text)
     except OSError as e:
         return {"error": _folder_problem(e, out_dir)}
-    helpers.share_cache_plan(                # a training share can make the cache on the helper the same way
-        out_dir, inputs["LORA_NAME"], [s.cmd for s in plan.stages])
+    if not vcal.is_case(values):
+        helpers.share_cache_plan(            # a training share can make the cache on the helper the same way
+            out_dir, inputs["LORA_NAME"], [s.cmd for s in plan.stages])
     for f in (SLIDER_LIVE, SLIDER_LIVE_APPLIED):     # an earlier run's live slider prompts are not this one's (a resume
         try:                                         # has the latest in its own values); cleared before it launches, so
             os.remove(os.path.join(out_dir, f))      # an Apply while it loads waits for its first epoch, not deleted
@@ -2353,7 +2354,8 @@ def _start_one(family_key, values, image_folder, resume, ft_continue, note, mode
                     values=dict(values), image_folder=image_folder, pause=False, save_stop=False, save_stop_note="", early_stop="",
                     resume="", resume_mode="", recaching=recaching, pending_pause_marker=pause_marker,
                     training_accepted=False, first_stage_pending=True, stop_before_spawn=False)
-    save_state({"last_run": {"family": family_key, "values": values, "image_folder": image_folder}})
+    if not vcal.is_case(values):
+        save_state({"last_run": {"family": family_key, "values": values, "image_folder": image_folder}})
     if _startup["offer"] or load_state().get("interrupted"):
         _startup_done()                              # a run is starting: the start-up question is answered
     hid = history.start("web", family_key, inputs["LORA_NAME"], out_dir, image_folder,
@@ -2391,7 +2393,7 @@ def _start_calibration_queue():
                 continue
             # Model selection uses existing preferences only. The real launch
             # validates all additional required files; failures are logged.
-            keys = form.model_keys(desc)
+            keys = [m.pref_key for m in desc.model_files]
             if not any(os.path.isfile(pref_path(prefs,k)) for k in keys if pref_path(prefs,k)):
                 continue
             families.append(desc)
@@ -5657,7 +5659,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/queue/move":
                 webqueue.move(str(b.get("id") or ""), -1 if int(b.get("delta") or 0) < 0 else 1)
                 return self.json({"ok": True})
-            if path in ("/api/start", "/api/resume", "/api/queue/start"):
+            if path in ("/api/start", "/api/resume", "/api/queue/start", "/api/calibration/start"):
                 from fizgig.web import helpers as _helpers
                 if _helpers.move_busy():                # a run of this computer's is moving
                     return self.json({"error": _helpers.move_busy()}, 400)

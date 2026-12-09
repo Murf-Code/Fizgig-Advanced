@@ -2624,7 +2624,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             if desc.key == "krea2" and not finetune:
                 planned = vram_plan.shared_plan(desc, driver, precision, blocks_to_swap, run=run_plan,
                     megapixels=_vram_mp, pictures=bsz, margin_gb=vram_margin_gb, gpu=_vram_gpu,
-                    previews=_vram_previews, use_history=_vram_learn, include_adapter=_vram_learn)
+                    previews=_vram_previews, use_history=_vram_learn and os.environ.get("FIZGIG_VRAM_CALIBRATION") != "1", include_adapter=_vram_learn)
                 from fizgig.families.hardware_plan import enforce_launch_assessment
                 gate = enforce_launch_assessment(planned, advisory_estimates=True)
                 if gate == "estimate_warning":
@@ -2632,6 +2632,20 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                         + planned["reason"], logging.WARNING)
                 _vram_adapter = planned["extra_gb"]
                 _vram_corr = planned["corrections"]
+
+    if os.environ.get("FIZGIG_VRAM_CALIBRATION") == "1":
+        logger.info("[calibration-json] %s", json.dumps({"event":"resolved_plan","family":desc.key,
+            "precision":precision,"swap":int(blocks_to_swap),"mp":_vram_mp,"batch":bsz,
+            "requested_precision":requested_precision,"requested_swap":requested_swap,
+            "rank":network_dim,"optimizer":str(optimizer_type),"optimizer_args":optimizer_args,
+            "gpu":_vram_gpu,"torch":str(torch.__version__),"cuda":str(torch.version.cuda),
+            "hip":str(getattr(torch.version,"hip",None)), "model":str(dit_path),
+            "preview_mp":run_plan.get("preview_mp"),"previews":_vram_previews,
+            "global_replay":global_replay,"selective":selective_global_replay,
+            "planned":({k:planned.get(k) for k in ("peak_gb","total_gb","free_gb","card_gb","margin_gb",
+                "host_peak_gib","host_available_gib","phase_peaks","breakdown","fits","reason",
+                "optimizer_components","storage_components","training_reference_gib","preview_reference_gib")}
+                if planned is not None else None)},default=str))
 
     # Bind the actual resolved base after planning, not the requested label.
     if desc.key == "krea2":
@@ -2918,6 +2932,12 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             logger.debug("[block swap] transfer storage diagnostics unavailable", exc_info=True)
     if global_replay and bsz > 1 and swapped and not hasattr(getattr(dit, "offloader", None), "copier"):
         raise RuntimeError("Batched Krea 2 replay requires H2D-only block streaming; classic fallback is not qualified")
+    if os.environ.get("FIZGIG_VRAM_CALIBRATION") == "1" and torch.cuda.is_available():
+        logger.info("[calibration-json] %s", json.dumps({"event":"model_loaded", "precision":precision,
+            "swap":int(swapped or 0),"allocated_gib":torch.cuda.memory_allocated()/2**30,
+            "reserved_gib":torch.cuda.memory_reserved()/2**30,
+            "load_interval_reserved_peak_gib":torch.cuda.max_memory_reserved()/2**30,
+            "load_interval_allocated_peak_gib":torch.cuda.max_memory_allocated()/2**30},default=str))
     if resolved_krea2_base is not None:
         resolved_krea2_base["swap"] = int(swapped)
     if int8_rotated_backward:            # experimental, opt-in (modules/int8_train.py): an INT8 backward too

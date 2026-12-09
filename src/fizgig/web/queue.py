@@ -38,6 +38,7 @@ def load():
     """At start-up: the queue as it was, held if it holds anything (a restart never launches a run by itself)."""
     items = read_json(QUEUE_FILE, list, [])
     items = [i for i in items if isinstance(i, dict) and i.get("family") and isinstance(i.get("values"), dict)]
+    vram_calibration.reconcile(items)
     with _lock:
         _q.update(items=items, held=bool(items), waiting="", batch=bool(items),
                   reason=("Your queued runs from Fizgig 7 are here: press Start queue when you want them to run."
@@ -76,7 +77,11 @@ def add_calibration(cases):
                         "image_folder": c["image_folder"], "lora": c["lora"], "output_dir": c["output_dir"],
                         "queued_at": time.strftime("%Y-%m-%d %H:%M"), "calibration": True} for c in cases]
         _q.update(batch=True, held=True, reason="Calibration queued", failed=[])
-        _save()
+        try:
+            write_json(QUEUE_FILE, _q["items"], default=str)
+        except OSError:
+            _q.update(items=[],batch=False,held=False,reason="")
+            raise
 
 
 def clashes(output_dir, lora, skip=""):

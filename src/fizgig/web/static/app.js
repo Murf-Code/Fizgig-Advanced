@@ -6319,7 +6319,7 @@ function renderWebQueue(q) {
     const c=q.calibration;
     cal.textContent=(c.complete?"Calibration complete":"Calibration "+c.done+"/"+c.total)+
       " · "+(c.counts.finished||0)+" finished · "+((c.counts.failed||0)+(c.counts.not_started||0))+
-      " failed/skipped · Final log: "+c.log;
+      " failed/skipped · Estimated "+c.estimate.low_minutes+"–"+c.estimate.high_minutes+" min total · Final log: "+c.log;
   }
   const badge = $("webQueueBadge");
   badge.textContent = !items.length ? "" : q.held ? "Held" : q.waiting ? "Waiting" : `${items.length} queued`;

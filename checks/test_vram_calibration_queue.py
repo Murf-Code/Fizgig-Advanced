@@ -40,3 +40,35 @@ def test_generated_dataset_has_balanced_aspects(tmp_path):
             shapes[image.size]=shapes.get(image.size,0)+1
         assert p.with_suffix(".txt").is_file()
     assert sorted(shapes.values())==[8,8,8]
+
+
+def test_reconcile_interrupted_and_removed(tmp_path, monkeypatch):
+    monkeypatch.setattr(cal,"root",lambda:tmp_path)
+    monkeypatch.setattr(cal,"generate_dataset",lambda p:p.mkdir())
+    cases, info = cal.begin([SimpleNamespace(key="krea2")])
+    pending = cases[1:]
+    cal.reconcile([{"values":c["values"]} for c in pending])
+    assert cal.summary()["counts"]["interrupted"]==1
+    cal.result(cases[1]["values"],"removed",reason="user removed")
+    assert cal.summary()["done"]==2
+
+
+def test_queue_skips_benchmark_start_failure_but_holds_normal_queue(tmp_path, monkeypatch):
+    from fizgig.web import queue
+    monkeypatch.setattr(cal,"root",lambda:tmp_path)
+    monkeypatch.setattr(cal,"generate_dataset",lambda p:p.mkdir())
+    monkeypatch.setattr(queue,"QUEUE_FILE",str(tmp_path/"queue.json"))
+    monkeypatch.setattr(queue,"_q",{"items":[],"held":False,"reason":"","waiting":"",
+                                  "timer":None,"for_pause":False,"failed":[],"batch":False})
+    monkeypatch.setattr(queue,"schedule",lambda delay, starter:None)
+    cases,_=cal.begin([SimpleNamespace(key="krea2")])
+    queue.add_calibration(cases[:2])
+    queue.release(lambda item:(False,"model unavailable"))
+    assert len(queue.status()["items"])==1
+    assert cal.summary()["counts"]["not_started"]==1
+    assert not queue.status()["held"]
+    queue.remove(queue.status()["items"][0]["id"])
+    assert cal.summary()["counts"]["removed"]==1
+    queue.add("krea2",{},str(tmp_path),"normal",str(tmp_path))
+    queue.start_next(lambda item:(False,"model unavailable"))
+    assert queue.status()["held"] and len(queue.status()["items"])==1
