@@ -1245,7 +1245,7 @@ def option_tokens(desc, inputs, missing=None):
     for opt in desc.options:
         if not option_applies(opt, media, vals, desc.options, finetune=ft_on(desc, inputs)):
             continue
-        if opt.key in ("KREA2_BACKGROUND_KEPT", "MOSS_BACKGROUND_KEPT", "ANIMA_BACKGROUND_KEPT", "ZIMAGE_BACKGROUND_KEPT", "QWEN_BACKGROUND_KEPT") and (not masked_on(desc, inputs) or slider_on(desc, inputs)
+        if opt.key in ("KREA2_BACKGROUND_KEPT", "MOSS_BACKGROUND_KEPT", "ANIMA_BACKGROUND_KEPT", "ZIMAGE_BACKGROUND_KEPT", "QWEN_BACKGROUND_KEPT", "KLEIN_BACKGROUND_KEPT", "FLUX3_BACKGROUND_KEPT") and (not masked_on(desc, inputs) or slider_on(desc, inputs)
                                                    or edit_on(desc, inputs) or ft_on(desc, inputs)):
             continue
         if opt.key == "KREA2_NATIVE_GQA" and (slider_on(desc, inputs) or edit_on(desc, inputs) or ft_on(desc, inputs)):
@@ -2327,7 +2327,8 @@ def background_thinning_problem(desc, inputs):
     key = {"krea2": "KREA2_BACKGROUND_KEPT", "moss_image": "MOSS_BACKGROUND_KEPT",
            "anima": "ANIMA_BACKGROUND_KEPT", "anima_29b": "ANIMA_BACKGROUND_KEPT",
            "zimage": "ZIMAGE_BACKGROUND_KEPT", "zimage_base": "ZIMAGE_BACKGROUND_KEPT",
-           "qwen_image21": "QWEN_BACKGROUND_KEPT"}.get(desc.key)
+           "qwen_image21": "QWEN_BACKGROUND_KEPT", "klein": "KLEIN_BACKGROUND_KEPT",
+           "flux3": "FLUX3_BACKGROUND_KEPT"}.get(desc.key)
     if (key is None or not masked_on(desc, inputs) or slider_on(desc, inputs)
             or edit_on(desc, inputs) or ft_on(desc, inputs)):
         return ""
