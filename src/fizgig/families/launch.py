@@ -2747,7 +2747,7 @@ def plan(desc, inputs):
     if not prodigy(inputs) and raw_oargs:
         raw_oargs = strip_prodigy_args(raw_oargs)
     if not muon(inputs) and raw_oargs:
-        raw_oargs = strip_muon_args(raw_oargs)
+        raw_oargs = strip_muon_args(raw_oargs, _s(inputs.get("OPTIMIZER_TYPE")))
     if prodigy(inputs):
         try:
             if float(inputs.get("LEARNING_RATE") or 0) < 0.1:
