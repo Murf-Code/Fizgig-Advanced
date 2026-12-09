@@ -1,0 +1,134 @@
+name: Renderer allocation attribution
+on:
+  workflow_dispatch:
+  push:
+    branches: [fizgig-wip]
+    paths:
+      - '.github/workflows/renderer-native-attribution.yml'
+      - 'checks/profile_loss_response_native.cjs'
+      - 'checks/renderer_memory_trace.cjs'
+jobs:
+  response-controls:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [bytes, text, json, local-parse, discard-stream]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: |
+          npm install --no-save --package-lock=false playwright@1.51.1
+          npx playwright install --with-deps chromium
+          node checks/renderer_memory_trace.cjs
+          node --check checks/profile_loss_response_native.cjs
+          node --check checks/profile_desktop_renderer.cjs
+      - name: Profile same-origin response consumption without UI
+        env:
+          FIZGIG_RESPONSE_MODE: ${{ matrix.mode }}
+          FIZGIG_STRESS_OUTPUT: response-native.json
+        run: node checks/profile_loss_response_native.cjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: response-${{ matrix.mode }}
+          path: response-native*.json
+          if-no-files-found: warn
+
+  renderer-soak:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: combined-realistic-long
+            variant: rotating
+            ticks: 6481
+            size: 1024
+          - name: preview-realistic
+            variant: preview-only
+            ticks: 2881
+            size: 1024
+          - name: preview-small-control
+            variant: preview-only
+            ticks: 2881
+            size: 64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: 3e57ece7510dc3b02dafa8acd0ac9d30252df598
+          path: audit-baseline
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: |
+          npm install --no-save --package-lock=false playwright@1.51.1
+          npx playwright install --with-deps chromium
+          python -m pip install pillow numpy
+          node checks/renderer_memory_trace.cjs
+          node --check checks/profile_desktop_renderer.cjs
+      - name: Generate bounded, deterministic image fixtures
+        if: matrix.size == 1024
+        run: |
+          mkdir -p preview-fixtures
+          python - <<'PY'
+          import numpy as np
+          from PIL import Image
+          rng = np.random.default_rng(42)
+          y, x = np.mgrid[:1024, :1024]
+          for i in range(12):
+              img = np.stack([(x*(i+1)//16+y//8)%256, (y*(i+3)//20+x//16)%256,
+                              (x//5+y//7+i*19)%256], axis=-1)
+              noise = rng.integers(-8, 9, size=(1024,1024,3))
+              Image.fromarray(np.clip(img+noise, 0, 255).astype("uint8")).save(f"preview-fixtures/{i:02}.png")
+          PY
+          echo "FIZGIG_STRESS_PREVIEW_DIR=$PWD/preview-fixtures" >> "$GITHUB_ENV"
+      - name: Compare fresh full-browser renderer processes
+        env:
+          FIZGIG_STRESS_VARIANT: ${{ matrix.variant }}
+          FIZGIG_STRESS_TICKS: ${{ matrix.ticks }}
+          FIZGIG_STRESS_STEADY: "1"
+          FIZGIG_STRESS_QUIET: "120"
+          FIZGIG_STRESS_FULL_BROWSER: "1"
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          mkdir -p "$root/attribution-profiles"
+          server=""
+          cleanup() {
+            if [[ -n "$server" ]]; then kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; fi
+            server=""
+          }
+          trap cleanup EXIT
+          failed=0
+          for revision in baseline candidate; do
+            if [[ "$revision" == baseline ]]; then checkout="$root/audit-baseline"; else checkout="$root"; fi
+            user_dir="$(mktemp -d)"
+            cd "$checkout"
+            FIZGIG_USER_DATA="$user_dir" python fizgig.py --web --host 127.0.0.1 --port 18947 >"$root/attribution-profiles/$revision-server.log" 2>&1 &
+            server=$!
+            curl -fsS --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:18947/ >/dev/null
+            cd "$root"
+            if ! FIZGIG_STRESS_OUTPUT="$root/attribution-profiles/$revision.json" node checks/profile_desktop_renderer.cjs; then
+              echo "::error::Workload or native attribution incomplete: $revision"
+              failed=1
+            fi
+            cleanup
+            rm -rf "$user_dir"
+          done
+          exit "$failed"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: attribution-${{ matrix.name }}
+          path: attribution-profiles/
+          if-no-files-found: warn
