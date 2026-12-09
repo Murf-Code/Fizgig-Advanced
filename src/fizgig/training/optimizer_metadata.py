@@ -58,10 +58,10 @@ def strip_prodigy_args(raw: str) -> str:
     return _strip_keys(raw, PRODIGY_DEFAULT_ARGS, PRODIGY_ONLY_KEYS)
 
 
-def strip_muon_args(raw: str) -> str:
-    """Remove Muon-specific key=value tokens from an Optimizer Args string when switching to
-    another optimizer."""
-    return _strip_keys(raw, MUON_DEFAULT_ARGS, MUON_ONLY_KEYS)
+def strip_muon_args(raw: str, to: str = "") -> str:
+    """Drop Muon-only tokens, preserving arguments supported by the selected optimizer."""
+    keep = _SHARED_MUON_KEYS.get((to or "").strip().lower(), ())
+    return _strip_keys(raw, MUON_DEFAULT_ARGS, tuple(k for k in MUON_ONLY_KEYS if k not in keep))
 
 
 def strip_polora_args(raw: str, to: str = "") -> str:
