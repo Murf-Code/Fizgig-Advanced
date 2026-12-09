@@ -101,7 +101,7 @@ OPTIMIZER_TYPE_TIPS = {
     "muon_me": "Memory-efficient FP32 Muon, bounded workspace; use your Muon learning rate.",
     "polaris_me": "Memory-efficient PoLoRA, bounded workspace; start at LR 2e-2 and Magnitude 3.",
     "muon": "Orthogonalized momentum, with step size matched to AdamW, so the usual AdamW learning rates apply.",
-    "puresoap": "Bounded SOAP for FP32 LoRA matrices. Axes larger than the cap skip preconditioning. Tested cap 512; start at LR 0.00025.",
+    "puresoap": "Bounded SOAP for FP32 or BF16 LoRA matrices. Axes larger than the cap skip preconditioning. Tested cap 512; start at LR 0.00025.",
     "soap": "Legacy SOAP with advanced options. Large or unrestricted covariance matrices can use enormous VRAM.",
     "lora_tsd": "Trains each LoRA down/up pair together by spectral descent. Starts at LR 5e-3 with magnitude_scale=3 "
                 "in Optimizer Args (bigger steps); each step's change is capped, and the cap grows with it.",
@@ -1679,7 +1679,7 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
         from fizgig.training.optimizer_metadata import PURESOAP_DEFAULT_ARGS, puresoap_kwargs
         if not raw_args:
             force["OPTIMIZER_ARGS"] = PURESOAP_DEFAULT_ARGS
-        notes["OPTIMIZER_TYPE"] = "PureSOAP: tested LR 0.00025, EMA 0.98. FP32 matrix factors; no full-model fine-tuning."
+        notes["OPTIMIZER_TYPE"] = "PureSOAP: tested LR 0.00025, EMA 0.98. FP32 or BF16 matrix factors; no full-model fine-tuning."
         notes["OPTIMIZER_ARGS"] = ("precondition_frequency=10: updates between basis refreshes. Longer can be faster but changes learning. "
                                    "weight_decay=0.01: regularization. Resume requires the same settings.")
         try:
