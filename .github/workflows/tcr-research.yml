@@ -53,3 +53,15 @@ jobs:
       - run: PYTHONPATH=src python scripts/research/tcr/test_web_prepare.py
       - run: node checks/test_caption_header_layout.cjs && node checks/test_caption_workbench_focus.cjs
       - run: python -m py_compile src/fizgig/web/server.py src/fizgig/families/launch.py src/fizgig/families/form.py
+
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-save --package-lock=false playwright@1.51.1
+      - run: npx playwright install --with-deps chromium
+      - run: node scripts/research/tcr/test_balance_browser.cjs

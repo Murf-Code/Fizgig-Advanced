@@ -1,0 +1,44 @@
+"use strict";
+const {chromium}=require("playwright");
+const assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path"),http=require("node:http");
+const root=path.resolve(__dirname,"../../.."),staticDir=path.join(root,"src/fizgig/web/static");
+const read=f=>fs.readFileSync(f,"utf8");
+const fixture=`<!doctype html><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/caption_balance.css">
+<main id="fixture" style="position:fixed;top:10px;left:10px;width:200px;height:100px"><button id="launch">Dataset Balance</button></main>
+<script src="/caption_balance.js"></script><script>
+const items=Array.from({length:300},(_,i)=>({name:"img"+i+".png",path:"/fixture/img"+i+".png",caption:["trigger",i%5===0?"fox":"wolf",i<30?"feral":"anthro",i%7===0?"blue eyes":"brown eyes",i%11===0?"red fur":"gray fur",i%17===0?"snow":"forest"].join(", ")}));
+const key="/fixture|.txt";
+CaptionBalance.set(key,"feral","boost");CaptionBalance.set(key,"anthro","suppress");
+CaptionBalance.state(key).rep=100;CaptionBalance.state(key).epochs=3;
+document.getElementById("launch").onclick=()=>CaptionBalance.open({key,folder:"/fixture",ext:".txt",launcher:document.getElementById("launch"),items:()=>items,tags:i=>i.caption.split(", "),valid:()=>true,signature:()=>JSON.stringify(items)});
+</script>`;
+const files={"/style.css":path.join(staticDir,"style.css"),"/caption_balance.css":path.join(staticDir,"caption_balance.css"),"/caption_balance.js":path.join(staticDir,"caption_balance.js"),"/caption_balance_worker.js":path.join(staticDir,"caption_balance_worker.js"),"/tcr-planner.js":path.join(__dirname,"planner.mjs"),"/tcr-unified.js":path.join(__dirname,"unified.mjs"),"/tcr-schedule.js":path.join(__dirname,"schedule.mjs")};
+const server=http.createServer((req,res)=>{if(req.url==="/"){res.setHeader("Content-Type","text/html");return res.end(fixture);}const file=files[req.url];if(!file){res.statusCode=404;return res.end();}res.setHeader("Content-Type",req.url.endsWith(".css")?"text/css":"text/javascript");res.end(read(file));});
+(async()=>{
+ await new Promise(r=>server.listen(0,"127.0.0.1",r));
+ const browser=await chromium.launch({headless:true});
+ try{
+  const page=await browser.newPage({viewport:{width:1100,height:850}});page.setDefaultTimeout(20000);
+  const errors=[];page.on("pageerror",e=>errors.push(e.message));
+  await page.goto("http://127.0.0.1:"+server.address().port+"/");
+  const bounds=await page.locator("#fixture").boundingBox();
+  await page.locator("#launch").click();
+  assert.deepEqual(await page.locator("#fixture").boundingBox(),bounds);
+  const dialog=page.locator(".dataset-balance-popup");
+  await dialog.getByRole("button",{name:"Preview Changes",exact:true}).click();
+  await dialog.locator(".balance-stack-row").first().waitFor();
+  await page.waitForFunction(()=>!Array.from(document.querySelectorAll(".balance-footer button")).find(b=>b.textContent==="Apply").disabled);
+  assert.equal(await dialog.locator(".balance-stack-row").count(),3);
+  assert.ok(await dialog.locator(".balance-stack-added").first().isVisible());
+  assert.match(await dialog.locator(".balance-exposure-totals").innerText(),/Training exposures per epoch/);
+  assert.match(await dialog.locator(".balance-caption-panel").innerText(),/Traditional repetition[\s\S]*Targeted repetition[\s\S]*Resulting additional caption exposures/);
+  await dialog.getByRole("combobox",{name:"Preview epoch"}).selectOption("2");
+  assert.equal(await dialog.getByRole("combobox",{name:"Preview epoch"}).inputValue(),"2");
+  await dialog.getByRole("slider",{name:"Repetition Strength preview"}).focus();
+  await page.keyboard.press("Home");
+  await page.waitForFunction(()=>document.querySelector(".balance-preview-slider output")?.textContent==="0%"&&!Array.from(document.querySelectorAll(".balance-footer button")).find(b=>b.textContent==="Apply").disabled);
+  assert.match(await dialog.locator(".balance-exposure-totals").innerText(),/300[\s\S]*\+0%/);
+  assert.deepEqual(errors,[]);
+  console.log("Real browser: stacked bars, caption comparison, epoch selector, strength replanning and non-reflowing overlay passed");
+ }finally{await browser.close();server.close();}
+})().catch(e=>{console.error(e);server.close();process.exitCode=1;});
