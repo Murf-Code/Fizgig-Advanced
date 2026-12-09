@@ -282,7 +282,9 @@ def run_for(desc, values, files, *, margin_gb=None):
             "margin_gb": margin_gb,
             "previews": bool(values.get("SAMPLE_ENABLED") and str(values.get("SAMPLE_PROMPT") or "").strip()),
             "training_adapter": (files or {}).get(desc.training_adapter, "") if adapter else "",
-            "context_lora_path": str(values.get("CONTEXT_LORA_PATH") or "").strip(), "ema_decay": ema}
+            "context_lora_path": str(values.get("CONTEXT_LORA_PATH") or "").strip(), "ema_decay": ema,
+            "ema_on_cpu": bool(ema and not launch.slider_on(desc, values)
+                and str(values.get("FAMILY_EMA_CPU") or "").lower() in ("1", "true", "on", "yes"))}
 
 
 def note(desc, one, many, batch):
