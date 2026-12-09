@@ -113,14 +113,14 @@ console.log("Shared liquid contours, reciprocal pigment mixing and separated fie
 
 const previousRadius=(count,max)=>5+3.8*String(count).length+20*Math.sqrt(count/max);
 for(const max of [10,100,10000]){
-  assert.equal(Viz.countRadius(1,max),previousRadius(1,max)*1.5);
-  assert.equal(Viz.countRadius(max,max),previousRadius(max,max)*2.4);
+  assert.equal(Viz.countRadius(1,max),.75*1.5*previousRadius(1,max));
+  assert.equal(Viz.countRadius(max,max),.85*2.4*previousRadius(max,max));
   assert.ok(Viz.countRadius(2,max)>Viz.countRadius(1,max));
 }
 const enlarged=Viz.tagbenchModel(Array.from({length:240},(_,i)=>({tags:["common","group_"+(i%8),"peer_"+(i%119)]})));
 for(const [i,a] of enlarged.nodes.entries())for(const b of enlarged.nodes.slice(i+1)){
   const sum=Viz.countRadius(a.count,240)+Viz.countRadius(b.count,240);
-  assert.ok(Math.hypot(a.x-b.x,a.y-b.y)+1e-6>=sum,"Enlarged node disks must not overlap at rest");
+  assert.ok(Math.hypot(a.x-b.x,a.y-b.y)+1e-6>=sum+16,"Node disks retain the enlarged gap at rest");
 }
 console.log("Node size bounds and expanded layout passed");
 

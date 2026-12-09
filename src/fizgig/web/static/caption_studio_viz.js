@@ -725,7 +725,7 @@ const CaptionStudioViz = (() => {
       let worst=0;
       for(let i=0;i<nodes.length;i++)for(let j=i+1;j<nodes.length;j++){
         const a=nodes[i],b=nodes[j],dx=b.x-a.x,dy=b.y-a.y,d=Math.hypot(dx,dy);
-        const overlap=radii[i]+radii[j]+4-d;
+        const overlap=radii[i]+radii[j]+16-d;
         if(overlap<=0)continue;
         const x=d?dx/d:1,y=d?dy/d:0;
         a.x-=x*overlap/2;a.y-=y*overlap/2;b.x+=x*overlap/2;b.y+=y*overlap/2;
@@ -737,7 +737,7 @@ const CaptionStudioViz = (() => {
     let expansion=1;
     for(let i=0;i<nodes.length;i++)for(let j=i+1;j<nodes.length;j++){
       const a=nodes[i],b=nodes[j],d=Math.hypot(a.x-b.x,a.y-b.y);
-      if(d>0)expansion=Math.max(expansion,(radii[i]+radii[j]+4)/d);
+      if(d>0)expansion=Math.max(expansion,(radii[i]+radii[j]+16)/d);
     }
     if(expansion>1)for(const n of nodes){n.x*=expansion;n.y*=expansion;}
     const colors=new Map();
@@ -942,6 +942,35 @@ const CaptionStudioViz = (() => {
     const pixels=(64*falloff+Math.min(36,Math.max(0,-gap)))*Math.min(1,strength)*1.2;
     return {x:(d?dx/d:Math.cos(angle))*pixels/scale,y:(d?dy/d:Math.sin(angle))*pixels/scale};
   }
+  // Keep neighboring focused orbs apart even outside the anchor's radial influence.
+  // Work on transient target coordinates, with the selected orb pinned.
+  function separateFocusPeers(discs,offsets,scale,strength){
+    if(!(scale>0)||!(strength>0)||discs.length<2)return offsets;
+    const gap=Math.max(16,18/scale),points=discs.map(n=>{
+      const o=offsets.get(n.tag);return {...n,px:n.x+(o?.x||0),py:n.y+(o?.y||0)};
+    });
+    for(let pass=0;pass<12;pass++){
+      let worst=0;
+      for(let i=0;i<points.length;i++)for(let j=i+1;j<points.length;j++){
+        const a=points[i],b=points[j],dx=b.px-a.px,dy=b.py-a.py,d=Math.hypot(dx,dy);
+        const overlap=a.r+b.r+gap-d;
+        if(overlap<=.01)continue;
+        worst=Math.max(worst,overlap);
+        const ux=d?dx/d:1,uy=d?dy/d:0;
+        const share=i===0?0:.5;
+        a.px-=ux*overlap*share;a.py-=uy*overlap*share;
+        b.px+=ux*overlap*(1-share);b.py+=uy*overlap*(1-share);
+      }
+      if(worst<.05)break;
+    }
+    const result=new Map(offsets);
+    for(const p of points.slice(1)){
+      const o=offsets.get(p.tag)||{x:0,y:0};
+      const x=o.x+(p.px-p.x-o.x)*strength,y=o.y+(p.py-p.y-o.y)*strength;
+      if(x||y)result.set(p.tag,{x,y});
+    }
+    return result;
+  }
   // A short underdamped spring: a small overshoot, rebound, then exact rest.
   function focusSpreadSpring(t){
     if(t<=0)return 0;
@@ -1067,7 +1096,7 @@ const CaptionStudioViz = (() => {
   function countRadius(count,maxCount){
     const max=Math.max(1,maxCount),value=Math.max(1,Math.min(max,count));
     const oldRadius=n=>5+3.8*String(n).length+20*Math.sqrt(n/max);
-    const min=1.5*oldRadius(1),largest=2.4*oldRadius(max);
+    const min=.75*1.5*oldRadius(1),largest=.85*2.4*oldRadius(max);
     if(max===1)return min;
     if(value===max)return largest;
     const t=(Math.sqrt(value)-1)/(Math.sqrt(max)-1);
@@ -1137,24 +1166,34 @@ const CaptionStudioViz = (() => {
     // Reserve room for the full total even when selection shows a shorter shared count.
     // World-space radius: camera zoom magnifies the nodes naturally.
     const radius=n=>countRadius(n.count,maxCount);
-    let focusOffsets=new Map(),focusMotion=null;
+    let focusOffsets=new Map(),focusMotion=null,focusTargetCache=null;
     const position=n=>{
       const offset=focusOffsets.get(n.tag);
       return {x:n.x+n.ox+(offset?.x||0),y:n.y+n.oy+(offset?.y||0)};
     };
     function refreshFocusSpread(now=performance.now()){
-      const target=new Map(),anchor=at.get(picked);
+      let target=new Map();const anchor=at.get(picked);
       const strength=coverZoomOpacity(zoom,overviewZoom);
       if(anchor&&strength>0){
         const scale=scalePixels(),anchorRadius=radius(anchor);
+        const discs=[{tag:picked,x:anchor.x,y:anchor.y,r:anchorRadius}];
         for(const tag of focusedTags){
           if(tag===picked)continue;
-          const n=at.get(tag);if(!n)continue;
-          const angle=[...tag].reduce((h,c)=>(Math.imul(h,31)+c.codePointAt(0))|0,0)/2147483648*Math.PI;
-          const offset=focusSpreadOffset(n.x-anchor.x,n.y-anchor.y,anchorRadius,radius(n),scale,strength,angle);
-          if(offset.x||offset.y)target.set(tag,offset);
+          const n=at.get(tag);if(n)discs.push({tag,x:n.x,y:n.y,r:radius(n)});
         }
-      }
+        // Panning, thumbnail changes and spring frames reuse the same solution.
+        const key=JSON.stringify([scale,strength,discs]);
+        if(focusTargetCache?.key===key)target=focusTargetCache.target;
+        else{
+          for(const n of discs.slice(1)){
+            const angle=[...n.tag].reduce((h,c)=>(Math.imul(h,31)+c.codePointAt(0))|0,0)/2147483648*Math.PI;
+            const offset=focusSpreadOffset(n.x-anchor.x,n.y-anchor.y,anchorRadius,n.r,scale,strength,angle);
+            if(offset.x||offset.y)target.set(n.tag,offset);
+          }
+          target=separateFocusPeers(discs,target,scale,strength);
+          focusTargetCache={key,target};
+        }
+      }else focusTargetCache=null;
       if(reduced()||!prefs.elasticity)focusMotion=null;
       const next=new Map(target);
       if(focusMotion){
@@ -1506,17 +1545,17 @@ const CaptionStudioViz = (() => {
     function freeTagPosition(n,anchor,peers){
       const fixedRadius=radius;
       const x=anchor?.x??500,y=anchor?.y??350;
-      const spacing=Math.max(12,fixedRadius(n)+12);
+      const spacing=Math.max(16,fixedRadius(n)+16);
       const phase=[...n.tag].reduce((h,c)=>(Math.imul(h,31)+c.codePointAt(0))|0,0);
       const start=(phase>>>0)%360*Math.PI/180;
       for(let i=0;i<1024;i++){
         const d=spacing*(1+Math.sqrt(i)*.85),angle=start+i*2.399963;
         const px=x+Math.cos(angle)*d,py=y+Math.sin(angle)*d;
-        if(peers.every(other=>other===n||Math.hypot(other.x-px,other.y-py)>=fixedRadius(n)+fixedRadius(other)+12))
+        if(peers.every(other=>other===n||Math.hypot(other.x-px,other.y-py)>=fixedRadius(n)+fixedRadius(other)+16))
           return {x:px,y:py};
       }
       const right=Math.max(x,...peers.map(other=>other.x+fixedRadius(other)));
-      return {x:right+fixedRadius(n)+12,y};
+      return {x:right+fixedRadius(n)+16,y};
     }
     function ensureTag(tag){
       if(at.has(tag))return at.get(tag);
@@ -2287,7 +2326,7 @@ const CaptionStudioViz = (() => {
     return stage;
   }
 
-  return Object.freeze({buildGraph,waterfall,constellation,colorForTag,setTagbenchPalette,tagbenchModel,tagbenchWaterfall,tagbenchConstellation,waterfallScale,waterfallColumns,constellationPrefs,elasticOffset,constellationAtlas,summarizeAtlasLoss,lossTone,captionWarnings,tagDirection,tagArrow,auraDensity,auraCache,auraPaintAlpha,mergeAuraFields,coverZoomLevels,coverZoomOpacity,countRadius,communityEnvelope,overviewBlend,coverResolution,coverLabelLines,coverSlideClock,scopedCoverSamples,focusSpreadOffset,focusSpreadSpring});
+  return Object.freeze({buildGraph,waterfall,constellation,colorForTag,setTagbenchPalette,tagbenchModel,tagbenchWaterfall,tagbenchConstellation,waterfallScale,waterfallColumns,constellationPrefs,elasticOffset,constellationAtlas,summarizeAtlasLoss,lossTone,captionWarnings,tagDirection,tagArrow,auraDensity,auraCache,auraPaintAlpha,mergeAuraFields,coverZoomLevels,coverZoomOpacity,countRadius,communityEnvelope,overviewBlend,coverResolution,coverLabelLines,coverSlideClock,scopedCoverSamples,focusSpreadOffset,separateFocusPeers,focusSpreadSpring});
 })();
 // A classic WebWorker can import this existing pure graph implementation
 // without maintaining a second constellation algorithm.

@@ -469,6 +469,14 @@ try {
   assert.ok(midOffset.x>0&&midOffset.x<nearOffset.x);
   assert.deepEqual(distantOffset,{x:0,y:0});
   assert.deepEqual(Viz.focusSpreadOffset(50,0,25,25,1,0),{x:0,y:0});
+  const outerDiscs=[{tag:"anchor",x:0,y:0,r:25},
+    {tag:"outer-a",x:300,y:0,r:25},{tag:"outer-b",x:350,y:0,r:25}];
+  const spaced=Viz.separateFocusPeers(outerDiscs,new Map(),1,1);
+  assert.equal(spaced.has("anchor"),false);
+  assert.equal(spaced.get("outer-a").x,-9);
+  assert.equal(spaced.get("outer-b").x,9);
+  assert.equal(Viz.separateFocusPeers(outerDiscs,new Map(),1,0).size,0);
+  assert.deepEqual(outerDiscs.map(n=>n.x),[0,300,350]);
   assert.equal(Viz.focusSpreadSpring(0),0);
   assert.ok(Viz.focusSpreadSpring(.28)>1);
   assert.equal(Viz.focusSpreadSpring(1),1);
