@@ -1297,7 +1297,7 @@ def apply_preset(desc, values, preset, whole=False):
         if _opt_p != "prodigy":
             _oa = strip_prodigy_args(_oa)
         if _opt_p not in ("muon", "muon_me"):
-            _oa = strip_muon_args(_oa)
+            _oa = strip_muon_args(_oa, _opt_p)
         if _opt_p not in ("polora", "polaris_me"):
             _oa = strip_polora_args(_oa, _opt_p)        # LoRA-TSD keeps magnitude_scale
         from fizgig.training.optimizer_metadata import LORA_TSD_ONLY_KEYS, SOAP_ONLY_KEYS, _strip_keys
@@ -1638,7 +1638,7 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
         if opt != "prodigy":
             cleaned_args = strip_prodigy_args(cleaned_args)
         if opt not in ("muon", "muon_me"):
-            cleaned_args = strip_muon_args(cleaned_args)
+            cleaned_args = strip_muon_args(cleaned_args, opt)
     if opt in ("automagic3", "automagic4"):
         disabled.add("ADAPTIVE_LR")
         if values.get("ADAPTIVE_LR"):
