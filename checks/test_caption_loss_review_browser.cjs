@@ -24,7 +24,9 @@ const {chromium}=require("playwright");
     await page.route("**/api/captions/scan?*",r=>{
       const q=new URL(r.request().url()).searchParams,folder=q.get("folder");
       scans.push({folder,ext:q.get("ext"),family:q.get("family")});
-      const items=names.map(name=>({name,path:folder+"/"+name,caption:"fixture, tags",size:[128,128]}));
+      const items=names.map(name=>({name,path:folder+"/"+name,
+        caption:"fixture, tags"+({"a.jpg":", easy-only","c.jpg":", suspect-only","d.jpg":", stuck-only"}[name]||""),
+        size:[128,128]}));
       return r.fulfill({contentType:"application/x-ndjson",body:[
         {type:"manifest",total:items.length},
         {type:"batch",items,scanned:items.length,total:items.length},
@@ -73,6 +75,26 @@ const {chromium}=require("playwright");
     await editor.waitFor();
     assert.deepEqual(scans.at(-1),{folder:old,ext:".cap",family:"anima"});
     assert.equal(await filter.inputValue(),"stuck");
+    await expectOrder(["b.jpg","d.jpg"]);
+    const allTags=page.getByRole("list",{name:"All Tags",exact:true});
+    const expectTags=async expected=>{
+      assert.deepEqual(await allTags.locator(".studio-index-tag").allTextContents(),expected);
+    };
+    await expectTags(["fixture (2)","tags (2)","stuck-only (1)"]);
+    await filter.selectOption("problems");
+    await expectOrder(["b.jpg","c.jpg","d.jpg"]);
+    await expectTags(["fixture (3)","tags (3)","stuck-only (1)","suspect-only (1)"]);
+    const imageFilter=page.getByRole("textbox",{name:"Filter images by tags"});
+    await imageFilter.fill('"suspect-only"');
+    await expectOrder(["c.jpg"]);
+    await expectTags(["fixture (1)","suspect-only (1)","tags (1)"]);
+    await imageFilter.fill("");
+    await expectOrder(["b.jpg","c.jpg","d.jpg"]);
+    await loss.uncheck();
+    await expectOrder(names);
+    await expectTags(["fixture (4)","tags (4)","easy-only (1)","stuck-only (1)","suspect-only (1)"]);
+    await loss.check();
+    await filter.selectOption("stuck");
     await expectOrder(["b.jpg","d.jpg"]);
     assert.equal(await page.evaluate(()=>S.cap.studioPath),old+"/b.jpg");
     await order.click();
