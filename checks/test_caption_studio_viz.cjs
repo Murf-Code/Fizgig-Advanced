@@ -458,6 +458,61 @@ try {
   assert.ok(Number(zoomSvg.attrs.viewBox.split(" ")[2])<widthBefore);
   zoomMap.dispose();
 
+  // Focus clearance is strongest at the selected circle's edge, tapers
+  // with distance, and settles to a reversible visual-only layout.
+  const nearOffset=Viz.focusSpreadOffset(50,0,25,25,1,1);
+  const midOffset=Viz.focusSpreadOffset(140,0,25,25,1,1);
+  const distantOffset=Viz.focusSpreadOffset(250,0,25,25,1,1);
+  assert.equal(nearOffset.x,64);
+  assert.ok(midOffset.x>0&&midOffset.x<nearOffset.x);
+  assert.deepEqual(distantOffset,{x:0,y:0});
+  assert.deepEqual(Viz.focusSpreadOffset(50,0,25,25,1,0),{x:0,y:0});
+  assert.equal(Viz.focusSpreadSpring(0),0);
+  assert.ok(Viz.focusSpreadSpring(.28)>1);
+  assert.equal(Viz.focusSpreadSpring(1),1);
+  {
+    const oldRAF=global.requestAnimationFrame,oldCancel=global.cancelAnimationFrame;
+    const oldPerformance=global.performance,oldMotion=global.matchMedia;
+    let now=0,pending=null,id=0;
+    try{
+      global.performance={now:()=>now};
+      global.matchMedia=()=>({matches:false});
+      global.requestAnimationFrame=fn=>{assert.equal(pending,null);pending=fn;return ++id;};
+      global.cancelAnimationFrame=()=>{pending=null;};
+      const advance=time=>{now=time;const fn=pending;pending=null;assert.ok(fn);fn(time);};
+      const m=Viz.tagbenchModel([{tags:["anchor","near","far"]},{tags:["anchor"]}]);
+      const radii=Viz.countRadius(2,2)+Viz.countRadius(1,2);
+      const positions=[["anchor",500,350],["near",500+radii+4,350],["far",500,350+radii+110]];
+      for(const n of m.nodes){const p=positions.find(p=>p[0]===n.tag);n.x=p[1];n.y=p[2];}
+      const base=JSON.stringify(m.nodes.map(n=>[n.tag,n.x,n.y]));
+      const map=Viz.tagbenchConstellation(m,()=>{},null,{relationsForTag:()=>new Map([["near",1],["far",1]])});
+      map.resumeMap({zoom:4,pan:{x:0,y:0},positions});
+      const item=tag=>allIn(map).find(n=>n.attrs["data-tag"]===tag);
+      const xy=tag=>item(tag).attrs.transform.slice(10,-1).split(" ").map(Number);
+      const anchorBefore=xy("anchor"),nearBefore=xy("near"),farBefore=xy("far");
+      item("anchor").handlers.keydown({key:"Enter",preventDefault(){},stopPropagation(){}});
+      assert.deepEqual(xy("near"),nearBefore);
+      advance(180);
+      const overshoot=xy("near")[0]-nearBefore[0];
+      advance(650);
+      const nearGap=xy("near")[0]-nearBefore[0],farGap=xy("far")[1]-farBefore[1];
+      assert.ok(nearGap>farGap&&farGap>0);
+      assert.ok(overshoot>nearGap,"spring overshoots before settling");
+      assert.deepEqual(xy("anchor"),anchorBefore);
+      assert.equal(pending,null);
+      assert.equal(JSON.stringify(m.nodes.map(n=>[n.tag,n.x,n.y])),base);
+      map.handlers.keydown({key:"Escape",preventDefault(){},stopPropagation(){}});
+      advance(1300);
+      assert.deepEqual(xy("near"),nearBefore);
+      assert.deepEqual(xy("far"),farBefore);
+      assert.equal(pending,null);
+      map.dispose();
+    }finally{
+      global.requestAnimationFrame=oldRAF;global.cancelAnimationFrame=oldCancel;
+      global.performance=oldPerformance;global.matchMedia=oldMotion;
+    }
+  }
+
   // A shared threshold reveals all eligible on-screen covers, even small
   // or label-collision-hidden nodes. Zooming out hides them again.
   const previewModel=Viz.tagbenchModel(Array.from({length:10},(_,i)=>({tags:["anchor","peer_"+i],coverIndex:i})));
