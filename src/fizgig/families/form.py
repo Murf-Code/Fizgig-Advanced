@@ -195,7 +195,7 @@ DEFAULTS = {
     "FAMILY_FT_ROTATIONS": "10", "FAMILY_FT_SAVE_EVERY": "1", "FAMILY_FT_ROTATE_EVERY": "1",
     "FAMILY_FT_FUSED": True, "FAMILY_FT_OPTIMIZER": "Adafactor (recommended)", "FAMILY_FT_REG_DIR": "",
     "FAMILY_FT_REG_MULT": "0.2",
-    "FAMILY_REG_ON": False, "FAMILY_REG_DIR": "", "FAMILY_REG_MULT": "1.0", "FAMILY_REG_USE": REG_MATCH,
+    "FAMILY_REG_ON": False, "FAMILY_REG_DIR": "", "FAMILY_REG_CAPTION": "", "FAMILY_REG_MULT": "1.0", "FAMILY_REG_USE": REG_MATCH,
     "DATASET_MEGAPIXELS": "0.25", "DATASET_CAPTION_EXT": ".txt", "ENABLE_BUCKET": True, "BUCKET_NO_UPSCALE": True, "SMART_BUCKETING": False, "BALANCE_BUCKETS": False,
     "ENABLE_CACHE": True, "MASKED_TRAINING": False, "MASK_FLOOR": "0.1 (recommended)", "MASK_PRIOR": "Off", "FACE_BOOST": False, "FACE_BOOST_AREA": "Face and hair",
     "TAG_SHUFFLE": False, "TAG_KEEP_FIRST": "1", "TAG_DROPOUT": "0", "CAPTION_DROPOUT": "Off", "TAG_VARIANTS": "4",
@@ -636,9 +636,12 @@ def form(desc):
                 "and Fizgig LoRA Isolation, so the choices above are set aside while it is on.",
                 fold="lorareg", fold_label=REG_FOLD, fold_on="FAMILY_REG_ON"),
            _row("FAMILY_REG_DIR", "Regularisation pictures", "folder",
-                "Real pictures, each with a caption file that describes it and does not use your trigger word. Not "
+                "Real pictures, each with its own caption or the fallback caption below, without your trigger word. Not "
                 "pictures the model made: those teach it its own mistakes. Aim for at least as many as your "
                 "training pictures.", upload=True, start="data", fold="lorareg"),
+           _row("FAMILY_REG_CAPTION", "Caption for pictures without one", "entry",
+                "Optional class caption for regularisation pictures with missing or empty caption files. "
+                "Existing captions are preserved. Leave blank to require individual captions.", fold="lorareg"),
            _row("FAMILY_REG_MULT", "Regularisation LR ×", "combo",
                 "The regularisation pictures train at this fraction of the learning rate. 1.0 trains them as firmly "
                 "as your own pictures; lower makes them a lighter anchor.", choices=FT_REG_MULT, fold="lorareg"),
@@ -1327,7 +1330,7 @@ CONCEPT_ROWS = (("FAMILY_CONCEPT_DIR", "FAMILY_DOP_TRIGGER2", "FAMILY_DOP_CLASS2
 DOP_EXTRA_ROWS = {k for _d, t, c in CONCEPT_ROWS for k in (t, c)}
 
 
-REG_KEYS = ("FAMILY_REG_ON", "FAMILY_REG_DIR", "FAMILY_REG_MULT", "FAMILY_REG_USE")
+REG_KEYS = ("FAMILY_REG_ON", "FAMILY_REG_DIR", "FAMILY_REG_CAPTION", "FAMILY_REG_MULT", "FAMILY_REG_USE")
 REG_GREYED = "Greyed out: a regularisation dataset is on (at the bottom of this card). Untick it to use these."
 _SUBJECT_KEYS = {}
 
@@ -1794,7 +1797,7 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
         hidden |= {f"_subject{i}_as" for i in (2, 3, 4)}       # one subject trains: the training folder
         notes["FAMILY_REG_USE"] = _reg_budget_note(desc, values, image_folder)
     else:
-        disabled |= {"FAMILY_REG_DIR", "FAMILY_REG_MULT", "FAMILY_REG_USE"}
+        disabled |= {"FAMILY_REG_DIR", "FAMILY_REG_CAPTION", "FAMILY_REG_MULT", "FAMILY_REG_USE"}
     
     kn = _kind_notes(desc)
     if len(kinds(desc)) > 1:
