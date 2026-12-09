@@ -1874,17 +1874,16 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
     if desc.timestep_spread:                 # Timestep focus: the chosen preset's one line
         notes["TIMESTEP_SPREAD"] = spread_note(desc, values.get("TIMESTEP_SPREAD"))
     vals = _option_values(desc, values)
-    if desc.key == "krea2":
-        if not launch.masked_on(desc, {**values, "image_folder": image_folder}):
-            hidden.add("KREA2_BACKGROUND_KEPT")
-        elif kind != "standard":
-            hidden.add("KREA2_BACKGROUND_KEPT")
+    background_key = {"krea2": "KREA2_BACKGROUND_KEPT", "moss_image": "MOSS_BACKGROUND_KEPT"}.get(desc.key)
+    if background_key:
+        if not launch.masked_on(desc, {**values, "image_folder": image_folder}) or kind != "standard":
+            hidden.add(background_key)
         else:
-            problem = launch.background_thinning_problem(desc, {**values, "FAMILY_OPTIONS": vals})
+            problem = launch.background_thinning_problem(desc, {**values, "image_folder": image_folder, "FAMILY_OPTIONS": vals})
             if problem:
-                notes["KREA2_BACKGROUND_KEPT"] = problem
-        if kind != "standard":
-            hidden.add("KREA2_NATIVE_GQA")
+                notes[background_key] = problem
+    if desc.key == "krea2" and kind != "standard":
+        hidden.add("KREA2_NATIVE_GQA")
     for o in desc.options:
         if o.kind == "fixed" or o.tab == "model":
             continue
