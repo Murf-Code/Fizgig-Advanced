@@ -4428,8 +4428,9 @@ class Handler(BaseHTTPRequestHandler):
                 data["best_checkpoint"] = retained_checkpoint(folder, name, best_mode, run_id=best_run_id) if best_run_id else None
             data = data or {"points": [], "epochs": [], "steps": 0}
             if live and (qs.get("loss_protocol") or [""])[0] == "1":
-                from fizgig.web.loss_transport import live_loss_transport
-                return self.json(live_loss_transport.response(live_scope, data, (qs.get("revision") or [""])[0]))
+                from fizgig.web.loss_transport import live_loss_transport, encode_response
+                reply = live_loss_transport.response(live_scope, data, (qs.get("revision") or [""])[0])
+                return self._send(200, encode_response(reply), "application/json; charset=utf-8")
             return self.json(data)
         if path == "/api/runs/image_loss":           # one run's per-image residuals by epoch (the loss watch's)
             from fizgig.web import image_loss
