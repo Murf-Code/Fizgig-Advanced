@@ -1021,7 +1021,14 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     # display peak by the UI. Never add these a second time to a peak.
     ema_storage = (ema_shadow_gb(shapes, rank) if ema else 0.) if optimizer_inventory and exact else None
     from fizgig.families.hardware_plan import REPLAY_DEVICE_ALLOWANCE_GIB, REPLAY_HOST_ALLOWANCE_GIB
-    return dict(ema_storage_gib=ema_storage, manual_vram_advisory=manual_vram_advisory,
+    # Keep portable observed allocation references separate from the current
+    # device's conservative launch peak. A nominal source run is not a fit test.
+    from fizgig.families.portable_memory import reference as portable_memory_reference
+    portable_reference = (portable_memory_reference(desc.key, p, n, run, megapixels, pictures,
+        previews=previews, card_gb=card_gb, free_gb=free_gb, margin_gb=safety)
+        if include_adapter and not auto_requested and p == precision and n == swap else None)
+    return dict(portable_memory_reference=portable_reference,
+                ema_storage_gib=ema_storage, manual_vram_advisory=manual_vram_advisory,
                 runtime_allowance_gib=(1.0 if calibrated_replay else REPLAY_DEVICE_ALLOWANCE_GIB) if estimated is not None else None,
                 display_runtime_allowance_gib=(0. if display_calibration else
                     (1.0 if calibrated_replay else REPLAY_DEVICE_ALLOWANCE_GIB)
