@@ -931,6 +931,23 @@ const CaptionStudioViz = (() => {
     const amount=Math.min(cap,length*.12)*strength;
     return length?{x:dx/length*amount,y:dy/length*amount}:{x:0,y:0};
   }
+  // Screen-space clearance near the selected orb, falling smoothly to zero
+  // at the edge of its influence. Stored layout coordinates never change.
+  function focusSpreadOffset(dx,dy,anchorRadius,peerRadius,scale,strength,angle=0){
+    const d=Math.hypot(dx,dy),gap=(d-anchorRadius-peerRadius)*scale;
+    if(!(scale>0)||!(strength>0))return {x:0,y:0};
+    const influence=Math.max(180,anchorRadius*scale*1.8);
+    const t=Math.max(0,Math.min(1,1-Math.max(0,gap)/influence));
+    const falloff=t*t*(3-2*t);
+    const pixels=(64*falloff+Math.min(36,Math.max(0,-gap)))*Math.min(1,strength);
+    return {x:(d?dx/d:Math.cos(angle))*pixels/scale,y:(d?dy/d:Math.sin(angle))*pixels/scale};
+  }
+  // A short underdamped spring: a small overshoot, rebound, then exact rest.
+  function focusSpreadSpring(t){
+    if(t<=0)return 0;
+    if(t>=1)return 1;
+    return 1-Math.exp(-6*t)*Math.cos(11*t);
+  }
   // A shared semantic zoom level, independent of node frequency, selection
   // or label priority. Smoothstep cross-fades the count into the thumbnail.
   // Discrete thumbnail sizes reuse the existing persistent thumbnail cache.
@@ -1105,7 +1122,52 @@ const CaptionStudioViz = (() => {
     // Reserve room for the full total even when selection shows a shorter shared count.
     // World-space radius: camera zoom magnifies the nodes naturally.
     const radius=n=>countRadius(n.count,maxCount);
-    const position=n=>({x:n.x+n.ox,y:n.y+n.oy});
+    let focusOffsets=new Map(),focusMotion=null;
+    const position=n=>{
+      const offset=focusOffsets.get(n.tag);
+      return {x:n.x+n.ox+(offset?.x||0),y:n.y+n.oy+(offset?.y||0)};
+    };
+    function refreshFocusSpread(now=performance.now()){
+      const target=new Map(),anchor=at.get(picked);
+      const strength=coverZoomOpacity(zoom,overviewZoom);
+      if(anchor&&strength>0){
+        const scale=scalePixels(),anchorRadius=radius(anchor);
+        for(const tag of focusedTags){
+          if(tag===picked)continue;
+          const n=at.get(tag);if(!n)continue;
+          const angle=[...tag].reduce((h,c)=>(Math.imul(h,31)+c.codePointAt(0))|0,0)/2147483648*Math.PI;
+          const offset=focusSpreadOffset(n.x-anchor.x,n.y-anchor.y,anchorRadius,radius(n),scale,strength,angle);
+          if(offset.x||offset.y)target.set(tag,offset);
+        }
+      }
+      if(reduced()||!prefs.elasticity)focusMotion=null;
+      const next=new Map(target);
+      if(focusMotion){
+        const t=Math.max(0,Math.min(1,(now-focusMotion.start)/650));
+        if(t>=1)focusMotion=null;
+        else{
+          const k=focusSpreadSpring(t);
+          for(const tag of new Set([...focusMotion.from.keys(),...target.keys()])){
+            if(!at.has(tag))continue;
+            const a=focusMotion.from.get(tag)||{x:0,y:0},b=target.get(tag)||{x:0,y:0};
+            const x=a.x+(b.x-a.x)*k,y=a.y+(b.y-a.y)*k;
+            if(x||y)next.set(tag,{x,y});else next.delete(tag);
+          }
+        }
+      }
+      const changed=new Set();
+      for(const tag of new Set([...focusOffsets.keys(),...next.keys()])){
+        const a=focusOffsets.get(tag),b=next.get(tag);
+        if((a?.x||0)!==(b?.x||0)||(a?.y||0)!==(b?.y||0))changed.add(tag);
+      }
+      focusOffsets=next;
+      return changed;
+    }
+    function startFocusSpread(){
+      focusMotion=!reduced()&&prefs.elasticity>0&&(focusOffsets.size||coverZoomOpacity(zoom,overviewZoom)>0)
+        ?{start:performance.now(),from:new Map(focusOffsets)}:null;
+      if(focusMotion)wake();
+    }
     const view=()=>{
       packed=!picked&&model.all.length>1&&zoom<overviewZoom*.82;
       atlasOpacity=!picked&&model.all.length>1?overviewBlend(zoom,overviewZoom):0;
@@ -1280,7 +1342,7 @@ const CaptionStudioViz = (() => {
       if(atlasOpacity>=.999)return;
       // Auras join into a single density body, like liquid droplets.
       if(!picked&&prefs.celestial){
-        const moving=!!((drag?.kind==="node"&&drag.moved)||settling);
+        const moving=!!((drag?.kind==="node"&&drag.moved)||settling||focusMotion);
         const now=performance.now(),regions=[];
         for(const c of atlas.clusters){
           if(c.unmapped)continue;
@@ -1356,7 +1418,9 @@ const CaptionStudioViz = (() => {
       v.label.setAttribute("font-size",sz);v.label.setAttribute("stroke-width",Math.max(sz*.28,2/zoom));
       v.ripple.setAttribute("r",r+4/zoom+(pulse?.tag===n.tag?pulse.amount*13/zoom:0));
     };
-    const updateGeometry=(changed=null)=>{
+    const updateGeometry=(changed=null,now=performance.now())=>{
+      const spreadChanged=refreshFocusSpread(now);
+      if(changed)for(const tag of spreadChanged)changed.add(tag);
       if(!changed){for(const n of at.values())nodeGeometry(n);}
       else for(const tag of changed){const n=at.get(tag);if(n)nodeGeometry(n);}
       refreshAlignedAtlas();
@@ -1899,7 +1963,7 @@ const CaptionStudioViz = (() => {
         shared=new Map();globalShared=new Map();
         if(overviewCamera){zoom=overviewCamera.zoom;pan=overviewCamera.pan;overviewCamera=null;}
       }
-      layoutNeighborhood();view();renderPanel();updateAppearance();
+      layoutNeighborhood();startFocusSpread();view();renderPanel();updateAppearance();
     }
     function choose(tag,toggle=true,keepBranch=false){
       if(tag&&toggle&&tag===picked&&!multiSelecting)tag=null;
@@ -2022,8 +2086,8 @@ const CaptionStudioViz = (() => {
         pulse.amount=t;dirty.add(pulse.tag);v?.ripple.setAttribute("opacity",String((1-t)*.65));
         if(t>=1)pulse=null;
       }
-      if(dirty.size){updateGeometry(dirty);dirty.clear();}
-      if(camera||settling||pulse)wake();
+      if(dirty.size||focusMotion){updateGeometry(dirty,now);dirty.clear();}
+      if(camera||settling||pulse||focusMotion)wake();
     }
     svg.addEventListener("pointerdown",e=>{
       if(e.button!==0||e.target.closest(".studio-tb-orb,.studio-tb-pair-edge,.studio-tb-atlas-community"))return;
@@ -2144,7 +2208,7 @@ const CaptionStudioViz = (() => {
     theme.observe(document.documentElement,{attributes:true,attributeFilter:["class","data-theme","style"]});
     stage.dispose=()=>{disposed=true;stopCoverTimer();document.removeEventListener?.("visibilitychange",visibilityChanged);
       media?.removeEventListener?.("change",visibilityChanged);removeCollection(false);resize.disconnect();theme.disconnect();
-      if(frame!==null)cancelAnimationFrame(frame);frame=null;camera=null;settling=null;pulse=null;};
+      if(frame!==null)cancelAnimationFrame(frame);frame=null;camera=null;settling=null;pulse=null;focusMotion=null;focusOffsets.clear();};
     stage.append(canvas,svg,search,zoomCtl,spotlight,menu,lossLegend,packExtras);
     stage.setLearning=(data,enabled,pending=false)=>{
       if(disposed)return;
@@ -2191,7 +2255,7 @@ const CaptionStudioViz = (() => {
     return stage;
   }
 
-  return Object.freeze({buildGraph,waterfall,constellation,colorForTag,setTagbenchPalette,tagbenchModel,tagbenchWaterfall,tagbenchConstellation,waterfallScale,waterfallColumns,constellationPrefs,elasticOffset,constellationAtlas,summarizeAtlasLoss,lossTone,captionWarnings,tagDirection,tagArrow,auraDensity,auraCache,auraPaintAlpha,mergeAuraFields,coverZoomLevels,coverZoomOpacity,countRadius,communityEnvelope,overviewBlend,coverResolution,coverLabelLines,coverSlideClock});
+  return Object.freeze({buildGraph,waterfall,constellation,colorForTag,setTagbenchPalette,tagbenchModel,tagbenchWaterfall,tagbenchConstellation,waterfallScale,waterfallColumns,constellationPrefs,elasticOffset,constellationAtlas,summarizeAtlasLoss,lossTone,captionWarnings,tagDirection,tagArrow,auraDensity,auraCache,auraPaintAlpha,mergeAuraFields,coverZoomLevels,coverZoomOpacity,countRadius,communityEnvelope,overviewBlend,coverResolution,coverLabelLines,coverSlideClock,focusSpreadOffset,focusSpreadSpring});
 })();
 // A classic WebWorker can import this existing pure graph implementation
 // without maintaining a second constellation algorithm.
