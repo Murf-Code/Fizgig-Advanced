@@ -239,12 +239,21 @@ const CaptionBalance=(()=>{
       e("span",{},e("i",{class:"omitted"}),"Suppressed occurrences"));
     const fmt=n=>n.toLocaleString();
     function metric(label,value){return e("div",{},e("span",{class:"balance-muted",text:label}),e("strong",{text:value}));}
+    function setSegmentLabel(segment,count,added=false){
+      const label=(added?"+":"")+fmt(count);
+      segment.title=label+(added?" additional caption exposures":" retained original caption exposures");
+      let text=segment.querySelector(".balance-segment-label");
+      if(!text){text=e("span",{class:"balance-segment-label","aria-hidden":"true"});segment.append(text);}
+      text.textContent=count?label:"";
+      text.dataset.chars=String(Math.min(12,label.length));
+    }
     function drawExposure(host,view){
       const old=new Map([...host.children].map(n=>[n.dataset.tag,n]));
       const ordered=[];
       for(const row of view.rows){
         const retained=e("span",{class:"balance-stack-original"}),added=e("span",{class:"balance-stack-added"}),omitted=e("span",{class:"balance-stack-omitted"});
         retained.style.width=100*row.retained/view.max+"%";added.style.width=100*row.added/view.max+"%";
+        setSegmentLabel(retained,row.retained);setSegmentLabel(added,row.added,true);
         omitted.style.left=100*row.retained/view.max+"%";omitted.style.width=100*row.omitted/view.max+"%";
         const track=e("div",{class:"balance-stack-track",role:"img","aria-label":row.tag+": "+row.retained+" original, "+row.added+" added, "+row.omitted+" omitted"},retained,added);
         if(row.omitted)track.append(e("span",{class:"balance-stack-loss"},omitted));
@@ -256,6 +265,8 @@ const CaptionBalance=(()=>{
           bar.setAttribute("aria-label",track.getAttribute("aria-label"));
           bar.querySelector(".balance-stack-original").style.width=retained.style.width;
           bar.querySelector(".balance-stack-added").style.width=added.style.width;
+          setSegmentLabel(bar.querySelector(".balance-stack-original"),row.retained);
+          setSegmentLabel(bar.querySelector(".balance-stack-added"),row.added,true);
           bar.querySelector(".balance-stack-loss")?.remove();
           if(row.omitted)bar.append(track.lastElementChild);
           node.querySelector(".balance-tag-detail")?.remove();
@@ -493,7 +504,7 @@ const CaptionBalance=(()=>{
             const counts=new Map();
             for(const r of group.repeats)for(const t of r.variant.tags)counts.set(t,(counts.get(t)||0)+1);
             const max=Math.max(1,...counts.values());
-            for(const t of base){const n=counts.get(norm(t))||0;if(!n)continue;const fill=e("span",{class:selectedBoost.has(norm(t))?"balance-stack-added":"balance-stack-original"});fill.style.width=100*n/max+"%";
+            for(const t of base){const n=counts.get(norm(t))||0;if(!n)continue;const fill=e("span",{class:selectedBoost.has(norm(t))?"balance-stack-added":"balance-stack-original"});fill.style.width=100*n/max+"%";setSegmentLabel(fill,n,true);
               comparison.append(e("div",{class:"balance-caption-exposure"},e("span",{text:t}),e("div",{class:"balance-stack-track"},fill),e("span",{text:"+"+n})));}
             if(!counts.size)comparison.append(e("p",{class:"balance-muted",text:"No added repeats for this source; the scheduled original caption above shows suppression."}));
           }

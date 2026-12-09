@@ -129,3 +129,20 @@
 /* Strength is a percentage only. Actual repeat counts belong with the graph totals. */
 .dataset-balance-popup .balance-exposure-totals>.balance-repeat-total{grid-column:1/-1;display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:8px}
 .dataset-balance-popup .balance-exposure-totals>.balance-repeat-total strong{font-size:18px}
+
+/* Keep true proportional widths. Internal numbers disappear only when the
+   segment cannot fit them; the exact outer count and hover title remain. */
+.dataset-balance-popup .balance-stack-original,.dataset-balance-popup .balance-stack-added{container-type:inline-size;display:flex;align-items:center;justify-content:center;overflow:hidden;min-width:0}
+.dataset-balance-popup .balance-segment-label{display:none;flex:none;white-space:nowrap;pointer-events:none;color:#101018;font-size:11px;font-weight:700;line-height:1;font-variant-numeric:tabular-nums}
+@container (min-width:18px){.dataset-balance-popup .balance-segment-label[data-chars="1"]{display:block}}
+@container (min-width:26px){.dataset-balance-popup .balance-segment-label[data-chars="2"]{display:block}}
+@container (min-width:34px){.dataset-balance-popup .balance-segment-label[data-chars="3"]{display:block}}
+@container (min-width:42px){.dataset-balance-popup .balance-segment-label[data-chars="4"]{display:block}}
+@container (min-width:50px){.dataset-balance-popup .balance-segment-label[data-chars="5"]{display:block}}
+@container (min-width:58px){.dataset-balance-popup .balance-segment-label[data-chars="6"]{display:block}}
+@container (min-width:66px){.dataset-balance-popup .balance-segment-label[data-chars="7"]{display:block}}
+@container (min-width:74px){.dataset-balance-popup .balance-segment-label[data-chars="8"]{display:block}}
+@container (min-width:82px){.dataset-balance-popup .balance-segment-label[data-chars="9"]{display:block}}
+@container (min-width:90px){.dataset-balance-popup .balance-segment-label[data-chars="10"]{display:block}}
+@container (min-width:98px){.dataset-balance-popup .balance-segment-label[data-chars="11"]{display:block}}
+@container (min-width:106px){.dataset-balance-popup .balance-segment-label[data-chars="12"]{display:block}}
