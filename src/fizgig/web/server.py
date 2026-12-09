@@ -5586,11 +5586,11 @@ class Handler(BaseHTTPRequestHandler):
                 taken = name_taken(vals, inputs) if desc is not None and not plan.problems else ""
                 if taken:
                     plan.problems.append(taken)
-                warn = []
+                warn = list(getattr(plan, "warnings", ()))
                 if migrated_precision:
                     from fizgig.krea2.refined_int4_archive import LEGACY_NF4_NOTICE
                     warn.append(LEGACY_NF4_NOTICE)
-                if desc is not None and isinstance(inputs, dict) and inputs.get("VALIDATION_LOSS") \
+                if desc is not None and isinstance(inputs, dict) and not launch.holdout_on(inputs) and inputs.get("VALIDATION_LOSS") \
                         and str(inputs.get("VALIDATION_LOSS")).lower() not in ("false", "0", "off"):
                     w = launch.stale_validation_picks(desc, inputs)
                     warn += [w] if w else []
@@ -5615,7 +5615,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not b.get("anyway"):          # the Start checks first: warnings come back, nothing starts
                     desc, inputs, plan = _d0, _in0, _p0
                     fetch = desc is not None and _only_downloads(desc, plan.problems)
-                    warn = launch.start_checks(desc, inputs, folder) \
+                    warn = list(getattr(plan, "warnings", ())) + launch.start_checks(desc, inputs, folder) \
                         if desc is not None and (not plan.problems or fetch) else []
                     if migrated_precision and (not plan.problems or fetch):
                         from fizgig.krea2.refined_int4_archive import LEGACY_NF4_NOTICE

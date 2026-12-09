@@ -141,6 +141,7 @@ def scan(desc, toml_text, *, held_paths=None, vae_model="", text_model=""):
             # the superseded-image exclusion used by Image Prep.
             paths = glob_images(folder, caption_extension=ext)
             held = held_stems(general.get("holdout_file"), folder, held_paths)
+            validation = held_stems(general.get("holdout_file"), folder, held_paths, holdout_only=True) if held else set()
             from fizgig.dataset import smart_bucketing as _sb
             smart = _sb.decode(ds.get("smart_bucket_plan"), batch=int(ds.get("batch_size", general.get("batch_size", 1))),
                                repeats=int(ds.get("num_repeats", general.get("num_repeats", 1))), selector=selector)
@@ -149,7 +150,9 @@ def scan(desc, toml_text, *, held_paths=None, vae_model="", text_model=""):
             expected_lat, expected_text = set(), set()
             for source in paths:
                 stem = os.path.splitext(os.path.basename(source))[0]
-                actual_dir = os.path.join(cache_dir, HOLDOUT_CACHE) if stem in held else cache_dir
+                if stem in held and stem not in validation:
+                    continue                         # exclude derivative from both workloads
+                actual_dir = os.path.join(cache_dir, HOLDOUT_CACHE) if stem in validation else cache_dir
                 w, h, stamp = _header(source)
                 bucket = (_sb.resolution(smart, stem, (w, h)) if smart is not None and stem not in held
                           else selector.get_bucket_resolution((w, h)))
@@ -168,7 +171,7 @@ def scan(desc, toml_text, *, held_paths=None, vae_model="", text_model=""):
             # An orphan is a stale entry as well: an image removed from the dataset must
             # not leave extra caches behind. The encoder's cleanup handles these.
             directories = [cache_dir]
-            if held:
+            if validation:
                 directories.append(os.path.join(cache_dir, HOLDOUT_CACHE))
             for directory in directories:
                 if not os.path.isdir(directory):

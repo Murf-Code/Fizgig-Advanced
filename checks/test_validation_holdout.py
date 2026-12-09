@@ -87,8 +87,8 @@ def test_held_out_before_the_cache_given_back_on_stop_and_the_same_on_resume(tin
     sd = out / "t-000002-state"
     assert holdout.from_state(str(sd)) == {"paths": paths, "names": names}
     # Resume: exactly the same picture set aside again (Start reads it from the restore point)
-    again = launch.holdout_pick(FAMILIES["zimage"], {"RESUME_TRAINING": str(sd), "VALIDATION_PICKED": ["p0.png"]},
-                                base)
+    again = launch.holdout_pick(FAMILIES["zimage"], {"RESUME_TRAINING": str(sd), "VALIDATION_PICKED": ["p0.png"],
+                                                     "VALIDATION_HOLDOUT": False, "enable_cache": False}, base)
     assert again[:3] == (paths, names, "resume")
     holdout.write(hfile, holdout.content(*again[:3]))
     trained.clear()
@@ -133,6 +133,11 @@ def test_start_picks_your_images_or_about_a_tenth_and_says_so(tmp_path):
     assert not h["paths"] and "--validation_loss" in p.stages[-1].cmd
     p, h = plan(VALIDATION_PICKED=["p3.png", "p6.png"])             # your picked images are the hold-out
     assert h["how"] == "picked" and h["names"] == ["p3.png", "p6.png"]
+    p, h = plan(VALIDATION_PICKED=["missing/p3.png", "p6.png"])
+    assert h["how"] == "picked" and h["names"] == ["p6.png"]
+    assert "missing/p3.png" in p.warnings[0] and "available picks" in p.warnings[0]
+    p, h = plan(VALIDATION_PICKED=["missing/p3.png"])
+    assert h["how"] == "auto" and "missing/p3.png" in p.warnings[0] and "automatic" in p.warnings[0]
     p, h = plan(VALIDATION_HOLDOUT=False)                           # off: an empty list, nothing in the TOML
     assert h["paths"] == [] and "holdout_file" not in p.dataset_toml and "--validation_loss" not in p.stages[-1].cmd
     for f in ("p5", "p6", "p7", "p4"):                             # 4 pictures: too few to set any aside
@@ -157,3 +162,46 @@ def test_a_list_left_by_a_killed_run_holds_nothing_after_give_back(tmp_path, n):
     holdout.write(str(f), holdout.content([str(tmp_path / "p.png")], ["p.png"], "auto"))
     assert holdout.held_stems(str(f), str(tmp_path)) == {"p"}
     assert holdout.give_back(str(f)) == ["p.png"] and holdout.held_stems(str(f), str(tmp_path)) == set()
+
+
+def test_generated_crop_of_resized_holdout_enters_neither_dataset(tmp_path):
+    from pathlib import Path
+
+    from PIL import Image
+    from fizgig.dataset import detail_crops
+    from fizgig.dataset.image_dataset import ImageDataset
+    from fizgig.families import launch
+
+    root = tmp_path / "img"
+    resized = root / "resized"
+    resized.mkdir(parents=True)
+    picture = Image.new("RGB", (128, 128), "red")
+    picture.save(root / "portrait.png")
+    selected = resized / "portrait.png"
+    picture.resize((64, 64)).save(selected)
+    selected.with_suffix(".txt").write_text("portrait")
+    [crop] = map(Path, detail_crops.make(str(root), .004096))
+    crop.with_suffix(".txt").write_text("portrait close-up")
+    hfile = holdout.path_for(tmp_path / "ds.toml")
+    holdout.write(hfile, holdout.content([str(selected)], ["resized/portrait.png"], "picked"))
+
+    def dataset(folder, validation):
+        return ImageDataset((64, 64), ".txt", 1, 1, True, False,
+                            image_directory=str(folder), holdout_file=hfile, holdout_only=validation)
+
+    assert dataset(resized, False).datasource.image_paths == []
+    assert dataset(resized, True).datasource.image_paths == [str(selected)]
+    assert dataset(crop.parent, False).datasource.image_paths == []
+    assert dataset(crop.parent, True).datasource.image_paths == []
+    assert holdout.held_stems(hfile, str(root / "unrelated")) == set()
+
+    crop_config = ('[general]\n[[datasets]]\n'
+                   f'image_directory = "{crop.parent.as_posix()}"\n'
+                   f'cache_directory = "{(tmp_path / "crop-cache").as_posix()}"\n')
+    assert launch.uncached_pictures(crop_config, held_paths=[str(selected)]) == 0
+
+    # If a derivative is removed between pause and resume, the source must
+    # remain excluded, not quietly return as a training image.
+    selected.unlink()
+    (root / "portrait.txt").write_text("portrait")
+    assert dataset(root, False).datasource.image_paths == []

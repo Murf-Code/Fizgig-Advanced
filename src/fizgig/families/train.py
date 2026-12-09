@@ -2096,6 +2096,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             validation_loss, validation_picked, validation_images = True, None, len(val_keys)
             logger.info(f"[validation] hold-out on: {len(val_held)} picture(s) set aside for the whole run, never "
                         f"trained - the validation loss measures pictures the LoRA hasn't seen: {', '.join(names)}")
+        if not val_held:
+            # Do not silently replace the saved hold-out with training data.
+            validation_loss = False
         if len(val_held) < len(names):
             logger.warning(f"[validation] hold-out: {len(names) - len(val_held)} set-aside picture(s) have no "
                            "validation cache, so they are left out of training and validation alike")

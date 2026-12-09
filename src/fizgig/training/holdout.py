@@ -72,18 +72,28 @@ def give_back(path):
     return list(data.get("names") or data["paths"])
 
 
-def held_stems(holdout_file, image_directory, paths=None):
-    """The file stems (cache keys) of the held-out pictures in this dataset folder; a detail crop folder leaves out the
-    crops of its training folder's held-out pictures (a crop is named as its picture). paths: the hold-out's picture
-    paths as given (Start's own list, before its file is written) instead of the file's."""
+def held_stems(holdout_file, image_directory, paths=None, *, holdout_only=False):
+    """Stems to exclude from training, or the exact selection for validation.
+
+    Image Prep treats the top-level original and resized/ copy as one
+    picture. Exclude both and any generated detail crop, regardless of
+    which copy was picked. Validation itself must never include derivatives.
+    """
     paths = list(paths) if paths is not None else (read(holdout_file).get("paths") or [])
     if not paths or not image_directory:
         return set()
     here = _norm(image_directory)
-    from fizgig.dataset import detail_crops
-    if detail_crops.is_crop_dir(image_directory):
-        here = _norm(detail_crops.root_of(image_directory))
-    return {os.path.splitext(os.path.basename(p))[0] for p in paths if _norm(os.path.dirname(p)) == here}
+    folders = {here}
+    if not holdout_only:
+        from fizgig.dataset import detail_crops
+        if detail_crops.is_crop_dir(image_directory):
+            root = _norm(detail_crops.root_of(image_directory))
+        elif os.path.basename(here) == "resized":
+            root = os.path.dirname(here)
+        else:
+            root = here
+        folders.update((root, os.path.join(root, "resized")))
+    return {os.path.splitext(os.path.basename(p))[0] for p in paths if _norm(os.path.dirname(p)) in folders}
 
 
 def _aspect(p):
@@ -169,6 +179,7 @@ def choose(cands, cap=4, picked=(), groups=1):
     from fizgig.training.val_pick import picked_list, resolve_picked
     flat = [(prefix + os.path.basename(p), p) for prefix, pics in cands for p in pics]
     n = len(flat)
+    missing_note = ""
     if picked_list(picked):
         keys = {k: p for k, p in flat}
         found, missing = resolve_picked(picked, keys)
@@ -177,9 +188,13 @@ def choose(cands, cap=4, picked=(), groups=1):
         if found:
             why = f"not found: {', '.join(missing)}" if missing else ""
             return [keys[k] for k in found], found, "picked", why
+        missing_note = f"picked images not found: {', '.join(missing)}"
     if n < MIN_POOL:
-        return [], [], "", f"only {n} picture(s) - a hold-out needs at least {MIN_POOL}"
+        note = f"only {n} picture(s) - a hold-out needs at least {MIN_POOL}"
+        return [], [], "", f"{missing_note}; {note}" if missing_note else note
     auto, note = _auto_folders(cands)
+    if missing_note:
+        note = "; ".join(filter(None, (missing_note, note)))
     n = sum(len(pics) for _p, pics in auto)
     if n < 2:
         return [], [], "", note or f"only {n} picture(s) in the main folder to pick from"

@@ -1165,7 +1165,7 @@ class ImageDataset(torch.utils.data.Dataset):
         # Validation hold-out (training/holdout.py): the set-aside pictures never cache or train as training pictures;
         # holdout_only = just them, plain captions, in the cache folder's own sub-folder (validation's)
         from fizgig.training.holdout import HOLDOUT_CACHE, held_stems
-        self.holdout_stems = held_stems(holdout_file, image_directory)
+        self.holdout_stems = held_stems(holdout_file, image_directory, holdout_only=holdout_only)
         self.holdout_only = bool(holdout_only)
         if self.holdout_only:
             cache_directory = os.path.join(cache_directory or image_directory, HOLDOUT_CACHE)

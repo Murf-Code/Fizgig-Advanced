@@ -72,6 +72,7 @@ class LaunchPlan:
     files: list = field(default_factory=list)       # (path, text) to write before the stages run
     console: list = field(default_factory=list)     # lines to show the user
     problems: list = field(default_factory=list)    # anything here and the run must not start
+    warnings: list = field(default_factory=list)    # choices to surface before Start anyway
 
 
 def _toml_str(x):
@@ -501,12 +502,15 @@ def uncached_pictures(toml_text, held_paths=None):
         img, cdir = ds.get("image_directory"), ds.get("cache_directory")
         if not img or not cdir or not os.path.isdir(img):
             continue
-        held = held_stems(hfile, img, held_paths)   # the validation hold-out's pictures: in their own cache folder
-        have, have_held = stems(cdir), (stems(os.path.join(cdir, HOLDOUT_CACHE)) if held else set())
+        held = held_stems(hfile, img, held_paths)
+        validation = held_stems(hfile, img, held_paths, holdout_only=True) if held else set()
+        have, have_held = stems(cdir), (stems(os.path.join(cdir, HOLDOUT_CACHE)) if validation else set())
         for f in os.listdir(img):
             stem = os.path.splitext(f)[0]
+            if stem in held and stem not in validation:
+                continue                            # derivatives have no training or validation cache
             if os.path.splitext(f)[1].lower() in exts and not is_mask_file(f) and \
-                    stem not in (have_held if stem in held else have):
+                    stem not in (have_held if stem in validation else have):
                 n += 1
     return n
 
@@ -2752,6 +2756,19 @@ def holdout_pick(desc, st, toml_text):
     own list from its restore point; your picked validation pictures; else Fizgig's even pick. Nothing (why says so)
     for runs that don't validate on a cached picture set: sliders, edits, fine-tunes, Fizgig LoRA Isolation, clips."""
     from fizgig.training import holdout as _ho
+    state = _s(st.get("RESUME_TRAINING"))
+    if state:                                  # a checkpoint owns this split, not the draft toggle
+        was = _ho.from_state(state)
+        if not was or not was.get("paths"):
+            return [], [], "", "the run being resumed held none out"
+        paths = was["paths"]
+        saved_names = was.get("names") or []
+        names = [saved_names[i] if i < len(saved_names) else os.path.basename(p) for i, p in enumerate(paths)]
+        gone = sum(not os.path.isfile(p) for p in paths)
+        # Retain missing identities too: an original/resized derivative may
+        # still exist. Do not select new pictures partway through a run.
+        return paths, names, "resume", (f"{gone} unavailable validation image(s) remain excluded from training"
+                                        if gone else "")
     if not holdout_on(st):
         return [], [], "", ""
     off = next((why for on, why in (
@@ -2763,15 +2780,6 @@ def holdout_pick(desc, st, toml_text):
         (not st.get("enable_cache", True), "Enable Cache is off")) if on), "")
     if off:
         return [], [], "", off
-    state = _s(st.get("RESUME_TRAINING"))
-    if state:                                # a resume: exactly the pictures held out before the pause
-        was = _ho.from_state(state)
-        if not was or not was.get("paths"):
-            return [], [], "", "the run being resumed held none out"
-        keep = [(p, n) for p, n in zip(was["paths"], was.get("names") or was["paths"]) if os.path.isfile(p)]
-        gone = len(was["paths"]) - len(keep)
-        return ([p for p, _n in keep], [n for _p, n in keep], "resume",
-                f"{gone} of them are no longer in the folder" if gone else "")
     try:
         cap = max(1, int(re.match(r"\d+", str(st.get("VALIDATION_IMAGES") or "4").strip()).group()))
     except (AttributeError, ValueError):
@@ -2846,6 +2854,10 @@ def plan(desc, inputs):
         paths, names, how, why = holdout_pick(desc, inputs, p.dataset_toml)
         holdout_paths = list(paths)
         p.files.append((hpath, _ho.content(paths, names, how, why)))
+        if why.startswith(("not found:", "picked images not found:")):
+            outcome = ("Using only the available picks." if how == "picked" else
+                       "Using an automatic hold-out if the dataset is large enough.")
+            p.warnings.append(f"Validation {why}. {outcome} Re-pick the images to change this.")
         if paths:
             inputs["_holdout_file"] = hpath
             p.dataset_toml = dataset_toml(desc, inputs)
