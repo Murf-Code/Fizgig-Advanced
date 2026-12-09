@@ -145,6 +145,12 @@ console.log(JSON.stringify({plan,schedule,legacy}));"""
                 pass
             else:
                 raise AssertionError("Changed resume identity admitted")
+    try:
+        prepare({**body,"sourceFolder":result["train"]},repo)
+    except ValueError as e:
+        assert "original dataset" in str(e)
+    else:
+        raise AssertionError("Prepared copy must not be recursively balanced")
     bad = {**body, "input": {"images": rows[:-1]}}
     try:
         prepare(bad, repo)

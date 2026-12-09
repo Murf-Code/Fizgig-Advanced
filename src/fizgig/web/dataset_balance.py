@@ -405,6 +405,8 @@ def _request(recipe):
     source = Path(raw).resolve(strict=True)
     if not source.is_dir() or source == source.parent:
         raise ValueError("Choose a non-root dataset folder")
+    if source.name=="train" and (source.parent/"READY.json").is_file() and (source.parent/"tcr"/"manifest.json").is_file():
+        raise ValueError("This is a prepared Dataset Balance copy. Return to the original dataset to adjust it.")
     opts=recipe["options"]
     _operations(opts)
     records=_inventory(source,recipe["input"]["images"])

@@ -2051,6 +2051,19 @@ function renderPlaced(place, host) {
   host.innerHTML = "";
   for (const sec of S.fam.form.sections)
     for (const r of sec.rows) if (r && r.place === place) host.append(renderRow(r));
+  const pin=S.values.DATASET_BALANCE_PLAN;
+  if(place==="start_folder"&&pin?.source&&ctxKind()==="draft"){
+    host.append(el("div",{class:"field-row"},
+      el("button",{type:"button",class:"btn btn-sm",text:"Edit original Dataset Balance",onclick:()=>{
+        if(training()||S.run?.state==="paused")return;
+        S.values.DATASET_BALANCE_ENABLED=false;
+        S.values.DATASET_BALANCE_PLAN=null;
+        $("imageFolder").value=pin.source;
+        $("imageFolder").dispatchEvent(new Event("change"));
+        renderAll();refreshStateSoon();saveStateSoon();showTab("captions");
+      }}),
+      el("span",{class:"field-hint",text:"Return to the original folder. Previously prepared and queued runs stay unchanged."})));
+  }
 }
 
 // an option's advanced rows (FamilyOption.advanced): inside the row they belong to, behind its Advanced toggle, closed
@@ -21649,7 +21662,7 @@ function renderCaptionStudio(host,items,ext){
       },
       onPrepared:r=>{
         if(ctxKind()!=="draft"||training()||S.run?.state==="paused")throw Error("Training state changed during preparation; the current run was not modified.");
-        S.values.DATASET_BALANCE_PLAN={root:r.root,readySha256:r.readySha256,source:r.source};
+        S.values.DATASET_BALANCE_PLAN={root:r.root,readySha256:r.readySha256,source:r.source,train:r.train};
         S.values.DATASET_BALANCE_ENABLED=true;
         S.values.MAX_TRAIN_EPOCHS=String(r.epochs);
         S.values.VALIDATION_HOLDOUT=false;
@@ -25007,7 +25020,15 @@ function wire() {
   const folder = $("imageFolder");
   const setFolder = () => {
     const was = S.imageFolder;
-    S.imageFolder = folder.value.trim(); loadTrigger(); refreshStateSoon(); saveStateSoon();
+    S.imageFolder = folder.value.trim();
+    const pin=S.values.DATASET_BALANCE_PLAN;
+    const normalized=p=>String(p||"").replace(/\\/g,"/").replace(/\/+$/,"");
+    if(ctxKind()==="draft"&&pin&&normalized(S.imageFolder)!==normalized(pin.train||pin.root+"/train")){
+      S.values.DATASET_BALANCE_ENABLED=false;
+      S.values.DATASET_BALANCE_PLAN=null;
+      renderPlaced("start_folder",$("folderOptions"));
+    }
+    loadTrigger(); refreshStateSoon(); saveStateSoon();
     if (S.imageFolder !== was) lookForget();
   };
   folder.addEventListener("change", setFolder);
