@@ -67,6 +67,7 @@ try {
       createSVGPoint(){return {matrixTransform(){return {x:this.x,y:this.y};}};},
       append(...elements){children.push(...elements);for(const element of elements)element.parent=this;},
       setAttribute(name,value){attrs[name]=value;},addEventListener(name,fn){handlers[name]=fn;},
+      setPointerCapture(id){this.capturedPointer=id;},
       remove(){const siblings=this.parent?.children;if(siblings)siblings.splice(siblings.indexOf(this),1);},
       replaceChildren(...elements){children.length=0;this.append(...elements);}
     };
@@ -520,6 +521,47 @@ try {
     }finally{
       global.requestAnimationFrame=oldRAF;global.cancelAnimationFrame=oldCancel;
       global.performance=oldPerformance;global.matchMedia=oldMotion;
+    }
+  }
+
+  // Dragging on an orb or relationship pans without selecting or opening it.
+  {
+    const oldRAF=global.requestAnimationFrame,oldCancel=global.cancelAnimationFrame;
+    let pending=null;
+    global.requestAnimationFrame=fn=>{pending=fn;return 1;};
+    global.cancelAnimationFrame=()=>{pending=null;};
+    try{
+      const picks=[];
+      const m=Viz.tagbenchModel([{tags:["anchor","peer"]},{tags:["anchor"]}]);
+      const map=Viz.tagbenchConstellation(m,tag=>picks.push(tag),null,{
+        relationsForTag:()=>new Map([["peer",1]])});
+      const root=map.children[1],orb=allIn(map).find(n=>n.attrs["data-tag"]==="anchor");
+      const event=(x,y,extra={})=>({button:0,pointerId:1,clientX:x,clientY:y,
+        target:{closest:()=>null},preventDefault(){},stopPropagation(){},...extra});
+      const initial=root.attrs.viewBox,position=orb.attrs.transform;
+      orb.handlers.pointerdown(event(10,10));
+      root.handlers.pointermove(event(40,30));root.handlers.pointerup(event(40,30));
+      assert.notEqual(root.attrs.viewBox,initial);
+      assert.equal(orb.attrs.transform,position);assert.deepEqual(picks,[]);
+      orb.handlers.pointerdown(event(10,10));root.handlers.pointerup(event(10,10));
+      assert.deepEqual(picks,["anchor"]);
+      const edge=allIn(map).find(n=>n.attrs.class==="studio-tb-pair-edge");
+      const target={closest:s=>s.includes("pair-edge")?edge:null};
+      const focused=root.attrs.viewBox;
+      root.handlers.pointerdown(event(10,10,{target}));
+      root.handlers.pointermove(event(40,30,{target}));
+      root.handlers.pointerup(event(40,30,{target}));
+      edge.handlers.click({detail:1});
+      assert.notEqual(root.attrs.viewBox,focused);assert.deepEqual(picks,["anchor"]);
+      const prior=root.attrs.viewBox,old=orb.attrs.transform;
+      orb.handlers.pointerdown(event(10,10,{shiftKey:true}));
+      root.handlers.pointermove(event(40,30,{shiftKey:true}));
+      if(pending){const fn=pending;pending=null;fn(performance.now());}
+      root.handlers.pointerup(event(40,30,{shiftKey:true}));
+      assert.equal(root.attrs.viewBox,prior);assert.notEqual(orb.attrs.transform,old);
+      map.dispose();
+    }finally{
+      global.requestAnimationFrame=oldRAF;global.cancelAnimationFrame=oldCancel;
     }
   }
 

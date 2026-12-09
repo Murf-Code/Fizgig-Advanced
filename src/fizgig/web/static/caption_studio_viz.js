@@ -1106,7 +1106,7 @@ const CaptionStudioViz = (() => {
     const stage=document.createElement("div");stage.className="studio-tb-constellation";stage.tabIndex=0;
     if(!model.nodes.length&&!options.resume){stage.textContent="No tagged images in this dataset.";return stage;}
     const NS="http://www.w3.org/2000/svg",svg=document.createElementNS(NS,"svg");
-    svg.setAttribute("role","group");svg.setAttribute("aria-label","Interactive tag constellation");
+    svg.setAttribute("role","group");svg.setAttribute("aria-label","Interactive tag constellation. Drag to pan; Shift-drag to move a tag.");
     const make=(type,attrs={},parent=svg)=>{
       const node=document.createElementNS(NS,type);
       for(const [k,v] of Object.entries(attrs))node.setAttribute(k,String(v));
@@ -1161,6 +1161,7 @@ const CaptionStudioViz = (() => {
     // layout and focused SVG relationships, not per-frame canvas drawing.
     let prefs=constellationPrefs(options.preferences),zoom=1,pan={x:0,y:0},picked=null,drag=null;
     let serial=0,shared=new Map(),frame=null,settling=null,camera=null,pulse=null,disposed=false,dirty=new Set(),lastClick=null;
+    let suppressPointerClick=false;
     const media=typeof matchMedia==="function"?matchMedia("(prefers-reduced-motion: reduce)"):null;
     const reduced=()=>!!media?.matches;
     // Reserve room for the full total even when selection shows a shorter shared count.
@@ -1266,8 +1267,7 @@ const CaptionStudioViz = (() => {
       cameraTo(Math.min(maxZoom,Math.max(overviewZoom*1.18,zoom)),{x:x-500,y:y-350});
     }
     function activatePacked(el,action){
-      el.addEventListener("pointerdown",e=>e.stopPropagation());
-      el.addEventListener("click",e=>{e?.stopPropagation?.();action();});
+      el.addEventListener("click",e=>{e?.stopPropagation?.();if(!suppressPointerClick||e?.detail===0)action();});
       el.addEventListener("keydown",e=>{
         if(e.key==="Enter"||e.key===" "){e.preventDefault();e.stopPropagation();action();}
       });
@@ -1488,7 +1488,7 @@ const CaptionStudioViz = (() => {
       for(const [offset,color,opacity] of [["0%","#ffffff",".62"],["35%",n.color,"1"],["100%",n.color,".72"]])
         make("stop",{offset,"stop-color":color,"stop-opacity":opacity},grad);
       const g=make("g",{"data-tag":n.tag,role:"button",tabindex:"0",class:"studio-tb-orb"},nodeLayer);
-      const title=make("title",{},g);title.textContent=n.tag+" · "+n.count+" images";
+      const title=make("title",{},g);title.textContent=n.tag+" · "+n.count+" images\nDrag to pan · Shift-drag to move tag";
       const halo=make("circle",{fill:n.color,opacity:0,class:"studio-tb-orb-halo"},g);
       const ripple=make("circle",{fill:"none",stroke:"url(#tb-sunlight)","vector-effect":"non-scaling-stroke","stroke-width":"1.2",opacity:0,"pointer-events":"none"},g);
       const ring=make("circle",{fill:"none",stroke:"#efd16e","vector-effect":"non-scaling-stroke","stroke-width":"1.5",opacity:0,"pointer-events":"none"},g);
@@ -1510,7 +1510,12 @@ const CaptionStudioViz = (() => {
       g.addEventListener("pointerdown",e=>{
         if(e.button!==0)return;e.stopPropagation();dismissMenu();cancelMotion();
         g.focus?.({preventScroll:true});
-        const p=point(e);drag={kind:"node",tag:n.tag,dx:p.x-n.x,dy:p.y-n.y,x:e.clientX,y:e.clientY,moved:false,multi:!!(e.ctrlKey||e.metaKey)};
+        suppressPointerClick=false;
+        const p=point(e);
+        // Plain drag pans the map; Shift-drag still repositions an individual orb.
+        drag={kind:e.shiftKey?"node":"pan",tag:n.tag,dx:p.x-n.x,dy:p.y-n.y,
+          x:e.clientX,y:e.clientY,px:pan.x,py:pan.y,moved:false,
+          pointerId:e.pointerId,multi:!!(e.ctrlKey||e.metaKey)};
         svg.setPointerCapture(e.pointerId);
       });
       g.addEventListener("keydown",e=>{
@@ -1991,13 +1996,13 @@ const CaptionStudioViz = (() => {
             arrowHit=make("path",{fill:"transparent",stroke:"transparent","stroke-width":12,
               "vector-effect":"non-scaling-stroke",role:"button",tabindex:0,
               "aria-label":"Follow branch to "+tag,style:"cursor:pointer"},control);
-            const follow=e=>{e?.stopPropagation?.();followBranch(tag);};
+            const follow=e=>{e?.stopPropagation?.();if(!suppressPointerClick||e?.detail===0||e?.type==="keydown")followBranch(tag);};
             arrowHit.addEventListener("click",follow);
             arrowHit.addEventListener("keydown",e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();follow(e);}});
           }
         }
         const openRelationship=()=>options.collectionItems?openCollection(picked,selectedPeer?null:tag):!selectedPeer&&inspectPair(tag);
-        control.addEventListener("click",openRelationship);
+        control.addEventListener("click",e=>{if(!suppressPointerClick||e?.detail===0)openRelationship();});
         control.addEventListener("keydown",event=>{
           if(event.key!=="Enter"&&event.key!==" ")return;
           event.preventDefault();openRelationship();
@@ -2151,15 +2156,22 @@ const CaptionStudioViz = (() => {
       if(camera||settling||pulse||focusMotion)wake();
     }
     svg.addEventListener("pointerdown",e=>{
-      if(e.button!==0||e.target.closest(".studio-tb-orb,.studio-tb-pair-edge,.studio-tb-atlas-community"))return;
-      dismissMenu();cancelMotion();const p=point(e);
-      drag={kind:"pan",x:e.clientX,y:e.clientY,world:p,px:pan.x,py:pan.y,moved:false};
-      svg.setPointerCapture(e.pointerId);
+      if(e.button!==0||e.target.closest(".studio-tb-orb"))return;
+      dismissMenu();cancelMotion();suppressPointerClick=false;
+      const interactive=!!e.target.closest(".studio-tb-pair-edge,.studio-tb-atlas-community");
+      drag={kind:"pan",x:e.clientX,y:e.clientY,px:pan.x,py:pan.y,moved:false,
+        pointerId:e.pointerId,interactive};
+      // Preserve native clicks on relationships and atlas controls until a drag starts.
+      if(!interactive)svg.setPointerCapture(e.pointerId);
     });
     svg.addEventListener("pointermove",e=>{
-      if(!drag)return;
+      if(!drag||drag.pointerId!==e.pointerId)return;
       const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
-      if(!drag.moved&&Math.hypot(dx,dy)<4)return;drag.moved=true;
+      if(!drag.moved){
+        if(Math.hypot(dx,dy)<4)return;
+        drag.moved=true;suppressPointerClick=true;lastClick=null;
+        if(drag.interactive)svg.setPointerCapture(e.pointerId);
+      }
       if(drag.kind==="node"){
         const n=at.get(drag.tag),p=point(e);if(!n)return;
         n.x=p.x-drag.dx;n.y=p.y-drag.dy;dirty.add(n.tag);
@@ -2175,13 +2187,14 @@ const CaptionStudioViz = (() => {
       }
     });
     function release(e,cancel=false){
-      if(!drag)return;const prev=drag;drag=null;
-      if(prev.kind==="node"&&!prev.moved&&!cancel){
+      if(!drag||drag.pointerId!==e.pointerId)return;
+      const prev=drag;drag=null;
+      if(prev.tag&&!prev.moved&&!cancel){
         const now=performance.now();
         if(prev.multi||e.ctrlKey||e.metaKey){toggleTag(prev.tag);lastClick=null;stage.focus?.({preventScroll:true});}
         else if(lastClick?.tag===prev.tag&&now-lastClick.time<330){choose(prev.tag,false);center(prev.tag);lastClick=null;}
         else{choose(prev.tag);lastClick={tag:prev.tag,time:now};}
-      }else if(prev.kind==="pan"&&!prev.moved&&!cancel){choose(null);lastClick=null;stage.focus?.({preventScroll:true});}
+      }else if(prev.kind==="pan"&&!prev.interactive&&!prev.moved&&!cancel){choose(null);lastClick=null;stage.focus?.({preventScroll:true});}
       const offsets=new Map([...at.values()].filter(n=>n.ox||n.oy).map(n=>[n.tag,{x:n.ox,y:n.oy}]));
       if(offsets.size&&!reduced()&&prefs.elasticity>0){settling={start:performance.now(),offsets};wake();}
       else{
