@@ -105,3 +105,63 @@ def test_worker_failure_prevents_transaction_and_remains_visible(monkeypatch):
         with pytest.raises(RuntimeError, match="injected EMA failure"):
             host.close()
     assert host._pool is None
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="native CUDA device required")
+def test_cuda_snapshots_survive_next_update_and_preview(dtype, monkeypatch):
+    # Use a non-default training stream and deliberately let the next write
+    # queue before the worker is released. The event must fence the old copy.
+    stream = torch.cuda.Stream()
+    net = torch.nn.Linear(512, 256, dtype=dtype, device="cuda")
+    host = TransactionalEMA(net, .98, on_cpu=True)
+    expected = TransactionalEMA(net, .98)
+    entered, release = threading.Event(), threading.Event()
+    average = host._average
+
+    def delayed(shadows, snapshots, decay):
+        assert all(s.is_pinned() and s.device.type == "cpu" for s in snapshots)
+        entered.set()
+        if not release.wait(10):
+            raise RuntimeError("test worker timed out")
+        average(shadows, snapshots, decay)
+
+    monkeypatch.setattr(host, "_average", delayed)
+    try:
+        with torch.no_grad(), torch.cuda.stream(stream):
+            for p in net.parameters():
+                p.add_(1)
+            expected.update()
+            host.update()
+            for p in net.parameters():
+                p.add_(3)
+        assert entered.wait(10)
+        release.set()
+        stream.synchronize()
+        # The GPU and CPU FP32 averaging kernels may round differently.
+        for actual, want in zip(host.shadow, expected.shadow):
+            torch.testing.assert_close(actual, want.cpu(), rtol=1e-6, atol=1e-6)
+        raw = [p.detach().clone() for p in net.parameters()]
+        host.swap_in()
+        host.swap_out()
+        assert all(torch.equal(a,b) for a,b in zip(raw,net.parameters()))
+    finally:
+        release.set()
+        host.close()
+
+
+def test_cpu_average_waits_for_copy_completion(monkeypatch):
+    host = EMAWeights(torch.nn.Linear(2,2), .98, on_cpu=True)
+    calls = []
+    class Event:
+        def synchronize(self):
+            calls.append("copy finished")
+    snapshots = [p.detach().clone() for p in host.params]
+    monkeypatch.setattr(host, "_snapshots", lambda: (snapshots, [Event()]))
+    monkeypatch.setattr(host, "_average", lambda *a: calls.append("averaged"))
+    try:
+        host.update()
+        host.sync()
+        assert calls == ["copy finished", "averaged"]
+    finally:
+        host.close()
