@@ -382,3 +382,29 @@ def test_fixed_batch_replay_storage_and_budget(pictures, precision):
             budget = Budget(free, host, .75, 2.)
             if assess(a, budget).status == "no_fit":
                 assert assess(b, budget).status == "no_fit"
+
+
+def test_cpu_ema_adds_host_budget_without_unqualified_gpu_discount():
+    from fizgig.families.hardware_plan import krea2_estimated_candidates, assess, Budget
+    shapes = {"attn.wq": (6144, 6144), "attn.wk": (1536, 6144),
+              "attn.wv": (1536, 6144), "attn.gate": (6144, 6144),
+              "attn.wo": (6144, 6144), "mlp.up": (16384, 6144),
+              "mlp.gate": (16384, 6144), "mlp.down": (6144, 16384)}
+    inventory = [(f"blocks.{i}.{name}", shape)
+                 for i in range(28) for name, shape in shapes.items()]
+    kwargs = dict(native_peak=lambda n: 19.1-.42*n, swaps=(26,),
+                  refined_available=True, host_available_gib=64., host_total_gib=64.,
+                  previews=True)
+    base = krea2_estimated_candidates(inventory, 24.48, 1., **kwargs)
+    cpu = krea2_estimated_candidates(inventory, 24.48, 1., ema_host_gib=1.2, **kwargs)
+    assert len(base) == len(cpu) == 2
+    for before, after in zip(base, cpu):
+        assert before.precision == after.precision
+        assert [p.gpu_gib for p in before.peaks] == [p.gpu_gib for p in after.peaks]
+        assert before.peaks[0].host_gib == after.peaks[0].host_gib
+        assert after.peaks[1].host_gib == pytest.approx(before.peaks[1].host_gib + 1.2)
+        assert after.peaks[2].host_gib == pytest.approx(before.peaks[2].host_gib + 1.2)
+        budget = Budget(100., max(p.host_gib for p in before.peaks)+2., .3, 2.)
+        assert assess(before, budget).status == "fits"
+        if max(p.host_gib for p in after.peaks) > max(p.host_gib for p in before.peaks):
+            assert assess(after, budget).status == "no_fit"
