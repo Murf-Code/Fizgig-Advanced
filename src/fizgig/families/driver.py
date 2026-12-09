@@ -546,13 +546,17 @@ class FamilyDriver:
         The DiT's forward must call a block that has `_handles_checkpointing` directly, without its own checkpoint."""
         raise NotImplementedError
 
-    def compile_blocks(self, dit, boundary: str = "inside", blocks_to_swap: int = 0) -> None:
+    compile_send_only_swap = False   # the driver keeps eager checkpoint + ring waits around compiled forwards
+
+    def compile_blocks(self, dit, boundary: str = "inside", blocks_to_swap: int = 0, *,
+                       stream_swap: bool = False) -> bool:
         """torch.compile the transformer blocks, in place, after every adapter has patched the forwards. `boundary`
         places the gradient checkpoint inside or outside the compiled region. Refuses (logs, runs eager) what it
         cannot compile: block swap, no triton, no host C compiler."""
         from fizgig.families.compile import compile_blocks
-        compile_blocks(dit, self.compile_targets(dit), blocks_to_swap, boundary=boundary,
-                       fullgraph=self.description.compile_fullgraph)
+        return compile_blocks(dit, self.compile_targets(dit), blocks_to_swap, boundary=boundary,
+                              fullgraph=self.description.compile_fullgraph,
+                              stream_swap=stream_swap and self.compile_send_only_swap)
 
     def plan_run(self, precision: str, blocks_to_swap: int, *, group, run: dict) -> Optional[tuple]:
         """The family's own Auto plan, or None for the shared one (quant.plan over the description's train_memory).

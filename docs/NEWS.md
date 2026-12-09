@@ -2,6 +2,8 @@
 
 ## Fizgig Advanced development (unreleased)
 
+**Three opt-in Krea 2 performance experiments.** Try **Attention without padding**, **Compile Blocks On** with eligible Standard LoRA Faster block swap, or **Half / Quarter** background for masked Standard LoRA. Off, Auto and All retain their previous behavior. [Benchmark instructions and full attribution](KREA2_UPSTREAM_PERFORMANCE.md). Thanks to knoic ([#427](https://github.com/shootthesound/Fizgig/pull/427), [#426](https://github.com/shootthesound/Fizgig/pull/426)) and Peter Neill ([Fizgig v9.9.3](https://github.com/shootthesound/Fizgig/releases/tag/v9.9.3)). Advanced GPU gains are not yet measured.
+
 **Video captions from multiple frames.** For video-capable families using Qwen3-VL, choose **4** or **8** under **Frames per clip** to caption motion and changes. **1** still uses the middle frame, and still images and other captioners work as before. Adapted from Peter Neill ([@shootthesound](https://github.com/shootthesound)) in [upstream Fizgig](https://github.com/shootthesound/Fizgig/commit/b9bb03b5), with thanks to [CognitiveDiffusion for #351](https://github.com/shootthesound/Fizgig/issues/351).
 
 **CAME optimizer.** Select CAME explicitly to try its confidence-guided updates and factored state. It uses the configured learning rate and can use Adaptive LR or a scheduler; existing presets are unchanged. Official MIT implementation by [Yang Luo](https://github.com/yangluo7/CAME), adapted from [Peter Neill’s Fizgig integration](https://github.com/shootthesound/Fizgig/commit/e647523b), with thanks to [sam00778 for #416](https://github.com/shootthesound/Fizgig/issues/416). [Prodigy + Schedule-Free remains under evaluation](PRODIGY_SCHEDULE_FREE_EVALUATION.md).

@@ -154,12 +154,11 @@ def _compile_works() -> bool:
     return _COMPILE_WORKS
 
 
-def ready_to_compile(blocks_to_swap: int = 0, fp8_scaled: bool = False) -> bool:
-    """The machine and the run can torch.compile (no block swap, Triton matching torch, a host C compiler, fp8 only on
-    SM 8.9+), with Fizgig's compile settings applied. False = say why in the log and run eager. A driver that compiles
-    its own way (FamilyDriver.compile_blocks overridden, e.g. SDXL's blocks spread over several lists) calls this
-    first."""
-    if blocks_to_swap > 0:
+def ready_to_compile(blocks_to_swap: int = 0, fp8_scaled: bool = False, *,
+                     stream_swap: bool = False) -> bool:
+    """Check Triton, the host compiler and precision. Only a verified send-only ring can bypass the swap check.
+    False means the toolchain is not ready; log why and leave the blocks eager."""
+    if blocks_to_swap > 0 and not stream_swap:
         logger.warning("[compile] ignored — block swap moves weights between devices every step, "
                        "which invalidates compiled graphs. Quantise instead of swapping if you "
                        "want both.")
@@ -224,8 +223,26 @@ def ready_to_compile(blocks_to_swap: int = 0, fp8_scaled: bool = False) -> bool:
     return True
 
 
+def _compile_stream_forward(forward, fullgraph):
+    from torch._dynamo.exc import BackendCompilerFailed, Unsupported
+
+    compiled = torch.compile(forward, fullgraph=fullgraph,
+                             options={"triton.cudagraphs": False, "freezing": False})
+
+    def run(*args, **kwargs):
+        try:
+            return compiled(*args, **kwargs)
+        except (BackendCompilerFailed, Unsupported) as exc:
+            # Do not retry a checkpoint or a partially-run graph against the reused weight ring.
+            raise RuntimeError("[compile] Faster block swap compilation failed. Restart with Compile Blocks Off "
+                               "or Auto to continue using Faster block swap.") from exc
+
+    return run
+
+
 def compile_blocks(dit, blocks, blocks_to_swap: int = 0, fp8_scaled: bool = False,
-                   boundary: str = "inside", fullgraph: bool = True) -> None:
+                   boundary: str = "inside", fullgraph: bool = True, *,
+                   stream_swap: bool = False) -> bool:
     """Compile each block of `blocks` (the driver's ModuleList, replaced in place). The DiT's forward must call a
     block that has `_handles_checkpointing` directly, without checkpointing it again.
 
@@ -241,14 +258,33 @@ def compile_blocks(dit, blocks, blocks_to_swap: int = 0, fp8_scaled: bool = Fals
     eager checkpointing's level, and the kernel-fusion win on the quantise/dequantise
     traffic survives — the high-resolution fit.
 
-    Refused under block swap: compiled graphs assume their weights stay put, and swap moves them
-    between CPU and GPU every step. Also refused for the fp8 base on pre-Ada GPUs: inductor
+    Classic swap remains eager. For a verified send-only ring the caller must keep checkpointing,
+    transfer waits and backward hooks outside the graph; only the block forward is compiled.
+    Also refused for the fp8 base on pre-Ada GPUs: inductor
     lowers the fp8 dequant to an fp8e4nv Triton kernel that only SM 8.9+ silicon has, and the
     resulting ValueError escapes dynamo's suppress_errors and kills the run before step one
     (#97, RTX 3090).
     """
+    if stream_swap and blocks_to_swap > 0:
+        if not getattr(dit, "gradient_checkpointing", False) or getattr(dit, "gc_off_blocks", 0):
+            logger.warning("[compile] Faster block swap compilation needs every block checkpointed; running uncompiled.")
+            return False
+        if not ready_to_compile(blocks_to_swap, fp8_scaled, stream_swap=True):
+            return False
+        # Do not replace nn.Modules: the offloader owns those exact objects and their hooks.
+        # The DiT's eager checkpoint closure re-establishes residency before BOTH original
+        # forward and backward recompute. Compiling a CheckpointedBlock wrapper would bypass it.
+        # The same compiled function must read whichever weights the ring bound for this call.
+        forwards = [_compile_stream_forward(b.forward, fullgraph) for b in blocks]
+        for block, forward in zip(blocks, forwards):
+            block.forward = forward
+            block.register_forward_pre_hook(_seq_dynamic)
+        logger.info("[compile] enabled for %d Faster block swap blocks "
+                    "(checkpoint and ring waits outside the graph; first step of a new shape may pause)",
+                    len(blocks))
+        return bool(forwards)
     if not ready_to_compile(blocks_to_swap, fp8_scaled):
-        return
+        return False
     # fullgraph=True refuses to compile around a graph break instead of quietly degrading. The
     # known break (attn_params.seqlens[0].item(), a device sync in the trim check) was fixed
     # earlier, so this should now hold — and if it does not, it says so instead of hiding.
@@ -272,10 +308,11 @@ def compile_blocks(dit, blocks, blocks_to_swap: int = 0, fp8_scaled: bool = Fals
                     "compiled region — recompute reruns the compiled graph, so activation "
                     "stashes stay at eager level) — the first "
                     "step of each new shape pauses to compile", n)
-        return
+        return n > 0
     for i, block in enumerate(blocks):
         blocks[i] = torch.compile(CheckpointedBlock(block, checkpointing and i < last_ck), fullgraph=fullgraph)
         blocks[i].register_forward_pre_hook(_seq_dynamic)
         n += 1
     logger.info("[compile] %d blocks compiled (checkpoint inside the graph, "
                 "cache_size_limit=8192) — the first step of each new shape pauses to compile", n)
+    return n > 0

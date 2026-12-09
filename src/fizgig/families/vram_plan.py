@@ -657,6 +657,17 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                                   ema=ema, frozen_files=(run.get("context_lora_path"), run.get("training_adapter")),
                                   card_gb=card_gb, megapixels=megapixels, pictures=pictures, details=True, shapes=shapes)
                          if include_adapter else (0.0, "", []))
+    # Published upstream peaks are not measured here; budget the observed
+    # overhead conservatively rather than counting either experiment as a VRAM saving.
+    perf_terms = []
+    if desc.key == "krea2":
+        from fizgig.families.thinning import parse_background_kept
+        options = run.get("family_options") or {}
+        if str(options.get("krea2_native_gqa", "")).lower() in ("1", "true", "on", "yes"):
+            perf_terms.append(("Unpadded attention provisional reserve", 0.9))
+        if parse_background_kept(options.get("background_kept")) < 1:
+            perf_terms.append(("Background thinning provisional reserve", 1.0))
+    perf_reserve = sum(value for _, value in perf_terms)
     keys = {p: recipe_key(desc.key, p, run, inventory, megapixels=megapixels, pictures=pictures) for p in desc.precisions}
     # Only positive corrections until dedicated-memory telemetry validates downward learning.
     corr = {p: learned(keys[p], desc=desc, previews=previews,
@@ -759,7 +770,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 selective_host_gib=selector_anchor+3*selector_block,
                 selective_gpu_gib=2*selector_block,
                 refined_native_peak=refined_native_peak,
-                history_by_precision={p: c for p, (c, _) in corr.items()},
+                history_by_precision={p: perf_reserve + corr.get(p, (0., ""))[0] for p in desc.precisions},
                 previews=previews, host_available_gib=host["host_available_gib"],
                 host_total_gib=host["host_total_gib"], direct_pin=quant.pin_swap_requested(),
                 preview_mp=run.get("preview_mp", 1.), calibrated_replay=calibrated_replay)
@@ -818,15 +829,15 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     else:
         p, n, reason = quant.plan(desc, driver, precision, swap, free_gb=free_gb,
                                   margin_gb=safety, megapixels=megapixels, pictures=pictures,
-                                  extra_gb={p: extra + 2*selector_block + c for p, (c, _) in corr.items()}
-                                  or (extra + 2*selector_block), dit_path=dit,
+                                  extra_gb={p: extra + perf_reserve + 2*selector_block + c for p, (c, _) in corr.items()}
+                                  or (extra + perf_reserve + 2*selector_block), dit_path=dit,
                                   retire_krea_nf4=bool(run.get("retire_krea_nf4")))
     correction_value = corr.get(p, (0.0, ""))[0]
     # The trainer preserves explicit swap; Auto NF4 on non-streaming families uses zero.
     base = quant.predicted_gb(desc, p, n, megapixels, pictures)
     census = bool(shapes)
     exact = inventory is not None
-    peak = base + extra + correction_value + 2*selector_block if base is not None else None
+    peak = base + extra + perf_reserve + correction_value + 2*selector_block if base is not None else None
     total = peak + safety if peak is not None else None
     # Display the calibrated batch increment separately, without changing the peak.
     batch_extra = quant.batch_extra(desc, megapixels, pictures)
@@ -834,7 +845,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     breakdown = [["Measured family baseline (includes reference LoRA)", base-batch_extra if split_batch else base]]
     if split_batch:
         breakdown.append(["Additional batch memory", batch_extra])
-    breakdown.extend([label, value] for label, value in terms)
+    breakdown.extend([label, value] for label, value in [*terms, *perf_terms])
     if selector_block:
         breakdown.append(["Selective probe allowance", 2*selector_block])
     if correction_value:
@@ -883,8 +894,8 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         host_fit = (False if "system RAM" in shortfalls else
                     estimated.host_peak_gib + REPLAY_HOST_MARGIN_GIB <= host["host_available_gib"]
                     if host["host_available_gib"] is not None else None)
-        breakdown = [["Provisional estimated peak (including runtime allowances)", peak],
-                     ["Safety margin", safety]]
+        breakdown = [["Provisional estimated peak (including runtime allowances)", peak - perf_reserve],
+                     *perf_terms, ["Safety margin", safety]]
         if p == "refined_int4" and include_adapter and exact and shapes:
             # Keep the conservative launch/Auto budget unchanged. For the visual
             # estimate only, replace its positive-only workload allowance with
@@ -901,7 +912,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
             measured_rank, _ = replay_workload_growth(p, rank, megapixels, 0.)
             rank_change = max(modeled_rank, measured_rank) if rank >= 32 else modeled_rank
             previous_growth, _ = replay_workload_growth(p, rank, megapixels, delta)
-            base_display = peak - previous_growth - optimizer_growth
+            base_display = peak - previous_growth - optimizer_growth - perf_reserve
             # Rank change includes the reference EMA shadow; account for turning it off separately.
             changes = [
                 ["Provisional rank adjustment (reference Muon-ME + EMA)", rank_change],
@@ -909,6 +920,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 ["Optimizer workspace adjustment", current["workspace_gib"] - reference["workspace_gib"]],
                 ["Optimizer compile adjustment", current["compile_gib"] - reference["compile_gib"]],
                 ["EMA adjustment", 0. if ema else -reference["weights_gib"]],
+                *perf_terms,
             ]
             for label, amount in terms:
                 if label not in ("LoRA, gradients and optimizer state adjustment", "Optimizer workspace adjustment",
@@ -943,7 +955,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         if native_base is not None and relative is not None:
             reference = native_base + (relative if p == "refined_int4" else 0.)
             visual = [["Matched native-reference training estimate", reference]]
-            visual.extend([label, amount] for label, amount in terms
+            visual.extend([label, amount] for label, amount in [*terms, *perf_terms]
                           if label != "Conservative adapter floor" and not label.endswith(" card reserve"))
             if correction_value:
                 visual.append(["Learned upward adjustment", correction_value])
@@ -1015,7 +1027,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     elif phase_peaks is not None:
         train_reference = phase_peaks["train"]["gpu_gib"] - correction_value
     elif base is not None:
-        train_reference = base + extra - reserve_gb(desc, card_gb) + 2*selector_block
+        train_reference = base + extra + perf_reserve - reserve_gb(desc, card_gb) + 2*selector_block
     if phase_peaks is not None:
         preview_reference = phase_peaks["preview"]["gpu_gib"] - correction_value
     elif train_reference is not None:
@@ -1050,7 +1062,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 storage_components=components,
                 display_storage_components=display_storage,
                 optimizer_components=optimizer_inventory,
-                precision=p, swap=n, pictures=int(pictures), reason=reason, extra_gb=extra, extra_why=why,
+                precision=p, swap=n, pictures=int(pictures), reason=reason, extra_gb=extra + perf_reserve, adapter_extra_gb=extra, performance_reserve_gb=perf_reserve, extra_why=why,
                 batch_extra_gb=(batch_extra if split_batch and estimated is None else None),
                 batch_memory_calibrated=(pictures <= 1 or (batch_extra > 0 and base is not None and estimated is None)),
                 corrections={p: c for p, (c, _) in corr.items()},

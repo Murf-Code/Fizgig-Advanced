@@ -1699,6 +1699,17 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     if not finetune and str(optimizer_type).strip().lower() == "puresoap":
         if getattr(desc, "trainable_dtype", "fp32") not in ("fp32", "bf16") or str(network_type or "lora").lower() != "lora":
             raise ValueError("PureSOAP requires standard FP32 or BF16 LoRA matrix factors (not LoKR).")
+    from fizgig.families.thinning import parse_background_kept
+    background_kept = parse_background_kept((family_options or {}).get("background_kept"))
+    native_gqa = str((family_options or {}).get("krea2_native_gqa", "")).lower() in ("1", "true", "on", "yes")
+    if native_gqa and (desc.key != "krea2" or finetune or slider_pairs or slider_prompts):
+        raise RuntimeError("Attention without padding is currently supported on Krea 2 LoRA training runs.")
+    if background_kept < 1 and (desc.key != "krea2" or not masked_training or batch_size_auto or finetune
+            or slider_pairs or slider_prompts or dop or share_worker is not None or (face_weight is not None and float(face_weight) != 1)
+            or str(network_type or "lora").lower() != "lora"
+            or str((family_options or {}).get("training_method", "") or "").lower() not in ("", "standard")):
+        raise RuntimeError("Background thinning needs masked Krea 2 Standard LoRA, fixed Batch Size 1, "
+                           "without Face Boost, DOP, shared training or slider data. Choose All to use these settings.")
     driver = desc.load_driver()
     driver.set_options(dict(family_options or {}))      # before the data: an option may shape the dataset
     _method = str((family_options or {}).get("training_method", "") or "").strip()
@@ -1716,6 +1727,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     saved_base = None
     auto_joint_resolved = False
     if resume_state_dir:
+        resume_header = {}
         state_header = os.path.join(resume_state_dir, "training_state.json")
         if os.path.isfile(state_header):
             with open(state_header, encoding="utf-8") as f:
@@ -1726,6 +1738,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 from fizgig.krea2.refined_int4_archive import resolve_saved_base
                 precision, blocks_to_swap = resolve_saved_base(precision, blocks_to_swap, saved_plan)
                 auto_joint_resolved = saved_plan.get("joint_memory_plan") is True
+        if parse_background_kept(resume_header.get("background_kept")) != background_kept:
+            raise RuntimeError("[resume] Background thinning changed; restore the saved setting or start from LoRA weights.")
+        if bool(resume_header.get("krea2_native_gqa", False)) != native_gqa:
+            raise RuntimeError("[resume] Attention without padding changed; restore the saved setting or start from LoRA weights.")
     if desc.key == "krea2" and precision == "refined_int4" and refined_int4_on_demand:
         from fizgig.krea2.refined_int4_archive import ensure_local_archive
         from fizgig.krea2.refined_int4_loader import check_device
@@ -2082,6 +2098,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     from fizgig.dataset.image_dataset import side_by_side
     sbs_masked = sum(1 for ds in group.datasets for b in ds.batch_manager.buckets.values() for it in b
                      if getattr(it, "mask_path", None) and side_by_side(it.item_key))
+    if background_kept < 1 and (not masked_images or sbs_masked):
+        raise RuntimeError("Background thinning needs at least one ordinary masked image and no Isolation pairs. "
+                           "Choose All to train without thinning.")
     if sbs_masked:
         logger.info(f"[masks] LoRA Isolation: {sbs_masked} side-by-side picture(s): the stranger's background counts "
                     f"x0, whatever the masked-training setting")
@@ -2226,6 +2245,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             if _header.get("architecture") == state_arch or (desc.resumes_untagged_states and
                                                              "architecture" not in _header):
                 _reg_meta = _header
+    if background_kept < 1 and bsz != 1:
+        raise RuntimeError("Background thinning needs fixed Batch Size 1; choose All to use a larger batch.")
+    if background_kept < 1:
+        logger.info(f"[masks] background thinning: keeping {background_kept:.0%} of non-border background")
     _reg_staged = bool(stage_dataset_config and not slider and not finetune and share_worker is None)
     _reg_mode = _reg_resume.prepare(group, reg_per_epoch, _reg_meta, bsz, staged=_reg_staged, log=logger.info)
     _reg_capped = bool(_reg_resume.capped(group, reg_per_epoch))
@@ -2533,6 +2556,12 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     # checkpoint where it fits at the largest bucket.
     do_compile = False
     cb = str(compile_blocks or "off").lower()
+    # Auto must continue to reject swapping. On can opt a frozen Krea 2 base into
+    # compiling only block.forward, and the driver then verifies the actual offloader.
+    compile_stream_swap = (desc.compiles and cb == "on" and blocks_to_swap > 0 and send_only_swap
+                           and driver.compile_send_only_swap and not (finetune or slider or global_replay or dop)
+                           and share_worker is None and str(network_type).lower() == "lora"
+                           and refined_base is None and not int8_rotated_backward and precision != "nf4")
     if desc.compiles and cb != "off" and not global_replay and refined_base is None:
         try:
             mp_max = max(k[-2] * k[-1] / 1e6 for ds in group.datasets for k in ds.batch_manager.bucket_resos)
@@ -2541,6 +2570,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         do_compile, why = driver.compile_plan(cb, group.num_train_items * max_train_epochs, precision,
                                               max(0, blocks_to_swap) if precision != "nf4" else 0,
                                               mp=mp_max * bsz if bsz > 1 else mp_max)
+        if compile_stream_swap:
+            do_compile, why = "outside", ""
         if cb == "auto":
             logger.info("[compile] auto: %s - %s", "ENABLED (checkpoint outside)" if do_compile == "outside"
                         else ("ENABLED" if do_compile else "off"), why)
@@ -2852,6 +2883,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     if gradient_checkpointing:
         driver.enable_gradient_checkpointing(dit, True)
         dit.gc_off_blocks = gc_off_blocks       # the compiled blocks / H3's loop leave the last ones un-checkpointed
+    if native_gqa:
+        dit.native_gqa = True
+        logger.info("[attention] Krea 2 attention without padding requested; unsupported kernels use ordinary attention.")
     net = FamilyLoRA(dit, driver, device=device)
     driver.prepare_training(dit, group, net)
     if calibration_info and calibration_info.get("lora") and os.path.isfile(calibration_info["lora"]):
@@ -3021,8 +3055,11 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     if slider_prompts:
         render_bank()
     if do_compile:                       # decided before the load (below the Auto plan), applied last
-        driver.compile_blocks(dit, "outside" if do_compile == "outside" else "inside",
-                              blocks_to_swap if swapped else 0)
+        compiled = driver.compile_blocks(
+            dit, "outside" if do_compile == "outside" else "inside", blocks_to_swap if swapped else 0,
+            **({"stream_swap": True} if compile_stream_swap and send_only and swapped else {}))
+        if compiled is False:          # None is the legacy contract of some custom drivers
+            do_compile = False
     from fizgig.training.optimizers import (automagic4_detail, create_optimizer, group_rates, optimizer_lr, owns_its_rate,
                                             shown_lr)
     if ftr is not None:
@@ -3083,7 +3120,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     optimizer_args=optimizer_args, ema=_ema_on,
                     frozen_files=(context_lora_path, training_adapter), card_gb=quant.card_gb(),
                     megapixels=_vram_mp, pictures=bsz, shapes=[shape for _,shape in actual])
-                if actual_extra > planned["extra_gb"] + 1e-8:
+                if actual_extra > planned["adapter_extra_gb"] + 1e-8:
                     raise RuntimeError("Auto VRAM plan underestimated the loaded adapter map; choose explicit precision/swap with more headroom and restart.")
     if vesper_candidate:
         from fizgig.families.lora import TRAINABLE
@@ -3406,6 +3443,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if masked_training:
             md.update({"ss_masked_training": "True", "ss_mask_floor": f"{float(mask_floor):g}",
                        "ss_masked_images": str(masked_images)})
+            if background_kept < 1:
+                md["ss_background_kept"] = f"{background_kept:g}"
             if mask_prior:
                 md["ss_mask_prior"] = f"{mask_prior:g}"
         if face_on:
@@ -4025,6 +4064,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                    **({"cache_model_shas": cache_model_shas} if cache_model_shas else {}),
                                    **({"smart_bucket_layout": smart_bucket_layout, "smart_bucket_plans": smart_bucket_plans}
                                       if smart_bucket_layout else {}),
+                                   **({"background_kept": background_kept} if background_kept < 1 else {}),
+                                   **({"krea2_native_gqa": True} if native_gqa else {}),
                                    **({"balance_bucket_mode": True, "balance_bucket_layout": balance_bucket_layout}
                                       if balance_bucket_mode else {}),
                                    "gradient_accumulation_steps": accum,
@@ -5239,6 +5280,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                         loss, _info = driver.training_loss(dit, latents, cond, gen, min_t=min_timestep, max_t=max_timestep,
                                                            **({"refs": refs} if refs else {}),
                                                            **({"loss_mask": _lm} if _lm is not None else {}),
+                                                           **({"thinning_mask": batch.get("loss_mask")}
+                                                              if background_kept < 1 else {}),
                                                            **({"prior": prior} if prior is not None and _lm is not None
                                                               and not any(side_by_side(k) for k in
                                                                           batch.get("item_keys") or [])

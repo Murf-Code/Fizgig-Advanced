@@ -21,7 +21,7 @@ import torch.utils.checkpoint
 from einops import rearrange
 from torch import Tensor
 
-from fizgig.krea2.attention import AttentionParams, attention as common_attention
+from fizgig.krea2.attention import AttentionParams, attention as common_attention, native_gqa_available
 from fizgig.training import attn_probe
 
 
@@ -315,6 +315,7 @@ class SingleStreamDiT(nn.Module):
         # Backend for the shared attention ("torch"=SDPA, "flash", "sageattn", "xformers").
         self.attn_mode = attn_mode
         self.split_attn = split_attn
+        self.native_gqa = False
 
         headdim = config.features // config.heads
         axes = [
@@ -431,6 +432,30 @@ class SingleStreamDiT(nn.Module):
             self.offloader.set_forward_only(False)
             self.prepare_block_swap_before_forward()
 
+    def _prepare_main_attention(self, combined: Tensor, pos: Tensor, imglen: int, txtmask: Tensor):
+        native_len = None
+        if (self.native_gqa and self.attn_mode == "torch" and not self.split_attn
+                and native_gqa_available(combined)):
+            # Only an equal, contiguous valid prefix can become unmasked GQA.
+            # Resolve this once before the block loop, not once per SDPA call.
+            lengths = txtmask.sum(dim=1)
+            if lengths.numel():
+                valid = int(lengths[0])
+                prefix = torch.arange(txtmask.shape[1], device=txtmask.device) < valid
+                if imglen + valid > 0 and torch.equal(txtmask.bool(), prefix.expand_as(txtmask)):
+                    native_len = imglen + valid
+
+        # Preserve the ordinary backend's 256-token compile shape buckets, including
+        # on devices, attention modes and ragged batches that cannot use native GQA.
+        padlen = (-combined.shape[1]) % 256 if native_len is None else 0
+        if padlen:
+            combined = F.pad(combined, (0, 0, 0, padlen))
+            pos = F.pad(pos, (0, 0, 0, padlen))
+            txtmask = F.pad(txtmask, (0, padlen), value=False)
+        attn_params = AttentionParams.create_attention_params_from_mask(self.attn_mode, self.split_attn, imglen, txtmask)
+        attn_params.native_gqa_seqlen = native_len
+        return combined, pos, attn_params
+
     def forward(
         self,
         img: Tensor,
@@ -465,20 +490,8 @@ class SingleStreamDiT(nn.Module):
 
         combined = torch.cat((img, context), dim=1)  # image first, then text
 
-        # Pad the combined sequence to a multiple of 256 to keep compiled kernel shapes stable.
-        # The pad lands on the text tail; extending txtmask with False makes the shared attention
-        # machinery (cu_seqlens / key-padding mask / trim) exclude it, so it is numerically inert.
         fulllen = combined.shape[1]
-        padlen = (-fulllen) % 256
-        if padlen > 0:
-            combined = F.pad(combined, (0, 0, 0, padlen))
-            pos = F.pad(pos, (0, 0, 0, padlen))
-            txtmask = F.pad(txtmask, (0, padlen), value=False)
-
-        # Main blocks: bidirectional attention over [image (img_len, all valid) + text (padded)].
-        # Image-first ordering keeps each sample's valid tokens a contiguous prefix, which the
-        # shared varlen path requires.
-        attn_params = AttentionParams.create_attention_params_from_mask(self.attn_mode, self.split_attn, imglen, txtmask)
+        combined, pos, attn_params = self._prepare_main_attention(combined, pos, imglen, txtmask)
 
         freqs = self.posemb(pos)
         attn_probe.layout((0, imglen), imglen, combined.shape[1], fulllen)    # the padded tail isn't attended
@@ -551,13 +564,7 @@ class SingleStreamDiT(nn.Module):
             context = self.txtfusion(context, txt_attn_params_nomask, txt_attn_params)
             context = self.txtmlp(context)
             combined = torch.cat((img, context), dim=1)
-            fulllen = combined.shape[1]
-            padlen = (-fulllen) % 256
-            if padlen > 0:
-                combined = F.pad(combined, (0, 0, 0, padlen))
-                pos = F.pad(pos, (0, 0, 0, padlen))
-                txtmask = F.pad(txtmask, (0, padlen), value=False)
-            attn_params = AttentionParams.create_attention_params_from_mask(self.attn_mode, self.split_attn, imglen, txtmask)
+            combined, pos, attn_params = self._prepare_main_attention(combined, pos, imglen, txtmask)
             freqs = self.posemb(pos)
             start = 0
             if new_cache is not None:

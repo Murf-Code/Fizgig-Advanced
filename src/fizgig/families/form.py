@@ -667,9 +667,11 @@ def form(desc):
                  "product, a pet).\n\n"
                  "Save a black-and-white mask beside a picture, named after it with -masklabel added: photo.jpg -> "
                  "photo-masklabel.png. White is trained fully, grey partly, black only as much as the setting "
-                 "below. The picture itself still trains whole.\n\n"
-                 "Pictures without a mask train as normal. Masks made in OneTrainer work as they are.",
+                 "below. " + ("With Background set to All, the picture still trains whole.\n\n"
+                              if desc.key == "krea2" else "The picture itself still trains whole.\n\n")
+                 + "Pictures without a mask train as normal. Masks made in OneTrainer work as they are.",
                  link={"href": GUIDE_MASKS, "text": "How to make masks"}),
+            *by_section("training", "masks", "lora"),
             _row("MASK_FLOOR", "How much outside the mask counts", "choice",
                  "0.1 keeps a little of the background, so the LoRA still knows your subject sits in a scene. "
                  "0 ignores it completely - then a very small mask trains hard on a few spots.", launch.MASK_FLOORS),
@@ -860,6 +862,7 @@ def form(desc):
              "only works with INT8 (with Auto, only when Auto picks INT8).",
              warn="Experimental: the gradients are less exact, which may harm likeness. Compare against a run "
                   "with it off before you rely on it.") if "int8" in desc.precisions else None,
+        *by_section("training", "memory", "lora"),
         _row("COMPILE_BLOCKS", "Compile Blocks", "choice", desc.compile_hint, ["Auto", "On", "Off"])
         if desc.compiles else None,
         _row("RESUME_TRAINING", "Resume Training", "folder", "Empty for a normal run. The easy way to carry "
@@ -1871,6 +1874,17 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
     if desc.timestep_spread:                 # Timestep focus: the chosen preset's one line
         notes["TIMESTEP_SPREAD"] = spread_note(desc, values.get("TIMESTEP_SPREAD"))
     vals = _option_values(desc, values)
+    if desc.key == "krea2":
+        if not launch.masked_on(desc, {**values, "image_folder": image_folder}):
+            hidden.add("KREA2_BACKGROUND_KEPT")
+        elif kind != "standard":
+            hidden.add("KREA2_BACKGROUND_KEPT")
+        else:
+            problem = launch.background_thinning_problem(desc, {**values, "FAMILY_OPTIONS": vals})
+            if problem:
+                notes["KREA2_BACKGROUND_KEPT"] = problem
+        if kind != "standard":
+            hidden.add("KREA2_NATIVE_GQA")
     for o in desc.options:
         if o.kind == "fixed" or o.tab == "model":
             continue

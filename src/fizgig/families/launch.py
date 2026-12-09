@@ -1239,6 +1239,11 @@ def option_tokens(desc, inputs, missing=None):
     for opt in desc.options:
         if not option_applies(opt, media, vals, desc.options, finetune=ft_on(desc, inputs)):
             continue
+        if opt.key == "KREA2_BACKGROUND_KEPT" and (not masked_on(desc, inputs) or slider_on(desc, inputs)
+                                                   or edit_on(desc, inputs) or ft_on(desc, inputs)):
+            continue
+        if opt.key == "KREA2_NATIVE_GQA" and (slider_on(desc, inputs) or edit_on(desc, inputs) or ft_on(desc, inputs)):
+            continue
         cur[0] = opt
         for tok in opt.resolve(vals.get(opt.key, opt.default)):
             if tok.startswith("aux:"):
@@ -2307,6 +2312,23 @@ def masked_on(desc, st):
             and not no_photos(_s(st.get("image_folder")), subfolders_on(desc, st)))
 
 
+def background_thinning_problem(desc, inputs):
+    """Fail before data preparation when explicit thinning cannot run; All keeps every prior workflow."""
+    if (desc.key != "krea2" or not masked_on(desc, inputs) or slider_on(desc, inputs)
+            or edit_on(desc, inputs) or ft_on(desc, inputs)):
+        return ""
+    vals = inputs.get("FAMILY_OPTIONS") or {}
+    if str(vals.get("KREA2_BACKGROUND_KEPT") or "").lower() not in ("half", "quarter"):
+        return ""
+    method = next(o for o in desc.options if o.key == "KREA2_TRAINING_METHOD")
+    if (method.pick(vals.get(method.key, method.default)) != "Standard" or _s(inputs.get("BATCH_SIZE")).lower() == "auto"
+            or batch_size(desc, inputs) != 1 or str(inputs.get("NETWORK_TYPE") or "lora").lower().startswith("lokr")
+            or dop_on(desc, inputs) or multi_person_on(desc, inputs) or face_weight(desc, inputs) is not None):
+        return ("Background thinning needs Krea 2 Standard LoRA and fixed Batch Size 1, without Face Boost, "
+                "DOP or Isolation. Choose All for this run or adjust those settings.")
+    return ""
+
+
 def mask_floor(st):
     """How much outside a mask counts, from the Training tab's choice (0.1 unless it reads as a number 0-1)."""
     try:
@@ -2548,6 +2570,9 @@ def start_problems(desc, inputs):
     out += checks.run(v, blocks_swap=swap, swap_max=(max(0, desc.n_blocks - 2) if desc.swap_capacity is None else desc.swap_capacity), arch_label=desc.gui_label,
                       name_error=checks.tidy_name(v.get("LORA_NAME"))[1], numbers_checked=True)
     # a Preferences file an option asks for (H3's ref2va base, an Ostris adapter): set and on disk
+    background_problem = background_thinning_problem(desc, inputs)
+    if background_problem:
+        out.append(background_problem)
     miss = []
     option_tokens(desc, inputs, missing=miss)
     for key, opt in dict.fromkeys(miss):

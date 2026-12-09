@@ -98,6 +98,19 @@ KREA2 = FamilyDescription(
         requires="KREA2_DIRECTION_EDIT",
         hint="Leave blank for automatic discovery. Or enter comma-separated tags to test; each still must show "
              "consistent measured suppression or it is skipped.",
+    ), FamilyOption(
+        key="KREA2_NATIVE_GQA", label="Attention without padding (experimental)",
+        kind="check", tokens="krea2_native_gqa=1", default="", section="memory", mode="lora",
+        hint="Use real token lengths with native FlashAttention when supported. Upstream reported up to 0.9 GB "
+             "more VRAM; start with Compile Blocks Off to avoid recompiles for new caption lengths.",
+        summary="Attention without padding",
+    ), FamilyOption(
+        key="KREA2_BACKGROUND_KEPT", label="Background sent through the model (experimental)",
+        choices=(("All", ""), ("Half", "background_kept=0.5"), ("Quarter", "background_kept=0.25")),
+        default="All", section="masks", mode="lora",
+        hint="Keep the subject and its border every step, and sample the outside background. "
+             "With masks, Standard LoRA and fixed batch 1. May change how the subject blends into its surroundings.",
+        summary="Background: {}",
     )),
     trigger_attention=True,           # training maps' trigger-word map (an experiment)
     start_lr_bands=(("lora", 3e-5, 3e-4), ("slider", 7e-5, 6e-4)),
@@ -197,8 +210,9 @@ KREA2 = FamilyDescription(
     "card (verified under a 13.5 GB cap). INT8 + compile fits from ~22 GB free: at high resolution "
     "the checkpoint automatically moves outside the compiled region, which keeps memory at eager "
     "levels (~18 GB at 1024px, measured ~27% faster than uncompiled). Requires Triton and, on "
-    "Windows, a C++ compiler (VS Build Tools) — both located automatically. Never used with "
-    "Blocks Swap, since swapping moves weights and compiled graphs assume they stay put."),
+    "Windows, a C++ compiler (VS Build Tools). Auto still leaves compilation off when swapping. "
+    "On can compile Standard LoRA with Faster block swap when all blocks are checkpointed. "
+    "Classic swap, Global Replay and Refined INT4 stay uncompiled."),
     preview_image=True,
     preview_checkpoint_sampling=SamplingSettings(
         "Turbo checkpoint", steps=8, cfg=1.0, sampler="euler", scheduler="simple", options=(("mu", 1.15),),

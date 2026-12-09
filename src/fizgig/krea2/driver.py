@@ -11,6 +11,7 @@ trains Krea 2 the way src/fizgig/krea2/trainer.py does:
 * LoRA: every Linear in the DiT (264: the 28 blocks, the text-fusion stack, the input / timestep / output layers);
   quantisation (INT8 / NF4) covers the blocks' Linears only, as the original's fp8 / int8 / NF4 paths
 """
+import logging
 import re
 
 import numpy as np
@@ -39,6 +40,15 @@ class Krea2Driver(FamilyDriver):
     # driver run starts from the same INT8 weights as a Krea 2 run.
     int8_fp32_scales = False
 
+    def set_options(self, options):
+        from fizgig.families.thinning import parse_background_kept
+
+        super().set_options(options)
+        self._background_kept = parse_background_kept(options.get("background_kept"))
+        self._background_steps = 0
+        if self._background_kept < 1 and self.global_replay:
+            raise ValueError("Krea 2 background thinning requires Standard training, not Global or Selective Replay.")
+
     def ft_spec(self, dit):
         # the original's component windows (balanced: attention ~30% of a block, the MLP split in its three
         # matrices), text fusion trained throughout, and its measured NF4-trunk planner calibration
@@ -51,16 +61,21 @@ class Krea2Driver(FamilyDriver):
     def compile_targets(self, dit):
         return dit.blocks
 
-    def compile_blocks(self, dit, boundary="inside", blocks_to_swap=0):
-        """The shared compile, then the attention stops trimming to each sequence's own length (it would recompile
-        every block for every new length; krea2/attention.py COMPILED_BLOCKS)."""
-        super().compile_blocks(dit, boundary=boundary, blocks_to_swap=blocks_to_swap)
-        import torch
+    compile_send_only_swap = True
+
+    def compile_blocks(self, dit, boundary="inside", blocks_to_swap=0, *, stream_swap=False):
+        """Compile only an explicitly requested, verified training ring; never bypass classic swap."""
+        if stream_swap and blocks_to_swap > 0:
+            from fizgig.krea2.offloading import LoRAStreamOffloader
+            offloader = getattr(dit, "offloader", None)
+            stream_swap = (isinstance(offloader, LoRAStreamOffloader) and offloader.supports_backward
+                           and not offloader.forward_only and not self.global_replay
+                           and not getattr(dit, "_refined_int4", False))
+        compiled = super().compile_blocks(dit, boundary=boundary, blocks_to_swap=blocks_to_swap,
+                                          stream_swap=stream_swap)
         from fizgig.krea2 import attention as _attn
-        if any(isinstance(b, torch._dynamo.eval_frame.OptimizedModule)
-               or isinstance(getattr(b, "block", None), torch._dynamo.eval_frame.OptimizedModule)
-               for b in self.compile_targets(dit)):
-            _attn.COMPILED_BLOCKS = True
+        _attn.COMPILED_BLOCKS = compiled
+        return compiled
 
     def compile_plan(self, mode, total_steps, precision, blocks_to_swap, mp=0.25):
         """Krea 2's own measured rule (utils/capabilities: should_compile / compile_boundary) - its compiled-memory
@@ -200,12 +215,17 @@ class Krea2Driver(FamilyDriver):
             h, m = h[None], m[None]
         return gather_valid_text(h.to(device=device, dtype=DTYPE), m.to(device).bool())
 
-    def _forward(self, dit, noised, t, cond):
+    def _forward(self, dit, noised, t, cond, *, keep=None, gathered=None):
         """The DiT's velocity for a noised latent (B, 16, h, w) at t (B,), image tokens only."""
         from fizgig.krea2.sampling import prepare
         device = noised.device
-        txt, txtmask = self._text(cond, device)
+        txt, txtmask = self._text(cond, device) if gathered is None else gathered
         img, pos, mask = prepare(noised, txt.shape[1], dit.config.patch, txtmask)
+        if keep is not None:
+            n = img.shape[1]
+            img = img.index_select(1, keep)
+            pos = torch.cat((pos[:, :n].index_select(1, keep), pos[:, n:]), dim=1)
+            mask = torch.cat((mask[:, :n].index_select(1, keep), mask[:, n:]), dim=1)
         with torch.autocast(device_type=device.type, dtype=DTYPE):
             return dit(img=img, context=txt, t=t.to(DTYPE), pos=pos, mask=mask)
 
@@ -607,14 +627,7 @@ class Krea2Driver(FamilyDriver):
             context = dit.txtfusion(txt, txt_attn_params_nomask, txt_attn_params)
             context = dit.txtmlp(context)
             combined = torch.cat((img, context), dim=1)
-            fulllen = combined.shape[1]
-            padlen = (-fulllen) % 256
-            if padlen:
-                combined = F.pad(combined, (0, 0, 0, padlen))
-                pos = F.pad(pos, (0, 0, 0, padlen))
-                txtmask = F.pad(txtmask, (0, padlen), value=False)
-            attn_params = AttentionParams.create_attention_params_from_mask(
-                dit.attn_mode, dit.split_attn, imglen, txtmask)
+            combined, pos, attn_params = dit._prepare_main_attention(combined, pos, imglen, txtmask)
             freqs = dit.posemb(pos)
 
             for index, block in enumerate(dit.blocks):
@@ -719,7 +732,7 @@ class Krea2Driver(FamilyDriver):
             self._pending_block_local = None
 
     def loss_at(self, dit, latents, noise, t, cond, *, diff_ref=None, diff_weight=0.0, loss_mask=None, prior=None,
-                per=False):
+                per=False, keep=None, gathered=None):
         """The training loss for a given latent, noise and t - the original compute_loss's arithmetic, in the same
         dtype order. training_loss draws noise and t; tests call this directly to compare with the original. per:
         each picture's own loss, (B,) (training_loss_batch)."""
@@ -731,8 +744,13 @@ class Krea2Driver(FamilyDriver):
         t_ = t.view(-1, 1, 1, 1).to(DTYPE)
         noised = (1.0 - t_) * latent + t_ * noise
         target, _, _ = patchify_block(noise - latent, patch)
-        base = prior_base(prior, loss_mask, lambda: self._forward(dit, noised, t, cond))
-        pred = self._forward(dit, noised, t, cond)
+        if keep is not None:
+            if loss_mask is None or diff_ref is not None or diff_weight or latents.shape[0] != 1:
+                raise ValueError("Krea 2 background thinning needs a single masked, unpaired image.")
+            target = target.index_select(1, keep)
+        extra = {"keep": keep, "gathered": gathered} if keep is not None or gathered is not None else {}
+        base = prior_base(prior, loss_mask, lambda: self._forward(dit, noised, t, cond, **extra))
+        pred = self._forward(dit, noised, t, cond, **extra)
         w = None
         if diff_ref is not None and diff_weight > 0.0:
             d, _, _ = patchify_block((latent - diff_ref.to(device=latent.device, dtype=DTYPE)).abs(), patch)
@@ -745,6 +763,8 @@ class Krea2Driver(FamilyDriver):
         mw = None
         if loss_mask is not None:                                  # a token's weight: its patch's average
             mw = patchify_block(loss_mask.to(latent.device).float(), patch)[0].mean(dim=-1)
+            if keep is not None:
+                mw = mw.index_select(1, keep)
         if per:
             return picture_losses((pred.float() - target.float()).pow(2).mean(dim=-1), w, mw)
         if w is None and mw is None:
@@ -755,9 +775,12 @@ class Krea2Driver(FamilyDriver):
         return loss
 
     def training_loss(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, refs=None, diff_ref=None,
-                      diff_weight=0.0, loss_mask=None, prior=None):
+                      diff_weight=0.0, loss_mask=None, prior=None, thinning_mask=None):
         if refs:
             raise RuntimeError("Krea 2 has no edit training (its DiT takes no reference latents)")
+        thin = getattr(self, "_background_kept", 1.0) < 1 and torch.is_grad_enabled()
+        if thin and (latents.shape[0] != 1 or self.global_replay or diff_ref is not None or diff_weight):
+            raise ValueError("Krea 2 background thinning requires Standard training with one unpaired image.")
         patch = dit.config.patch
         n_tokens = (latents.shape[-2] // patch) * (latents.shape[-1] // patch)
         noise = torch.randn(latents.shape, generator=generator)
@@ -768,14 +791,44 @@ class Krea2Driver(FamilyDriver):
             loss = self._block_local_training_loss(
                 dit, latents, noise, t, cond, loss_mask=loss_mask, prior=prior)
             return loss, {"t": float(t.mean()), "block_local": True, "block_local_phase": "global_replay"}
+        thin_args = {}
+        if thin:
+            # Validation uses no_grad and remains full. An unmasked training
+            # image also stays full, even in a mixed masked/unmasked dataset.
+            keep = None
+            reason = "no loss mask"
+            if loss_mask is not None:
+                from fizgig.families.thinning import select_tokens
+
+                gathered = self._text(cond, latents.device)
+                # The training loss floor can flatten faint positive mask
+                # pixels down to the background. Use original mask coverage
+                # to select tokens, while the loss keeps its adjusted weights.
+                selection = loss_mask if thinning_mask is None else thinning_mask
+                keep, total = select_tokens(selection.to(latents.device), patch, gathered[0].shape[1],
+                                            generator, self._background_kept)
+                thin_args = {"keep": keep, "gathered": gathered}
+                reason = "mask coverage or shape rounding kept the full grid"
+                if keep is not None:
+                    reason = f"{keep.numel()}/{total} image tokens (+{gathered[0].shape[1]} text positions)"
+            self._background_steps += 1
+            if self._background_steps in (1, 10) or self._background_steps % 100 == 0:
+                logging.getLogger(__name__).info(
+                    "[masks] Krea 2 background kept %.0f%%, step %d: %s",
+                    100 * self._background_kept, self._background_steps, reason)
         loss = self.loss_at(dit, latents, noise, t, cond, diff_ref=diff_ref, diff_weight=diff_weight,
-                            loss_mask=loss_mask, prior=prior)
+                            loss_mask=loss_mask, prior=prior, **thin_args)
         return loss, {"t": float(t.mean())}
 
     def training_loss_batch(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, loss_mask=None):
         """Batch Size above 1: each picture's noise and t drawn as training_loss draws them, picture by picture, then
         one loss_at over the batch. Captions stack as encoded (512 tokens + validity mask each); _text gathers each
         one's valid tokens and pads to the batch's longest with a mask, as the shared attention expects."""
+        if getattr(self, "_background_kept", 1.0) < 1 and torch.is_grad_enabled():
+            if latents.shape[0] != 1:
+                raise ValueError("Krea 2 background thinning requires training batch size 1.")
+            loss, info = self.training_loss(dit, latents, cond, generator, min_t=min_t, max_t=max_t, loss_mask=loss_mask)
+            return loss, {**info, "per": loss.reshape(1), "ts": [info["t"]]}
         patch = dit.config.patch
         n_tokens = (latents.shape[-2] // patch) * (latents.shape[-1] // patch)
         noises, ts = [], []

@@ -42,6 +42,10 @@ jobs:
         run: |
           python -m pytest --durations=10 -q checks/test_smart_bucketing.py checks/test_balance_buckets.py checks/test_balance_integration.py
           node checks/test_bucket_modes.cjs
+      - name: Krea 2 experimental attention, swapped compile and masked thinning
+        run: >-
+          python -m pytest -q checks/test_krea2_native_gqa.py checks/test_compile_stream_swap.py
+          checks/test_krea2_background_thinning.py checks/test_krea2_performance_launch.py
       - name: CAME selection, state continuation, and memory estimates
         run: python -m pytest -q checks/test_came.py
       - name: Vimoo preview decode and low-memory retry

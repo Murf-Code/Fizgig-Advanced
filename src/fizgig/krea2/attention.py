@@ -68,6 +68,7 @@ class AttentionParams:
     seqlens: Optional[torch.Tensor] = None
     cu_seqlens: Optional[torch.Tensor] = None
     max_seqlen: Optional[int] = None
+    native_gqa_seqlen: Optional[int] = None
 
     def __post_init__(self):
         # Every sequence the same length means attention can trim to it instead of attending over
@@ -168,6 +169,33 @@ from fizgig.modules import int8_attention as _int8_attention  # noqa: E402
 logger = logging.getLogger(__name__)
 
 
+def native_gqa_available(tensor: torch.Tensor) -> bool:
+    """Conservatively target PyTorch's NVIDIA FlashAttention path, never math GQA."""
+    return (tensor.is_cuda and not _HIP and tensor.dtype in (torch.bfloat16, torch.float16)
+            and hasattr(torch.nn.attention, "sdpa_kernel")
+            and torch.backends.cuda.flash_sdp_enabled()
+            and getattr(torch.backends.cuda, "is_flash_attention_available", lambda: False)()
+            and torch.cuda.get_device_capability(tensor.device)[0] >= 8)
+
+
+def _native_flash_gqa(q, k, v, drop_rate):
+    # Flash is the only enabled backend here: even unusual shapes must never dispatch
+    # to quadratic math attention by accident. All inputs remain unexpanded.
+    try:
+        with torch.nn.attention.sdpa_kernel(torch.nn.attention.SDPBackend.FLASH_ATTENTION):
+            return torch.nn.functional.scaled_dot_product_attention(q, k, v, dropout_p=drop_rate, enable_gqa=True)
+    except RuntimeError as exc:
+        # A fused-kernel rejection is safe to retry, unlike OOMs or other CUDA failures.
+        error = str(exc).lower()
+        if "no available kernel" not in error and "no viable backend" not in error:
+            raise
+        return None
+    except TypeError as exc:
+        if "unexpected keyword argument 'enable_gqa'" not in str(exc):
+            raise
+        return None
+
+
 def attention(
     qkv_or_q: Union[torch.Tensor, list],
     k: Optional[torch.Tensor] = None,
@@ -216,6 +244,18 @@ def attention(
     # at K2 scale); the repeat is numerically identical. Revert to enable_gqa=True once PyTorch's
     # fused (flash / mem-efficient) kernels gain native GQA support. (q/k/v here are [B, L, H, D].)
     enable_gqa = q.shape[-2] != k.shape[-2]
+
+    native_len = attn_params.native_gqa_seqlen
+    if (native_len is not None and enable_gqa and attn_params.attn_mode == "torch"
+            and not attn_params.split_attn and not _int8_attention.wanted()):
+        # Prep verified an equal valid prefix across the batch. Strip it for the
+        # unmasked fused path and zero-pad only the result needed by the block.
+        native = _native_flash_gqa(q[:, :native_len].transpose(1, 2),
+                                   k[:, :native_len].transpose(1, 2),
+                                   v[:, :native_len].transpose(1, 2), drop_rate)
+        if native is not None:
+            native = native.transpose(1, 2).reshape(q.shape[0], native_len, -1)
+            return torch.nn.functional.pad(native, (0, 0, 0, q.shape[1] - native_len))
 
     # When every sequence is the same length, attend over that length instead of the padded
     # maximum. Whether that applies is decided once, in AttentionParams.__post_init__ — it needs

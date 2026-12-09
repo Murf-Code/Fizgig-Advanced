@@ -607,6 +607,12 @@ def preview(desc, values, env, busy=False, files=None, margin_gb=None, cache_epo
         problem = launch.krea2_swap_problem(values.get("BLOCKS_SWAP"))
         if problem:
             return {"unavailable": True, "reason": problem}, False
+    if desc.key == "krea2":
+        from fizgig.families import form
+        options = {**(values.get("FAMILY_OPTIONS") or {}), **form._option_values(desc, values)}
+        problem = launch.background_thinning_problem(desc, {**values, "FAMILY_OPTIONS": options})
+        if problem:
+            return {"unavailable": True, "reason": problem}, False
     req = request(desc, values, preview=True)
     if req is None:
         return {"unavailable": True, "reason": "Memory estimate requires a valid target megapixel setting and a supported training mode."}, False
@@ -712,6 +718,11 @@ def fit(desc, values, env, files=None):
     from fizgig.families import launch
     if launch.batch_size(desc, {**values, "BATCH_SIZE": launch.BATCH_SIZES[-1]}) <= 1:
         return 1
+    if desc.key == "krea2":
+        from fizgig.families import form
+        choices = {**(values.get("FAMILY_OPTIONS") or {}), **form._option_values(desc, values)}
+        if launch.background_thinning_problem(desc, {**values, "BATCH_SIZE": "2", "FAMILY_OPTIONS": choices}):
+            return 1
     if launch.ft_on(desc, values):
         return _ft_fit(desc, values, env, files)
     if not (desc.train_memory or desc.own_plan):     # no figures to fit a batch by
