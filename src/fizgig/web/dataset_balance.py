@@ -7,6 +7,10 @@ from __future__ import annotations
 
 from collections import Counter
 import hashlib
+import base64
+import io
+import random
+import tempfile
 import importlib.util
 import json
 from pathlib import Path
@@ -77,9 +81,9 @@ def _json(p, obj):
     return _write(p, (json.dumps(obj, ensure_ascii=False, allow_nan=False, indent=2) + "\n").encode("utf-8"))
 
 
-def _augment_module(repo):
-    path = Path(repo) / "scripts" / "research" / "tcr" / "augment.py"
-    spec = importlib.util.spec_from_file_location("_fizgig_balance_augment", path)
+def _augment_module(repo, name="augment"):
+    path = Path(repo) / "scripts" / "research" / "tcr" / (name+".py")
+    spec = importlib.util.spec_from_file_location("_fizgig_balance_"+name, path)
     if spec is None or spec.loader is None:
         raise RuntimeError("Dataset Balance augmentation module is missing")
     mod = importlib.util.module_from_spec(spec)
@@ -222,7 +226,148 @@ def _validate(records, opts, plan, legacy, pool):
     return entries
 
 
-def prepare(recipe, repo_dir):
+def _operations(opts):
+    mode = opts["mode"]
+    if mode not in ("control", "photometric", "combined"):
+        raise ValueError("Unsupported Dataset Balance preparation mode")
+    photo = opts.get("photometric", {})
+    geo = opts.get("geometry", {})
+    flags = {k: photo.get(k,False) for k in ("exposure","contrast")}
+    flags.update({k: geo.get(k,False) for k in ("crop","rotation","jitter")})
+    flags["flip"] = opts.get("flip",False)
+    if any(type(v) is not bool for v in flags.values()):
+        raise ValueError("Invalid augmentation selection")
+    if mode == "control" and any(flags.values()):
+        raise ValueError("Control mode cannot augment")
+    if mode == "photometric" and (not (flags["exposure"] or flags["contrast"]) or
+                                   any(flags[k] for k in ("crop","rotation","jitter","flip"))):
+        raise ValueError("Invalid photometric selection")
+    if mode == "combined" and not any(flags.values()):
+        raise ValueError("Select at least one augmentation")
+    return flags
+
+
+class _Transform:
+    """One deterministic candidate pipeline; identical for Preview and Apply.
+
+    A refused transform leaves the previous valid image/mask pair intact and is
+    counted explicitly. Never substitute an unreviewed operation.
+    """
+    def __init__(self, repo, opts):
+        self.repo = repo
+        self.flags = _operations(opts)
+        self.aug = _augment_module(repo) if any(self.flags.values()) else None
+        self.detector = None
+        self.detector_identity = None
+        self.detector_error = None
+
+    def _ocr(self):
+        if self.detector is None and self.detector_error is None:
+            try:
+                from fizgig.user_data import user_file
+                mod = _augment_module(self.repo,"text_detector")
+                self.detector = mod.TextDetector(mod.ensure_model(user_file("models/tcr-ppocr-v5-mobile.onnx")))
+                self.detector_identity = mod.MODEL_SHA, mod.RECIPE
+            except Exception as e:
+                self.detector_error = "Text detector unavailable: " + str(e)
+        return self.detector
+
+    def candidate(self, source, mask, row, index, seed, work):
+        current, cmask = source, mask
+        applied, skipped, details = [], [], {}
+        flags = self.flags
+        geometry = [k for k in ("crop","rotation","jitter") if flags[k]]
+        if geometry:
+            # Rotation/jitter necessarily crop valid content. The UI states
+            # this explicitly; approval covers the protected central region.
+            if row.get("centerSafe") is not True:
+                skipped.extend((k,"Protected central region not reviewed") for k in geometry)
+            else:
+                operations = list(dict.fromkeys(["crop", *geometry]))
+                approval = {"imageSha256":_sha(_stable(source)),
+                            "maskSha256":_sha(_stable(mask)) if mask else None,
+                            "regions":[[.12,.12,.88,.88]],"operations":operations}
+                target, target_mask = work/"geometry.png", work/"geometry-mask.png" if mask else None
+                try:
+                    info = self.aug.geometric(source,target,index,seed,approval,mask,target_mask)
+                    current,cmask = target,target_mask
+                    applied.extend(operations)
+                    details["geometry"] = info
+                except ValueError as e:
+                    skipped.extend((k,str(e)) for k in geometry)
+        if flags["flip"]:
+            if random.Random((int(seed)<<32)^int(index)^0xF11F).random() >= .5:
+                skipped.append(("flip","Random draw: no flip"))
+            elif row.get("mirrorSafe") is not True:
+                skipped.append(("flip","Text-free and mirror-safe content not reviewed"))
+            elif any(re.search(r"\b(text|signature|watermark|logo|lettering|left|right|asymmetr\w*|writing|speech bubble)\b",_norm(t)) for t in row["tags"]):
+                skipped.append(("flip","Caption indicates text or asymmetry"))
+            elif self._ocr() is None:
+                skipped.append(("flip",self.detector_error))
+            else:
+                original_record = self.detector.scan(source)
+                if (original_record.get("status")!="clear" or original_record.get("regions") or
+                        original_record.get("imageSha256") != _sha(_stable(source)) or
+                        (original_record.get("modelSha256"),original_record.get("recipe")) != self.detector_identity):
+                    skipped.append(("flip","Text detected, uncertain or unavailable"))
+                else:
+                    approval={"imageSha256":_sha(_stable(current)),
+                              "maskSha256":_sha(_stable(cmask)) if cmask else None,
+                              "textFreeReviewed":True,"mirrorSafeReviewed":True}
+                    target,target_mask=work/"flip.png",work/"flip-mask.png" if cmask else None
+                    try:
+                        info=self.aug.reviewed_flip(current,target,approval,self.detector,cmask,target_mask,
+                                                    evidence_identity=self.detector_identity)
+                        current,cmask=target,target_mask
+                        applied.append("flip")
+                        details["flip"]=info
+                    except ValueError as e:
+                        skipped.append(("flip",str(e)))
+        photo=[k for k in ("exposure","contrast") if flags[k]]
+        if photo:
+            if row.get("photometricApproved") is not True:
+                skipped.extend((k,"Photometric repeat not approved") for k in photo)
+            else:
+                target=work/"photo.png"
+                try:
+                    info=self.aug.augment(current,target,index,seed,exposure=flags["exposure"],
+                                          contrast_enabled=flags["contrast"])
+                    current=target
+                    applied.extend(photo)
+                    details["photometric"]=info
+                except ValueError as e:
+                    skipped.extend((k,str(e)) for k in photo)
+        return current,cmask,{"mode":"combined" if applied else "control","flip":"flip" in applied,
+                             "applied":applied,"skipped":[{"operation":k,"reason":v} for k,v in skipped],
+                             **details}
+
+
+def _proof(name, source, mask, candidate, candidate_mask, outcome):
+    return {"source":name,"sourceSha256":_sha(_stable(source)),
+            "sourceMaskSha256":_sha(_stable(mask)) if mask else None,
+            "imageSha256":_sha(_stable(candidate)),
+            "maskSha256":_sha(_stable(candidate_mask)) if candidate_mask else None,
+            "applied":outcome["applied"],"skipped":[r["operation"] for r in outcome["skipped"]]}
+
+
+def _proof_digest(proofs):
+    return _sha(json.dumps(proofs,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode("utf-8"))
+
+
+def _thumb(path):
+    from PIL import Image, ImageOps
+    with Image.open(path) as im:
+        im=ImageOps.exif_transpose(im)
+        if "A" in im.mode or "transparency" in im.info:
+            bg=Image.new("RGBA",im.size,"white");bg.alpha_composite(im.convert("RGBA"));im=bg.convert("RGB")
+        else:
+            im=im.convert("RGB")
+        im.thumbnail((360,360))
+        out=io.BytesIO();im.save(out,format="JPEG",quality=82)
+    return "data:image/jpeg;base64,"+base64.b64encode(out.getvalue()).decode("ascii")
+
+
+def _request(recipe):
     if not isinstance(recipe, dict) or recipe.get("schema") != "tcr-workbench-recipe-v2":
         raise ValueError("Invalid native Dataset Balance recipe")
     raw = recipe.get("sourceFolder")
@@ -231,27 +376,63 @@ def prepare(recipe, repo_dir):
     source = Path(raw).resolve(strict=True)
     if not source.is_dir() or source == source.parent:
         raise ValueError("Choose a non-root dataset folder")
-    opts = recipe["options"]
-    mode = opts["mode"]
-    if mode not in ("control", "photometric"):
-        raise ValueError("Unsupported Dataset Balance preparation mode")
-    photo = opts.get("photometric", {})
-    if mode == "photometric" and (any(type(photo.get(k)) is not bool for k in ("exposure","contrast")) or
-                                    not (photo["exposure"] or photo["contrast"])):
-        raise ValueError("Select at least one photometric operation")
+    opts=recipe["options"]
+    _operations(opts)
+    records=_inventory(source,recipe["input"]["images"])
+    plan,legacy,pool=(recipe[k] for k in ("plan","legacy","schedule"))
+    entries=_validate(records,opts,plan,legacy,pool)
+    return source,opts,records,plan,legacy,pool,entries
+
+
+def preview_augmentation(recipe, repo_dir):
+    if not _lock.acquire(blocking=False):
+        raise RuntimeError("Dataset Balance preparation is already running")
+    try:
+        source,opts,records,plan,legacy,pool,entries=_request(recipe)
+        transform=_Transform(repo_dir,opts)
+        proofs,examples,applied,skipped=[],[],Counter(),Counter()
+        reasons=Counter()
+        for i,a in enumerate(plan["additions"],1):
+            name,r=a["source"],records[a["source"]]
+            with tempfile.TemporaryDirectory(prefix="fizgig-balance-preview-") as tmp:
+                work=Path(tmp)
+                original=work/("source"+Path(name).suffix.lower())
+                _write(original,_stable(r["image"]))
+                mask=work/"source-mask.png" if r["mask"] else None
+                if mask:
+                    _write(mask,_stable(r["mask"]))
+                candidate,cmask,outcome=transform.candidate(original,mask,r["row"],i-1,pool["seed"],work)
+                proofs.append(_proof(name,original,mask,candidate,cmask,outcome))
+                applied.update(outcome["applied"])
+                skipped.update(v["operation"] for v in outcome["skipped"])
+                reasons.update(v["reason"] for v in outcome["skipped"])
+                if len(examples)<6:
+                    examples.append({"source":name,"before":_thumb(original),"after":_thumb(candidate),
+                                     "applied":outcome["applied"],"skipped":outcome["skipped"]})
+        return {"ok":True,"digest":_proof_digest(proofs),"examples":examples,
+                "applied":dict(applied),"skipped":dict(skipped),"reasons":dict(reasons)}
+    finally:
+        _lock.release()
+
+
+def prepare(recipe, repo_dir):
     if not _lock.acquire(blocking=False):
         raise RuntimeError("Dataset Balance preparation is already running")
     dest = None
     try:
-        records = _inventory(source, recipe["input"]["images"])
-        plan, legacy, pool = (recipe[k] for k in ("plan", "legacy", "schedule"))
-        entries = _validate(records, opts, plan, legacy, pool)
-        augment = _augment_module(repo_dir) if mode == "photometric" else None
-        dest = source.parent / ("balanced-" + uuid.uuid4().hex)
-        dest.mkdir()
+        source,opts,records,plan,legacy,pool,entries=_request(recipe)
+        mode=opts["mode"]
+        transform=_Transform(repo_dir,opts)
+        # Preview must correspond byte-for-byte to what is applied. No
+        # command line, no trust in a stale source thumbnail.
+        if any(transform.flags.values()) and not isinstance(recipe.get("previewDigest"),str):
+            raise ValueError("Preview image augmentation before Apply")
+        proposed=source.parent / ("balanced-" + uuid.uuid4().hex)
+        proposed.mkdir()
+        dest=proposed
         train, held, meta = (dest / n for n in ("train", "holdout", "tcr"))
         train.mkdir(); meta.mkdir()
-        originals, variants = [], []
+        originals, variants, proofs = [], [], []
         for name,r in records.items():
             if r["split"] == "excluded":
                 continue
@@ -273,24 +454,21 @@ def prepare(recipe, repo_dir):
             base = "__"+ident
             if any(Path(n).stem.lower()==base.lower() for n in records):
                 raise ValueError("Derived name collides with source")
-            image = base + (Path(name).suffix.lower() if mode=="control" else ".png")
-            caption = base+".txt"
-            mask = base+"-masklabel.png" if r["mask"] else None
-            src, dst = train/name, train/image
-            if mode == "photometric":
-                if r["row"].get("photometricApproved") is not True:
-                    raise ValueError("Photometric repeat was not approved")
-                outcome = augment.augment(src,dst,i-1,pool["seed"],exposure=photo["exposure"],
-                                          contrast_enabled=photo["contrast"])
-            else:
-                _write(dst,_stable(src))
-                outcome = {"mode":"control","flip":False}
-            v=dict(id=ident,source=name,target=a["target"],image=image,caption=caption,mask=mask,
-                   augmentation=outcome,imageSha256=_sha(_stable(dst)),
-                   captionSha256=_write(train/caption,(entries[f"derived:{i:06d}"]["variants"][0]["caption"]+"\n").encode("utf-8")))
-            if mask:
-                v["maskSha256"] = _write(train/mask,_stable(train/_mask(name)))
+            caption=base+".txt"
+            mask=base+"-masklabel.png" if r["mask"] else None
+            src,smask=train/name,train/_mask(name) if mask else None
+            with tempfile.TemporaryDirectory(prefix="candidate-",dir=dest) as tmp:
+                candidate,cmask,outcome=transform.candidate(src,smask,r["row"],i-1,pool["seed"],Path(tmp))
+                proofs.append(_proof(name,src,smask,candidate,cmask,outcome))
+                image=base+candidate.suffix.lower()
+                v=dict(id=ident,source=name,target=a["target"],image=image,caption=caption,mask=mask,
+                       augmentation=outcome,imageSha256=_write(train/image,_stable(candidate)),
+                       captionSha256=_write(train/caption,(entries[f"derived:{i:06d}"]["variants"][0]["caption"]+"\n").encode("utf-8")))
+                if mask:
+                    v["maskSha256"]=_write(train/mask,_stable(cmask))
             variants.append(v)
+        if any(transform.flags.values()) and _proof_digest(proofs)!=recipe["previewDigest"]:
+            raise ValueError("Augmentation preview changed; preview again before applying")
         manifest=dict(schema="tcr-prepared-v1",mode=mode,automaticProtection=False,augmentationReview=None,
                       unifiedPool="unified-pool.json",baseline=plan["baseline"],
                       holdout=sum(r["split"]=="holdout" for r in originals),added=len(variants),

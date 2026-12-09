@@ -5220,10 +5220,11 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, OSError) as e:
                 return self.json({"error": str(e)}, 400)
         b = self._body()
-        if path == "/api/dataset_balance/prepare":
+        if path in ("/api/dataset_balance/prepare","/api/dataset_balance/preview_augmentation"):
             from fizgig.web import dataset_balance
             try:
-                return self.json(dataset_balance.prepare(b, BASE_DIR))
+                action = dataset_balance.prepare if path.endswith("/prepare") else dataset_balance.preview_augmentation
+                return self.json(action(b, BASE_DIR))
             except (ValueError, OSError, RuntimeError, KeyError, TypeError, IndexError) as e:
                 return self.json({"error": str(e)}, 400)
         if path == "/api/captions/scan_cancel":

@@ -162,14 +162,17 @@ def geometric(source, target, index, seed, approval, mask_source=None, mask_targ
 
 
 
-def reviewed_flip(source,target,approval,detector,mask_source=None,mask_target=None):
+def reviewed_flip(source,target,approval,detector,mask_source=None,mask_target=None,*,evidence_identity=None):
     """No automatic flip based on a negative detector alone."""
     if not isinstance(approval,dict) or approval.get("imageSha256")!=file_hash(source):
         raise ValueError("Missing or stale flip review")
     if approval.get("textFreeReviewed") is not True or approval.get("mirrorSafeReviewed") is not True:
         raise ValueError("Flip requires explicit text-free and mirror-safe review")
     record=detector.scan(source)
-    from text_detector import MODEL_SHA, RECIPE
+    if evidence_identity is None:
+        from text_detector import MODEL_SHA, RECIPE
+    else:
+        MODEL_SHA, RECIPE = evidence_identity
     if (record.get("status")!="clear" or record.get("regions")!=[]
         or record.get("modelSha256")!=MODEL_SHA or record.get("recipe")!=RECIPE
         or record.get("imageSha256")!=file_hash(source)):
