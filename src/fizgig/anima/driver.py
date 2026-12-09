@@ -209,9 +209,46 @@ class AnimaDriver(FrozenBlockStreamDriver, FamilyDriver):
         mask = torch.zeros(x.shape[0], 1, x.shape[-2], x.shape[-1], device=x.device, dtype=DTYPE)
         return dit.forward_mini_train_dit(x.to(DTYPE), t.to(x.device, DTYPE)[:, None], ctx, padding_mask=mask)
 
+    @staticmethod
+    def _rows(x, p):
+        """One still in the original patch/latent order used by unpatchify."""
+        _, c, _, h, w = x.shape
+        return x[0, :, 0].reshape(c, h // p, p, w // p, p).permute(1, 3, 2, 4, 0).reshape(-1, p * p, c)
+
+    def _kept_loss(self, dit, xt, target, t, cond, loss_mask, selection, prior, frac, generator):
+        from fizgig.families.thinning import select_tokens
+        import logging
+        p = dit.patch_spatial
+        keep, total = select_tokens(selection.to(xt.device), p, 0, generator, frac)
+        steps = self._background_steps = getattr(self, "_background_steps", 0) + 1
+        if steps in (1, 10) or steps % 100 == 0:
+            logging.getLogger(__name__).info("[masks] Anima background kept %.0f%%, step %d: %d/%d image tokens",
+                frac * 100, steps, total if keep is None else keep.numel(), total)
+        if keep is None:
+            return None
+        tgt = self._rows(target, p).index_select(0, keep)
+        w = self._rows(loss_mask.float().to(xt.device)[:, :, None], p).index_select(0, keep)[..., 0].reshape(1, -1)
+        pad = torch.zeros(1, 1, xt.shape[-2], xt.shape[-1], device=xt.device, dtype=DTYPE)
+        def run():
+            ctx = self._context(dit, cond, xt.device)
+            rows = dit.forward_mini_train_dit(xt.to(DTYPE), t.to(xt.device, DTYPE)[:, None], ctx,
+                                              padding_mask=pad, token_keep=keep)
+            return rows.float().reshape_as(tgt)
+        base = prior_base(prior, loss_mask, run)
+        pred = run()
+        loss = weighted_loss((pred - tgt).square().mean(-1).reshape(1, -1), w)
+        if base is not None:
+            loss = with_prior(loss, prior, base, (pred - base).square().mean(-1).reshape(1, -1), w)
+        return loss, {"t": float(t.mean())}
+
     # ---- training -------------------------------------------------------------------------------
     def training_loss(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, refs=None, diff_ref=None,
-                      diff_weight=0.0, loss_mask=None, prior=None):
+                      diff_weight=0.0, loss_mask=None, prior=None, thinning_mask=None):
+        from fizgig.families.thinning import parse_background_kept
+        frac = parse_background_kept(getattr(self, "options", {}).get("background_kept"))
+        thin = frac < 1 and torch.is_grad_enabled()
+        if thin and (latents.shape[0] != 1 or refs or diff_ref is not None or diff_weight):
+            raise ValueError("Anima background thinning requires one unpaired training image.")
         x0 = latents.float()
         if x0.dim() == 4:
             x0 = x0.unsqueeze(2)                                                    # (B, 16, 1, h, w)
@@ -221,6 +258,13 @@ class AnimaDriver(FrozenBlockStreamDriver, FamilyDriver):
         noise = torch.randn(x0.shape, generator=generator).to(x0.device)
         tb = t.view(-1, 1, 1, 1, 1)
         xt = (1 - tb) * x0 + tb * noise
+        if thin and loss_mask is not None:
+            if x0.shape[2] != 1:
+                raise ValueError("Anima background thinning requires a still image.")
+            selection = loss_mask if thinning_mask is None else thinning_mask
+            result = self._kept_loss(dit, xt, noise - x0, t, cond, loss_mask, selection, prior, frac, generator)
+            if result is not None:
+                return result
         base = prior_base(prior, loss_mask, lambda: self._velocity(dit, xt, t, cond))
         pred = self._velocity(dit, xt, t, cond).float()
         w = None
@@ -250,6 +294,13 @@ class AnimaDriver(FrozenBlockStreamDriver, FamilyDriver):
     def training_loss_batch(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, loss_mask=None):
         """Batch Size above 1: each picture's t and noise drawn as training_loss draws them, picture by picture, its
         context made alone, one DiT call for them all; the MSE (and a mask's per-picture weights) is their mean."""
+        from fizgig.families.thinning import parse_background_kept
+        if parse_background_kept(getattr(self, "options", {}).get("background_kept")) < 1 and torch.is_grad_enabled():
+            if latents.shape[0] != 1:
+                raise ValueError("Anima background thinning requires training batch size 1.")
+            loss, info = self.training_loss(dit, latents, cond["items"][0], generator,
+                                           min_t=min_t, max_t=max_t, loss_mask=loss_mask)
+            return loss, {**info, "per": loss.reshape(1), "ts": [info["t"]]}
         x0 = latents.float()
         if x0.dim() == 4:
             x0 = x0.unsqueeze(2)                                                    # (B, 16, 1, h, w)
