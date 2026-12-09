@@ -86,7 +86,17 @@ def profile(family, run, result, mp, batch, hw):
             "mp": round(float(mp), 4), "batch": int(batch),
             "clip": [int(video["latent_frames"]), round(float(video["spatial_mp"]), 4)] if video else None}
     if still:
-        recipe.update(still_lora=True, alpha=run.get("network_alpha"),
+        # Form values are strings, whereas the training CLI uses numbers.
+        # Normalize only fields whose numerical meaning is known; do not
+        # merge distinct optimizer recipes or resolved runtime layouts.
+        try:
+            alpha = float(run.get("network_alpha"))
+            ema = float(run.get("ema_decay") or 0.)
+            if not math.isfinite(alpha) or not math.isfinite(ema):
+                return None
+        except (ValueError, TypeError, OverflowError):
+            return None
+        recipe.update(still_lora=True, alpha=alpha, ema=ema,
                       auto_reclaim=bool(run.get("auto_reclaim")),
                       previews=bool(run.get("previews")),
                       preview_mp=round(float(run.get("preview_mp") or 0.), 6))
