@@ -41,6 +41,44 @@ export function planTCR(input, options = {}) {
     posts.get(t).add(r.id);groups.get(t).add(r.group);
   }
   const count=t=>posts.get(t)?.size??0,prevalence=t=>n?count(t)/n:0;
+  if(options.budgetMode==="max-tag"){
+    if(!Array.isArray(options.targetTags))throw Error("Explicit boost targets required");
+    const targets=new Set(options.targetTags.map(norm));
+    const maximumBudget=[...posts.values()].reduce((m,s)=>Math.max(m,s.size),0);
+    const requested=Math.floor(maximumBudget*strength/100);
+    const candidates=rows.filter(r=>r.eligible&&r.keys.some(t=>targets.has(t)));
+    const byGroup=new Map();
+    for(const r of candidates){
+      if(!byGroup.has(r.group))byGroup.set(r.group,[]);
+      byGroup.get(r.group).push(r);
+    }
+    const buckets=[...byGroup].sort(([a],[b])=>cmp(a,b));
+    const additions=[],explicit=new Map(),visual=new Map(),sourceCounts=new Map();
+    const inc=(map,k)=>map.set(k,(map.get(k)??0)+1);
+    const referenceTag=[...posts].filter(([,v])=>v.size===maximumBudget).map(([t])=>t).sort(cmp)[0]??null;
+    if(buckets.length)for(let i=0;i<requested;i++){
+      const [group,images]=buckets[i%buckets.length];
+      const r=images[Math.floor(i/buckets.length)%images.length];
+      const target=r.keys.filter(t=>targets.has(t)).sort((a,b)=>(explicit.get(a)??0)-(explicit.get(b)??0)||cmp(a,b))[0];
+      const keys=r.keys.filter(t=>!r.optional.has(t)||targets.has(t));
+      additions.push({source:r.id,group,target,caption:keys.map(t=>r.labels.get(t)).join(", "),tags:keys,visualProxyTags:r.keys,context:null,contextPrevalence:prevalence(target),augmentation:{status:"not-qualified",flip:false,materialized:false}});
+      for(const t of keys)inc(explicit,t);
+      for(const t of r.keys)inc(visual,t);
+      inc(sourceCounts,group);
+    }
+    const tags=[...posts].sort(([a],[b])=>cmp(a,b)).map(([tag,ids])=>({
+      tag,baseline:ids.size,distinctGroups:groups.get(tag).size,cap:requested,
+      captionAdded:explicit.get(tag)??0,visualProxyAdded:visual.get(tag)??0,
+      beforeFraction:prevalence(tag),afterCaptionFraction:(ids.size+(explicit.get(tag)??0))/(n+additions.length),
+      afterVisualProxyFraction:(ids.size+(visual.get(tag)??0))/(n+additions.length)
+    }));
+    return {schema:"tcr-pretraining-plan-v1",mode:"plan-only",options:{strength,budgetMode:"max-tag"},
+      baseline:n,maximumBudget,referenceTag,requested,allocated:additions.length,unused:requested-additions.length,
+      candidateCount:candidates.length,eligibleSources:candidates.length,targets:[...targets].sort(cmp),additions,tags,conjunctions:[],
+      sourceCounts:[...sourceCounts].sort(([a],[b])=>cmp(a,b)),
+      diagnostics:{reason:!targets.size?"No boost tags selected":!candidates.length?"No eligible sources contain selected boost tags":null},
+      limitations:["Shared additional-image budget equals the highest original tag count at 100% strength.","Only selected or reviewed optional tags can be omitted; other co-occurring concepts may gain exposure.","Counts are not learned model strength."]};
+  }
   // SCUMBLE: log-domain geometric/arithmetic mean ratio of imbalance ratios.
   // The adjusted diagnostic uses distinct source groups and excludes ubiquitous tags;
   // it is deliberately not the published raw SCUMBLE metric.

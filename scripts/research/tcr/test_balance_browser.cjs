@@ -29,6 +29,7 @@ const server=http.createServer((req,res)=>{if(req.url==="/"){res.setHeader("Cont
   await live.locator(".balance-stack-row[data-tag=feral]").waitFor();
   assert.ok(await live.locator(".balance-stack-row[data-tag=feral] .balance-stack-added").isVisible());
   assert.match(await live.locator(".balance-exposure-totals").innerText(),/Additional image workload/);
+  assert.match(await live.locator(".balance-exposure-totals").innerText(),/Additional repeats[\s\S]*300 \/ 300/);
   await live.getByRole("slider",{name:"Repetition Strength",exact:true}).focus();
   await page.keyboard.press("Home");
   await page.waitForFunction(()=>document.querySelector(".balance-config-panel .balance-exposure-totals")?.textContent.includes("+0%")&&!document.querySelector(".balance-live-graph").classList.contains("balance-graph-pending"));
@@ -47,7 +48,7 @@ const server=http.createServer((req,res)=>{if(req.url==="/"){res.setHeader("Cont
   assert.equal(await dialog.getByRole("combobox",{name:"Preview epoch"}).inputValue(),"2");
   await dialog.getByRole("slider",{name:"Repetition Strength preview"}).focus();
   await page.keyboard.press("Home");
-  await page.waitForFunction(()=>document.querySelector(".balance-exposure-panel:not(.balance-config-panel) .balance-preview-slider output")?.textContent==="0%"&&!Array.from(document.querySelectorAll(".balance-footer button")).find(b=>b.textContent==="Apply").disabled);
+  await page.waitForFunction(()=>document.querySelector(".balance-exposure-panel:not(.balance-config-panel) .balance-preview-slider output")?.textContent.startsWith("0%")&&!Array.from(document.querySelectorAll(".balance-footer button")).find(b=>b.textContent==="Apply").disabled);
   assert.match(await preview.locator(".balance-exposure-totals").innerText(),/300[\s\S]*\+0%/);
   // The real preview UI must request only one sample initially and only
   // request another after a click. CPU integration tests cover actual image transforms.

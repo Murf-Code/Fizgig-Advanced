@@ -71,7 +71,7 @@ const CaptionBalance=(()=>{
     if(active?.key===key){active.invalidate();active.chips();}
   }
   function options(s){
-    return {plan:{strength:s.rep,targetTags:[...s.marks].filter(([,v])=>v==="boost").map(([t])=>t)},
+    return {plan:{strength:s.rep,budgetMode:"max-tag",targetTags:[...s.marks].filter(([,v])=>v==="boost").map(([t])=>t)},
       suppression:{strength:s.sup,tags:[...s.marks].filter(([,v])=>v==="suppress").map(([t])=>t),scope:"prepared-all",epochs:s.epochs,maxVariants:s.slots,reserveEmpty:false},
       mode:(s.crop||s.rotation||s.jitter||s.flip)?"combined":(s.exposure||s.contrast)?"photometric":"control",photometric:{exposure:!!s.exposure,contrast:!!s.contrast},geometry:{crop:!!s.crop,rotation:!!s.rotation,jitter:!!s.jitter},flip:!!s.flip,epochs:s.epochs};
   }
@@ -213,8 +213,10 @@ const CaptionBalance=(()=>{
       }
     }
     const vocabulary=()=>new Set(c.items().flatMap(it=>c.tags(it).map(norm)));
+    const repeatOutputs=[];
     function slider(label,prop){
       const val=e("output",{text:s[prop]+"%"});
+      if(prop==="rep")repeatOutputs.push(val);
       const r=e("input",{type:"range",min:"0",max:"100",value:String(s[prop]),"aria-label":label});
       r.addEventListener("input",()=>{s[prop]=Number(r.value);val.textContent=r.value+"%";invalidate();});
       return e("div",{class:"balance-slider balance-preview-slider"},e("div",{class:"balance-line"},e("strong",{text:label}),val),r,e("div",{class:"balance-scale-axis"},e("span",{text:"Off"}),e("span",{text:"Moderate"}),e("span",{text:"Maximum"})));
@@ -249,7 +251,8 @@ const CaptionBalance=(()=>{
     }
     function drawTotals(host,plan){
       const pct=plan.baseline?100*plan.allocated/plan.baseline:0;
-      host.replaceChildren(metric("Training exposures per epoch",fmt(plan.baseline+plan.allocated)),metric("Additional image workload","+"+pct.toFixed(1).replace(/\.0$/,"")+"%"));
+      host.replaceChildren(metric("Training exposures per epoch",fmt(plan.baseline+plan.allocated)),metric("Additional image workload","+"+pct.toFixed(1).replace(/\.0$/,"")+"%"),metric("Additional repeats",fmt(plan.allocated)+" / "+fmt(plan.maximumBudget)),metric("Requested repeats",fmt(plan.requested)));
+      for(const val of repeatOutputs)val.textContent=s.rep+"% · "+fmt(plan.allocated)+" repeats";
     }
     function cancelLive(){
       liveSerial++;clearTimeout(liveTimer);liveTimer=null;liveWorker?.terminate();liveWorker=null;
@@ -277,7 +280,7 @@ const CaptionBalance=(()=>{
             if(!c.valid()||signature!==c.signature())return fail("Dataset changed. Reopen Dataset Balance.");
             drawExposure(liveGraph,exposureView(data.plan,data.schedule,opts,1));drawTotals(liveTotals,data.plan);
             liveGraph.classList.remove("balance-graph-pending");
-            liveNote.textContent="Epoch 1 · "+fmt(data.plan.allocated)+" added repeats · "+fmt(data.plan.unused)+" unused repeat budget. Preview Changes shows caption examples and actual augmentations.";
+            liveNote.textContent="Maximum: "+fmt(data.plan.maximumBudget)+" repeats"+(data.plan.referenceTag?" ("+data.plan.referenceTag+")":"")+". "+(data.plan.diagnostics?.reason||"")+" Preview Changes shows caption examples and actual augmentations.";
           };
           current.postMessage({input,options:opts});
         }catch(err){liveGraph.replaceChildren();liveTotals.replaceChildren();liveGraph.classList.remove("balance-graph-pending");liveNote.textContent=err.message;}
@@ -413,7 +416,7 @@ const CaptionBalance=(()=>{
           const pct=plan.baseline?100*plan.allocated/plan.baseline:0;
           const metric=(label,value)=>e("div",{},e("span",{class:"balance-muted",text:label}),e("strong",{text:value}));
           function strengthControl(label,prop){
-            const value=e("output",{text:s[prop]+"%"});
+            const value=e("output",{text:s[prop]+(prop==="rep"?"% · "+fmt(plan.allocated)+" repeats":"%")});
             const r=e("input",{type:"range",min:"0",max:"100",value:String(s[prop]),"aria-label":label+" preview"});
             r.addEventListener("input",()=>{value.textContent=r.value+"%";prepareBtn.disabled=true;result=null;});
             r.addEventListener("change",()=>{
@@ -433,8 +436,8 @@ const CaptionBalance=(()=>{
               e("span",{},e("i",{class:"original"}),"Original exposure"),e("span",{},e("i",{class:"added"}),"Targeted repeats"),
               e("span",{},e("i",{class:"omitted"}),"Suppressed occurrences")),
             e("div",{class:"balance-chart-divider"}),
-            e("div",{class:"balance-exposure-totals"},metric("Training exposures per epoch",fmt(total)),metric("Additional image workload","+"+pct.toFixed(1).replace(/\.0$/,"")+"%")),
-            e("p",{class:"balance-muted",text:fmt(plan.baseline)+" originals · "+fmt(plan.allocated)+" repeats · "+fmt(slots)+" caption slots · "+fmt(plan.unused)+" unused repeat budget. Counts are planned, not learned strength."}));
+            e("div",{class:"balance-exposure-totals"},metric("Training exposures per epoch",fmt(total)),metric("Additional image workload","+"+pct.toFixed(1).replace(/\.0$/,"")+"%"),metric("Additional repeats",fmt(plan.allocated)+" / "+fmt(plan.maximumBudget)),metric("Requested repeats",fmt(plan.requested))),
+            e("p",{class:"balance-muted",text:fmt(plan.baseline)+" originals · "+fmt(plan.allocated)+" repeats · "+fmt(slots)+" caption slots · "+fmt(plan.unused)+" unused repeats · maximum based on "+(plan.referenceTag||"highest tag count")+". Counts are planned, not learned strength."}));
           const tagChips=(caption,baseTags=null)=>{
             const container=e("div",{class:"balance-caption-tags"}),tags=captionTags(caption),present=new Set(tags.map(norm));
             for(const t of tags){const k=norm(t);container.append(e("span",{class:"balance-caption-tag"+(selectedBoost.has(k)?" boost":selectedSuppress.has(k)?" suppress":""),text:t}));}

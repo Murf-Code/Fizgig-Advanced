@@ -31,7 +31,7 @@ with tempfile.TemporaryDirectory(prefix="balance test ") as tmp:
     before = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in source.iterdir()}
     body = {"schema": "tcr-workbench-recipe-v2", "sourceFolder": str(source),
             "input": {"images": rows}, "options": {"mode": "control", "epochs": 3,
-            "plan": {"strength": 100, "targetTags": ["rare"]},
+            "plan": {"strength": 100, "targetTags": ["rare"], "budgetMode": "max-tag"},
             "suppression": {"strength": 30, "tags": ["background"], "scope": "prepared-all",
                             "maxVariants": 4, "reserveEmpty": False}}}
     # Node is used ONLY in CI to simulate the browser worker.
@@ -49,7 +49,7 @@ console.log(JSON.stringify({plan,schedule,legacy}));"""
     with patch("subprocess.Popen", side_effect=AssertionError("No runtime subprocess permitted")):
         result = prepare(body, repo)
     assert result["ok"] and result["baseline"] == 20 and result["epochs"] == 3
-    assert result["added"] > 0
+    assert result["added"] == 20
     prepared = Path(result["root"])
     assert prepared.parent == source.parent and prepared != source
     assert Path(result["train"]) == prepared / "train"

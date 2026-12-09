@@ -209,8 +209,19 @@ def _validate(records, opts, plan, legacy, pool):
     if target & suppressed or opts["suppression"].get("scope") != "prepared-all" or opts["suppression"].get("reserveEmpty"):
         raise ValueError("Invalid Dataset Balance tag assignment")
     adds = plan["additions"]
+    max_tag_mode=opts["plan"].get("budgetMode")=="max-tag"
+    if max_tag_mode:
+        counts=Counter(t for r in train.values() for t in r["keys"])
+        maximum=max(counts.values(),default=0)
+        requested=maximum*strength//100
+        eligible=any(r["row"].get("eligible") is True and target.intersection(r["keys"]) for r in train.values())
+        if (plan.get("maximumBudget")!=maximum or plan.get("requested")!=requested or
+                len(adds)!=(requested if eligible else 0)):
+            raise ValueError("Invalid maximum-tag repetition budget")
+    else:
+        requested=(n*20//100)*strength//100
     if (plan.get("schema") != "tcr-pretraining-plan-v1" or plan["baseline"] != n or
-        plan["allocated"] != len(adds) or len(adds) > (n*20//100)*strength//100):
+        plan["allocated"] != len(adds) or len(adds) > requested):
         raise ValueError("Invalid repetition budget")
     if (pool.get("schema") != "tcr-unified-pool-v1" or pool.get("reserveEmpty") or
         pool["epochs"] != epochs or pool["maxVariants"] != slots or pool["strength"] != sup or
@@ -229,9 +240,11 @@ def _validate(records, opts, plan, legacy, pool):
         if r is None or r["row"].get("eligible") is not True or a["target"] not in target:
             raise ValueError("Unapproved repetition")
         group_counts[r["group"]] += 1
-        if group_counts[r["group"]] > 2:
+        if not max_tag_mode and group_counts[r["group"]] > 2:
             raise ValueError("Source repetition cap exceeded")
         keys = a["tags"]
+        if max_tag_mode and not (target & set(r["keys"])) <= set(keys):
+            raise ValueError("Repetition removed selected boost tag")
         core = r["core"] | {a["target"]} | (set(keys) & target)
         if not core <= set(keys) <= set(r["keys"]) or len(set(keys)) != len(keys):
             raise ValueError("Repetition removed protected tags")

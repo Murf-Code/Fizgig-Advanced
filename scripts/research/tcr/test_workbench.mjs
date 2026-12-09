@@ -52,6 +52,16 @@ assert.equal(blanks.images.filter(r=>r.issue).length,2);
 assert.equal(blanks.images[0].split,"train");
 const data={images:Array.from({length:300},(_,i)=>{const tags=["trigger",i%5===0?"fox":"wolf",i<30?"feral":"anthro",i%7===0?"blue eyes":"brown eyes",i%11===0?"red fur":"gray fur",i%17===0?"snow":"forest"];return {id:"img"+i,tags,optionalTags:tags.slice(1),eligible:true}})};
 assert.equal(planTCR(data,{strength:100,targetTags:[]}).allocated,0);
+const manual={images:Array.from({length:240},(_,i)=>({id:"m"+i,tags:i<200?["anthro",...(i<5?["fox"]:[])]:["feral"],optionalTags:[],eligible:true}))};
+for(const strength of [0,25,60,100]){
+  const plan=planTCR(manual,{budgetMode:"max-tag",strength,targetTags:["fox"]});
+  assert.equal(plan.maximumBudget,200);assert.equal(plan.requested,2*strength);assert.equal(plan.allocated,2*strength);
+  assert.ok(plan.additions.every(a=>a.tags.includes("fox")&&a.tags.includes("anthro")));
+  const counts=plan.sourceCounts.map(x=>x[1]);if(counts.length)assert.ok(Math.max(...counts)-Math.min(...counts)<=1);
+  unifiedSchedule(manual,plan,{strength:0,epochs:2});
+}
+assert.equal(planTCR(manual,{budgetMode:"max-tag",strength:100,targetTags:[]}).allocated,0);
+assert.equal(planTCR(manual,{budgetMode:"max-tag",strength:60,targetTags:["fox","feral"]}).allocated,120);
 const p=planTCR(data,{strength:100,targetTags:["feral"]});assert(p.targets.every(t=>t==="feral")&&p.additions.every(a=>a.target==="feral"));
 const opts={plan:{targetTags:["feral"]},suppression:{tags:["anthro"]}};
 const schedule=unifiedSchedule(data,p,{tags:["anthro"],scope:"prepared-all",strength:30,epochs:3});
