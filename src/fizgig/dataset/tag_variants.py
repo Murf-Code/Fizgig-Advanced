@@ -198,20 +198,38 @@ def _encoder_matches(te_path, md, arch=""):
 
 
 def write_variants(encode: Callable[[list], list], te_path: str, caption: str, s: TagSettings, *, arch: str = "",
-                   seed: int = 0, clean: Callable = None, compact: bool = False) -> int:
+                   seed: int = 0, clean: Callable = None, compact: bool = False,
+                   planned_captions: Optional[list] = None, plan_recipe: Optional[str] = None) -> int:
     """Write (or bring up to date) one item's variants file. encode(captions) -> conditioning dicts (CPU tensors).
     Reuses what the file and the item's own text cache already hold; returns how many captions it encoded. A caption
     with nothing to vary and no caption dropout gets no file (an old one is removed)."""
     from fizgig.dataset import compact_text
     path = variants_path(te_path)
-    wanted = variant_captions(caption, s, seed)
+    # Explicit planned pool is research-only; ordinary callers are unchanged.
+    planned = planned_captions is not None
+    if planned:
+        if (not isinstance(plan_recipe, str) or not plan_recipe.startswith("tcr-v1:")
+                or not isinstance(planned_captions, list) or not planned_captions
+                or len(planned_captions) > s.wanted
+                or any(not isinstance(t, str) or not t.strip() for t in planned_captions)
+                or len(set(planned_captions)) != len(planned_captions)):
+            raise ValueError("Invalid planned caption pool")
+        if te_caption(te_path) != caption or not _base_encoder(te_path).startswith("sha256:"):
+            raise ValueError("Planned pool requires exact source and fingerprinted text cache")
+        wanted = planned_captions
+    else:
+        if plan_recipe is not None:
+            raise ValueError("A plan recipe requires explicit captions")
+        wanted = variant_captions(caption, s, seed)
     if not wanted and not s.caption_dropout:
         if os.path.exists(path):
             os.remove(path)
         return 0
     have = {}                                   # caption text -> {key: tensor}
     md, keys = _header(path) if os.path.exists(path) else (None, [])
-    if md is not None and md.get("fizgig_tags") == "1" and _encoder_matches(te_path, md):
+    if (md is not None and md.get("fizgig_tags") == "1" and _encoder_matches(te_path, md)
+            and (not planned or md.get("text_encoder") == _base_encoder(te_path))
+            and (planned or not md.get("recipe", "").startswith("tcr-v1:"))):
         old = compact_text.load(path)
         try:
             texts = json.loads(md.get("captions") or "[]")
@@ -230,7 +248,10 @@ def write_variants(encode: Callable[[list], list], te_path: str, caption: str, s
     need = [t for t in dict.fromkeys(wanted + ([""] if s.caption_dropout else []))
             if t not in have and t != caption]
     if need:
-        for t, c in zip(need, encode(need)):
+        encoded = encode(need)
+        if planned and len(encoded) != len(need):
+            raise ValueError("Incomplete planned caption encoding")
+        for t, c in zip(need, encoded):
             have[t] = {k: (clean(v, k) if clean else v.detach().cpu().contiguous()) for k, v in c.items()}
     sd, used = {}, set()
 
@@ -248,10 +269,10 @@ def write_variants(encode: Callable[[list], list], te_path: str, caption: str, s
     if s.caption_dropout:
         for k, v in have[""].items():
             put(f"e__{k}", v)
-    meta = {"fizgig_tags": "1", "architecture": arch, "source": caption, "recipe": s.recipe(),
+    meta = {"fizgig_tags": "1", "architecture": arch, "source": caption, "recipe": plan_recipe if planned else s.recipe(),
             "captions": json.dumps(wanted, ensure_ascii=False), "empty": "1" if s.caption_dropout else "0",
             "orig": json.dumps(same)}
-    if _strict_encoder(te_path, arch):
+    if planned or _strict_encoder(te_path, arch):
         meta["text_encoder"] = _base_encoder(te_path)
         # Also reject corrupt values reused from existing variant caches.
         import torch
@@ -319,7 +340,8 @@ def _needed(te_path, caption, s: TagSettings) -> list:
     have = set()
     path = variants_path(te_path)
     md, _ = _header(path) if os.path.exists(path) else (None, [])
-    if md is not None and md.get("fizgig_tags") == "1" and _encoder_matches(te_path, md):
+    if (md is not None and md.get("fizgig_tags") == "1" and _encoder_matches(te_path, md)
+            and not md.get("recipe", "").startswith("tcr-v1:")):
         try:
             have |= set(json.loads(md.get("captions") or "[]"))
         except ValueError:
@@ -387,7 +409,7 @@ class VariantPicker:
         n, empty = 0, False
         self._orig[path] = set()
         if md is not None and md.get("fizgig_tags") == "1" and _encoder_matches(te_path, md):
-            empty = md.get("empty") == "1"
+            empty = md.get("empty") == "1" and not md.get("recipe", "").startswith("tcr-v1:")
             if self.s.varies and md.get("recipe") == self.s.recipe() and md.get("source") == te_caption(te_path):
                 try:
                     n = min(len(json.loads(md.get("captions") or "[]")), self.s.wanted)
