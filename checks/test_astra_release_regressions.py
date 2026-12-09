@@ -475,3 +475,27 @@ def test_sol_missing_declared_ema_rejected(tmp_path):
                                   epoch=1, global_step=1, arch_id="test", ema=TransactionalEMA(net,.98)))
     (path / "ema.pt").unlink()
     assert not complete_state(path)
+
+
+@pytest.mark.parametrize("name", ["adamw8bit", "pagedadamw8bit", "ademamix8bit",
+    "pagedademamix8bit", "lion8bit", "adafactor", "automagic3", "muon", "muon_me",
+    "adamw", "prodigy", "missing_optimizer", "missing_module.MissingOptimizer"])
+def test_optimizer_construction_never_substitutes_adamw(monkeypatch, name):
+    from fizgig.training import optimizers
+    p = torch.nn.Parameter(torch.ones(2, 2))
+    def forbidden(*args, **kwargs):
+        pytest.fail("optimizer construction must not substitute AdamW")
+    if name != "adamw":
+        monkeypatch.setattr(torch.optim, "AdamW", forbidden)
+    with pytest.raises(ValueError, match="could not create"):
+        optimizers.create_optimizer(name, [p], .00045, "unknown_audit_kwarg=123")
+
+
+def test_native_optimizer_selection_still_works():
+    from fizgig.training.optimizers import create_optimizer
+    p = torch.nn.Parameter(torch.ones(2, 2))
+    opt, label = create_optimizer("adamw", [p], .00045, "fused=False")
+    assert isinstance(opt, torch.optim.AdamW) and label.startswith("adamw(")
+    p.grad = torch.ones_like(p)
+    opt.step()
+    assert torch.all(p < 1)
