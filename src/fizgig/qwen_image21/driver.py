@@ -199,7 +199,12 @@ class QwenImage21Driver(FamilyDriver):
         return min_t + (max_t - min_t) * t
 
     def training_loss(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, refs=None, diff_ref=None,
-                      diff_weight=0.0, loss_mask=None, prior=None):
+                      diff_weight=0.0, loss_mask=None, prior=None, thinning_mask=None):
+        from fizgig.families.thinning import parse_background_kept, select_tokens
+        frac = parse_background_kept(getattr(self, "options", {}).get("background_kept"))
+        thin = frac < 1 and torch.is_grad_enabled()
+        if thin and (latents.shape[0] != 1 or refs or diff_ref is not None or diff_weight):
+            raise ValueError("Qwen background thinning requires one unpaired training image.")
         device = latents.device
         h, w = latents.shape[-2:]
         n = h * w
@@ -216,6 +221,28 @@ class QwenImage21Driver(FamilyDriver):
         elif ref_mask is not None and ref_mask.any():
             raise RuntimeError("edit conditioning without its reference latents - re-cache the latents")
         tt = torch.tensor([t], device=device, dtype=torch.bfloat16)
+        if thin and loss_mask is not None:
+            selection = loss_mask if thinning_mask is None else thinning_mask
+            if selection.ndim == 5 and selection.shape[2] == 1:
+                selection = selection[:, :, 0]
+            keep, total = select_tokens(selection.to(device), 1, int(enc.shape[1]), generator, frac)
+            steps = self._background_steps = getattr(self, "_background_steps", 0) + 1
+            if steps in (1, 10) or steps % 100 == 0:
+                import logging
+                logging.getLogger(__name__).info("[masks] Qwen background kept %.0f%%: %d/%d image tokens",
+                    frac * 100, total if keep is None else keep.numel(), total)
+            if keep is not None:
+                def run():
+                    return dit(xt.to(torch.bfloat16), enc.to(torch.bfloat16), tt, [shapes],
+                               img_mask, enc_mask, token_keep=keep)[:, -keep.numel():].float()
+                target = (noise - x0).index_select(1, keep)
+                weights = S.pack(loss_mask.to(device).float()).mean(-1).index_select(1, keep)
+                base = prior_base(prior, loss_mask, run)
+                pred = run()
+                loss = weighted_loss((pred - target).square().mean(-1), weights)
+                if base is not None:
+                    loss = with_prior(loss, prior, base, (pred - base).square().mean(-1), weights)
+                return loss, {"t": t}
         base = prior_base(prior, loss_mask, lambda: dit(xt.to(torch.bfloat16), enc.to(torch.bfloat16), tt, [shapes],
                                                          img_mask, enc_mask)[:, -n:])
         pred = dit(xt.to(torch.bfloat16), enc.to(torch.bfloat16), tt, [shapes], img_mask, enc_mask)[:, -n:]
@@ -251,6 +278,15 @@ class QwenImage21Driver(FamilyDriver):
     def training_loss_batch(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, loss_mask=None):
         """Batch Size above 1: each picture's noise and t drawn as training_loss draws them, picture by picture, one
         DiT call over the padded captions; the MSE (and a mask's per-picture weights) is the pictures' mean."""
+        from fizgig.families.thinning import parse_background_kept
+        if parse_background_kept(getattr(self, "options", {}).get("background_kept")) < 1 and torch.is_grad_enabled():
+            if latents.shape[0] != 1:
+                raise ValueError("Qwen background thinning requires training batch size 1.")
+            # Remove batch-only text padding to match the single-picture training path.
+            text = cond["hidden_states"][:, cond["mask"][0].bool()]
+            loss, info = self.training_loss(dit, latents, {"hidden_states": text}, generator,
+                                            min_t=min_t, max_t=max_t, loss_mask=loss_mask)
+            return loss, {**info, "per": loss.reshape(1), "ts": [info["t"]]}
         device = latents.device
         h, w = latents.shape[-2:]
         n = h * w
