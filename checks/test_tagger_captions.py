@@ -251,19 +251,18 @@ def test_server_passes_the_tag_settings():
 JS = r"""
 const {JSDOM} = require("jsdom"); const fs = require("fs");
 const html = fs.readFileSync(process.env.STATIC + "/index.html", "utf8");
-const card = html.match(/<div class="card-title">Settings<\/div>\s*<div class="card-content">\s*<div class="field-hint" id="capFolder">[\s\S]*?Overwrite existing captions[\s\S]*?<\/label>/)[0];
-const dom = new JSDOM("<body><div>" + card + "</div></div><input id='capSongWords'><input type='checkbox' id='capSkipCjk'>" +
-  "<select id='capPerPage'><option>12</option></select></body>");
+const dom = new JSDOM(html, {url:"http://localhost/"});
 global.window = dom.window; global.document = dom.window.document;
 const src = fs.readFileSync(process.env.STATIC + "/app.js", "utf8");
 const fn = (name) => { const i = src.indexOf("function " + name + "("); const a = src.lastIndexOf("\n", i) + 1;
   return src.slice(a, src.indexOf("\n}\n", i) + 3); };
 const line = (re) => src.match(re)[0];
 const code = line(/const \$ = \(id\)[^\n]*\n/) + line(/const el = \(tag[\s\S]*?\n};\n/) +
-  line(/const qwenOn = [^\n]*\n/) + line(/const qwenTask = [^\n]*\n/) + line(/const capTagger = [^\n]*\n/) +
+  line(/const capDesc = [^\n]*\n/) + line(/const qwenOn = [^\n]*\n/) + line(/const qwenTask = [^\n]*\n/) + line(/const capType = [^\n]*\n/) + line(/const capTagger = [^\n]*\n/) +
   line(/const CAP_MODEL_HINT = [\s\S]*?\n};\n/) + line(/const capExt = [\s\S]*?\n};\n/) +
   fn("capShowModel") + fn("capTagState") + fn("capTagRefresh") + fn("capTagBody") + fn("capJobBody") + fn("capSettings") +
-  fn("fillTasks");
+  fn("fillTasks") + fn("capKindRows") + fn("capExtrasFill") + fn("capExtrasSave") + fn("capOwnRows") + fn("capSentShow") +
+  fn("capInstruction") + fn("capTypeText") + fn("capOwnText") + fn("capExtrasText") + fn("capFolder");
 const posted = [];
 const WD = "WD EVA02 Large v3 tagger (anime tags)", JTP = "JTP-3 Hydra tagger (furry / e621 tags)";
 const taggers = {[WD]: {id: "wd-eva02", path: "/m/wd", gb: 1.2, label: "WD EVA02-Large tagger v3", min_score: 0.6, fetch: {}},
@@ -271,7 +270,8 @@ const taggers = {[WD]: {id: "wd-eva02", path: "/m/wd", gb: 1.2, label: "WD EVA02
 const S = {family: "krea2", imageFolder: "/set", values: {},
   cap: {tagMin: {}, tagChar: {}, pictures: true, modelHint: "Qwen3-VL hint",
         opts: {qwen_available: false, qwen_model: "Qwen3-VL 4B (Krea 2 text encoder)", florence_tasks: ["<CAPTION>", "<DETAILED_CAPTION>"],
-               qwen_tasks: [], taggers}}};
+               qwen_tasks: [], instruction_tasks: [], captioners: [{label:"MiaoshouAI/Florence-2-base-PromptGen", key:"florence", kind:"sentences",
+                 tasks:["<CAPTION>","<DETAILED_CAPTION>"], default_task:"<DETAILED_CAPTION>", hint:"Qwen3-VL hint"}], taggers}}};
 const api = async (u, b) => { posted.push([u, b]); return u.startsWith("/api/captions/options") ? {taggers} : {}; };
 eval(code + "; global.capShowModel = capShowModel; global.capJobBody = capJobBody; global.capSettings = capSettings;");
 const $ = (id) => document.getElementById(id);
@@ -307,7 +307,8 @@ def test_page_dropdown_wiring():
     assert f["body"]["task"] == "<DETAILED_CAPTION>" and f["body"]["max_tokens"] == 120
     w = out["wd"]
     assert not w["task"] and not w["tokens"] and w["box"] and w["min"] == "0.60"
-    assert "Danbooru" in w["hint"] and "The WD EVA02-Large tagger v3 is downloaded" in w["state"]
+    assert "The WD EVA02-Large tagger v3 is downloaded" in w["state"]
+    # The retired WD captioner has no dedicated model hint; the JTP hint is checked below.
     assert w["body"]["tags"] == {"min_score": "0.60", "max_tags": "255", "style": "spaces", "ratings": False,
                                  "char_score": ""}
     assert out["wdSet"]["body"]["tags"] == {"min_score": "0.5", "max_tags": "255", "style": "underscores",
