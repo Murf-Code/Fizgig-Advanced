@@ -623,6 +623,9 @@ try {
     assert.match(line.attrs.d,/^M .* C /);
     assert.equal(caption.attrs.visibility,"hidden");
     const base=Number(otherLine.attrs["stroke-opacity"]);
+    const glow=allIn(map).find(n=>n.attrs.class==="studio-tb-edge-glow");
+    assert.equal(glow.attrs.visibility,"hidden");
+    assert.equal(glow.attrs["pointer-events"],"none");
     const orb=allIn(map).find(n=>n.attrs["data-tag"]==="peer");
     const linked=orb.children.find(n=>n.attrs.class==="studio-tb-linked-ring");
     assert.equal(Number(linked.attrs.opacity),0);
@@ -633,10 +636,31 @@ try {
     assert.equal(otherLine.attrs["data-glowing"],"false");
     assert.equal(Number(linked.attrs.opacity),.85);
     assert.ok(Number(otherLine.attrs["stroke-opacity"])<base);
-    orb.handlers.pointerleave();
+    assert.equal(glow.attrs.visibility,"visible");
+    assert.ok(glow.children.every(path=>path.attrs.d===line.attrs.d));
+    let repeatedWrites=0;
+    for(const node of allIn(map)){
+      const original=node.setAttribute;
+      node.setAttribute=function(...args){repeatedWrites++;return original.apply(this,args);};
+    }
+    orb.handlers.pointerenter();
+    assert.equal(repeatedWrites,0);
+    // Moving straight onto the same relationship must not reset or repaint.
+    orb.handlers.pointerleave({relatedTarget:edge.children[1]});
+    edge.handlers.pointerenter();
+    assert.equal(repeatedWrites,0);
+    // Moving directly to another relationship changes the highlight once,
+    // without briefly restoring every unrelated connection.
+    edge.handlers.pointerleave({relatedTarget:other.children[1]});
+    assert.equal(Number(otherLine.attrs["stroke-opacity"]),1);
+    const afterSwitch=repeatedWrites;
+    other.handlers.pointerenter();
+    assert.equal(repeatedWrites,afterSwitch);
+    other.handlers.pointerleave();
     assert.equal(Number(otherLine.attrs["stroke-opacity"]),base);
     assert.equal(line.attrs["data-glowing"],"false");
     assert.equal(Number(linked.attrs.opacity),0);
+    assert.equal(glow.attrs.visibility,"hidden");
     edge.handlers.pointerenter();
     assert.equal(Number(line.attrs["stroke-opacity"]),1);
     assert.equal(Number(linked.attrs.opacity),.85);

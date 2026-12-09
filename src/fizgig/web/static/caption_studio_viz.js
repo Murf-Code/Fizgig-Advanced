@@ -1275,6 +1275,21 @@ const CaptionStudioViz = (() => {
     let closingWheel=null;
     const temporaryTags=new Set(),focusEdges=new Map(),edgeHoles=new Map();
     let hoveredPeer=null,focusedPeer=null,linkedHighlight=null;
+    const hoverOwners=new WeakMap();
+    // A single reusable glow, painted with ordinary SVG strokes instead
+    // of a GPU filter inside the full-viewport connection mask.
+    const edgeGlow=make("g",{class:"studio-tb-edge-glow","pointer-events":"none","aria-hidden":"true",visibility:"hidden"},edgeLayer);
+    const glowPaths=[7,4].map((width,i)=>make("path",{fill:"none","stroke-width":width,
+      "stroke-opacity":i===0?.09:.19,"stroke-linecap":"round","vector-effect":"non-scaling-stroke",
+      "pointer-events":"none"},edgeGlow));
+    const paintAttr=(el,key,value)=>{
+      if(!el)return;
+      const str=String(value);
+      // Cache our paint writes independently of geometry and diagnostics.
+      const cache=el._tbPaint||(el._tbPaint=Object.create(null));
+      if(cache[key]===str)return;
+      cache[key]=str;el.setAttribute(key,str);
+    };
     const focusedTags=new Set();
     let typeScale=1,packed=false;
     const activeCovers=new Set();
@@ -1580,25 +1595,46 @@ const CaptionStudioViz = (() => {
       const isolated=hoveredPeer||focusedPeer;
       const linked=focusEdges.has(isolated)?isolated:null;
       if(linkedHighlight!==linked){
-        visual.get(linkedHighlight)?.linkedRing.setAttribute("opacity",0);
-        visual.get(linked)?.linkedRing.setAttribute("opacity",.85);
+        paintAttr(visual.get(linkedHighlight)?.linkedRing,"opacity",0);
+        paintAttr(visual.get(linked)?.linkedRing,"opacity",.85);
         linkedHighlight=linked;
+      }
+      const glowing=focusEdges.get(linked);
+      paintAttr(edgeGlow,"visibility",glowing?.routePath?"visible":"hidden");
+      if(glowing?.routePath)for(const path of glowPaths){
+        paintAttr(path,"d",glowing.routePath);
+        paintAttr(path,"stroke",at.get(linked).color);
       }
       for(const [tag,edge] of focusEdges){
         const highlighted=isolated===tag||(!isolated&&activePair===tag);
         const style=focusedLineStyle(focusEdges.size,edge.strength||0,highlighted,!!isolated);
-        edge.line.setAttribute("stroke-width",style.width);
-        edge.line.setAttribute("stroke-opacity",style.opacity);
-        edge.line.setAttribute("data-glowing",String(linked===tag));
-        edge.arrow?.setAttribute("opacity",style.opacity);
-        edge.caption.setAttribute("visibility",highlighted&&edge.labelVisible?"visible":"hidden");
+        paintAttr(edge.line,"stroke-width",style.width);
+        paintAttr(edge.line,"stroke-opacity",style.opacity);
+        paintAttr(edge.line,"data-glowing",String(linked===tag));
+        paintAttr(edge.arrow,"opacity",style.opacity);
+        paintAttr(edge.caption,"visibility",highlighted&&edge.labelVisible?"visible":"hidden");
       }
     }
+    function hoverPeerFor(target){
+      for(let el=target;el;el=el.parentNode||el.parent){
+        const tag=hoverOwners.get(el);
+        if(tag!==undefined)return focusEdges.has(tag)?tag:null;
+        if(el===svg)break;
+      }
+      return null;
+    }
+    function setHoverPeer(tag,keyboard=false){
+      const peer=focusEdges.has(tag)?tag:null;
+      if(keyboard){if(focusedPeer===peer)return;focusedPeer=peer;}
+      else{if(hoveredPeer===peer)return;hoveredPeer=peer;}
+      paintFocusEdges();
+    }
     function bindEdgeHover(el,tag){
-      el.addEventListener("pointerenter",()=>{hoveredPeer=focusEdges.has(tag)?tag:null;paintFocusEdges();});
-      el.addEventListener("pointerleave",()=>{if(hoveredPeer===tag){hoveredPeer=null;paintFocusEdges();}});
-      el.addEventListener("focusin",()=>{focusedPeer=focusEdges.has(tag)?tag:null;paintFocusEdges();});
-      el.addEventListener("focusout",e=>{if(focusedPeer===tag&&!el.contains(e.relatedTarget)){focusedPeer=null;paintFocusEdges();}});
+      hoverOwners.set(el,tag);
+      el.addEventListener("pointerenter",()=>setHoverPeer(tag));
+      el.addEventListener("pointerleave",e=>{if(hoveredPeer===tag)setHoverPeer(hoverPeerFor(e?.relatedTarget));});
+      el.addEventListener("focusin",()=>setHoverPeer(tag,true));
+      el.addEventListener("focusout",e=>{if(focusedPeer===tag&&!el.contains(e.relatedTarget))setHoverPeer(hoverPeerFor(e.relatedTarget),true);});
     }
     function updateFocusEdges(){
       if(!focusEdges.size)return;
@@ -1636,7 +1672,8 @@ const CaptionStudioViz = (() => {
         const {n,to,bundle}=targets.get(tag);
         const route=bundledEdgeRoute(from,to,outer(at.get(picked))+gap,outer(n)+gap,bundle);
         edge.strength=associationStrength(tag,edge.count??shared.get(tag));
-        edge.line.setAttribute("d",route?.path||"");edge.hit.setAttribute("d",route?.path||"");
+        edge.routePath=route?.path||"";
+        edge.line.setAttribute("d",edge.routePath);edge.hit.setAttribute("d",edge.routePath);
         if(edge.arrow){
           const vertices=route&&routeArrow(route,edge.direction,8/scale,3.5/scale);
           const shape=vertices?"M "+vertices.map(p=>p.x+" "+p.y).join(" L ")+" Z":"";
@@ -2185,7 +2222,8 @@ const CaptionStudioViz = (() => {
     function layoutNeighborhood(){
       focusedTags.clear();focusEdges.clear();edgeLayer.replaceChildren();
       edgeHoles.clear();maskHoles.replaceChildren();hoveredPeer=null;focusedPeer=null;
-      visual.get(linkedHighlight)?.linkedRing.setAttribute("opacity",0);linkedHighlight=null;
+      paintAttr(visual.get(linkedHighlight)?.linkedRing,"opacity",0);linkedHighlight=null;
+      paintAttr(edgeGlow,"visibility","hidden");
       if(!picked){clearTemporaryTags();return;}
       // Focus is a filter over the existing map, not a new layout.
       // Long-tail relationships stay in the panel until explicitly opened.
@@ -2232,6 +2270,7 @@ const CaptionStudioViz = (() => {
         focusEdges.set(tag,{line,hit,caption,arrow,arrowHit,direction,count});
         bindEdgeHover(control,tag);
       });
+      edgeLayer.append(edgeGlow);
     }
     function selectNeighborhood(tag){
       if(!picked&&tag)overviewCamera={zoom,pan:{...pan}};
