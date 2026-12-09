@@ -4,7 +4,6 @@ A minimal same-origin page and a simulated independent trainer counter; no
 CUDA or physical compositor. Only terminate owned renderer subprocesses.
 """
 import os
-import signal
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -73,6 +72,7 @@ def main():
             counter[0] += 1
     threading.Thread(target=simulated_trainer, daemon=True).start()
     fallback, messages, ready_tokens, errors = [], [], [], []
+    page_pid = [0]
     def log(message):
         messages.append(message)
         print(message, flush=True)
@@ -98,33 +98,56 @@ def main():
         except Exception as e:
             log("loaded observation unavailable: " + type(e).__name__)
     window.events.loaded += loaded
-    def kill_owned_renderer():
-        ps = wait_until(lambda: renderers() if len(renderers()) == 1 else None, "one Qt renderer")
-        pid = ps[0].pid
-        # psutil Process identity and the owned-child check prevent killing an
-        # unrelated browser or an already-reused PID.
-        assert ps[0].is_running() and pid in {p.pid for p in renderers()}
-        ps[0].kill()
-        log(f"terminated owned Qt renderer pid={pid}")
+    def page_renderer(exclude=0):
+        pid = page_pid[0]
+        if pid <= 0 or pid == exclude:
+            return None
+        for child in psutil.Process().children(recursive=True):
+            if child.pid != pid:
+                continue
+            try:
+                # Qt may start spare renderers, and Linux comm can truncate
+                # executable names. Require the exact page PID, an owned
+                # child, and an explicit Chromium renderer command-line role.
+                if child.is_running() and "--type=renderer" in child.cmdline():
+                    return child
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                pass
+        return None
+
+    def kill_owned_renderer(exclude=0):
+        try:
+            proc = wait_until(lambda: page_renderer(exclude), "owned Qt page renderer")
+        except AssertionError:
+            log(f"Qt page PID={page_pid[0]}; classified renderer PIDs={[p.pid for p in renderers()]}")
+            raise
+        pid = proc.pid
+        assert proc.is_running() and page_pid[0] == pid
+        assert pid in {p.pid for p in psutil.Process().children(recursive=True)}
+        proc.kill()
+        log(f"terminated owned Qt page renderer pid={pid}")
         return pid
     def driver():
         try:
             wait_until(lambda: ready_tokens and recovery.enabled, "initial ready")
+            prior_pid = 0
             for i in range(2):
                 before = len(ready_tokens)
                 train_before = counter[0]
-                pid = kill_owned_renderer()
+                pid = kill_owned_renderer(prior_pid)
+                prior_pid = pid
                 wait_until(lambda: len(ready_tokens) > before and ready_tokens[-1] and
                            not recovery.active and recovery.navigation is None, "token-specific native recovery")
-                wait_until(lambda: any(p.pid != pid for p in renderers()), "new renderer")
+                wait_until(lambda: page_renderer(pid), "new page renderer")
                 assert counter[0] > train_before and not fallback
                 assert len(recovery.attempts) == i+1
             before = len(ready_tokens)
-            kill_owned_renderer()
+            prior_pid = kill_owned_renderer(prior_pid)
             wait_until(lambda: fallback and not recovery.active, "automatic limit browser fallback")
             assert recovery.request("manual", manual=True)
             wait_until(lambda: len(ready_tokens) > before and ready_tokens[-1] and
                        not recovery.active and recovery.navigation is None, "manual recovery after automatic limit")
+            wait_until(lambda: page_renderer(prior_pid), "new page renderer after manual recovery")
             assert len(set(t for t in ready_tokens if t)) >= 3
             assert any("Qt renderer terminated:" in m for m in messages), "native termination hook absent"
             log("NATIVE QT PROBE PASSED: two automatic recoveries, limit fallback and manual recovery; simulated trainer continued")
@@ -135,6 +158,33 @@ def main():
             recovery.close()
             window.destroy()
     restore = install_linux_hooks(webview, recovery, "--disable-gpu" in os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "").split(), log)
+    # Observe the real QWebEnginePage PID on its owning GUI thread. Keep
+    # the production termination hook intact; this wrapper is test-only.
+    recovery_initialize = webview.initialize
+
+    def initialize(*args, **kwargs):
+        backend = recovery_initialize(*args, **kwargs)
+        cls = backend.BrowserView
+        original_init = cls.__init__
+
+        def init(instance, *a, **kw):
+            original_init(instance, *a, **kw)
+            from qtpy.QtCore import QTimer
+            page = instance.webview.page()
+            timer = QTimer(page)
+            def record_pid():
+                pid = int(page.renderProcessPid())
+                if pid != page_pid[0]:
+                    page_pid[0] = pid
+                    log(f"Qt page renderer PID={pid}")
+            timer.timeout.connect(record_pid)
+            timer.start(100)
+            instance._probe_page_pid_timer = timer
+            record_pid()
+        cls.__init__ = init
+        return backend
+
+    webview.initialize = initialize
     try:
         webview.start(driver, gui="qt", debug=False)
     finally:
