@@ -374,6 +374,21 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## Prodigy + Schedule-Free (Logan Booker) — Apache License 2.0
+
+Upstream: https://github.com/LoganBooker/prodigy-plus-schedule-free
+Copyright Logan Booker and contributors.
+
+`src/fizgig/training/prodigy_plus.py` is vendored from v2.0.1 (commit 338cf401f1d3)
+via shootthesound/Fizgig commit 0e932462255c4a97acd301f61567331376a7cfa4.
+The two upstream modules are combined, the foreign fused-backward hook omitted,
+and evaluation no longer creates empty optimizer state for uninitialized weights.
+
+Licensed under the Apache License, Version 2.0:
+http://www.apache.org/licenses/LICENSE-2.0
+
+---
+
 ## SOAP (Nikhil Vyas) — MIT License
 
 Upstream: https://github.com/nikhilvyas/SOAP
