@@ -13945,7 +13945,7 @@ function renderCaptionStudio(host,items,ext){
   };
   const createTagFilterBar=()=>{
     const field=el("textarea",{rows:"1",class:"w-path studio-tag-query",
-      placeholder:"Filter images by tags","aria-label":"Filter images by tags",
+      placeholder:"Filtered Images","aria-label":"Filter images by tags",
       title:"Filter as you type. Supports AND, OR, NOT and multiword tags.",spellcheck:"false"});
     const canonical=S.cap.studioQuery||"";
     const draft=S.cap.studioSearchDraft;
