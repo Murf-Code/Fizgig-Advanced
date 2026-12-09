@@ -288,20 +288,46 @@ class MOSSImageDriver(FamilyDriver):
                         + (" - at half the learning rate (the lower share, after the slide)" if half else ""))
         return cached[1]
 
-    def _forward(self, dit, xt, t, cond):
+    def _forward(self, dit, xt, t, cond, keep=None):
         hidden = cond["hidden_states"]
         hidden = hidden if hidden.dim() == 3 else hidden[None]
         tt = torch.tensor([t * S.TRAIN_STEPS], device=xt.device)
+        if keep is not None:
+            return dit(xt, tt, hidden.to(xt.device), token_keep=keep)
         return dit(xt, tt, hidden.to(xt.device))
 
     def training_loss(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, refs=None, diff_ref=None,
-                      diff_weight=0.0, loss_mask=None, prior=None):
+                      diff_weight=0.0, loss_mask=None, prior=None, thinning_mask=None):
         if refs:
             raise RuntimeError("MOSS-Image has no edit (reference-image) conditioning")
+        from fizgig.families.thinning import parse_background_kept, select_tokens
+        frac = parse_background_kept(self.options.get("background_kept"))
+        thin = frac < 1 and torch.is_grad_enabled()
+        if thin and (latents.shape[0] != 1 or diff_ref is not None or diff_weight):
+            raise ValueError("MOSS-Image background thinning requires one unpaired training image.")
         x0 = latents.float()
         noise = torch.randn(x0.shape, generator=generator).to(x0.device)
         t = self._sample_t(generator, min_t, max_t, self._t_mu())
         xt = (1 - t) * x0 + t * noise
+        if thin and loss_mask is not None:
+            # Select from original coverage, not the floored training weights.
+            selection = loss_mask if thinning_mask is None else thinning_mask
+            text_len = int(cond["hidden_states"].shape[-2])
+            keep, total = select_tokens(selection.to(x0.device), 1, text_len, generator, frac)
+            steps = self._background_steps = getattr(self, "_background_steps", 0) + 1
+            if steps in (1, 10) or steps % 100 == 0:
+                logger.info("[masks] MOSS-Image background kept %.0f%%, step %d: %d/%d image tokens (+%d text)",
+                            frac * 100, steps, total if keep is None else keep.numel(), total, text_len)
+            if keep is not None:
+                target = (noise - x0).flatten(2).transpose(1, 2).index_select(1, keep)
+                mw = loss_mask.float().to(x0.device).flatten(1).index_select(1, keep)
+                run = lambda: self._forward(dit, xt, t, cond, keep).float()
+                base = prior_base(prior, loss_mask, run)
+                pred = run()
+                loss = weighted_loss((pred - target).pow(2).mean(dim=-1), mw)
+                if base is not None:
+                    loss = with_prior(loss, prior, base, (pred - base).pow(2).mean(dim=-1), mw)
+                return loss, {"t": t}
         base = prior_base(prior, loss_mask, lambda: self._forward(dit, xt, t, cond))
         pred = self._forward(dit, xt, t, cond).float()
         target = noise - x0
@@ -337,6 +363,13 @@ class MOSSImageDriver(FamilyDriver):
         pictures' mean MSE (a mask weighs each picture on its own). OneTrainer's MOSS forward loops the same way; with
         a padded batch the masked attention fell back to PyTorch's slow kernel and every picture paid for the longest
         caption (#221)."""
+        from fizgig.families.thinning import parse_background_kept
+        if parse_background_kept(self.options.get("background_kept")) < 1 and torch.is_grad_enabled():
+            if latents.shape[0] != 1:
+                raise ValueError("MOSS-Image background thinning requires training batch size 1.")
+            loss, info = self.training_loss(dit, latents, cond["items"][0], generator,
+                                           min_t=min_t, max_t=max_t, loss_mask=loss_mask)
+            return loss, {**info, "per": loss.reshape(1), "ts": [info["t"]]}
         x0 = latents.float()
         mu = self._t_mu()
         noises, ts = [], []
