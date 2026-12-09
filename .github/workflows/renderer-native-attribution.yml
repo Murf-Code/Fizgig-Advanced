@@ -76,10 +76,12 @@ jobs:
           node checks/renderer_memory_trace.cjs
           node --check checks/profile_desktop_renderer.cjs
       - name: Generate bounded, deterministic image fixtures
-        if: matrix.size == 1024
+        env:
+          FIZGIG_STRESS_PREVIEW_SIZE: ${{ matrix.size }}
         run: |
           mkdir -p preview-fixtures
           python - <<'PY'
+          import os
           import numpy as np
           from PIL import Image
           rng = np.random.default_rng(42)
@@ -88,7 +90,11 @@ jobs:
               img = np.stack([(x*(i+1)//16+y//8)%256, (y*(i+3)//20+x//16)%256,
                               (x//5+y//7+i*19)%256], axis=-1)
               noise = rng.integers(-8, 9, size=(1024,1024,3))
-              Image.fromarray(np.clip(img+noise, 0, 255).astype("uint8")).save(f"preview-fixtures/{i:02}.png")
+              im = Image.fromarray(np.clip(img+noise, 0, 255).astype("uint8"))
+              size = int(os.environ["FIZGIG_STRESS_PREVIEW_SIZE"])
+              if size != 1024:
+                  im = im.resize((size,size), Image.Resampling.LANCZOS)
+              im.save(f"preview-fixtures/{i:02}.png")
           PY
           echo "FIZGIG_STRESS_PREVIEW_DIR=$PWD/preview-fixtures" >> "$GITHUB_ENV"
       - name: Compare fresh full-browser renderer processes
@@ -98,6 +104,8 @@ jobs:
           FIZGIG_STRESS_STEADY: "1"
           FIZGIG_STRESS_QUIET: "120"
           FIZGIG_STRESS_FULL_BROWSER: "1"
+          FIZGIG_STRESS_PREVIEW_SIZE: ${{ matrix.size }}
+          FIZGIG_STRESS_DISABLE_LOG: ${{ matrix.variant == 'preview-only' && '1' || '0' }}
         shell: bash
         run: |
           set -euo pipefail
