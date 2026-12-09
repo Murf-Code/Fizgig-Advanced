@@ -116,3 +116,80 @@ def test_small_pool_rounding_and_reuse():
     assert g == 0
     p.release(b)
     assert p.empty_cache() == M.SMALL_BUFFER
+
+
+def test_capacity_limited_card_retries_after_reclaiming_other_pool():
+    for expandable in (False, True):
+        card = M.SimulatedCard(24 * MB, expandable=expandable)
+        card.allocate("small", MB)
+        card.release("small")
+        card.allocate("large", 24 * MB)
+        assert card.allocated == card.reserved == 24 * MB
+        assert card.ooms == 0
+        card.release("large")
+        card.empty_cache()
+        assert card.allocated == card.reserved == 0
+
+
+def test_card_oom_preserves_live_storage_and_tracks_phase_peaks():
+    import pytest
+    for expandable in (False, True):
+        card = M.SimulatedCard(32 * MB, expandable=expandable)
+        card.allocate("weights", 24 * MB)
+        with pytest.raises(M.SimulatedOOM):
+            card.allocate("too_big", 12 * MB)
+        assert card.allocated == card.reserved == 24 * MB
+        assert card.ooms == 1
+        card.allocate("workspace", 8 * MB) if expandable else None
+        if expandable:
+            card.release("workspace")
+        card.reset_peaks()
+        assert card.peak_allocated == 24 * MB
+        assert card.total_peak_allocated == (32 if expandable else 24) * MB
+        card.release("weights")
+        card.empty_cache()
+        assert card.allocated == card.reserved == 0
+
+
+def test_card_rejects_bad_keys_and_tracks_empty_storage():
+    import pytest
+    card = M.SimulatedCard(2 * MB)
+    card.allocate("zero", 0)
+    assert card.allocated == card.reserved == 0
+    with pytest.raises(ValueError):
+        card.allocate("zero", 512)
+    with pytest.raises(ValueError):
+        card.allocate("bad", -1)
+    with pytest.raises(KeyError):
+        card.release("missing")
+    card.release("zero")
+    card.allocate("zero", 513)
+    assert card.allocated == 1024 and card.reserved == 2 * MB
+
+
+def test_capacity_limited_random_traces_remain_consistent():
+    rng = random.Random(81)
+    for expandable in (False, True):
+        card = M.SimulatedCard(96 * MB, expandable=expandable)
+        live = {}
+        for i in range(3000):
+            if not live or rng.random() < .65:
+                size = rng.choice((513, MB, 3 * MB, 11 * MB, 32 * MB))
+                try:
+                    card.allocate(i, size)
+                except M.SimulatedOOM:
+                    pass
+                else:
+                    live[i] = M._round(size)
+            else:
+                key = rng.choice(tuple(live))
+                card.release(key)
+                del live[key]
+            if rng.random() < .1:
+                card.empty_cache()
+            assert card.allocated == sum(live.values())
+            assert card.allocated <= card.reserved <= card.capacity_bytes
+        for key in live:
+            card.release(key)
+        card.empty_cache()
+        assert card.reserved == card.allocated == 0

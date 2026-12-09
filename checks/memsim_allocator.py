@@ -250,3 +250,78 @@ class _Pool:
                     if self.tail is nb:
                         self.tail = b
         self._add_free(b)
+
+
+class SimulatedOOM(MemoryError):
+    """The modeled card cannot satisfy an allocation after returning its cache."""
+
+
+class SimulatedCard:
+    """Capacity-limited single-stream storage simulation without Torch.
+
+    Explicit storage keys represent independent allocations, not tensor views.
+    A caller must release the backing storage only when its final view dies.
+    Account both allocator-rounded live bytes and reserved segment bytes.
+    No actual host or device tensors are allocated by this meter.
+    """
+
+    def __init__(self, capacity_bytes=None, *, expandable=False):
+        if capacity_bytes is not None and (type(capacity_bytes) is not int or capacity_bytes < 0):
+            raise ValueError("invalid simulated card capacity")
+        self.capacity_bytes = capacity_bytes
+        self.allocated = self.reserved = self.peak_allocated = self.peak_reserved = 0
+        self.total_peak_allocated = self.total_peak_reserved = self.ooms = 0
+        self._live = {}
+        self._pools = {small: _Pool(small, expandable, self._require_room)
+                       for small in (True, False)}
+
+    def _require_room(self, amount):
+        # Do not trim inside _Pool.alloc: expandable allocation can need
+        # more newly mapped pages after trimming invalidates its old span.
+        if self.capacity_bytes is not None and self.reserved + amount > self.capacity_bytes:
+            raise SimulatedOOM("simulated allocator capacity exhausted")
+
+    def allocate(self, key, nbytes):
+        if key in self._live:
+            raise ValueError("simulated storage key already live")
+        if type(nbytes) is not int or nbytes < 0:
+            raise ValueError("invalid simulated allocation size")
+        if not nbytes:
+            self._live[key] = (None, 0, None)
+            return
+        size = _round(nbytes)
+        pool = self._pools[size <= SMALL]
+        try:
+            block, grown = pool.alloc(size)
+        except SimulatedOOM:
+            self.empty_cache()
+            try:
+                block, grown = pool.alloc(size)
+            except SimulatedOOM:
+                self.ooms += 1
+                raise
+        self._live[key] = (pool, size, block)
+        self.allocated += size
+        self.reserved += grown
+        self.peak_allocated = max(self.peak_allocated, self.allocated)
+        self.peak_reserved = max(self.peak_reserved, self.reserved)
+        self.total_peak_allocated = max(self.total_peak_allocated, self.allocated)
+        self.total_peak_reserved = max(self.total_peak_reserved, self.reserved)
+
+    def release(self, key):
+        pool, size, block = self._live.pop(key)
+        if pool is not None:
+            pool.release(block)
+        self.allocated -= size
+
+    def empty_cache(self):
+        self.reserved -= sum(pool.empty_cache() for pool in self._pools.values())
+
+    def reset_peaks(self):
+        self.peak_allocated, self.peak_reserved = self.allocated, self.reserved
+
+    def snapshot(self):
+        return dict(allocated=self.allocated, reserved=self.reserved,
+                    peak_allocated=self.peak_allocated, peak_reserved=self.peak_reserved,
+                    total_peak_allocated=self.total_peak_allocated,
+                    total_peak_reserved=self.total_peak_reserved, ooms=self.ooms)
