@@ -80,10 +80,14 @@ for (const key of JSON.parse(process.env.KEYS)) {
   const host = row && (row.querySelector("label.checkbox-label") || row.querySelector(".field-label"));
   const hint = row && [...row.querySelectorAll(".field-hint")].find((h) => !h.classList.contains("row-note"));
   const help = row?.querySelector(".compact-setting-help");
+  const helpBox = help && document.getElementById(help.getAttribute("aria-controls"));
+  if (help) help.click();
   out[key] = row ? {
     title: help ? help.title : host ? host.title : "",
     mark: !!(help || (host && host.querySelector(".tip-mark"))),
     compact: !!help,
+    expanded: !!(helpBox && !helpBox.hidden && help.getAttribute("aria-expanded") === "true"),
+    helpText: helpBox?.textContent || "",
     hint: hint ? hint.textContent : "",
     options: [...(row.querySelectorAll("select option") || [])].map((o) => [o.value, o.title || ""]),
   } : null;
@@ -110,11 +114,14 @@ def test_page_draws_a_hover_mark_on_each_optimizer_option():
         got = out[key]
         assert got and got["mark"], key
         if got["compact"]:
-            assert rows[key]["tip"] in got["title"], key
+            assert got["expanded"] and rows[key]["tip"] in got["title"] and rows[key]["tip"] in got["helpText"], key
         else:
             assert got["title"] == rows[key]["tip"], key
         if key == "POLORA_COMPILE":
-            assert got["hint"] == form.POLORA_COMPILE_HINT
+            if got["compact"]:
+                assert form.POLORA_COMPILE_HINT in got["helpText"]
+            else:
+                assert got["hint"] == form.POLORA_COMPILE_HINT
         if key == "OPTIMIZER_TYPE":
             tips = dict(got["options"])
             assert tips["prodigy"] == form.OPTIMIZER_TYPE_TIPS["prodigy"]
