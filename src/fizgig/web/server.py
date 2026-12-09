@@ -57,8 +57,10 @@ PREFS_FILE = user_data.PREFS_FILE
 STATE_FILE = user_file("web_state.json")      # the web UI's own memory (git-ignored)
 DATASET_DIR = user_file("dataset")          # each run's dataset TOML (written at Start)
 OUTPUT_DEFAULT = os.path.join(BASE_DIR, "output_loras")
-MEDIA = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".avif", ".gif", ".wav", ".mp3", ".flac", ".m4a", ".mp4",
-         ".webm"}
+from fizgig.dataset.picture_formats import training_extensions
+
+_TRAINING_PICTURES = set(training_extensions())
+MEDIA = _TRAINING_PICTURES | {".gif", ".wav", ".mp3", ".flac", ".m4a", ".mp4", ".webm"}
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "[::1]", "::1"}
 
 TOKEN = secrets.token_urlsafe(24)       # this server's session token, placed in the page it serves
@@ -2813,12 +2815,12 @@ def _upload_name(name, what) -> str:
 _WIN_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
 
 
-_PIC = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".avif"}
+_PIC = set(_TRAINING_PICTURES)
 _SONG = {".wav", ".mp3", ".flac", ".m4a"}
 
 
 _AUDIO = {".wav", ".mp3", ".flac", ".m4a"}
-_IMAGES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".avif", ".gif"}
+_IMAGES = _TRAINING_PICTURES | {".gif"}
 
 
 def _audio_seconds(path):
@@ -4895,7 +4897,7 @@ class Handler(BaseHTTPRequestHandler):
             if cancel is not None and cancel.is_set():
                 raise InterruptedError("Caption indexing canceled")
             stem, e = os.path.splitext(n)
-            if e.lower() not in MEDIA or not keep(n) or is_mask_file(n):
+            if e.lower() not in (MEDIA - {".gif", ".webm"}) or not keep(n) or is_mask_file(n):
                 continue
             p = os.path.join(folder, n)
             mask = mask_for_stem(folder, stem, lower, sub_names=sub_masks)
