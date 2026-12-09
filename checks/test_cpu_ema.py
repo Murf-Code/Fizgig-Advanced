@@ -1,0 +1,107 @@
+"""CPU-only regression tests for the opt-in host EMA path."""
+import threading
+
+import pytest
+import torch
+
+from fizgig.training.ema import EMAWeights
+from fizgig.training.epoch_safety import TransactionalEMA
+
+
+@pytest.mark.parametrize("ema_class", [EMAWeights, TransactionalEMA])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize("ramp", [2, 10])
+def test_host_ema_trajectory_preview_and_resume(ema_class, dtype, ramp):
+    torch.manual_seed(42)
+    net = torch.nn.Linear(7, 5, dtype=dtype)
+    normal = ema_class(net, .98, ramp=ramp)
+    host = ema_class(net, .98, ramp=ramp, on_cpu=True)
+    resumed = None
+    try:
+        saved = None
+        for step in range(30):
+            with torch.no_grad():
+                for p in net.parameters():
+                    p.add_(torch.randn_like(p) * .125)
+            normal.update()
+            host.update()
+            if resumed is not None:
+                resumed.update()
+            if step == 11:
+                saved = host.state_dict()
+                frozen = [s.clone() for s in saved["shadow"]]
+                resumed = ema_class(net, .98, ramp=ramp, on_cpu=True)
+                resumed.load_state_dict(saved)
+            if step in (7, 19, 29):
+                expected = normal.state_dict()
+                assert host.n == expected["n"]
+                assert all(torch.equal(x, y) for x, y in zip(host.shadow, expected["shadow"]))
+                raw = [p.detach().clone() for p in net.parameters()]
+                host.swap_in()
+                assert all(torch.equal(p, s.to(p.dtype)) for p, s in zip(net.parameters(), normal.shadow))
+                host.swap_out()
+                assert all(torch.equal(p, r) for p, r in zip(net.parameters(), raw))
+        assert all(torch.equal(x, y) for x, y in zip(host.shadow, resumed.shadow))
+        assert all(torch.equal(x, y) for x, y in zip(saved["shadow"], frozen))
+        host.reset_from_raw()
+        assert host.n == 0
+        assert all(torch.equal(s, p.detach().float()) for s, p in zip(host.shadow, net.parameters()))
+    finally:
+        host.close()
+        if resumed is not None:
+            resumed.close()
+
+
+def test_host_ema_worker_uses_independent_snapshot(monkeypatch):
+    net = torch.nn.Linear(2, 2)
+    host = EMAWeights(net, .98, on_cpu=True)
+    expected = EMAWeights(net, .98)
+    entered, release = threading.Event(), threading.Event()
+    average = host._average
+
+    def delayed(shadows, snapshots, decay):
+        entered.set()
+        if not release.wait(5):
+            raise RuntimeError("test worker timed out")
+        average(shadows, snapshots, decay)
+
+    monkeypatch.setattr(host, "_average", delayed)
+    try:
+        with torch.no_grad():
+            for p in net.parameters():
+                p.add_(1)
+        expected.update()
+        host.update()
+        assert entered.wait(5)
+        assert host._job is not None
+        with torch.no_grad():
+            for p in net.parameters():
+                p.add_(5)
+        release.set()
+        assert all(torch.equal(x, y) for x, y in zip(host.shadow, expected.shadow))
+    finally:
+        release.set()
+        host.close()
+
+
+def test_worker_failure_prevents_transaction_and_remains_visible(monkeypatch):
+    net = torch.nn.Linear(2, 2)
+    host = TransactionalEMA(net, .98, on_cpu=True)
+    raw = [p.detach().clone() for p in net.parameters()]
+
+    def broken(*args):
+        raise RuntimeError("injected EMA failure")
+
+    monkeypatch.setattr(host, "_average", broken)
+    host.update()
+    try:
+        with pytest.raises(RuntimeError, match="injected EMA failure"):
+            host.swap_in()
+        host.assert_raw()
+        assert all(torch.equal(p, r) for p, r in zip(net.parameters(), raw))
+        with pytest.raises(RuntimeError, match="injected EMA failure"):
+            host.state_dict()
+    finally:
+        with pytest.raises(RuntimeError, match="injected EMA failure"):
+            host.close()
+    assert host._pool is None
