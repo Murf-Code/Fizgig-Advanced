@@ -486,13 +486,32 @@ try {
   assert.ok(coversIn().every(n=>Number(n.parent.attrs.opacity)===0));
   previews.dispose();
 
-  // One shared timer, actual href advancement, pause while Waterfall
-  // is open, and cleanup when the map is disposed.
-  const oldInterval=global.setInterval,oldClear=global.clearInterval,oldMatch=global.matchMedia;
-  let slideTick=null,starts=0,stops=0,waterfallState=null;
+  // One pending timer, independent deadlines, actual href advancement,
+  // pause while Waterfall is open, and cleanup when the map is disposed.
+  const oldTimeout=global.setTimeout,oldClear=global.clearTimeout,oldMatch=global.matchMedia,oldPerformance=global.performance;
+  let slideTick=null,starts=0,stops=0,waterfallState=null,clock=0,scheduled=null;
   try{
-    global.setInterval=(fn,ms)=>{assert.equal(ms,2000);slideTick=fn;starts++;return starts;};
-    global.clearInterval=()=>{slideTick=null;stops++;};
+    global.performance={now:()=>clock};
+    global.setTimeout=(fn,ms)=>{
+      assert.equal(slideTick,null,"only one preview timeout may be pending");
+      assert.ok(ms>0&&ms<=2800);
+      scheduled=clock+ms;starts++;
+      slideTick=()=>{const at=scheduled;slideTick=null;scheduled=null;clock=at;fn();};
+      return starts;
+    };
+    global.clearTimeout=()=>{slideTick=null;scheduled=null;stops++;};
+    const choices=[0,.5,.999,.75,.25,.125];
+    const advanced=[];
+    const staggered=Viz.coverSlideClock(tag=>advanced.push([tag,clock]),()=>clock,()=>choices.shift()??.5);
+    staggered.sync(["first","second","third"]);
+    assert.equal(scheduled,1200);
+    slideTick();assert.deepEqual(advanced,[["first",1200]]);
+    slideTick();assert.deepEqual(advanced,[["first",1200],["second",2000]]);
+    slideTick();assert.deepEqual(advanced,[["first",1200],["second",2000],["third",2799]]);
+    staggered.sync(["second"]); // leaving view cancels the other deadlines
+    slideTick();assert.equal(advanced.at(-1)[0],"second");
+    staggered.stop();assert.equal(slideTick,null);
+    clock=0;starts=0;stops=0;
     global.matchMedia=()=>({matches:false});
     const rotating=Viz.tagbenchConstellation(graph,()=>{},"paws",{
       ...options,preferences:{elasticity:0},
@@ -519,8 +538,9 @@ try {
     slideTick();assert.equal(cover.attrs.href,"/slide-1");
     slideTick();assert.equal(cover.attrs.href,"/slide-2");
     slideTick();assert.equal(cover.attrs.href,"/slide-0");
+    const activeStarts=starts;
     rotating.setPreferences({elasticity:0});
-    assert.equal(starts,1,"Repeated appearance updates must not start another timer");
+    assert.equal(starts,activeStarts,"Repeated appearance updates must not start another timer");
     byLabel(rotating,"Open paws in Waterfall").handlers.click();
     assert.equal(waterfallState.tag,"paws");
     assert.equal(waterfallState.state.picked,"paws");
@@ -530,12 +550,12 @@ try {
     byLabel(rotating,"Open this collection in Waterfall").handlers.click();
     assert.equal(waterfallState.state.imageIndex,0);
     rotating.handlers.keydown({key:"Escape",preventDefault(){},stopPropagation(){}});
-    assert.equal(starts,2);
+    assert.equal(starts,activeStarts+1);
     rotating.dispose();
     assert.equal(stops,2);
     assert.equal(slideTick,null);
   } finally {
-    global.setInterval=oldInterval;global.clearInterval=oldClear;global.matchMedia=oldMatch;
+    global.setTimeout=oldTimeout;global.clearTimeout=oldClear;global.matchMedia=oldMatch;global.performance=oldPerformance;
   }
 
 } finally {
