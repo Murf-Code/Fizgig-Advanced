@@ -103,6 +103,40 @@ async function main(){
   spark(graph);assert.equal(draws,0);card.visible=true;spark(graph);assert.equal(draws,1);
   spark(graph);assert.equal(draws,1);doc.hidden=true;spark(null);assert.equal(draws,1);
   doc.hidden=false;spark(null);assert.equal(draws,2);
+  // Live history: a same-revision response preserves object identity; tail
+  // replacements may modify/truncate old points and remove metadata fields.
+  const rev1="a".repeat(64), rev2="b".repeat(64), rev3="c".repeat(64);
+  const loss=fixture(), drawn=[];
+  const lossKey=r=>JSON.stringify([r.output_dir,r.lora]);
+  const code=extract("function applyLiveLossResponse(","// a form value as the tab shows it");
+  const {applyLiveLossResponse,runLossTick}=new Function("S","api","document","activeTab","sideSparkVisible","sideSpark","drawTrainingLoss","trainingGraphKey",
+    code+"\nreturn {applyLiveLossResponse,runLossTick};")(loss.S,loss.api,loss.doc,()=>"training",()=>true,()=>{},d=>drawn.push(d),lossKey);
+  const original={points:[[1,1,.4],[2,1,.3]],epoch_mean:[[2,1,.35]],epochs:[[1,1]],steps:2,stop:{step:2}};
+  let request=runLossTick(true);
+  assert.match(loss.calls[0].url,/loss_protocol=1$/);
+  loss.calls[0].resolve({loss_protocol:1,revision:rev1,data:original});await request;
+  assert.equal(loss.S.trainingLossData,original);
+  loss.S.lossAt=0;request=runLossTick(true);assert.match(loss.calls[1].url,new RegExp(rev1+"$"));
+  loss.calls[1].resolve({loss_protocol:1,revision:rev1,unchanged:true});await request;
+  assert.equal(loss.S.trainingLossData,original);
+  const patch={loss_protocol:1,revision:rev2,base:rev1,tails:{points:[1,[[2,1,.2],[3,2,.1]]],epoch_mean:[0,[[2,1,.3]]],epochs:[1,[[2,3]]]},meta:{steps:3}};
+  loss.S.lossAt=0;request=runLossTick(true);loss.calls[2].resolve(patch);await request;
+  assert.deepEqual(loss.S.trainingLossData,{points:[[1,1,.4],[2,1,.2],[3,2,.1]],epoch_mean:[[2,1,.3]],epochs:[[1,1],[2,3]],steps:3});
+  assert.equal(loss.S.trainingLossRevision,rev2);assert.equal(original.points.length,2);
+  const previous=loss.S.trainingLossData;
+  for(const invalid of [{...patch,base:rev3},{...patch,base:rev2,tails:{points:[99,[]]}},
+      {...patch,base:rev2,tails:{unknown:[0,[]]}},{loss_protocol:1,revision:rev3,unchanged:true}]) {
+    assert.equal(applyLiveLossResponse(invalid,rev2,previous),null);
+  }
+  loss.S.lossAt=0;request=runLossTick(true);loss.calls[3].resolve({...patch,base:rev3});await request;
+  assert.equal(loss.S.trainingLossData,previous);assert.equal(loss.S.trainingLossRevision,"");
+  request=runLossTick(true);assert.match(loss.calls[4].url,/loss_protocol=1$/);
+  loss.S.run.output_dir="B";const newerLoss=runLossTick(true);assert.equal(loss.calls[4].signal.aborted,true);
+  loss.calls[5].resolve({loss_protocol:1,revision:rev3,data:{points:[],epochs:[],steps:0}});await newerLoss;
+  loss.calls[4].resolve({loss_protocol:1,revision:rev1,data:original});await request;
+  assert.equal(loss.S.trainingLossRevision,rev3);assert.deepEqual(loss.S.trainingLossData.points,[]);
+  loss.S.lossAt=0;request=runLossTick(true);loss.calls[6].resolve(original);await request;
+  assert.equal(loss.S.trainingLossData,original);assert.equal(loss.S.trainingLossRevision,""); // legacy server
   const progressNodes=new Map();
   const progressNode=id=>{
     if(!progressNodes.has(id)) progressNodes.set(id,{style:{setProperty(k,v){this[k]=v;}},
