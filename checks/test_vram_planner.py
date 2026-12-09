@@ -1685,3 +1685,91 @@ def test_clip_metadata_alternating_large_inventories_converge(monkeypatch, tmp_p
     with sqlite3.connect(kw["cache_path"]) as db:
         assert db.execute("SELECT COUNT(*) FROM working_sets").fetchone()[0] == 2
         assert db.execute("SELECT COUNT(*) FROM metadata").fetchone()[0] == 115
+
+
+def _portable_anima_recipe():
+    return dict(portable_reference_ordinary=True, network_type="lora",
+                network_dim=32, network_alpha="32", gradient_accumulation_steps=1,
+                ema_decay=.98, preview_mp=1.048576, optimizer_type="puresoap",
+                optimizer_args="max_precond_dim=1536 precondition_frequency=10 weight_decay=0.01",
+                gradient_checkpointing="auto", compile_blocks="auto")
+
+
+def test_memory_preview_portable_anima_reference_is_recipe_scoped():
+    from fizgig.families import portable_memory as pm
+    import math
+    run = _portable_anima_recipe()
+    def ref(**changes):
+        args = dict(family="anima", precision="bf16", swap=12, run=run,
+                    megapixels=.984064, pictures=3, previews=True,
+                    card_gb=16., free_gb=15., margin_gb=.3)
+        return pm.reference(**{**args, **changes})
+    got = ref()
+    assert got["advisory_only"] and got["source_device_peak_gib"] == 10.5
+    assert got["source_reserved_peak_gib"] == 7.303
+    assert math.isclose(got["target_allocator_headroom_gib"], 15.-.3-7.303)
+    assert math.isclose(got["target_allocator_plus_existing_gib"], 1.+7.303)
+    assert ref(card_gb=8., free_gb=7.)["target_allocator_headroom_gib"] < 0
+    assert ref(free_gb=None)["target_allocator_headroom_gib"] is None
+    assert ref(free_gb=17.)["target_allocator_headroom_gib"] is None
+    for changes in (dict(family="sdxl"), dict(precision="int8"), dict(swap=13),
+                    dict(swap=-1), dict(pictures=2), dict(megapixels=1.2), dict(previews=False)):
+        assert ref(**changes) is None
+    for changes in (dict(network_dim=64), dict(network_alpha=16), dict(auto_batch=True),
+                    dict(optimizer_type="muon"), dict(optimizer_args="max_precond_dim=512"),
+                    dict(optimizer_args="max_precond_dim=bad"), dict(compile_blocks="off"),
+                    dict(context_lora_path="other"), dict(gradient_checkpointing=True)):
+        assert ref(run={**run, **changes}) is None
+
+
+def test_memory_preview_portable_anima_does_not_change_launch_budget(monkeypatch):
+    from fizgig.families import vram_plan
+    monkeypatch.setattr(vram_plan, "linear_shapes", lambda path: [(3072, 1536)])
+    desc = SimpleNamespace(key="anima", train_memory={"bf16": (((.25, 8.), (1., 12.)), .1)},
+                           train_memory_small={}, precisions=("bf16",), auto_precisions=(),
+                           batch_gb=(0., 0.), display_name="Anima")
+    driver = SimpleNamespace(max_blocks_to_swap=lambda: 26, precision_problem=lambda p,path: None)
+    run = {**_portable_anima_recipe(), "dit_path":"mock"}
+    def plan(run):
+        return vram_plan.shared_plan(desc, driver, "bf16", 12, run=run,
+            megapixels=.984064, pictures=3, previews=True, free_gb=15.,
+            card_gb=16., margin_gb=.3, use_history=False)
+    measured = plan(run)
+    normal = plan({**run,"portable_reference_ordinary":False})
+    assert measured["portable_memory_reference"]["advisory_only"]
+    assert normal["portable_memory_reference"] is None
+    for key in ("peak_gb","total_gb","fits","swap","precision","breakdown"):
+        assert measured[key] == normal[key], key
+
+
+def test_memory_preview_local_still_lora_observations(tmp_path):
+    from fizgig.families import memory_calibration as mc
+    model = tmp_path/"model.safetensors"
+    model.write_bytes(b"header")
+    root = tmp_path/"observations"
+    run = {**_portable_anima_recipe(), "dit_path":str(model), "previews":True}
+    result = {"precision":"bf16","swap":12,"peak_gb":10.}
+    hw = {"gpu":"synthetic","bytes":16*2**30,"torch":"test"}
+    profile = mc.profile("anima",run,result,.984064,3,hw)
+    assert profile["still_lora"]
+    assert profile == mc.profile("anima",{**run,"network_alpha":32.},result,.984064,3,hw)
+    assert mc.profile("sdxl",run,result,.984064,3,hw)["still_lora"]
+    assert mc.profile("krea2",run,result,.984064,3,hw) is None
+    assert mc.profile("anima",{**run,"context_lora_path":"other"},result,.984064,3,hw) is None
+    runtime = {"resolved_swap":12,"checkpointing":True,"compile":False}
+    mc.record(profile,"a",predicted=10.,measured=7.,complete=False,runtime=runtime,path=root)
+    assert not mc.matching(profile,path=root)
+    mc.record(profile,"a",predicted=10.,measured=7.303,complete=True,runtime=runtime,path=root)
+    mc.annotate(result,profile,path=root)
+    assert result["local_calibration"]["training_reserved_gib"] == 7.303
+    assert result["peak_gb"] == 10.
+    for changed in (mc.profile("anima",run,{**result,"swap":13},.984064,3,hw),
+                    mc.profile("anima",run,result,1.2,3,hw),
+                    mc.profile("anima",run,result,.984064,3,{**hw,"gpu":"other"})):
+        assert not mc.matching(changed,path=root)
+    mc.record(profile,"b",predicted=10.,measured=8.,complete=True,
+              runtime={**runtime,"compile":True},path=root)
+    fresh = {"precision":"bf16","swap":12,"peak_gb":10.}
+    mc.annotate(fresh,profile,path=root)
+    assert len(fresh["local_calibration"]["variants"]) == 2
+    assert "training_reserved_gib" not in fresh["local_calibration"]
