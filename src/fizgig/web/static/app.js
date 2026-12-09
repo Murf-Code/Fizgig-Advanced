@@ -6607,7 +6607,11 @@ function epochStepsLeft(p) {
 
 // the run's figures (the same from a web run and from a desktop run): the bar, the tiles, the sidebar
 function showProgress(p, state, name, extraNote) {
-  const pct = p ? p.percent : (["completed"].includes(state) ? 100 : 0);
+  // Older or partial progress payloads may omit percent. Keep the poll/UI alive
+  // and use the reported step counts when available instead of showing NaN.
+  const pct = Number.isFinite(p?.percent) ? p.percent :
+    (Number.isFinite(p?.step) && Number.isFinite(p?.total_steps) && p.total_steps > 0
+      ? 100 * p.step / p.total_steps : (state === "completed" ? 100 : 0));
   for (const id of ["runBar", "sideRunBar"]) $(id).style.width = pct.toFixed(1) + "%";
   for (const id of ["runBar", "sideRunBar"]) $(id).parentElement.dataset.state = state;
   $("runName").textContent = name || "";
@@ -6649,7 +6653,7 @@ function showProgress(p, state, name, extraNote) {
   const live = ["running", "starting", "pausing"].includes(state);
   // the epoch and time left once training shows them; the stage (caching, a preview) until then
   $("sideRunText").textContent = (p && p.note) ||
-    (p && live && p.total_steps ? `Epoch ${p.epoch || "?"}/${p.total_epochs || "?"} · ${Math.round(p.percent)}%` +
+    (p && live && p.total_steps ? `Epoch ${p.epoch || "?"}/${p.total_epochs || "?"} · ${Math.round(pct)}%` +
       (p.eta ? ` · ${p.eta} left` : "") : "") || extraNote || "";
   $("runWhen").textContent = (p && p.note) || "";
 }
