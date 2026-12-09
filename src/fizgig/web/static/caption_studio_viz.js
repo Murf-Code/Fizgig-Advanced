@@ -2246,6 +2246,11 @@ const CaptionStudioViz = (() => {
       multiSelecting=!!options.resume?.multiSelecting&&branchTrail.length>1;
       selectNeighborhood(pickedTag);
     }
+    stage.snapshotMap=()=>({
+      ...collectionState(picked,null),overviewZoom,activePair,rarePage,
+      panelScroll:spotlight.scrollTop,
+      positions:[...at.values()].map(n=>[n.tag,n.x,n.y])
+    });
     stage.resumeMap=state=>{
       for(const [tag,x,y] of state.positions||[]){
         const node=at.get(tag);
@@ -2257,7 +2262,10 @@ const CaptionStudioViz = (() => {
         multiSelecting=!!state.multiSelecting&&branchTrail.length>1;
         selectNeighborhood(picked);
       }else if(picked)layoutNeighborhood();
-      if(state.overviewCamera)overviewCamera=state.overviewCamera;
+      if(state.overviewCamera)overviewCamera={zoom:state.overviewCamera.zoom,pan:{...state.overviewCamera.pan}};
+      if(Number.isFinite(state.overviewZoom)&&state.overviewZoom>0)overviewZoom=state.overviewZoom;
+      if(state.activePair&&shared.has(state.activePair))activePair=state.activePair;
+      if(Number.isInteger(state.rarePage)&&state.rarePage>=0)rarePage=state.rarePage;
       input.value=state.query||"";
       if(state.qualityEnabled!==undefined)qualityEnabled=!!state.qualityEnabled;
       closingWheel=state.closingWheel||null;
@@ -2265,8 +2273,10 @@ const CaptionStudioViz = (() => {
         const node=at.get(picked);
         if(node)cameraTo(Math.min(2.2,overviewZoom*1.4),{x:node.x-500,y:node.y-350},false);
         else fit(false);
-      }else cameraTo(state.zoom,state.pan,false);
+      }else if(Number.isFinite(state.zoom)&&state.zoom>0&&
+        Number.isFinite(state.pan?.x)&&Number.isFinite(state.pan?.y))cameraTo(state.zoom,{...state.pan},false);
       paintDiagnostics();renderPanel();
+      if(Number.isFinite(state.panelScroll))spotlight.scrollTop=state.panelScroll;
     };
     stage.resumeCollection=state=>{
       stage.resumeMap(state);

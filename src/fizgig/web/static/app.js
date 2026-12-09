@@ -12212,6 +12212,8 @@ async function loadCaptions() {
     S.cap.studioPath=null;
     S.cap.studioQuery="";
     S.cap.studioConstellationReturn=null;
+    S.cap.studioConstellationRefresh=null;
+    S.cap.studioExplorePickedTag=null;
     S.cap.studioLearningFilter="all";
     // Chronological history is scoped to one dataset/extension, never write to
     // another dataset when the Start tab's folder changes.
@@ -12384,7 +12386,8 @@ function captionLearningRefresh() {
       const refilter=(S.cap.studioLearningFilter||"all")!=="all";
       // The verdict filter and loss sort use the same snapshot. Avoid replacing
       // a live caption editor while the user is typing.
-      if((resort||refilter)&&!document.activeElement?.closest?.("#captionsGrid .studio-editor"))
+      const onMap=S.cap.studioExploreMode==="constellation";
+      if(!onMap&&(resort||refilter)&&!document.activeElement?.closest?.("#captionsGrid .studio-editor"))
         renderCaptions();
       else captionLearningUpdateMounted();
     })
@@ -16418,6 +16421,15 @@ function renderCaptionStudio(host,items,ext){
     mountedExploreView=null;
   };
   S.cap.studioStageDispose=()=>{
+    // Snapshot only a same-dataset map rebuild, never a navigation to another view.
+    const network=fullStage.querySelector(".studio-tb-constellation");
+    const snapshot=network?.snapshotMap?.();
+    if(S.cap.studioExploreMode==="constellation"&&snapshot&&
+       network.dataset.mapKey===String(S.imageFolder||"")+"|"+capExt()&&
+       snapshot.picked===(S.cap.studioExplorePickedTag||null)){
+      S.cap.studioConstellationRefresh={...snapshot,key:network.dataset.mapKey,
+        revision:network.mapRevision,items:network.mapItems};
+    }
     clearExploreStage();
     clearTimeout(prefetchTimer);
     S.cap.studioThumbObserver?.disconnect();
@@ -16448,6 +16460,7 @@ function renderCaptionStudio(host,items,ext){
       renderCaptions();return;
     }
     clearExploreStage();
+    if(view!=="constellation")S.cap.studioConstellationRefresh=null;
     S.cap.studioExploreMode=view;
     indexMode.value="list";
     if(view==="list"){
@@ -16597,8 +16610,12 @@ function renderCaptionStudio(host,items,ext){
             }
             return matchingRows;
           };
-          const resume=S.cap.studioConstellationReturn?.key===datasetKey?
+          const explicitResume=S.cap.studioConstellationReturn?.key===datasetKey?
             S.cap.studioConstellationReturn:null;
+          const saved=S.cap.studioConstellationRefresh;
+          const refreshResume=saved?.key===datasetKey&&
+            saved.picked===(S.cap.studioExplorePickedTag||null)?saved:null;
+          const resume=explicitResume||refreshResume;
           const scopedRows=(tag,trail=[])=>rowsForTag(tag).filter(({tags})=>trail.every(t=>tags.has(t)));
           const collectionItems=(tag,peer,trail=[])=>scopedRows(tag,trail)
             .filter(({it,tags})=>it.size&&(!peer||tags.has(peer))).map(({it})=>it);
@@ -16762,13 +16779,22 @@ function renderCaptionStudio(host,items,ext){
               if(!stale()){lossWork=null;lossSnapshot=null;network.setLearning(null,true);}
             }
           };
+          network.dataset.mapKey=datasetKey;
+          network.mapRevision=revision;
+          network.mapItems=datasetItems;
           fullStage.replaceChildren(network);
-          network.refreshLearning();
+          S.cap.studioConstellationRefresh=null;
           if(resume&&network.resumeMap){
-            S.cap.studioConstellationReturn=null;
-            returnToCollection.hidden=true;
-            network.resumeMap({...resume,positions:resume.revision===revision?resume.positions:[]});
+            if(explicitResume){
+              S.cap.studioConstellationReturn=null;
+              returnToCollection.hidden=true;
+            }
+            const sameGeometry=resume.revision===revision&&
+              (!refreshResume||explicitResume||resume.items===datasetItems);
+            network.resumeMap({...resume,positions:sameGeometry?resume.positions:[],
+              overviewZoom:sameGeometry?resume.overviewZoom:undefined});
           }
+          network.refreshLearning();
         };
         if(cache?.key===datasetKey&&cache.items===datasetItems&&cache.revision===revision){
           showGraph(cache.model);
