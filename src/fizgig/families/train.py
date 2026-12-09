@@ -2430,6 +2430,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         _ft_mod.MARGIN_GB = vram_margin_gb
     run_plan = dict(
         dit_path=dit_path, network_type=network_type, network_dim=network_dim, lokr_factor=lokr_factor,
+        network_alpha=network_alpha, previews=_vram_previews,
+        portable_reference_ordinary=(desc.key in ("anima", "sdxl") and not (finetune or slider or dop
+            or share_worker or stage_dataset_config or masked_training or auto_recaption)),
         optimizer_type=optimizer_type, optimizer_args=optimizer_args, training_adapter=training_adapter, context_lora_path=context_lora_path,
         train_blocks=train_blocks, global_replay=global_replay, family_options=family_options,
         selective_global_replay=selective_global_replay, auto_batch=batch_size_auto,
@@ -2623,7 +2626,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     _memory_cal_reference = None
     _memory_cal_windows = set()
     _memory_cal_phases = {}
-    if not share_worker and torch.cuda.is_available() and (finetune or desc.key in ("minimax", "vimoo")):
+    if not share_worker and torch.cuda.is_available() and (finetune or desc.key in ("minimax", "vimoo", "anima", "sdxl")):
         try:
             clip = None
             if desc.key == "minimax":
@@ -2635,11 +2638,17 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 effective, t = driver._heaviest_item(group, clips_only=True)
                 if t > 1:
                     clip = {"latent_frames": t, "spatial_mp": effective/t}
-            if finetune or clip:
+            from fizgig.families import memory_calibration as mc
+            still = mc.still_lora(desc.key, run_plan)
+            if finetune or clip or still:
                 _memory_cal_run = {**run_plan, "finetune": bool(finetune), "video_reference": clip,
                     "ft_fused": bool(ft_fused_backward), "ft_held_grads": not ft_fused_backward or bool(dop),
                     "margin_gb": vram_margin_gb}
-                if not finetune:
+                if still:
+                    _memory_cal_reference = vram_plan.shared_plan(desc, driver, precision, blocks_to_swap,
+                        run=run_plan, megapixels=_vram_mp, pictures=bsz, margin_gb=vram_margin_gb,
+                        gpu=_vram_gpu, previews=_vram_previews, use_history=False).get("peak_gb")
+                elif not finetune:
                     effective = max(_vram_mp, clip["latent_frames"]*clip["spatial_mp"])
                     if desc.key == "minimax":
                         _memory_cal_reference = driver._plan(precision, blocks_to_swap, run_plan, effective,
@@ -3577,6 +3586,11 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 actual = {"precision": precision, "swap": max(0, blocks_to_swap)}
                 reference = _memory_cal_reference
                 complete = True
+                if mc.still_lora(desc.key, _memory_cal_run):
+                    actual["swap"] = int(swapped or 0)
+                    if completed_epoch is not None:
+                        _memory_cal_windows.add(completed_epoch)
+                    complete = bool(_memory_cal_windows)
                 if ftr is not None:
                     if completed_epoch is not None:
                         _memory_cal_windows.add(ftr.sched.window_at(completed_epoch))
@@ -3591,6 +3605,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                    "compile": do_compile, "optimizer": ftr.opt_kind if ftr is not None else opt_label,
                                    "streaming": ("rotation" if ftr is not None and ftr.streamer else
                                                  "h2d" if getattr(dit, "_h2d_offloader", None) is not None else
+                                                 "synchronous_frozen" if getattr(dit, "_frozen_block_stream", None) is not None else
                                                  "parking" if swapped else "resident"),
                                    "resolved_swap": int(swapped or 0),
                                    "epoch": completed_epoch+1 if completed_epoch is not None else None,
