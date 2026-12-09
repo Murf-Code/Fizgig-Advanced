@@ -87,3 +87,47 @@ def test_ring_inventory_counts_flat_views_or_hqq_triples(packed):
     assert result["allocated_slots"] == 0
     model = SimpleNamespace(offloader=off,_h2d_offloader=off)
     assert model_swap_snapshot(model) == {"offloader":result}
+
+
+@pytest.mark.parametrize("precision", ["bf16","int8"])
+def test_sdxl_original_checkpoint_matches_diffusers_stream_inventory(precision):
+    from fizgig.families.swap_memory import _SDXL_STREAM_ROOTS
+    desc = SimpleNamespace(key="sdxl",n_blocks=60)
+    names = [root+".transformer_blocks."+str(i)+".attn1.to_q"
+             for root,_ in _SDXL_STREAM_ROOTS for i in range(10)]
+    driver = SimpleNamespace(quant_target_names=lambda _: names,synchronous_frozen_swap=True)
+    meta = dict(shape=[1280,1280],dtype="BF16")
+    modern = {name+".weight":meta for name in names}
+    original = {"model.diffusion_model."+ldm+name[len(root):]+".weight":meta
+                for root,ldm in _SDXL_STREAM_ROOTS for name in names if name.startswith(root+".")}
+    original["conditioner.embedders.0.input_blocks.7.1.transformer_blocks.0.attn1.to_q.weight"] = meta
+    expected = header_swap_estimate(desc,driver,modern,precision,58)
+    assert expected is not None
+    assert header_swap_estimate(desc,driver,original,precision,58) == expected
+    assert header_swap_estimate(desc,driver,{**original,**modern},precision,58) is None
+
+
+@pytest.mark.parametrize("precision", ["int8","nf4","hqq"])
+@pytest.mark.parametrize("swap", [1,2,40])
+def test_h3_packed_ring_inventory_includes_quant_metadata_and_classic_fallback(precision,swap):
+    from fizgig.families.swap_memory import minimax_swap_estimate, _H3_LINEAR_NAMES, GIB
+    header = {"adaln_t_table":dict(shape=[1],dtype="F32")}
+    for i in range(50):
+        for name in _H3_LINEAR_NAMES:
+            header[f"blocks.{i}.{name}.weight"] = dict(shape=[32,64],dtype="BF16")
+        header[f"blocks.{i}.adaln_proj.linear.weight"] = dict(shape=[32,8],dtype="BF16")
+        header[f"blocks.{i}.norm.weight"] = dict(shape=[32],dtype="BF16")
+    result = minimax_swap_estimate(header,50,swap,precision,previews=True)
+    assert result is not None
+    slots = min(2,swap)
+    assert result["ring_slots"] == slots
+    payload = result["ring_host_master_gib"]*GIB/swap
+    assert payload > 4*32*64*(1 if precision=="int8" else .5)
+    if precision=="hqq":
+        assert payload == 4*(32*64//2+2*32*64//8+16*32)
+    assert result["ring_gpu_slots_gib"]*GIB == payload*slots
+    assert result["host_max_gib"] >= result["ring_host_master_gib"]
+    assert result["host_max_gib"] >= result["classic_host_payload_gib"]
+    assert result["preview_rebuild_reserve_gib"]*GIB == payload
+    header.pop("blocks.49.mlp.fc2.weight")
+    assert minimax_swap_estimate(header,50,swap,precision) is None

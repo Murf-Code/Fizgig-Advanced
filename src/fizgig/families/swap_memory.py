@@ -130,6 +130,159 @@ def _block_group(header, prefixes, precision, targets):
     return blocks
 
 
+# Runtime SDXL stream order: the six ten-layer attention modules.
+_SDXL_STREAM_ROOTS = (
+    ("down_blocks.2.attentions.0", "input_blocks.7.1"),
+    ("down_blocks.2.attentions.1", "input_blocks.8.1"),
+    ("mid_block.attentions.0", "middle_block.1"),
+    ("up_blocks.0.attentions.0", "output_blocks.0.1"),
+    ("up_blocks.0.attentions.1", "output_blocks.1.1"),
+    ("up_blocks.0.attentions.2", "output_blocks.2.1"),
+)
+
+
+def _sdxl_stream_header(header):
+    """Normalize original LDM UNet names without matching unrelated encoders."""
+    mapped = {}
+    for name, meta in header.items():
+        if not isinstance(meta, dict):
+            continue
+        key = name
+        for outer in ("model.diffusion_model.", "diffusion_model.", "unet.", "model."):
+            if key.startswith(outer):
+                key = key[len(outer):]
+                break
+        for canonical, ldm in _SDXL_STREAM_ROOTS:
+            for root in (canonical, ldm):
+                if key.startswith(root + ".transformer_blocks."):
+                    target = canonical + key[len(root):]
+                    if target in mapped:
+                        return None  # mixed aliases: no double counting
+                    mapped[target] = meta
+                    break
+    return mapped
+
+
+_H3_LINEAR_NAMES = ("attn.qkv_proj", "attn.out_proj", "mlp.fc1", "mlp.fc2")
+_H3_ADALN = "adaln_proj.linear"
+
+
+def _aligned_bytes(sizes):
+    total = 0
+    for size in sizes:
+        total = ((total + 255)//256)*256 + size
+    return total
+
+
+def _h3_quant_payload(shape, precision):
+    """Individual ring tensor sizes; NF4 uses a conservative scale bound.
+
+    HQQ streams the four actual buffers, including its FP32 row table.
+    NF4 includes codebooks and bounds nested or nonnested block-64 scales;
+    alignment is charged separately, just as the flat-buffer rings do.
+    """
+    out, width = shape
+    n = out*width
+    if precision == "int8":
+        return [n, 4*out]
+    if precision == "hqq":
+        return [n//2, n//8, n//8, 16*out] if n % 32 == 0 and width % 8 == 0 else None
+    blocks = (n+63)//64
+    return [(n+1)//2, 4*blocks, 16*4, 4, 4*((blocks+255)//256), 256*4]
+
+
+def minimax_swap_estimate(header, n_blocks, swap, precision, *, previews=False, ring=2):
+    """Advisory H3/H3-Image tensor storage from an ordinary checkpoint header.
+
+    Both families use the same loader and last-n-block ring. The ring keeps
+    nonstreamed tensors on device. Classic parking may be used on fallback,
+    so host and GPU components bound either mode independently, not an
+    additive phase peak. No dequant workspace/activation/allocator claim.
+    """
+    if precision not in ("int8", "nf4", "hqq") or not 0 < swap <= n_blocks-2 or ring < 1:
+        return None
+    pruned = "adaln_t_table" in header
+    groups = [{} for _ in range(n_blocks)]
+    for key, meta in header.items():
+        if not key.startswith("blocks.") or not isinstance(meta, dict):
+            continue
+        parts = key.split(".", 2)
+        if len(parts) != 3 or not parts[1].isdigit() or int(parts[1]) >= n_blocks:
+            return None
+        groups[int(parts[1])][parts[2]] = meta
+    if precision == "int8" and not pruned:
+        return None  # loader may resolve a full checkpoint to NF4
+    packed, full, layouts = [], [], []
+    for group in groups:
+        if any(name+".weight" not in group for name in _H3_LINEAR_NAMES+(_H3_ADALN,)):
+            return None
+        tensors, static, classic = [], 0, 0
+        layout = []
+        for name, meta in sorted(group.items()):
+            if name.endswith((".comfy_quant", ".weight_scale")):
+                if precision == "int8" and name.rsplit(".", 1)[0] not in _H3_LINEAR_NAMES:
+                    return None  # custom prequantized targets need marker payload inspection
+                continue
+            shape, dtype = meta.get("shape"), meta.get("dtype")
+            if (not isinstance(shape, list) or any(type(x) is not int or x <= 0 for x in shape)):
+                return None
+            module = name[:-7] if name.endswith(".weight") else None
+            target = module in _H3_LINEAR_NAMES or (module == _H3_ADALN and not pruned and precision != "int8")
+            if target and len(shape) != 2:
+                return None
+            if target and dtype not in ("BF16", "F16", "F32", "I8", "F8_E4M3", "F8_E5M2"):
+                return None
+            if target and dtype not in ("BF16", "F16", "F32") and module+".comfy_quant" not in group:
+                return None
+            payload = _h3_quant_payload(shape, precision) if target else None
+            if payload is not None:
+                tensors.extend(payload)
+                layout.append((name, tuple(shape), tuple(payload)))
+                classic += sum(payload)
+            else:
+                if dtype not in ("BF16", "F16", "F32"):
+                    return None
+                # Dense Linears may promote to the dtype of their bias.
+                # Include the FP32 AdaLN on the pruned checkpoint.
+                item = 4 if dtype == "F32" or (pruned and name.startswith(_H3_ADALN+".")) else 2
+                if module and group.get(module+".bias", {}).get("dtype") == "F32":
+                    item = 4
+                if name.endswith(".bias") and group.get(name[:-5]+".weight", {}).get("dtype") == "F32":
+                    item = 4
+                size = math.prod(shape)*item
+                static += size
+                classic += size
+        if not tensors:
+            return None
+        packed.append(sum(tensors) if precision == "hqq" else _aligned_bytes(tensors))
+        full.append(classic)
+        layouts.append(tuple(layout))
+    tail = packed[-swap:]
+    if len(set(layouts[-swap:])) != 1:
+        return None  # no shared slot shape guaranteed
+    slots = min(ring, swap)
+    ring_bytes = max(tail)*slots
+    ring_masters = sum(tail)
+    classic_masters = sum(full[-swap:])
+    # A rebuild/pin conversion can overlap the old master for one block;
+    # report separately, rather than counting pinned masters twice.
+    staging = max(tail)
+    ring_resident = sum(full)-sum(full[i] for i in range(n_blocks-swap,n_blocks)) + sum(
+        full[i]-sum(size for _,_,sizes in layouts[i] for size in sizes)
+        for i in range(n_blocks-swap,n_blocks))
+    classic_resident = sum(full[:-swap])
+    return dict(mode="packed H2D ring or classic parking fallback",
+                qualification="header_component_estimate", layouts=1, ring_slots=slots,
+                host_min_gib=min(ring_masters,classic_masters)/GIB,
+                host_max_gib=max(ring_masters,classic_masters)/GIB,
+                staging_gib=staging/GIB,
+                gpu_resident_max_gib=max(ring_resident,classic_resident)/GIB,
+                gpu_transfer_gib=max(ring_bytes,max(full[-swap:]))/GIB,
+                ring_host_master_gib=ring_masters/GIB, ring_gpu_slots_gib=ring_bytes/GIB,
+                classic_host_payload_gib=classic_masters/GIB,
+                preview_rebuild_reserve_gib=staging/GIB if previews else None)
+
+
 def header_swap_estimate(desc, driver, header, precision, swap, *, previews=False, send_only=False):
     """Partial transfer inventory for supported ordinary FP/BF16→INT8 loaders.
 
@@ -137,10 +290,12 @@ def header_swap_estimate(desc, driver, header, precision, swap, *, previews=Fals
     The shared exchange retains FP32 quant scales on device; they are not
     included in these weight-only components or counted as host transfers.
     """
-    if precision not in ("bf16", "int8") or not isinstance(swap, int) or swap <= 0:
-        return None
     family = desc.key
     n = desc.n_blocks
+    if family in ("minimax", "minimax_image"):
+        return minimax_swap_estimate(header,n,swap,precision,previews=previews) if isinstance(swap,int) else None
+    if precision not in ("bf16", "int8") or not isinstance(swap, int) or swap <= 0:
+        return None
     try:
         targets = set(driver.quant_target_names(None)) if precision == "int8" else set()
     except Exception:
@@ -155,8 +310,10 @@ def header_swap_estimate(desc, driver, header, precision, swap, *, previews=Fals
         groups = [(groups[0][0],d),(groups[1][0],s)]
     elif family == "sdxl":
         # Six 10-layer attentions are the only streamed SDXL modules.
-        roots = ["down_blocks.2.attentions.0", "down_blocks.2.attentions.1", "mid_block.attentions.0",
-                 "up_blocks.0.attentions.0", "up_blocks.0.attentions.1", "up_blocks.0.attentions.2"]
+        header = _sdxl_stream_header(header)
+        if header is None:
+            return None
+        roots = [root for root, _ in _SDXL_STREAM_ROOTS]
         groups = [([root+".transformer_blocks."+str(i) for root in roots for i in range(10)], swap)]
     elif family in ("anima","anima_29b","fibo2","zimage","zimage_base","moss_image","qwen_image21","flux3"):
         root = {"anima":"blocks","anima_29b":"blocks","qwen_image21":"transformer_blocks",
