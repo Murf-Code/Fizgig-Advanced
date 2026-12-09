@@ -7,7 +7,8 @@ const fs=require("node:fs");
 const os=require("node:os");
 const path=require("node:path");
 const http=require("node:http");
-const {spawn,execFileSync}=require("node:child_process");
+const {execFileSync}=require("node:child_process");
+const {launchBrowserGroup,removeBrowserProfile}=require("./standalone_browser_cleanup.cjs");
 const {chromium}=require("playwright"); // executable discovery only
 const mode=process.env.FIZGIG_RESPONSE_MODE||"json";
 const output=process.env.FIZGIG_STRESS_OUTPUT||"response-uninstrumented.json";
@@ -97,14 +98,15 @@ const server=http.createServer((req,res)=>{
 });
 async function main(){
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),"fizgig-no-cdp-"));
-  let timer;
+  let timer,managedBrowser;
   try{
     await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
     const executable=chromium.executablePath();
-    browser=spawn(executable,["--headless=new","--disable-gpu","--no-sandbox","--disable-dev-shm-usage",
+    managedBrowser=launchBrowserGroup(executable,["--headless=new","--disable-gpu","--no-sandbox","--disable-dev-shm-usage",
       "--no-first-run","--no-default-browser-check","--disable-background-networking",
       "--disable-features=SpareRendererForSitePerProcess,SpareRendererForSitePerProcessOnDesktop",
-      "--user-data-dir="+dir,"http://127.0.0.1:"+server.address().port+"/"],{stdio:"ignore"});
+      "--user-data-dir="+dir,"http://127.0.0.1:"+server.address().port+"/"]);
+    browser=managedBrowser.child;
     browser.on("error",e=>done(e));browser.on("exit",code=>done(Error("browser exited "+code)));
     timer=setTimeout(()=>done(Error("standalone browser deadline exceeded")),180000);
     const error=await completion;if(error)throw error;
@@ -114,14 +116,13 @@ async function main(){
     assert.equal(fullResponses,["local-parse","conditional"].includes(mode)?1:720);
   }finally{
     clearTimeout(timer);
-    fs.writeFileSync(output,JSON.stringify({mode,requests,fullResponses,responseBytes,payloadBytes:payload.length,samples,
-      instrumentation:"external /proc only; no browser automation or CDP session"},null,2));
-    if(browser&&browser.exitCode===null){
-      browser.kill("SIGTERM");
-      await Promise.race([new Promise(resolve=>browser.once("exit",resolve)),new Promise(resolve=>setTimeout(resolve,2000))]);
-      if(browser.exitCode===null)browser.kill("SIGKILL");
+    try {
+      fs.writeFileSync(output,JSON.stringify({mode,requests,fullResponses,responseBytes,payloadBytes:payload.length,samples,
+        instrumentation:"external /proc only; no browser automation or CDP session"},null,2));
+    } finally {
+      server.close();
+      await removeBrowserProfile(managedBrowser,dir);
     }
-    server.close();fs.rmSync(dir,{recursive:true,force:true,maxRetries:3,retryDelay:100});
   }
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

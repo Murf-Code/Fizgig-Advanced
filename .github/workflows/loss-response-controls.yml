@@ -6,6 +6,8 @@ on:
     paths:
       - '.github/workflows/loss-response-controls.yml'
       - 'checks/profile_loss_response_uninstrumented.cjs'
+      - 'checks/standalone_browser_cleanup.cjs'
+      - 'checks/test_standalone_browser_cleanup.cjs'
       - 'checks/test_loss_transport.py'
       - 'checks/test_web_polling_order.cjs'
       - 'src/fizgig/web/loss_transport.py'
@@ -27,6 +29,7 @@ jobs:
           python -m pip install pytest
           PYTHONPATH=src python -m pytest -q checks/test_loss_transport.py checks/test_step_log_read_cache.py
           node checks/test_web_polling_order.cjs
+          node --test checks/test_standalone_browser_cleanup.cjs
   uninstrumented:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
