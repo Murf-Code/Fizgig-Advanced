@@ -1959,6 +1959,12 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             max_grad_norm = 0.0
 
     # ---- data ------------------------------------------------------------------------------------
+    from fizgig.dataset import planned_captions as _tcr
+    tcr_pilot=None
+    if _tcr.requested() and (slider or slider_prompts or finetune or share_worker or stage_dataset_config
+                             or auto_recaption or per_image_lr or warmup_look_outliers or dop
+                             or float(caption_dropout or 0)>0 or validation_holdout or reg_per_epoch):
+        raise ValueError("TCR research pilot requires fixed ordinary image training; incompatible dynamic options enabled")
     shared_epoch = Value("i", 0)
     # the face's own loss weight (the face detector's oval): anything but 1 (0 = the face not at all); stills only
     face_phase = {"on": True, "epoch": 0, "ended": False}   # Boost the face's cycle: this epoch boosted? (per epoch)
@@ -2007,9 +2013,23 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             ImageDataset.face_area = face_area if face_area in FACE_AREAS else "face"
         group = generate_dataset_group_by_blueprint(blueprint.dataset_group, training=True,
                                                     num_timestep_buckets=None, shared_epoch=shared_epoch)
+        if _tcr.requested():
+            tcr_pilot=_tcr.PreparedPilot(group.datasets,te_path,desc.arch_id)
+            if int(max_train_epochs)>tcr_pilot.epochs:
+                raise ValueError("Training exceeds prepared TCR schedule")
+            tcr_pilot.install()
+            logger.info(f"[TCR] exact planned captions for {len(tcr_pilot.by_path)} entries")
         from fizgig.dataset.tag_variants import summary as _tag_summary
         for _line in _tag_summary(group.datasets):
             logger.info(_line)
+    tcr_contract=tcr_pilot.contract if tcr_pilot is not None else None
+    if resume_state_dir:
+        _tcr_state=os.path.join(resume_state_dir,"training_state.json")
+        _tcr_saved=None
+        if os.path.isfile(_tcr_state):
+            with open(_tcr_state,encoding="utf-8") as f:
+                _tcr_saved=json.load(f).get("tcr_caption_contract")
+        _tcr.require_resume(tcr_contract,_tcr_saved,True)
     from fizgig.dataset import smart_bucketing as _sb
     smart_bucket_layout = _sb.signature(user_config)
     smart_bucket_plans = _sb.snapshot(user_config)
@@ -4152,6 +4172,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                    **({"refined_int4_base": refined_base} if refined_base is not None else {}),
                                    **({"resolved_krea2_base": resolved_krea2_base} if resolved_krea2_base is not None else {}),
                                    **({"cache_model_shas": cache_model_shas} if cache_model_shas else {}),
+                                   **({"tcr_caption_contract": tcr_contract} if tcr_contract is not None else {}),
                                    **({"smart_bucket_layout": smart_bucket_layout, "smart_bucket_plans": smart_bucket_plans}
                                       if smart_bucket_layout else {}),
                                    **({"background_kept": background_kept} if background_kept < 1 else {}),
@@ -5160,6 +5181,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if face_on and _face_cyc[1] > 0 and not any(_face_end):   # Boost the face on N epochs, then M normal
             face_phase["on"] = epoch % (_face_cyc[0] + _face_cyc[1]) < _face_cyc[0]   # ones, repeating from epoch 1
             logger.info(f"[face boost] epoch {epoch + 1}: " + ("boosted" if face_phase["on"] else "normal (no boost)"))
+        if tcr_pilot is not None:
+            tcr_pilot.verify_files()
         shared_epoch.value = epoch + 1
         driver.begin_epoch(epoch + 1 + (ftr.epochs_done if ftr is not None else 0))   # a continued fine-tune counts on
         if not share_worker:
@@ -5645,7 +5668,14 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                     val_loss=last_val[0] if adaptive_lr_on_val else None)
             last_val[0] = None
         # problem-image verdicts + queued caption fixes / auto-recaptions, re-encoded before the next epoch
-        watch.boundary(epoch + 1, dit, device, parkable=not swapped)
+        if tcr_pilot is not None:
+            # Exact schedule: do not admit, recache or edit prepared sources.
+            # Ordinary loss logging/verdicts remain available.
+            tcr_pilot.verify_files()
+            if watch.watch is not None:
+                watch.watch.epoch_boundary(epoch + 1)
+        else:
+            watch.boundary(epoch + 1, dit, device, parkable=not swapped)
 
         done = epoch + 1
         # the save schedule (the Training tab's How often to save; a fine-tune saves at whole rotations)

@@ -780,7 +780,7 @@ class BucketBatchManager:
                         sd_te = {**{k: v for k, v in sd_te.items() if not k.startswith("cond__")},
                                  **self.variants.load(item_info.text_encoder_output_cache_path, ch)}
                     except Exception:
-                        if _krea:
+                        if _krea or getattr(self.variants,"strict_planned",False):
                             raise  # corrupt or replaced Krea 2 variants must not silently alter training
                         logger.warning(f"[tags] could not read the caption variants of {item_info.item_key} - "
                                        "it trains on its own caption", exc_info=True)

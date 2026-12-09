@@ -311,6 +311,18 @@ def _stage(args, desc, driver, datasets, device, aux, pairs, variants=True):
 
     The VAE / text encoder loads only when a picture or caption needs encoding: a pass over a cache that is all
     there (a resume that checks it) reads it and loads no model."""
+    from fizgig.dataset import planned_captions as _tcr
+    pilot=None
+    if _tcr.requested():
+        if not variants or pairs or args.slider or args.holdout_cache or aux:
+            raise ValueError("TCR pilot does not support paired/holdout-cache/custom-aux modes")
+        # For the latent pass the model is the VAE; verify prepared identity
+        # using the supplied text encoder only on the text pass.
+        if args.stage=="text":
+            pilot=_tcr.PreparedPilot(datasets,args.model,desc.arch_id)
+        else:
+            if desc.arch_id!="anima" or len(datasets)!=1:
+                raise ValueError("TCR pilot supports one Anima dataset")
     skip = args.skip_existing
     if args.stage == "text":
         # a family's own text layout keeps the skip it had: --skip_existing is the shared text stage's, caption-checked
@@ -320,6 +332,8 @@ def _stage(args, desc, driver, datasets, device, aux, pairs, variants=True):
     finally:
         args.skip_existing = skip
     if own:
+        if pilot is not None:
+            raise ValueError("TCR pilot requires the shared native text cache path")
         return                              # the family caches in its own layout (H3)
     if args.stage == "latents":
         from fizgig.scripts.cache_latents import encode_datasets
@@ -342,7 +356,7 @@ def _stage(args, desc, driver, datasets, device, aux, pairs, variants=True):
         encode_datasets(datasets, encode, args)
     else:
         from fizgig.scripts.cache_text import post_process, prepare_cache_files_and_paths, process_batches
-        enc = encoder_stamp(args.model, strict=desc.arch_id == "krea2drv")
+        enc = encoder_stamp(args.model, strict=desc.arch_id == "krea2drv" or pilot is not None)
         if pairs and not args.slider:
             te = _Lazy(lambda: driver.load_reference_text_encoder(args.model, device))
             _encode_text_with_references(args, datasets, driver, te, desc)
@@ -364,7 +378,14 @@ def _stage(args, desc, driver, datasets, device, aux, pairs, variants=True):
         finally:
             args.text_matches = None
         post_process(datasets, files, paths, args.keep_cache)
-        if variants:
+        if pilot is not None:
+            workers=args.num_workers if args.num_workers is not None else 1
+            items=(it for b in datasets[0].retrieve_text_encoder_output_cache_batches(workers) for it in b)
+            n=pilot.build(items,lambda caps: driver.encode_text(te(),caps),
+                          compact=getattr(desc,"text_cache_trim",False),
+                          clean=lambda v,k: _clean(v,k,"planned caption variant",strict=True))
+            logger.info(f"[TCR] encoded {n} new planned variants")
+        elif variants:
             _encode_tag_variants(args, datasets, driver, te, desc)
         te.unload(driver.unload_text_encoder)
 
