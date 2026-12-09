@@ -102,6 +102,12 @@ jobs:
               else:
                   out.parent.mkdir(parents=True, exist_ok=True)
                   out.write_bytes(result)
+          # Adapt the experiment's VM fixture to the WIP dataset resolver.
+          # This keeps the graph refresh assertions and tests the real production function.
+          fixture = pathlib.Path("checks/test_caption_constellation_refresh.cjs")
+          source = fixture.read_text()
+          source = source.replace("const ctx={S,Date,", "const ctx={S,capFolder:()=>S.imageFolder,Date,")
+          fixture.write_text(source)
           (report / "results.json").write_text(json.dumps(results, indent=2))
           for path, state in results.items():
               print(f"{state}: {path}")
@@ -150,5 +156,14 @@ jobs:
           python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
           python -m pip install -r checks/requirements.txt
           for f in src/fizgig/web/static/*.js; do node --check "$f"; done
-          for f in checks/test_caption*.cjs; do node "$f"; done
-          python -m pytest -q checks/test_caption*.py
+          npm install --no-save --package-lock=false jsdom@24.1.3
+          export FIZGIG_JSDOM="$(npm root)"
+          failures=0
+          for f in checks/test_caption*.cjs; do
+            echo "::group::$f"
+            if node "$f"; then echo "PASS: $f"; else echo "FAIL: $f"; failures=$((failures+1)); fi
+            echo "::endgroup::"
+          done
+          python -m pytest -q checks/test_caption*.py || failures=$((failures+1))
+          echo "Failed suites: $failures"
+          test "$failures" -eq 0
