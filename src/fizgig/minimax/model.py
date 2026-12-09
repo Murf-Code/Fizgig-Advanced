@@ -817,7 +817,8 @@ class MiniMaxH3DiT(nn.Module):
                 text_embeds: torch.Tensor, audio_noise: torch.Tensor = None, *,
                 audio_rows: torch.Tensor = None, return_audio: bool = False,
                 ref_latents=None, text_token_tags: torch.Tensor = None, seed: int = 0,
-                visual_cond_noise_aug: float = VISUAL_COND_TIMESTEP, keyframes=None, _pack_only=False):
+                visual_cond_noise_aug: float = VISUAL_COND_TIMESTEP, keyframes=None, _pack_only=False,
+                token_keep=None):
         """
         _pack_only   : return the packed sequence instead of running the blocks (forward_packed).
         keyframes    : optional list of (frame_index, latent [1, C, 1, h, w]) — fl2va first /
@@ -1011,6 +1012,12 @@ class MiniMaxH3DiT(nn.Module):
                                  keyframes=kf_indices or None).to(device)
         cos, sin = rope_cos_sin(pos, self.rope.inv_freq.to(device))
         cos, sin = cos.to(dtype), sin.to(dtype)
+        if token_keep is not None:
+            # Upstream Fizgig 30cfef43 (Apache-2.0); preserve prefix and modulation.
+            if latent_t != 1 or _pack_only or return_audio or ref_latents or keyframes or n_audio:
+                raise ValueError("Kept tokens require a single still without audio or references.")
+            sel = torch.cat((torch.arange(video_start, device=device), video_start + token_keep.to(device)))
+            h, cos, sin, mod_row = (v.index_select(0, sel) for v in (h, cos, sin, mod_row))
         if _pack_only:
             return {"h": h, "t_emb": t_emb, "mod_row": mod_row, "cos": cos, "sin": sin, "video_start": video_start,
                     "video_t_index": video_t_index, "shape": (latent_t, lat_h, lat_w), "dtype": video_latent.dtype}
@@ -1074,6 +1081,8 @@ class MiniMaxH3DiT(nn.Module):
                 _off.submit_move_blocks_forward(i)
 
         v = self.final_layer(h[video_start:], t_emb, video_t_index)              # [n_video, video_patch_dim]
+        if token_keep is not None:
+            return v.to(video_latent.dtype)
         out = unpatchify_video(v, latent_t, lat_h // self.patch_size[1], lat_w // self.patch_size[2],
                                self.latents_dim, self.patch_size)
         out = out.to(video_latent.dtype)
