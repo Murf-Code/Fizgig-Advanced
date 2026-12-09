@@ -933,20 +933,27 @@ const CaptionStudioViz = (() => {
   }
   // Screen-space clearance near the selected orb, falling smoothly to zero
   // at the edge of its influence. Stored layout coordinates never change.
-  function focusSpreadOffset(dx,dy,anchorRadius,peerRadius,scale,strength,angle=0){
+  // Independent of thumbnail visibility: open up the focused neighborhood
+  // as more of it enters view. The multiplier is bounded and continuous.
+  function focusSpacingFactor(zoom,overview){
+    const close=coverZoomLevels(overview).end,wide=Math.min(close*.8,Math.max(.001,overview*.65));
+    const t=Math.max(0,Math.min(1,(close-zoom)/(close-wide)));
+    return 1+.6*t*t*(3-2*t);
+  }
+  function focusSpreadOffset(dx,dy,anchorRadius,peerRadius,scale,strength,angle=0,spacing=1){
     const d=Math.hypot(dx,dy),gap=(d-anchorRadius-peerRadius)*scale;
     if(!(scale>0)||!(strength>0))return {x:0,y:0};
     const influence=Math.max(180,anchorRadius*scale*1.8);
     const t=Math.max(0,Math.min(1,1-Math.max(0,gap)/influence));
     const falloff=t*t*(3-2*t);
-    const pixels=(64*falloff+Math.min(36,Math.max(0,-gap)))*Math.min(1,strength)*1.2;
+    const pixels=(64*falloff+Math.min(36,Math.max(0,-gap)))*Math.min(1,strength)*1.2*spacing;
     return {x:(d?dx/d:Math.cos(angle))*pixels/scale,y:(d?dy/d:Math.sin(angle))*pixels/scale};
   }
   // Keep neighboring focused orbs apart even outside the anchor's radial influence.
   // Work on transient target coordinates, with the selected orb pinned.
-  function separateFocusPeers(discs,offsets,scale,strength){
+  function separateFocusPeers(discs,offsets,scale,strength,spacing=1){
     if(!(scale>0)||!(strength>0)||discs.length<2)return offsets;
-    const gap=Math.max(16,18/scale),points=discs.map(n=>{
+    const gap=Math.max(16,18/scale)*spacing,points=discs.map(n=>{
       const o=offsets.get(n.tag);return {...n,px:n.x+(o?.x||0),py:n.y+(o?.y||0)};
     });
     for(let pass=0;pass<12;pass++){
@@ -1174,24 +1181,25 @@ const CaptionStudioViz = (() => {
     };
     function refreshFocusSpread(now=performance.now()){
       let target=new Map();const anchor=at.get(picked);
-      const strength=coverZoomOpacity(zoom,overviewZoom);
-      if(anchor&&strength>0){
-        const scale=scalePixels(),anchorRadius=radius(anchor);
+      if(anchor){
+        const spacing=focusSpacingFactor(zoom,overviewZoom);
+        // Bound the world-space clearance at extreme zoom-out or tiny windows.
+        const scale=Math.max(.35,scalePixels()),anchorRadius=radius(anchor);
         const discs=[{tag:picked,x:anchor.x,y:anchor.y,r:anchorRadius}];
         for(const tag of focusedTags){
           if(tag===picked)continue;
           const n=at.get(tag);if(n)discs.push({tag,x:n.x,y:n.y,r:radius(n)});
         }
         // Panning, thumbnail changes and spring frames reuse the same solution.
-        const key=JSON.stringify([scale,strength,discs]);
+        const key=JSON.stringify([scale,spacing,discs]);
         if(focusTargetCache?.key===key)target=focusTargetCache.target;
         else{
           for(const n of discs.slice(1)){
             const angle=[...n.tag].reduce((h,c)=>(Math.imul(h,31)+c.codePointAt(0))|0,0)/2147483648*Math.PI;
-            const offset=focusSpreadOffset(n.x-anchor.x,n.y-anchor.y,anchorRadius,n.r,scale,strength,angle);
+            const offset=focusSpreadOffset(n.x-anchor.x,n.y-anchor.y,anchorRadius,n.r,scale,1,angle,spacing);
             if(offset.x||offset.y)target.set(n.tag,offset);
           }
-          target=separateFocusPeers(discs,target,scale,strength);
+          target=separateFocusPeers(discs,target,scale,1,spacing);
           focusTargetCache={key,target};
         }
       }else focusTargetCache=null;
@@ -1219,7 +1227,7 @@ const CaptionStudioViz = (() => {
       return changed;
     }
     function startFocusSpread(){
-      focusMotion=!reduced()&&prefs.elasticity>0&&(focusOffsets.size||coverZoomOpacity(zoom,overviewZoom)>0)
+      focusMotion=!reduced()&&prefs.elasticity>0&&(focusOffsets.size||picked)
         ?{start:performance.now(),from:new Map(focusOffsets)}:null;
       if(focusMotion)wake();
     }
@@ -2345,7 +2353,7 @@ const CaptionStudioViz = (() => {
     return stage;
   }
 
-  return Object.freeze({buildGraph,waterfall,constellation,colorForTag,setTagbenchPalette,tagbenchModel,tagbenchWaterfall,tagbenchConstellation,waterfallScale,waterfallColumns,constellationPrefs,elasticOffset,constellationAtlas,summarizeAtlasLoss,lossTone,captionWarnings,tagDirection,tagArrow,auraDensity,auraCache,auraPaintAlpha,mergeAuraFields,coverZoomLevels,coverZoomOpacity,countRadius,communityEnvelope,overviewBlend,coverResolution,coverLabelLines,coverSlideClock,scopedCoverSamples,focusSpreadOffset,separateFocusPeers,focusSpreadSpring});
+  return Object.freeze({buildGraph,waterfall,constellation,colorForTag,setTagbenchPalette,tagbenchModel,tagbenchWaterfall,tagbenchConstellation,waterfallScale,waterfallColumns,constellationPrefs,elasticOffset,constellationAtlas,summarizeAtlasLoss,lossTone,captionWarnings,tagDirection,tagArrow,auraDensity,auraCache,auraPaintAlpha,mergeAuraFields,coverZoomLevels,coverZoomOpacity,countRadius,communityEnvelope,overviewBlend,coverResolution,coverLabelLines,coverSlideClock,scopedCoverSamples,focusSpacingFactor,focusSpreadOffset,separateFocusPeers,focusSpreadSpring});
 })();
 // A classic WebWorker can import this existing pure graph implementation
 // without maintaining a second constellation algorithm.

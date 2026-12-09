@@ -115,7 +115,8 @@ try {
   const art=descendants(network).find(node=>node.attrs["data-tag"]==="digital art");
   const before=[paws.attrs.transform,art.attrs.transform];
   paws.handlers.keydown({key:"Enter",preventDefault(){},stopPropagation(){}});
-  assert.deepEqual([paws.attrs.transform,art.attrs.transform],before);
+  assert.equal(paws.attrs.transform,before[0]); // focus anchor stays pinned
+  assert.deepEqual(network.snapshotMap().positions.filter(([tag])=>tag==="digital art"||tag==="paws"),graph.nodes.filter(n=>n.tag==="digital art"||n.tag==="paws").map(n=>[n.tag,n.x,n.y]));
   const edges=descendants(network).filter(node=>node.attrs.class==="studio-tb-pair-edge");
   assert.equal(edges.length,1);
   assert.equal(edges[0].attrs["aria-label"],"paws and digital art, 1 shared image");
@@ -478,6 +479,23 @@ try {
   assert.equal(spaced.get("outer-b").x,9);
   assert.equal(Viz.separateFocusPeers(outerDiscs,new Map(),1,0).size,0);
   assert.deepEqual(outerDiscs.map(n=>n.x),[0,300,350]);
+  // Spacing grows smoothly at lower zooms, independently of cover opacity.
+  for(const overview of [.2,.6,1,1.6]){
+    const close=Viz.coverZoomLevels(overview).end;
+    assert.equal(Viz.focusSpacingFactor(close,overview),1);
+    assert.ok(Viz.focusSpacingFactor(overview,overview)>1);
+    let last=1;
+    for(let i=0;i<=100;i++){
+      const zoom=close-(close-overview*.65)*i/100;
+      const factor=Viz.focusSpacingFactor(zoom,overview);
+      assert.ok(factor>=last-1e-9&&factor<=1.6+1e-9);
+      last=factor;
+    }
+    assert.ok(Math.abs(last-1.6)<1e-9);
+  }
+  const wider=Viz.separateFocusPeers(outerDiscs,new Map(),1,1,1.6);
+  assert.ok(wider.get("outer-b").x>spaced.get("outer-b").x);
+  assert.ok(Viz.focusSpreadOffset(50,0,25,25,1,1,0,1.6).x>nearOffset.x);
   assert.equal(Viz.focusSpreadSpring(0),0);
   assert.ok(Viz.focusSpreadSpring(.28)>1);
   assert.equal(Viz.focusSpreadSpring(1),1);
@@ -512,6 +530,12 @@ try {
       assert.deepEqual(xy("anchor"),anchorBefore);
       assert.equal(pending,null);
       assert.equal(JSON.stringify(m.nodes.map(n=>[n.tag,n.x,n.y])),base);
+      map.resumeMap({zoom:1,pan:{x:0,y:0},positions});
+      assert.ok(xy("near")[0]-nearBefore[0]>nearGap);
+      assert.ok(xy("far")[1]-farBefore[1]>farGap);
+      assert.deepEqual(xy("anchor"),anchorBefore);
+      map.resumeMap({zoom:4,pan:{x:0,y:0},positions});
+      assert.ok(Math.abs(xy("near")[0]-nearBefore[0]-nearGap)<1e-9);
       map.handlers.keydown({key:"Escape",preventDefault(){},stopPropagation(){}});
       advance(1300);
       assert.deepEqual(xy("near"),nearBefore);
