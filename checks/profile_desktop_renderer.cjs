@@ -27,7 +27,7 @@ if(steady)assert.ok(ticks >= warmTicks+3*cycleTicks && (ticks-warmTicks)%cycleTi
 const withGraph = !["preview-only","log-only"].includes(variant);
 const fixedLossPayload = variant === "graph-fixed-payload";
 const withPreview = !["graph-only","graph-no-log","log-only","graph-fixed-payload"].includes(variant);
-const withLog = !["graph-no-log","graph-fixed-payload"].includes(variant);
+const withLog = process.env.FIZGIG_STRESS_DISABLE_LOG!=="1" && !["graph-no-log","graph-fixed-payload"].includes(variant);
 const runName = "renderer-profile-fixture";
 const folder = "/tmp/fizgig-renderer-profile";
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -35,7 +35,8 @@ const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAY0lEQVR
 // Opt-in realistic preview fixture: identical finite image set for both
 // revisions. The original 64px workload is unchanged when unset.
 const previewDir=process.env.FIZGIG_STRESS_PREVIEW_DIR;
-const previewSize=previewDir?1024:64;
+const previewSize=previewDir?Number(process.env.FIZGIG_STRESS_PREVIEW_SIZE||1024):64;
+assert.ok([64,1024].includes(previewSize));
 const previewImages=previewDir?fs.readdirSync(previewDir).filter(n=>n.endsWith(".png")).sort().map(n=>fs.readFileSync(path.join(previewDir,n))):[];
 if(previewDir)assert.ok(previewImages.length>=12,"missing realistic preview fixture");
 const fullBrowser=process.env.FIZGIG_STRESS_FULL_BROWSER==="1";
@@ -46,7 +47,7 @@ const memoryTraceCategory = "disabled-by-default-memory-infra";
 const errors = [];
 const samples = [];
 const measurements = {variant,ticks,quietSeconds,steady,warmTicks:steady?warmTicks:null,cycleTicks:steady?cycleTicks:null,counts,errors,samples,
-  previewSize,previewFixtureImages:previewImages.length,fullBrowser,
+  previewSize,previewFixtureImages:previewImages.length,fullBrowser,withLog,withGraph,withPreview,
   scope:"reconstructed synthetic browser workload; not original Chromium 158 test, not native Linux or CUDA; Playwright routing disables HTTP cache"};
 
 function lossPayload(i) {
