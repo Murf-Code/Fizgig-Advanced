@@ -155,7 +155,7 @@ assert.match(css,/#tab-captions \.studio-host \.studio-tag-header\s*\{/);
 
 assert.match(app,/CaptionStudioLearning\.filterByVerdict\(items,S\.cap\.learningMap,/);
 assert.match(app,/const createLearningFilterSelect=\(\)=>/);
-assert.match(app,/actionBar\.append\(learningToggle,learningFilter,viewButtons,liveStatus\)/);
+assert.match(app,/actionBar\.append\(learningToggle,learningFilter,learningSort,viewButtons,liveStatus\)/);
 assert.match(app,/const refilter=\(S\.cap\.studioLearningFilter\|\|"all"\)!=="all"/);
 assert.match(css,/#tab-captions \.studio-learning-filter-label\{/);
 
@@ -194,7 +194,7 @@ assert.match(app,/el\("span",\{text:"Loss Status"\}\)/);
 assert.doesNotMatch(app,/el\("span",\{text:"Learning colors"\}\)/);
 assert.match(app,/learningFilter\.hidden=view==="constellation"\|\|!learningCheck\.checked/);
 assert.match(app,/if\(!learningCheck\.checked\)S\.cap\.studioLearningFilter="all"/);
-assert.match(app,/if\(!learningCheck\.checked&&wasFiltered\)\{/);
+assert.match(app,/if\(S\.cap\.studioWorstFirst\|\|\(!learningCheck\.checked&&wasFiltered\)\)\{/);
 assert.match(app,/if\(\$\("capView"\)\.value==="studio"&&S\.cap\.studioLearningColors\)/);
 assert.match(app,/filterLabel\.hidden=S\.cap\.studioExploreMode==="constellation"/);
 assert.match(css,/#tab-captions \.studio-learning-filter-label\[hidden\]\{display:none!important\}/);

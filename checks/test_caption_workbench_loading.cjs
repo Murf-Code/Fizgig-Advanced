@@ -12,7 +12,7 @@ function harness(apiImpl,optionsImpl=async()=>{},initialOpts=true){
   const S={imageFolder:"A",family:"anima",cap:{opts:initialOpts?{}:null,optsFamily:"anima"}};
   const states=[],renders=[];
   class Controller{constructor(){this.signal={aborted:false};}abort(){this.signal.aborted=true;}}
-  const deps={S,$,TOKEN:"token",capExt:()=>".txt",captionInitialState:(state,detail)=>{tab.dataset.captionLoad=state;states.push([state,detail]);},
+  const deps={S,$,TOKEN:"token",capWorkspaceExt:()=>".txt",capFamily:()=>S.family,capFolder:()=>S.imageFolder,captionInitialState:(state,detail)=>{tab.dataset.captionLoad=state;states.push([state,detail]);},
     capItemFolder:it=>it.path.split("/").slice(0,-1).join("/"),capItemName:it=>it.name.split("/").at(-1),subfoldersHint:()=>"",pollCaptions:()=>{},
     loadCaptionOptions:optionsImpl,api:apiImpl,captionAiControlsRestore:()=>{},
     cancelCaptionScan:()=>{S.cap.studioScan?.controller.abort();S.cap.studioScan=null;},

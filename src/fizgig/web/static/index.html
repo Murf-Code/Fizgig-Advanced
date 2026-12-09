@@ -1008,6 +1008,10 @@
               <div class="caption-initial-tags"><i></i><i></i><i></i><i></i><i></i><i></i></div>
             </div>
           </section>
+              <div class="field-row" id="captionLossReviewContext" hidden>
+                <span class="field-hint" id="captionLossReviewName"></span>
+                <button type="button" class="btn btn-sm" id="captionLossReviewExit">Back to Start dataset</button>
+              </div>
           <div class="captions-grid" id="captionsGrid" hidden inert></div>
           <!-- No standalone Log card: caption progress/errors stay in the
                Auto-Captioner controls. Preserve the hidden log sink used by
@@ -1074,6 +1078,7 @@
                 <button class="btn btn-warning" id="btnPause">Pause</button>
                 <button class="btn" id="btnSampleNow" style="display:none" title="Make the previews now, after the current training step, without waiting for the epoch to end">Sample now</button>
                 <button class="btn btn-lilac is-off" id="btnImageLoss" style="display:none" title="Each training image's loss by epoch, against the rest of the dataset: which images are still being learned, which are done, and what the loss watch decided about each">Per-image loss</button>
+                <button class="btn btn-sm" id="btnImageLossCharts" style="display:none" title="Show the per-image loss charts by epoch">Loss charts</button>
                 <button class="btn btn-lilac" id="btnTrainMaps" style="display:none" title="A few of your pictures, checked before training and after every epoch: where the model is still wrong, what it has learned, and where the LoRA is acting">Training maps</button>
                 <button class="btn" id="btnSaveNow" style="display:none" title="Save the LoRA as it is now, after the current training step (as name-stepNNNNNNN.safetensors)">Save now</button>
                 <button class="btn" id="btnReclaimNow" style="display:none" title="Training slowed down after another app used the graphics card? Close that app, then click: after the current step the run's memory moves back from system RAM into VRAM. Training results don't change.">Reclaim VRAM</button>

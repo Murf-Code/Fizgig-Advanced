@@ -4650,6 +4650,20 @@ class Handler(BaseHTTPRequestHandler):
                 proc = _run.get("proc")
                 active_id = (_run.get("history_id") if proc is not None
                              and proc.poll() is None else None)
+            review_id = (qs.get("run") or [""])[0]
+            if review_id:
+                # Use the recorded dataset, not a browser-supplied path. Full
+                # history is required to avoid assigning a reused log to an older run.
+                runs = history.runs()
+                run = next((r for r in runs if r.get("id") == review_id), None)
+                if not run:
+                    return self.json({"error": "That training run is no longer in history."}, 404)
+                if not os.path.isdir(run.get("image_folder") or ""):
+                    return self.json({"error": "That run’s dataset folder is not available on this machine."}, 404)
+                folder = os.path.normcase(os.path.abspath(run.get("output_dir") or "."))
+                peers = [r for r in runs if os.path.normcase(os.path.abspath(r.get("output_dir") or ".")) == folder]
+                data = caption_learning.review_snapshot(run, peers, get_family, active_run_id=active_id)
+                return self.json(data) if data else self.json({"error": "Loss review is not available for that run."}, 404)
             return self.json(caption_learning.snapshot(
                 (qs.get("folder") or [""])[0], history.runs()[:200],
                 get_family, active_run_id=active_id))

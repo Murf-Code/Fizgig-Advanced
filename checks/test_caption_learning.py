@@ -66,6 +66,29 @@ class LearningSnapshotTest(unittest.TestCase):
             self.assertFalse(finished["auto_enable"])
             self.assertFalse(disabled["auto_enable"])
 
+    def test_review_keeps_the_requested_run_and_never_uses_a_replaced_log(self):
+        family_of = lambda _: SimpleNamespace(loss_watch=True)
+        with tempfile.TemporaryDirectory() as root:
+            old = {"id": "old", "family": "anima", "image_folder": root,
+                   "output_dir": root, "lora": "Old", "result": "finished",
+                   "values": {"DATASET_CAPTION_EXT": ".caption"}}
+            new = {**old, "id": "new", "lora": "New"}
+            with patch.object(caption_learning.image_loss, "owner_runs", return_value={"new": True}), \
+                 patch.object(caption_learning.image_loss, "residuals") as residuals:
+                data = caption_learning.review_snapshot(old, [new, old], family_of)
+                self.assertEqual(data["review"], {"id": "old", "name": "Old", "folder": root,
+                                                  "family": "anima", "ext": ".caption"})
+                self.assertIsNone(data["run"])
+                self.assertEqual(data["images"], [])
+                residuals.assert_not_called()
+            with patch.object(caption_learning.image_loss, "owner_runs", return_value={"new": True, "old": True}), \
+                 patch.object(caption_learning.image_loss, "residuals", return_value={
+                     "images": [{"key": "a", "verdict": "stuck", "recent": .2}], "report": {"epoch": 4}}), \
+                 patch.object(caption_learning.image_loss, "image_paths", return_value={"a": root+"/a.png"}):
+                data = caption_learning.review_snapshot(old, [new, old], family_of)
+                self.assertEqual(data["run"]["id"], "old")
+                self.assertEqual(data["images"][0]["verdict"], "stuck")
+
 
 
 if __name__ == "__main__":

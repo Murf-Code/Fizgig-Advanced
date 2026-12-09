@@ -22,6 +22,7 @@ jobs:
       - run: node checks/test_optimizer_vram_tabs.cjs
       - run: node checks/test_timestep_map.cjs
       - run: node checks/test_fetch_display.cjs
+      - run: node checks/test_caption_studio_learning.cjs
   browser-regressions:
     # Playwright 1.51.1 supports Ubuntu 24.04, not the newer ubuntu-latest image.
     runs-on: ubuntu-24.04
@@ -43,3 +44,4 @@ jobs:
           trap 'kill "$server" || true' EXIT
           curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:18947/ >/dev/null
           node checks/test_startup_views.cjs
+          node checks/test_caption_loss_review_browser.cjs

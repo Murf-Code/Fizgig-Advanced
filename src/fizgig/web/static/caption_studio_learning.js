@@ -8,11 +8,13 @@ const CaptionStudioLearning = (() => {
     warmup: "Warming up", excluded: "Excluded"
   });
   const statusOptions=Object.freeze([
-    ["all","All statuses"],["stuck","Stuck"],["suspect","Suspect"],
+    ["all","All statuses"],["problems","Worth a look"],["stuck","Stuck"],["suspect","Suspect"],
     ["watch","Watching"],["learning","Learning"],["easy","Easy"],
     ["exhausted","Fully mined"],["warmup","Warming up"],
     ["excluded","Excluded"],["none","No verdict"]
   ]);
+  const verdictOrder=Object.freeze(["excluded","stuck","suspect","watch","warmup","exhausted","learning","mid","easy"]);
+  const problemVerdicts=new Set(verdictOrder.slice(0,4));
   const pathKey = path => String(path || "").replace(/\\/g, "/").replace(/\/+/g, "/").toLowerCase();
   const index = images => new Map((images || []).filter(im=>im&&im.path)
     .map(im=>[pathKey(im.path), im]));
@@ -22,7 +24,7 @@ const CaptionStudioLearning = (() => {
     if(!status||status==="all")return items;
     return items.filter(it=>{
       const verdict=String(forPath(map,it.path)?.verdict||"");
-      return status==="none"?!Object.prototype.hasOwnProperty.call(tones,verdict):
+      return status==="problems"?problemVerdicts.has(verdict):status==="none"?!Object.prototype.hasOwnProperty.call(tones,verdict):
         verdict===status;
     });
   }
@@ -50,11 +52,21 @@ const CaptionStudioLearning = (() => {
       return a.name.localeCompare(b.name);
     });
   }
+  // Same verdict ordering as per-image loss charts; preserve the current
+  // order on ties and place images with no usable verdict at the end.
+  const severity = im => {
+    const rank=verdictOrder.indexOf(im?.verdict);
+    return rank<0?verdictOrder.length:rank;
+  };
+  const compareVerdicts=(a,b)=>severity(a)-severity(b)||
+    (severity(a)<verdictOrder.length ? (Number.isFinite(b?.recent)?b.recent:-Infinity)-
+      (Number.isFinite(a?.recent)?a.recent:-Infinity) : 0)||0;
+  const worstFirst=(items,map)=>[...items].sort((a,b)=>compareVerdicts(forPath(map,a.path),forPath(map,b.path)));
   // Explicit opt-out of the current run wins; a different tracked run may
   // auto-enable colors again. A completed run is never an auto trigger.
   const shouldAutoEnable = (data, optedOutRun) =>
     !!(data?.auto_enable && data.run?.id && data.run.id!==optedOutRun);
   return Object.freeze({pathKey,index,forPath,decorate,sort,tones,shouldAutoEnable,
-    statusOptions,filterByVerdict});
+    statusOptions,filterByVerdict,worstFirst,compareVerdicts,verdictOrder,problemVerdicts});
 })();
 if(typeof module!=="undefined"&&module.exports)module.exports=CaptionStudioLearning;

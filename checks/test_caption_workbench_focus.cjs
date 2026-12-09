@@ -51,7 +51,7 @@ assert.match(app,/else if\(status\?\.attention\)\{state="attention";label="Needs
 assert.match(app,/state="saving";label="Saving…"/);
 assert.match(app,/state="pending";label="Pending next epoch"/);
 assert.match(app,/S\.cap\.studioStatusRefresh\?\.\(\)/);
-assert.match(app,/actionBar\.append\(learningToggle,learningFilter,viewButtons,liveStatus\)/);
+assert.match(app,/actionBar\.append\(learningToggle,learningFilter,learningSort,viewButtons,liveStatus\)/);
 assert.match(css,/\.studio-workspace-status\[data-state="attention"\]/);
 
 // Image remains a full-height stage; Remove/Crop have no large detached UI.

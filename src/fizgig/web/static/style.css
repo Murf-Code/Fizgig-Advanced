@@ -5221,6 +5221,8 @@ body.caption-glass-ui .studio-image-context-menu .studio-tag-color-swatch{
 
 /* Loss Status controls both the per-image verdict rings and its filter.
    The label is an inline flex container, so enforce the hidden attribute. */
+#captionLossReviewContext[hidden],
+#tab-captions .studio-learning-sort[hidden],
 #tab-captions .studio-learning-filter-label[hidden]{display:none!important}
 
 /* Screenshot-accurate Edit Tags menu: four actions, shortcut labels, no

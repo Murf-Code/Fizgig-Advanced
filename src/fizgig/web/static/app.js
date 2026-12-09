@@ -5974,6 +5974,7 @@ async function pollRun(signal) {
   ilb.classList.toggle("is-off", !ilOn);
   ilb.setAttribute("aria-disabled", ilOn ? "false" : "true");
   ilb.title = ilOn ? IL_ON_TIP : IL_OFF_TIP;
+  $("btnImageLossCharts").style.display=ilOn?"":"none";
   if (!ilOn) $("runImageLoss").style.display = "none";
   // Training maps: the run going now made them (its Training tab tick)
   const tmOn = live && r.history_id && [true, "true", "True", "1", 1].includes((r.values || {}).TRAINING_MAPS);
@@ -8478,7 +8479,9 @@ async function loadRuns() {
       class: "btn btn-sm btn-lilac is-off", text: "Per-image loss", "aria-disabled": "true",
       title: "This run didn't track it. " + IL_OFF_TIP}) :
       run.image_loss ? el("button", {class: "btn btn-sm btn-lilac", text: "Per-image loss", title: IL_ON_TIP,
-      onclick: async () => {
+        onclick:()=>void openCaptionLossReview(run.id)}) : null;
+    const makeIlChartsBtn=()=>run.image_loss ? el("button", {class: "btn btn-sm", text: "Loss charts",
+      title:"Show the per-image loss charts by epoch", onclick: async () => {
         if (ilBox.style.display !== "none") { ilBox.style.display = "none"; return; }
         ilBox.style.display = ""; ilBox.textContent = "Loading…";
         try { const load = imageLossLoad(run.id); imageLossPanel(ilBox, await load(), run, load); }
@@ -8500,7 +8503,7 @@ async function loadRuns() {
       }
       Object.assign(run,details);cp=run.continue;
       continueActions.replaceChildren(...[makeCont(),makeContHint()].filter(Boolean));
-      logActions.replaceChildren(...[makeLgBtn(),makeIlBtn(),makeTmBtn()].filter(Boolean));
+      logActions.replaceChildren(...[makeLgBtn(),makeIlBtn(), makeIlChartsBtn(),makeTmBtn()].filter(Boolean));
     };
     if(Object.prototype.hasOwnProperty.call(run,"continue"))refreshDetails(run);
     else {
@@ -8620,8 +8623,8 @@ const IL_VERDICTS = {
   learning: ["var(--data-blue)", "Learning - hard but improving. Leave it alone."],
   mid: ["var(--text-secondary)", "Normal."],
   easy: ["var(--success)", "Learned - consistently easy. Gets a gentle x1.1 boost."]};
-const IL_ORDER = ["excluded", "stuck", "suspect", "watch", "warmup", "exhausted", "learning", "mid", "easy"];
-const IL_PROBLEMS = new Set(["excluded", "stuck", "suspect", "watch"]);
+const IL_ORDER = CaptionStudioLearning.verdictOrder;
+const IL_PROBLEMS = CaptionStudioLearning.problemVerdicts;
 const IL_PAGE = 48;
 
 // the per-image loss of a run, fetched fresh each time (the panel's Refresh and its dropdowns call it again)
@@ -9023,10 +9026,9 @@ function imageLossPanel(box, d, run, load) {
   let page = 0;
   const draw = () => {
     let list = show.value === "problems" ? imgs.filter((im) => IL_PROBLEMS.has(im.verdict)) : [...imgs];
-    const o = (v) => { const i = IL_ORDER.indexOf(v || "mid"); return i < 0 ? 2 : i; };
     list.sort(sort.value === "name" ? (a, b) => a.key.localeCompare(b.key) :
       sort.value === "easy" ? (a, b) => a.recent - b.recent :
-      sort.value === "verdict" ? (a, b) => o(a.verdict) - o(b.verdict) || b.recent - a.recent : (a, b) => b.recent - a.recent);
+      sort.value === "verdict" ? CaptionStudioLearning.compareVerdicts : (a, b) => b.recent - a.recent);
     const pages = Math.max(1, Math.ceil(list.length / IL_PAGE));
     page = Math.min(page, pages - 1);
     grid.replaceChildren(...list.slice(page * IL_PAGE, (page + 1) * IL_PAGE).map((im) => imageLossTile(im, ymax, run, d.live)));
@@ -9053,9 +9055,11 @@ function imageLossPanel(box, d, run, load) {
     headEl, plateau,
     el("div", {class: "field-hint", text: "Each line is one image's loss minus the dataset's average at the same noise level, " +
       "epoch by epoch. Above the dotted line it is harder than the rest; a line falling is the image being learned. " +
-      "All tiles share one scale." + (d.live ? " Edit caption fixes one while the run goes: the trainer re-encodes it at " +
+      "All tiles share one scale." + (d.live ? " Editing a caption in Captions queues it for re-encoding at " +
       "the next epoch and that image's history starts again - it should turn blue (learning) if the fix worked." : "")}),
-    el("div", {class: "field-row"}, el("span", {class: "field-label", text: "Sort:"}), sort, show, refreshBtn), grid, pager);
+    el("div", {class: "field-row"}, el("span", {class: "field-label", text: "Sort:"}), sort, show, refreshBtn,
+      run ? el("button",{class:"btn btn-sm btn-lilac",text:"Review in Captions",
+        onclick:()=>void openCaptionLossReview(run.id,show.value)}) : null), grid, pager);
   draw();
 }
 
@@ -9087,7 +9091,9 @@ function imageLossTile(im, ymax, run, live) {
       el("span", {class: "field-hint", text: ` now ${sign(im.recent)}`, title: "Mean over the last 5 epochs (the watch's window)"}),
       im.queued ? el("span", {class: "il-cap-state", text: "caption queued", title: "Waiting for the next epoch boundary, when the trainer re-encodes it"}) :
         im.applied != null ? el("span", {class: "il-cap-state done", text: `caption fixed at epoch ${im.applied}`}) : null),
-    svg, run ? imageLossCaption(im, run, live) : null);
+    svg, run && im.path ? el("button",{class:"btn btn-sm",text:"Edit in Captions",
+      onclick:()=>void openCaptionLossReview(run.id,im.verdict,im.path)}) :
+      run ? imageLossCaption(im, run, live) : null);
 }
 
 // one image's caption, edited from its tile (the desktop's Problem Images editor)
@@ -16556,7 +16562,49 @@ S.cap = {page: 0, items: [], opts: null, lastState: "", tagMin: {}, tagChar: {}}
 
 // the folder the Captions tab works on (its tools take the folder's largest detail crops in too, server side)
 function capFolder() {
-  return S.imageFolder;
+  return S.cap.lossReview?.browseFolder || S.imageFolder;
+}
+const capFamily=()=>S.cap.lossReview?.family||S.family;
+const capWorkspaceExt=()=>S.cap.lossReview?.ext||capExt();
+
+async function openCaptionLossReview(runId,status="all",focus="") {
+  if(!runId)return;
+  const request={}, origin=activeTab();
+  S.cap.lossReviewRequest=request;
+  try {
+    if(S.cap.imageEditing && !(await captionImageClose()))return;
+    const data=await captionLoadRequest("Run loss review",10000,
+      signal=>api("/api/captions/learning_status?run="+encodeURIComponent(runId),undefined,signal));
+    if(S.cap.lossReviewRequest!==request||activeTab()!==origin)return;
+    const review=data.review;
+    if(!review?.folder||review.id!==runId)throw new Error("That run’s dataset is unavailable.");
+    const ext=String(review.ext || ".txt").trim().replace(/^([^.])/,".$1");
+    const match=focus?CaptionStudioLearning.forPath(CaptionStudioLearning.index(data.images),focus):null;
+    const root=CaptionStudioLearning.pathKey(review.folder).replace(/\/+$/,"");
+    // A clicked image can belong to a second subject outside the main root.
+    // Only a path returned for this run may select that image's folder.
+    const browseFolder=match&&!CaptionStudioLearning.pathKey(match.path).startsWith(root+"/")
+      ? match.path.replace(/[^/\\]+$/,"") : review.folder;
+    S.cap.lossReview={...review,browseFolder,ext:/^\.[A-Za-z0-9_]{1,12}$/.test(ext)?ext:".txt"};
+    S.cap.studioReviewFocus=match?.path||"";
+    S.cap.studioReviewHint=focus&&!match?"This image is no longer in the reviewed run’s dataset.":"";
+    $("capView").value="studio";
+    $("capSearch").value="";
+    $("capFilter").value="all";
+    S.cap.studioQuery="";
+    S.cap.page=0;
+    S.cap.studioExploreMode="list";
+    S.cap.studioLearningColors=true;
+    S.cap.studioLearningFilter=CaptionStudioLearning.statusOptions.some(([v])=>v===status)?status:"all";
+    captionLearningEnsureFolder();
+    S.cap.learningMap=CaptionStudioLearning.index(data.images);
+    S.cap.learningRun=data.run||null;
+    S.cap.learningAutoActive=!!data.auto_enable;
+    S.cap.learningAt=Date.now();
+    showTab("captions");
+  }catch(e){
+    if(S.cap.lossReviewRequest===request&&activeTab()===origin)alert(e.message);
+  }
 }
 // the folder one listed file is in: the training folder, or its largest detail crop folder
 // The listing name may include a display-only relative subfolder. Filesystem
@@ -16630,9 +16678,9 @@ function capSentShow() {                         // the line under the ticks: ex
 }
 
 
-async function loadCaptionOptions(signal, family=S.family) {
+async function loadCaptionOptions(signal, family=capFamily()) {
   const o = await api("/api/captions/options?family=" + encodeURIComponent(family),undefined,signal);
-  if(signal?.aborted||family!==S.family)return;
+  if(signal?.aborted||family!==capFamily())return;
   S.cap.opts=o;
   const saved = S.capSaved || {};
   const model = $("capModel");
@@ -16734,7 +16782,7 @@ function capTagState() {
 }
 
 async function capTagRefresh() {
-  const o = await api("/api/captions/options?family=" + encodeURIComponent(S.family)).catch(() => null);
+  const o = await api("/api/captions/options?family=" + encodeURIComponent(capFamily())).catch(() => null);
   if (o && o.taggers && S.cap.opts) S.cap.opts.taggers = o.taggers;
   capTagState();
 }
@@ -16851,7 +16899,7 @@ const capExt = () => {                    // Training > Other Options > Caption 
 };
 
 function capJobBody(extra = {}) {
-  return {family: S.family, folder: capFolder(), model: $("capModel").value, task: $("capTask").value, ext: capExt(),
+  return {family: capFamily(), folder: capFolder(), model: $("capModel").value, task: $("capTask").value, ext: capWorkspaceExt(),
     instruction: capInstruction(),
     max_tokens: Number($("capTokens").value) || 120,
     threshold: Number($("capThreshold").value) || 0.35, leave_out: $("capLeaveOut").value,
@@ -16870,11 +16918,11 @@ async function capRun(path, body) {
 
 // while captioning runs: the captions written so far fill in every few seconds - never over one you're editing
 async function captionsLive() {
-  if (!S.imageFolder || !document.querySelector("#tab-captions.active") || $("tab-captions").dataset.captionLoad!=="ready") return;
-  const requestKey=JSON.stringify([S.imageFolder,capExt(),S.family,S.cap.loadSerial]);
-  const r = await api(`/api/captions?folder=${encodeURIComponent(capFolder())}&ext=${encodeURIComponent(capExt())}&family=${encodeURIComponent(S.family || "")}`)
+  if (!capFolder() || !document.querySelector("#tab-captions.active") || $("tab-captions").dataset.captionLoad!=="ready") return;
+  const requestKey=JSON.stringify([capFolder(),capWorkspaceExt(),capFamily(),S.cap.loadSerial]);
+  const r = await api(`/api/captions?folder=${encodeURIComponent(capFolder())}&ext=${encodeURIComponent(capWorkspaceExt())}&family=${encodeURIComponent(capFamily() || "")}`)
     .catch(() => null);
-  if (!r || !r.items || requestKey!==JSON.stringify([S.imageFolder,capExt(),S.family,S.cap.loadSerial]) || $("tab-captions").dataset.captionLoad!=="ready") return;
+  if (!r || !r.items || requestKey!==JSON.stringify([capFolder(),capWorkspaceExt(),capFamily(),S.cap.loadSerial]) || $("tab-captions").dataset.captionLoad!=="ready") return;
   const now = new Map(r.items.map((i) => [i.path, i]));
   for (const it of S.cap.items) {
     const n = now.get(it.path);
@@ -16920,15 +16968,15 @@ async function pollCaptions() {
   if (S.cap.lastState && ["loading", "running", "translating"].includes(S.cap.lastState) && !busy) loadCaptions();   // done: the new captions
   else if (busy && Date.now() - (S.cap.liveAt || 0) > 5000) { S.cap.liveAt = Date.now(); captionsLive(); }
   S.cap.lastState = st.state;
-  if(S.imageFolder && $("capView")?.value==="studio" && document.querySelector("#tab-captions.active")) {
-    api("/api/captions/live_status?folder="+encodeURIComponent(S.imageFolder)).then(status=>{
+  if(capFolder() && $("capView")?.value==="studio" && document.querySelector("#tab-captions.active")) {
+    api("/api/captions/live_status?folder="+encodeURIComponent(capFolder())).then(status=>{
       S.cap.liveStatus=status;
       S.cap.studioStatusRefresh?.();
     }).catch(()=>{});
   }
   // Probe even when the colors are off, so a newly started watched run can
   // enable them without asking the user to visit the Training tab first.
-  if(S.imageFolder&&$("capView")?.value==="studio"&&
+  if(capFolder()&&$("capView")?.value==="studio"&&
       document.querySelector("#tab-captions.active"))
     captionLearningRefresh();
   if (busy || document.querySelector("#tab-captions.active")) S.cap.timer = setTimeout(pollCaptions, busy ? 1500 : 5000);
@@ -17125,7 +17173,7 @@ async function loadCaptions() {
   const serial=S.cap.loadSerial=(S.cap.loadSerial||0)+1;
   const current=()=>serial===S.cap.loadSerial;
   const tab=$("tab-captions");
-  const key=()=>JSON.stringify([String(S.imageFolder||""),capExt(),S.family||""]);
+  const key=()=>JSON.stringify([String(capFolder()||""),capWorkspaceExt(),capFamily()||"",S.cap.lossReview?.id||""]);
   const datasetKey=key();
   const valid=()=>{
     if(!current())return false;
@@ -17147,41 +17195,49 @@ async function loadCaptions() {
   // A dataset switch must not leave Image Prep mounted on the former folder.
   if(S.cap?.imageEditing&&!S.cap.imageClosing){
     const normalized=p=>String(p||"").replace(/\\/g,"/").replace(/\/+$/,"").toLowerCase();
-    const old=normalized(S.cap.imageEditing.folder),currentFolder=normalized(S.imageFolder);
+    const old=normalized(S.cap.imageEditing.folder),currentFolder=normalized(capFolder());
     if(!currentFolder||(old!==currentFolder&&!old.startsWith(currentFolder+"/"))){
       if(!(await captionImageClose()))
         throw new Error("Finish and close the previous dataset's picture editor first.");
       if(!valid())return;
     }
   }
-  if (!S.cap.opts || S.cap.optsFamily !== S.family) {
+  if (!S.cap.opts || S.cap.optsFamily !== capFamily()) {
     stage("Checking caption model options…");
     await captionLoadRequest("Caption model options",8000,signal=>loadCaptionOptions(signal))
       .catch(e=>{if(current()){S.cap.opts=null;$("capModelHint").textContent="Couldn't get the caption models: "+e.message;}});
     if(!valid())return;
-    if(S.cap.opts)S.cap.optsFamily=S.family;
+    if(S.cap.opts)S.cap.optsFamily=capFamily();
   }
   pollCaptions();
-  $("captionExt").value = capExt();         // the files this tab writes and reads are the ones training reads
-  const historyDataset=String(S.imageFolder||"")+"|"+capExt();
+  $("captionExt").disabled=!!S.cap.lossReview;
+  const reviewContext=$("captionLossReviewContext");
+  reviewContext.hidden=!S.cap.lossReview;
+  if(S.cap.lossReview){
+    const review=S.cap.lossReview;
+    $("captionLossReviewName").textContent="Loss review: "+(review.name||"Training run")+
+      (S.cap.studioReviewHint?" · "+S.cap.studioReviewHint:"");
+  }
+  $("captionExt").value = capWorkspaceExt();         // the files this tab writes and reads are the ones training reads
+  const historyDataset=String(capFolder()||"")+"|"+capWorkspaceExt();
   if(S.cap.studioDatasetKey!==historyDataset){
     S.cap.studioDatasetKey=historyDataset;
     S.cap.studioSelection?.clear();
     S.cap.studioSelectionAnchor=null;
     S.cap.studioPath=null;
     S.cap.studioQuery="";
-    S.cap.studioLearningFilter="all";
+    if(!S.cap.lossReview)S.cap.studioLearningFilter="all";
     // Chronological history is scoped to one dataset/extension, never write to
     // another dataset when the Start tab's folder changes.
     S.cap.studioHistory={key:historyDataset,past:[],future:[],busy:false};
   }
-  const zipUrl = (caps) => `/api/datasets/zip?folder=${encodeURIComponent(S.imageFolder || "")}&captions=${caps ? 1 : 0}` +
-    `&ext=${encodeURIComponent(capExt())}&t=${encodeURIComponent(TOKEN)}`;
+  const zipUrl = (caps) => `/api/datasets/zip?folder=${encodeURIComponent(capFolder() || "")}&captions=${caps ? 1 : 0}` +
+    `&ext=${encodeURIComponent(capWorkspaceExt())}&t=${encodeURIComponent(TOKEN)}`;
   $("dsZip").href = zipUrl(false); $("dsZipCaps").href = zipUrl(true);
-  for (const id of ["dsZip", "dsZipCaps"]) $(id).style.display = S.imageFolder ? "" : "none";
-  $("capFolder").textContent = (S.imageFolder ? `Folder: ${S.imageFolder}  (set on the Start tab)` :
-    "Choose the training folder on the Start tab first.") + subfoldersHint();
-  if (!S.imageFolder) {
+  for (const id of ["dsZip", "dsZipCaps"]) $(id).style.display = capFolder() ? "" : "none";
+  $("capFolder").textContent = (capFolder() ? `Folder: ${capFolder()}${S.cap.lossReview?" (reviewed run)":"  (set on the Start tab)"}` :
+    "Choose the training folder on the Start tab first.") + (S.cap.lossReview?"":subfoldersHint());
+  if (!capFolder()) {
     S.cap.items=[];
     S.cap.studioStageDispose?.();
     captionAiControlsRestore();
@@ -17190,14 +17246,14 @@ async function loadCaptions() {
     captionInitialState("empty");
     return;
   }
-  const ext = $("captionExt").value.trim() || ".txt",folderAtRequest=String(S.imageFolder);
+  const ext = $("captionExt").value.trim() || ".txt",folderAtRequest=String(capFolder());
   stage("Discovering dataset images…");
   scan={id:typeof crypto!=="undefined"&&crypto.randomUUID?crypto.randomUUID():
     Date.now().toString(36)+"-"+Math.random().toString(36).slice(2),controller:new AbortController(),serverDone:false};
   S.cap.studioScan=scan;
   const items=[],browser=captionScanBrowser(items);
   await captionProgressiveScan(
-    `/api/captions/scan?folder=${encodeURIComponent(folderAtRequest)}&ext=${encodeURIComponent(ext)}&family=${encodeURIComponent(S.family||"")}&id=${encodeURIComponent(scan.id)}`,
+    `/api/captions/scan?folder=${encodeURIComponent(folderAtRequest)}&ext=${encodeURIComponent(ext)}&family=${encodeURIComponent(capFamily()||"")}&id=${encodeURIComponent(scan.id)}`,
     scan,event=>{
       if(!current()||key()!==datasetKey){scan.controller.abort();return;}
       if(event.type==="manifest")stage("Indexing "+event.total.toLocaleString()+" images…");
@@ -17235,7 +17291,12 @@ async function loadCaptions() {
     S.cap.studioSelection.clear();
     kept.selected.forEach(path=>S.cap.studioSelection.add(path));
   }
-  S.cap.studioPath=kept.active;
+  const focus=S.cap.studioReviewFocus;
+  const target=focus && (items.find(it=>it.path===focus) ||
+    items.find(it=>CaptionStudioLearning.pathKey(it.path)===CaptionStudioLearning.pathKey(focus)));
+  S.cap.studioPath=target?.path||kept.active;
+  if(target)S.cap.studioJumpToPath=target.path;
+  S.cap.studioReviewFocus="";
   S.cap.studioSelectionAnchor=kept.anchor;
   S.cap.items=items;
   S.cap.studioReviewed=reviewed;
@@ -17272,13 +17333,15 @@ const CAP_LEARNING_REFRESH_MS = 30000;
 // The loss watch already computes every verdict. Caption Workbench only reads
 // its small snapshot; one optional outline never changes the selected border.
 function captionLearningEnsureFolder() {
-  const folder=String(S.imageFolder||"");
-  if(S.cap.learningFolder!==folder) {
+  const folder=String(capFolder()||""), run=S.cap.lossReview?.id||"";
+  if(S.cap.learningFolder!==folder||S.cap.learningReviewRun!==run) {
     S.cap.learningFolder=folder;
+    S.cap.learningReviewRun=run;
     S.cap.learningMap=new Map();
     S.cap.learningRun=null;
     S.cap.learningAutoActive=false;
     S.cap.learningAt=0;
+    S.cap.learningRequest=null;
   }
 }
 function captionLearningDecorate(tile,item) {
@@ -17303,13 +17366,14 @@ function captionLearningWanted() {
 }
 function captionLearningRefresh() {
   captionLearningEnsureFolder();
-  if(!S.imageFolder||S.cap.learningRequest||
+  if(!capFolder()||S.cap.learningRequest||
       (S.cap.learningAt&&Date.now()-S.cap.learningAt<CAP_LEARNING_REFRESH_MS))return;
-  const folder=String(S.imageFolder);
+  const folder=String(capFolder()), run=S.cap.lossReview?.id||"";
   S.cap.learningAt=Date.now();
-  S.cap.learningRequest=api("/api/captions/learning_status?folder="+encodeURIComponent(folder))
+  const request=api("/api/captions/learning_status?"+(run?"run="+encodeURIComponent(run):"folder="+encodeURIComponent(folder)))
     .then(data=>{
-      if(String(S.imageFolder||"")!==folder)return; // stale dataset switch
+      if(S.cap.learningRequest!==request||String(capFolder()||"")!==folder||
+        (S.cap.lossReview?.id||"")!==run)return; // stale dataset or run switch
       S.cap.learningMap=CaptionStudioLearning.index(data.images);
       S.cap.learningRun=data.run||null;
       S.cap.learningAutoActive=!!data.auto_enable;
@@ -17323,9 +17387,12 @@ function captionLearningRefresh() {
         // forcing an editor rebuild while captions are being edited.
         const filterLabel=document.querySelector("#captionsGrid .studio-learning-filter-label");
         if(filterLabel)filterLabel.hidden=S.cap.studioExploreMode==="constellation";
+        const sortButton=document.querySelector("#captionsGrid .studio-learning-sort");
+        if(sortButton)sortButton.hidden=S.cap.studioExploreMode==="constellation";
       }
       const sort=$("capSort")?.value;
-      const resort=sort==="loss-high"||sort==="loss-low";
+      const resort=sort==="loss-high"||sort==="loss-low"||
+        (S.cap.studioLearningColors&&S.cap.studioWorstFirst);
       const refilter=(S.cap.studioLearningFilter||"all")!=="all";
       // The verdict filter and loss sort use the same snapshot. Avoid replacing
       // a live caption editor while the user is typing.
@@ -17334,8 +17401,9 @@ function captionLearningRefresh() {
         renderCaptions();
       else captionLearningUpdateMounted();
     })
-    .catch(error=>{S.cap.learningError=error.message;})
-    .finally(()=>{S.cap.learningRequest=null;});
+    .catch(error=>{if(S.cap.learningRequest===request)S.cap.learningError=error.message;})
+    .finally(()=>{if(S.cap.learningRequest===request)S.cap.learningRequest=null;});
+  S.cap.learningRequest=request;
 }
 
 function renderCaptions() {
@@ -17406,6 +17474,8 @@ function renderCaptions() {
   if($("capView").value==="studio"&&S.cap.studioLearningColors)
     items=CaptionStudioLearning.filterByVerdict(items,S.cap.learningMap,
       S.cap.studioLearningFilter||"all");
+  if($("capView").value==="studio"&&S.cap.studioLearningColors&&S.cap.studioWorstFirst)
+    items=CaptionStudioLearning.worstFirst(items,S.cap.learningMap);
   const pages = Math.max(1, Math.ceil(items.length / CAP_PAGE));
   S.cap.page = Math.min(S.cap.page, pages - 1);
   const missing = missingTotal;
@@ -17446,7 +17516,7 @@ function renderCaptions() {
     const speechRun = kind === "mp4" && !/_mute$/i.test(it.name.replace(/\.[^.]+$/, "")) ? async (say = (t) => { status.textContent = t; }) => {
       say("Transcribing… (the first time downloads Whisper, ~300 MB)");
       try {
-        const r = await api("/api/captions/transcribe", {family: S.family, folder: capItemFolder(it), name: capItemName(it)});
+        const r = await api("/api/captions/transcribe", {family: capFamily(), folder: capItemFolder(it), name: capItemName(it)});
         if (!r.text) { say("Whisper heard no words in this clip."); return; }
         const cap = ta.value.trim().replace(/\.$/, "");
         ta.value = (cap ? cap + " " : "") + `saying "${r.text}"`;
@@ -17647,7 +17717,7 @@ function captionImageChanged(){
   loadCaptions().catch(e=>console.warn("Caption Studio image refresh:",e));
 }
 function studioCategories(){
-  const key="fizgig_caption_categories:"+String(S.imageFolder||"");
+  const key="fizgig_caption_categories:"+String(capFolder()||"");
   if(S.cap.studioCategories?.key===key)return S.cap.studioCategories;
   let raw={};try{raw=JSON.parse(localStorage.getItem(key)||"{}");}catch(e){raw={};}
   const state={key,colors:raw.colors&&typeof raw.colors==="object"?raw.colors:{},
@@ -17748,7 +17818,7 @@ function captionDuplicatePanel(ext){
     if(!panel.isConnected||!panel.open)return;
     let data;
     try{
-      data=await api("/api/captions/duplicates/status?folder="+encodeURIComponent(S.imageFolder)+
+      data=await api("/api/captions/duplicates/status?folder="+encodeURIComponent(capFolder())+
         "&strictness="+encodeURIComponent(state.strictness)+"&offset="+state.offset);
     }catch(e){progress.textContent=e.message;return;}
     if(!panel.isConnected||!panel.open)return;
@@ -17902,7 +17972,7 @@ function captionDuplicatePanel(ext){
           throw new Error("One or more captions use prose; use the caption editor to merge them manually.");
         const expected={};
         for(const p of paths)expected[p]=items.get(p).caption??null;
-        return {folder:S.imageFolder,keepers,donors:drop,copy_tags:state.copyTags,
+        return {folder:capFolder(),keepers,donors:drop,copy_tags:state.copyTags,
           ext,delimiter:S.cap.studioDelimiter||",",expected};
       };
       const mergeBtn=el("button",{class:"btn btn-sm",text:"Preview copied tags",onclick:async()=>{
@@ -17969,7 +18039,7 @@ function captionDuplicatePanel(ext){
           await loadCaptions();
           const rest=S.cap.items.filter(i=>i.size&&/\.(png|jpe?g|webp|bmp|gif|tiff?|avif)$/i.test(i.name))
             .map(i=>i.path);
-          await api("/api/captions/duplicates/scan",{folder:S.imageFolder,paths:rest});
+          await api("/api/captions/duplicates/scan",{folder:capFolder(),paths:rest});
         }catch(e){console.warn("Duplicate refresh:",e);}
       }});
       actions.append(count,mergeBtn,removeBtn);
@@ -17982,7 +18052,7 @@ function captionDuplicatePanel(ext){
     state.offset=0;
     scanBtn.disabled=true;progress.textContent="Starting image scan…";
     try{
-      await api("/api/captions/duplicates/scan",{folder:S.imageFolder,paths:eligible()});
+      await api("/api/captions/duplicates/scan",{folder:capFolder(),paths:eligible()});
       await read();
     }catch(e){progress.textContent=e.message;scanBtn.disabled=false;}
   };
@@ -18008,7 +18078,7 @@ function captionDuplicatePanel(ext){
 // committed image steps. Each caption undo is optimistic: a concurrent external
 // edit or a new review lock stops the whole batch before any file is touched.
 function studioHistory(){
-  const key=String(S.imageFolder||"")+"|"+capExt();
+  const key=String(capFolder()||"")+"|"+capWorkspaceExt();
   if(S.cap.studioHistory?.key!==key)
     S.cap.studioHistory={key,past:[],future:[],busy:false};
   return S.cap.studioHistory;
@@ -18637,6 +18707,18 @@ function renderCaptionStudio(host,items,ext){
     });
     return select;
   };
+  const createLearningSort=()=>el("button",{type:"button",class:"btn btn-sm studio-learning-sort",
+    hidden:!S.cap.studioLearningColors,"aria-label":"Worst first",
+    "aria-pressed":String(!!S.cap.studioWorstFirst),
+    text:S.cap.studioWorstFirst?"Sort: Worst first":"Sort: Current order",
+    title:"Toggle between the current image order and the loss watch’s worst verdicts first.",
+    onclick:()=>{
+      S.cap.studioWorstFirst=!S.cap.studioWorstFirst;
+      S.cap.studioThumbScrollTop=0;
+      S.cap.studioJumpToPath=S.cap.studioPath;
+      renderCaptions();
+      document.querySelector("#captionsGrid .studio-learning-sort")?.focus();
+    }});
   // Search updates as you type. Restore focus and caret after Studio rebuilds,
   // and leave the bar visible when the filter produces zero results.
   const createTagFilterBar=()=>{
@@ -18715,7 +18797,7 @@ function renderCaptionStudio(host,items,ext){
       createTagFilterBar(),
       el("label",{class:"studio-learning-filter-label",
         hidden:!S.cap.studioLearningColors},
-        el("span",{text:"Image status"}),createLearningFilterSelect()),
+        el("span",{text:"Image status"}),createLearningFilterSelect()),createLearningSort(),
       el("div",{class:"field-hint",text:"No images match these filters. Your dataset is unchanged."}),
       el("div",{class:"studio-empty-actions"},
         el("button",{class:"btn btn-primary",type:"button",text:"Show all images",
@@ -18736,7 +18818,7 @@ function renderCaptionStudio(host,items,ext){
   S.cap.studioPath=current.path;
   // Tag selections never move to another image or dataset. Otherwise a
   // previous image's highlighted tag could be deleted from the new image.
-  const tagSelectionKey=String(S.imageFolder||"")+"|"+ext+"|"+current.path;
+  const tagSelectionKey=String(capFolder()||"")+"|"+ext+"|"+current.path;
   if(S.cap.studioTagSelectionKey!==tagSelectionKey){
     S.cap.studioImageTagPicked?.clear();
     S.cap.studioPickedTags?.clear();
@@ -18746,9 +18828,9 @@ function renderCaptionStudio(host,items,ext){
   }
   // TagBench: the active image is selected by default; dataset switches reset
   // the previous dataset's bulk selection, but clearing a selection stays clear.
-  if(S.cap.studioSelectionFolder!==String(S.imageFolder||"")){
+  if(S.cap.studioSelectionFolder!==String(capFolder()||"")){
     selection.clear();selection.add(current.path);
-    S.cap.studioSelectionFolder=String(S.imageFolder||"");
+    S.cap.studioSelectionFolder=String(capFolder()||"");
   }
   let captionMode=studioCaptionMode(current);
   const locked=!!S.cap.studioReviewed?.has(current.path);
@@ -18757,7 +18839,7 @@ function renderCaptionStudio(host,items,ext){
   // Its clustering and 220 physics passes are expensive CPU work and were
   // previously executed on every normal image/tag selection!
   // Keep only its tiny color palette, if a user visited the graph before.
-  const colorScope=String(S.imageFolder||"")+"|"+ext;
+  const colorScope=String(capFolder()||"")+"|"+ext;
   const palette=S.cap.studioTagbenchPalette?.key===colorScope&&
     S.cap.studioTagbenchPalette?.revision===(S.cap.studioRevision||0)
     ? S.cap.studioTagbenchPalette.colors : null;
@@ -18775,9 +18857,9 @@ function renderCaptionStudio(host,items,ext){
     el("span",{class:"field-hint",text:String(items.length)})));
   left.append(createTagFilterBar());
   const thumbs=el("div",{class:"studio-thumb-rail",role:"list","aria-label":"Dataset thumbnails",tabindex:"0"});
-  const thumbViewKey=JSON.stringify([String(S.imageFolder||""),ext,
+  const thumbViewKey=JSON.stringify([String(capFolder()||""),ext,
     $("capSearch").value,$("capFilter").value,$("capSort").value,S.cap.studioQuery||"",
-    S.cap.studioLearningFilter||"all"]);
+    S.cap.studioLearningFilter||"all",!!(S.cap.studioLearningColors&&S.cap.studioWorstFirst),S.cap.lossReview?.id||""]);
   thumbs.dataset.viewKey=thumbViewKey;
   const missingTotal=S.cap.items.reduce((sum,it)=>sum+(it.caption===null?1:0),0);
   const missingBtn=btn($("capFilter").value==="missing"?"Missing Tags ✓":
@@ -19070,7 +19152,7 @@ function renderCaptionStudio(host,items,ext){
   thumbs.classList.add("is-windowed");
   const thumbPreloader=S.cap.studioThumbPreloader||
     (S.cap.studioThumbPreloader=new CaptionThumbRail.ThumbPreloader(16));
-  thumbPreloader.reset(String(S.imageFolder||""));
+  thumbPreloader.reset(String(capFolder()||""));
   // Existing Workbench setting (default 360 CSS px) determines display
   // height and which encoded thumbnail resolution to request for each image.
   const configuredPreviewHeight=()=>{
@@ -19448,7 +19530,7 @@ function renderCaptionStudio(host,items,ext){
   };
   const refreshTokenCount=()=>{
     const caption=ta.value;
-    const family=S.family;
+    const family=capFamily();
     const revision=++tokenRevision;
     clearTimeout(tokenTimer);
     if(!caption.trim()){showTokenCount(0);return;}
@@ -19474,7 +19556,7 @@ function renderCaptionStudio(host,items,ext){
       }
       try{
         const count=await request;
-        if(word.isConnected&&revision===tokenRevision&&ta.value===caption&&S.family===family)
+        if(word.isConnected&&revision===tokenRevision&&ta.value===caption&&capFamily()===family)
           showTokenCount(count);
       }catch(error){
         if(word.isConnected&&revision===tokenRevision&&ta.value===caption){
@@ -19809,7 +19891,7 @@ function renderCaptionStudio(host,items,ext){
   // When an image is re-rendered after saving, the tool strip keeps the same
   // current tool and its canvas; it is not a second editor instance.
   refreshInlineButtons();
-  const orderKey="fizgig_caption_order:"+String(S.imageFolder||"");
+  const orderKey="fizgig_caption_order:"+String(capFolder()||"");
   let orderSettings=S.cap.studioOrderSettings;
   if(!orderSettings||orderSettings.key!==orderKey){
     let saved={};try{saved=JSON.parse(localStorage.getItem(orderKey)||"{}");}catch(e){}
@@ -19889,11 +19971,11 @@ function renderCaptionStudio(host,items,ext){
     tagIndex.sorted.map(([tag,count])=>[tag,count,tag.toLocaleLowerCase()]);
   const getTokenCounts=async()=>{
     const cache=S.cap.studioTokenCounts;
-    if(cache?.family===S.family&&cache?.items===S.cap.items&&cache?.rev===rev)return cache.counts;
+    if(cache?.family===capFamily()&&cache?.items===S.cap.items&&cache?.rev===rev)return cache.counts;
     const top=tagIndex.sorted.slice(0,500).map(x=>x[0]);
-    const result=await api("/api/captions/tag_tokens",{family:S.family,tags:top});
+    const result=await api("/api/captions/tag_tokens",{family:capFamily(),tags:top});
     const counts=new Map(Object.entries(result.counts||{}).map(([tag,count])=>[tag.toLowerCase(),Number(count)]));
-    S.cap.studioTokenCounts={family:S.family,items:S.cap.items,rev,counts};
+    S.cap.studioTokenCounts={family:capFamily(),items:S.cap.items,rev,counts};
     return counts;
   };
   // Explicit, clickable suggestions: native datalist does not reliably
@@ -20022,7 +20104,7 @@ function renderCaptionStudio(host,items,ext){
   sortSelect.addEventListener("change",updateTagSort);
   sortDirection.addEventListener("change",updateTagSort);
   const sorting=currentSort();
-  const tokenMap=S.cap.studioTokenCounts?.family===S.family&&
+  const tokenMap=S.cap.studioTokenCounts?.family===capFamily()&&
     S.cap.studioTokenCounts.items===S.cap.items&&S.cap.studioTokenCounts.rev===rev?
     S.cap.studioTokenCounts.counts:new Map();
   const tokenNumber=tag=>tokenMap.get(tag.toLowerCase())??Number.POSITIVE_INFINITY;
@@ -20952,7 +21034,7 @@ function renderCaptionStudio(host,items,ext){
       }else{
         const revision=S.cap.studioRevision||0;
         const cache=S.cap.studioTagbenchGraph;
-        const datasetKey=String(S.imageFolder||"")+"|"+ext;
+        const datasetKey=String(capFolder()||"")+"|"+ext;
         const datasetItems=S.cap.items;
         const generation=exploreGeneration;
         const showGraph=model=>{
@@ -21024,6 +21106,7 @@ function renderCaptionStudio(host,items,ext){
     }
     learningToggle.hidden=view==="constellation";
     learningFilter.hidden=view==="constellation"||!learningCheck.checked;
+    learningSort.hidden=learningFilter.hidden;
     for(const button of viewButtons.querySelectorAll("button")){
       const selected=button.dataset.view===view;
       button.classList.toggle("is-on",selected);
@@ -21057,7 +21140,8 @@ function renderCaptionStudio(host,items,ext){
     }catch(e){/* the toggle still works in private mode */}
     captionLearningUpdateMounted();
     if(learningCheck.checked)captionLearningRefresh();
-    if(!learningCheck.checked&&wasFiltered){
+    learningSort.hidden=learningFilter.hidden;
+    if(S.cap.studioWorstFirst||(!learningCheck.checked&&wasFiltered)){
       S.cap.page=0;
       renderCaptions();
     }
@@ -21068,7 +21152,8 @@ function renderCaptionStudio(host,items,ext){
   const learningFilter=el("label",{class:"studio-learning-filter-label",
     hidden:!learningCheck.checked},
     el("span",{text:"Image status"}),createLearningFilterSelect());
-  actionBar.append(learningToggle,learningFilter,viewButtons,liveStatus);
+  const learningSort=createLearningSort();
+  actionBar.append(learningToggle,learningFilter,learningSort,viewButtons,liveStatus);
   // TagBench shortcut parity. Only active inside Caption Workbench, and never
   // steals native typing shortcuts or Image Prep's own canvas bindings.
   const selectedForEdit=()=>imageTargets().filter(it=>!S.cap.studioReviewed?.has(it.path)&&
@@ -21355,15 +21440,15 @@ async function addText(apply) {
   const host = $("frChanges");
   const before=apply?studioCaptionSnapshot():null;
   try {
-    const r = await api("/api/captions/add", {family: S.family, folder: capFolder(), start: $("frStart").value,
-      end: $("frEnd").value, trigger: $("capTrigger").value, apply, ext: capExt()});
+    const r = await api("/api/captions/add", {family: capFamily(), folder: capFolder(), start: $("frStart").value,
+      end: $("frEnd").value, trigger: $("capTrigger").value, apply, ext: capWorkspaceExt()});
     host.innerHTML = "";
     $("frStatus").textContent = r.changes.length ? (apply ? `Added to ${r.changes.length} captions.` :
       `${r.changes.length} captions would change:`) : "Every caption already has that.";
     if (!apply) for (const c of r.changes.slice(0, 100)) host.append(el("div", {class: "checkpoint-row"},
       el("span", {class: "checkpoint-name", text: c.name}),
       el("span", {class: "field-hint", text: "Before: " + c.old}), el("span", {class: "field-hint", text: "After: " + c.new})));
-    if (apply) { await loadCaptions(); studioRecordLegacyBatch(before,"Add text to captions",capExt()); }
+    if (apply) { await loadCaptions(); studioRecordLegacyBatch(before,"Add text to captions",capWorkspaceExt()); }
   } catch (e) { $("frStatus").textContent = e.message; }
 }
 
@@ -21395,15 +21480,15 @@ async function findReplace(apply) {
   const host = $("frChanges");
   const before=apply?studioCaptionSnapshot():null;
   try {
-    const r = await api("/api/captions/replace", {family: S.family, folder: capFolder(), find: $("frFind").value,
-      replace: $("frReplace").value, apply, ext: capExt()});
+    const r = await api("/api/captions/replace", {family: capFamily(), folder: capFolder(), find: $("frFind").value,
+      replace: $("frReplace").value, apply, ext: capWorkspaceExt()});
     host.innerHTML = "";
     $("frStatus").textContent = r.changes.length ? (apply ? `Replaced in ${r.changes.length} captions.` :
       `${r.changes.length} captions would change:`) : "No caption contains that.";
     if (!apply) for (const c of r.changes.slice(0, 100)) host.append(el("div", {class: "checkpoint-row"},
       el("span", {class: "checkpoint-name", text: c.name}),
       el("span", {class: "field-hint", text: "Before: " + c.old}), el("span", {class: "field-hint", text: "After: " + c.new})));
-    if (apply) { await loadCaptions(); studioRecordLegacyBatch(before,"Find and replace captions",capExt()); }
+    if (apply) { await loadCaptions(); studioRecordLegacyBatch(before,"Find and replace captions",capWorkspaceExt()); }
   } catch (e) { $("frStatus").textContent = e.message; }
 }
 
@@ -21416,6 +21501,15 @@ function wireCaptions() {
   });
   $("captionInitialRetry").addEventListener("click",()=>void loadCaptions().catch(console.warn));
   $("captionsReload").addEventListener("click", loadCaptions);
+  $("captionLossReviewExit").addEventListener("click",async()=>{
+    if(S.cap.imageEditing&&!(await captionImageClose()))return;
+    S.cap.lossReviewRequest=null;
+    S.cap.lossReview=null;
+    S.cap.studioLearningFilter="all";
+    S.cap.studioReviewFocus="";
+    captionLearningEnsureFolder();
+    await loadCaptions();
+  });
   // the box is the Training tab's Caption Extension (one setting, as in the desktop app): a change here is that
   $("captionExt").addEventListener("change", () => {
     S.values.DATASET_CAPTION_EXT = $("captionExt").value.trim() || ".txt";
@@ -21468,13 +21562,13 @@ function wireCaptions() {
     const before=studioCaptionSnapshot();
     const r = await capRun("/api/captions/static", capJobBody());
     if (r && !r.error) { $("capStatus").textContent = `${r.written} written, ${r.skipped} kept.`;
-      await loadCaptions();studioRecordLegacyBatch(before,"Static captions",capExt()); }
+      await loadCaptions();studioRecordLegacyBatch(before,"Static captions",capWorkspaceExt()); }
   });
   $("capSongs").addEventListener("click", async () => {
     const before=studioCaptionSnapshot();
     const r = await capRun("/api/captions/songs", capJobBody({words: $("capSongWords").value}));
     if (r && !r.error) { $("capStatus").textContent = `${r.written} songs captioned "${r.caption}", ${r.skipped} kept.`;
-      await loadCaptions();studioRecordLegacyBatch(before,"Static song captions",capExt()); }
+      await loadCaptions();studioRecordLegacyBatch(before,"Static song captions",capWorkspaceExt()); }
   });
   $("capTranslate").addEventListener("click", () =>
     capRun("/api/captions/translate", capJobBody({skip_existing: $("capSkipCjk").checked})));
@@ -23714,7 +23808,10 @@ function wire() {
     }
     await openTrainMaps(box,{...S.run,id},trainMapsLoad(id));
   });
-  $("btnImageLoss").addEventListener("click", async () => {      // the same view as Runs & outputs, for the run going now
+  $("btnImageLoss").addEventListener("click", () => {
+    if(!$("btnImageLoss").classList.contains("is-off"))void openCaptionLossReview(S.run?.history_id);
+  });
+  $("btnImageLossCharts").addEventListener("click", async () => {
     const box = $("runImageLoss"), id = S.run && S.run.history_id;
     if (!id || $("btnImageLoss").classList.contains("is-off")) return;
     const wasSetup = $("trainingLeaves").dataset.leaf === "settings";

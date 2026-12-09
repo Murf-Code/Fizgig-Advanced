@@ -47,3 +47,20 @@ assert.deepEqual(L.filterByVerdict(sample,records,"easy"),[sample[1]]);
 assert.deepEqual(L.filterByVerdict(sample,records,"none"),[sample[2]]);
 assert.deepEqual(L.filterByVerdict(sample,records,"watch"),[]);
 assert.ok(L.statusOptions.some(([value])=>value==="exhausted"));
+
+const byStatus=[
+  {path:"normal.jpg"},{path:"tie-z.jpg"},{path:"stuck.jpg"},{path:"absent.jpg"},
+  {path:"excluded.jpg"},{path:"tie-a.jpg"},{path:"suspect.jpg"}
+];
+const statusMap=L.index([
+  {path:"normal.jpg",recent:50,verdict:"mid"},
+  {path:"stuck.jpg",recent:.7,verdict:"stuck"},
+  {path:"excluded.jpg",recent:0,verdict:"excluded"},
+  {path:"tie-z.jpg",recent:.1,verdict:"stuck"},{path:"tie-a.jpg",recent:.1,verdict:"stuck"},
+  {path:"suspect.jpg",recent:5,verdict:"suspect"}
+]);
+assert.deepEqual(L.worstFirst(byStatus,statusMap).map(x=>x.path),
+  ["excluded.jpg","stuck.jpg","tie-z.jpg","tie-a.jpg","suspect.jpg","normal.jpg","absent.jpg"]);
+assert.deepEqual(L.worstFirst(L.filterByVerdict(byStatus,statusMap,"problems"),statusMap).map(x=>x.path),
+  ["excluded.jpg","stuck.jpg","tie-z.jpg","tie-a.jpg","suspect.jpg"]);
+assert.equal(byStatus[0].path,"normal.jpg","sort does not mutate the normal image order");
