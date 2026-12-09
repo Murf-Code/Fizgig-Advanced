@@ -321,3 +321,33 @@ def test_exact_regularisation_count_upstream_nov30_cases():
             flat = [key for batch in a for key in batch]
             assert a == b and len(flat) == len(set(flat)) == cap
             assert all(0 < len(batch) <= bs for batch in a)
+
+
+def test_default_regularisation_caption_roundtrip(tmp_path):
+    import tomllib
+    from fizgig.dataset.image_dataset import ImageDirectoryDatasource
+
+    train, reg = tmp_path / "train", tmp_path / "reg"
+    _pic(str(train / "subject.png"), "zwxem, a woman")
+    _pic(str(reg / "own.png"), "a woman on a bench")
+    _pic(str(reg / "empty.png"), "")
+    _pic(str(reg / "bare.png"), None)
+    desc = get_family(STILL)
+    st = _inputs(desc, _values(train, reg), train, tmp_path)
+    assert any("have no caption" in p for p in launch.lora_reg_problems(desc, st))
+    assert "default_caption" not in launch.dataset_toml(desc, st)
+    caption = 'a woman, "real" photo'
+    vals = _values(train, reg, FAMILY_REG_CAPTION=caption)
+    st = _inputs(desc, vals, train, tmp_path)
+    assert launch.lora_reg_problems(desc, st) == []
+    cfg = tomllib.loads(launch.dataset_toml(desc, st))
+    assert "default_caption" not in cfg["datasets"][0]
+    assert cfg["datasets"][-1]["default_caption"] == caption
+    ds = ImageDirectoryDatasource(str(reg), ".txt", default_caption=caption)
+    caps = {os.path.basename(p): ds.get_caption(i)[1] for i, p in enumerate(ds.image_paths)}
+    assert caps == {"own.png": "a woman on a bench", "empty.png": caption, "bare.png": caption}
+    assert not (reg / "bare.txt").exists()
+    st = _inputs(desc, _values(train, reg, FAMILY_REG_CAPTION="zwxem, a woman"), train, tmp_path)
+    assert any("trigger word" in w for w in launch.lora_reg_warnings(desc, st))
+    off = form.state(desc, {**vals, "FAMILY_REG_ON": False}, str(train))
+    assert "FAMILY_REG_CAPTION" in off["disabled"]
