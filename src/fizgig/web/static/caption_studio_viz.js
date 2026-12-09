@@ -376,6 +376,46 @@ const CaptionStudioViz = (() => {
     const label={x:(start.x+3*c1.x+3*c2.x+end.x)/8,y:(start.y+3*c1.y+3*c2.y+end.y)/8};
     return {start,end,c1,c2,label,path:"M "+start.x+" "+start.y+" C "+c1.x+" "+c1.y+" "+c2.x+" "+c2.y+" "+end.x+" "+end.y};
   }
+  // Fraction of the actual circular artwork outside the visible rectangle.
+  function orbOutsideFraction(p,r,b){
+    if(!(r>0))return 0;
+    if(p.x-r>=b.left&&p.x+r<=b.right&&p.y-r>=b.top&&p.y+r<=b.bottom)return 0;
+    if(p.x+r<=b.left||p.x-r>=b.right||p.y+r<=b.top||p.y-r>=b.bottom)return 1;
+    const cdf=x=>{const u=Math.max(-1,Math.min(1,x/r));return .5+(Math.asin(u)+u*Math.sqrt(1-u*u))/Math.PI;};
+    if(p.y-r>=b.top&&p.y+r<=b.bottom)return 1-cdf(b.right-p.x)+cdf(b.left-p.x);
+    if(p.x-r>=b.left&&p.x+r<=b.right)return 1-cdf(b.bottom-p.y)+cdf(b.top-p.y);
+    // At corners, integrate the vertically clipped circular cross-section.
+    const lo=Math.max(-r,b.left-p.x),hi=Math.min(r,b.right-p.x),step=(hi-lo)/128;
+    let area=0;
+    for(let i=0;i<128;i++){
+      const x=lo+(i+.5)*step,h=Math.sqrt(Math.max(0,r*r-x*x));
+      area+=Math.max(0,Math.min(h,b.bottom-p.y)-Math.max(-h,b.top-p.y))*step;
+    }
+    return Math.max(0,Math.min(1,1-area/(Math.PI*r*r)));
+  }
+  function edgeCaptionPosition(route,b,discs,width,height,pad){
+    if(!route||width+2*pad>b.right-b.left||height+2*pad>b.bottom-b.top)return null;
+    const halfW=width/2,halfH=height/2;
+    const clamp=(x,min,max)=>Math.max(min,Math.min(max,x));
+    const clear=p=>discs.every(n=>Math.hypot(Math.max(0,Math.abs(p.x-n.x)-halfW),
+      Math.max(0,Math.abs(p.y-n.y)-halfH))>=n.r+pad);
+    let best=null,backup=null;
+    for(let i=0;i<=40;i++){
+      const u=i/40,s=1-u;
+      const p={x:s*s*s*route.start.x+3*s*s*u*route.c1.x+3*s*u*u*route.c2.x+u*u*u*route.end.x,
+        y:s*s*s*route.start.y+3*s*s*u*route.c1.y+3*s*u*u*route.c2.y+u*u*u*route.end.y};
+      if(p.x<b.left||p.x>b.right||p.y<b.top||p.y>b.bottom)continue;
+      for(const offset of [0,-1,1,-2,2]){
+        const q={x:clamp(p.x,b.left+halfW+pad,b.right-halfW-pad),
+          y:clamp(p.y+offset*(halfH+pad),b.top+halfH+pad,b.bottom-halfH-pad)};
+        const score=Math.abs(u-.5)*height*5+Math.hypot(q.x-p.x,q.y-p.y);
+        if(!backup||score<backup.score)backup={...q,score};
+        if(clear(q)&&(!best||score<best.score))best={...q,score};
+      }
+    }
+    // Extremely crowded maps still get a readable foreground badge.
+    return best||backup;
+  }
   function routeArrow(route,direction,length,width){
     const tip=direction===1?route.end:route.start,prior=direction===1?route.c2:route.c1;
     const dx=tip.x-prior.x,dy=tip.y-prior.y,d=Math.hypot(dx,dy);
@@ -1256,6 +1296,12 @@ const CaptionStudioViz = (() => {
     const maskBackground=make("rect",{fill:"white"},edgeMask);
     const maskHoles=make("g",{fill:"black"},edgeMask);
     const edgeLayer=make("g",{mask:"url(#"+maskId+")"}),nodeLayer=make("g"),labelLayer=make("g"),packLabels=make("g");
+    const captionOverlay=make("g",{class:"studio-tb-edge-caption","pointer-events":"none","aria-hidden":"true",visibility:"hidden"});
+    const captionBacking=make("rect",{fill:"var(--bg-deep)","fill-opacity":.94,stroke:"var(--accent-border)",
+      "stroke-width":1,"vector-effect":"non-scaling-stroke"},captionOverlay);
+    const captionText=make("text",{fill:"var(--text-primary)","text-anchor":"middle","dominant-baseline":"central",
+      "font-family":"system-ui, sans-serif","font-weight":750},captionOverlay);
+    const captionCount=make("tspan",{},captionText),captionTag=make("tspan",{},captionText);
     const nodes=model.nodes.map(n=>({...n,ox:0,oy:0,
       color:n.color===tbHue(n.group)?tbHue(n.group,92):n.color}));
     const at=new Map(nodes.map(n=>[n.tag,n])),all=new Map(model.all.map(n=>[n.tag,n]));
@@ -1591,6 +1637,37 @@ const CaptionStudioViz = (() => {
         ctx.restore();
       }
     }
+    const edgeViewport=()=>({left:500+pan.x-500/zoom,right:500+pan.x+500/zoom,
+      top:350+pan.y-350/zoom,bottom:350+pan.y+350/zoom});
+    function syncEdgeMask(bounds){
+      const margin=100/zoom;
+      const rect={x:bounds.left-margin,y:bounds.top-margin,width:bounds.right-bounds.left+2*margin,
+        height:bounds.bottom-bounds.top+2*margin};
+      for(const [k,value] of Object.entries(rect)){paintAttr(maskBackground,k,value);paintAttr(edgeMask,k,value);}
+    }
+    function paintEdgeCaption(tag){
+      const edge=focusEdges.get(tag),n=at.get(tag);
+      if(!edge?.route||!n){paintAttr(captionOverlay,"visibility","hidden");return;}
+      const bounds=edgeViewport(),p=position(n),font=13*typeScale/zoom,pad=4/zoom;
+      const offscreen=orbOutsideFraction(p,radius(n),bounds)>.2;
+      const count=String(edge.count??shared.get(tag));
+      const maxChars=Math.max(4,Math.floor((bounds.right-bounds.left-4*pad)/(font*.8))-count.length-3);
+      const chars=Array.from(tag),name=offscreen?(chars.length>maxChars?chars.slice(0,maxChars-1).join("")+"…":tag):"";
+      const suffix=name?" · "+name:"";
+      const width=(Array.from(count+suffix).length*.8+1)*font+2*pad,height=font*1.35+2*pad;
+      const discs=[...focusedTags].map(tag=>{
+        const node=at.get(tag);return {...position(node),r:radius(node)+11/zoom};
+      });
+      const spot=edgeCaptionPosition(edge.route,bounds,discs,width,height,pad);
+      if(!spot){paintAttr(captionOverlay,"visibility","hidden");return;}
+      if(captionCount.textContent!==count)captionCount.textContent=count;
+      if(captionTag.textContent!==suffix)captionTag.textContent=suffix;
+      paintAttr(captionTag,"fill",n.color);
+      paintAttr(captionText,"font-size",font);
+      paintAttr(captionOverlay,"transform","translate("+spot.x+" "+spot.y+")");
+      for(const [k,value] of Object.entries({x:-width/2,y:-height/2,width,height,rx:5/zoom}))paintAttr(captionBacking,k,value);
+      paintAttr(captionOverlay,"visibility","visible");
+    }
     function paintFocusEdges(){
       const isolated=hoveredPeer||focusedPeer;
       const linked=focusEdges.has(isolated)?isolated:null;
@@ -1612,8 +1689,8 @@ const CaptionStudioViz = (() => {
         paintAttr(edge.line,"stroke-opacity",style.opacity);
         paintAttr(edge.line,"data-glowing",String(linked===tag));
         paintAttr(edge.arrow,"opacity",style.opacity);
-        paintAttr(edge.caption,"visibility",highlighted&&edge.labelVisible?"visible":"hidden");
       }
+      paintEdgeCaption(isolated||activePair);
     }
     function hoverPeerFor(target){
       for(let el=target;el;el=el.parentNode||el.parent){
@@ -1641,10 +1718,7 @@ const CaptionStudioViz = (() => {
       const from=position(at.get(picked)),scale=Math.max(.001,scalePixels());
       const outer=n=>radius(n)+7/zoom;
       const gap=9/scale;
-      const bounds={left:500+pan.x-500/zoom,right:500+pan.x+500/zoom,top:350+pan.y-350/zoom,bottom:350+pan.y+350/zoom};
-      const margin=100/zoom;
-      const rect={x:bounds.left-margin,y:bounds.top-margin,width:bounds.right-bounds.left+2*margin,height:bounds.bottom-bounds.top+2*margin};
-      for(const [k,value] of Object.entries(rect)){maskBackground.setAttribute(k,value);edgeMask.setAttribute(k,value);}
+      syncEdgeMask(edgeViewport());
       // Knock out every visible orb (including unrelated intermediates) and
       // its ring from the connection layer, without rerouting the nodes.
       for(const tag of focusedTags){
@@ -1667,11 +1741,11 @@ const CaptionStudioViz = (() => {
         bundle.x+=dx/d;bundle.y+=dy/d;
         targets.set(tag,{n,to,bundle});
       }
-      const inside=p=>p.x>=bounds.left&&p.x<=bounds.right&&p.y>=bounds.top&&p.y<=bounds.bottom;
       for(const [tag,edge] of focusEdges){
         const {n,to,bundle}=targets.get(tag);
         const route=bundledEdgeRoute(from,to,outer(at.get(picked))+gap,outer(n)+gap,bundle);
         edge.strength=associationStrength(tag,edge.count??shared.get(tag));
+        edge.route=route;
         edge.routePath=route?.path||"";
         edge.line.setAttribute("d",edge.routePath);edge.hit.setAttribute("d",edge.routePath);
         if(edge.arrow){
@@ -1679,10 +1753,6 @@ const CaptionStudioViz = (() => {
           const shape=vertices?"M "+vertices.map(p=>p.x+" "+p.y).join(" L ")+" Z":"";
           edge.arrow.setAttribute("d",shape);edge.arrowHit?.setAttribute("d",shape);
         }
-        edge.labelVisible=!!route&&inside(route.label);
-        if(route){edge.caption.setAttribute("x",route.label.x);edge.caption.setAttribute("y",route.label.y-10*typeScale/zoom);}
-        edge.caption.setAttribute("font-size",13*typeScale/zoom);
-        edge.caption.setAttribute("stroke-width",3*typeScale/zoom);
       }
       paintFocusEdges();
     }
@@ -2224,6 +2294,7 @@ const CaptionStudioViz = (() => {
       edgeHoles.clear();maskHoles.replaceChildren();hoveredPeer=null;focusedPeer=null;
       paintAttr(visual.get(linkedHighlight)?.linkedRing,"opacity",0);linkedHighlight=null;
       paintAttr(edgeGlow,"visibility","hidden");
+      paintAttr(captionOverlay,"visibility","hidden");
       if(!picked){clearTemporaryTags();return;}
       // Focus is a filter over the existing map, not a new layout.
       // Long-tail relationships stay in the panel until explicitly opened.
@@ -2244,9 +2315,6 @@ const CaptionStudioViz = (() => {
         const line=make("path",{fill:"none",stroke:n.color,color:n.color,"vector-effect":"non-scaling-stroke","pointer-events":"none","data-glowing":"false"},control);
         const hit=make("path",{fill:"none",stroke:"transparent","stroke-width":16,
           "vector-effect":"non-scaling-stroke","pointer-events":"stroke"},control);
-        const caption=make("text",{"text-anchor":"middle",fill:"var(--text-primary)",stroke:"var(--bg-deep)",
-          "paint-order":"stroke","font-weight":750,"pointer-events":"none","aria-hidden":"true"},control);
-        caption.textContent=count;
         const direction=multiSelecting?0:tagDirection(globalShared.get(tag)||0,anchor.count,n.count);
         let arrow=null,arrowHit=null;
         if(direction){
@@ -2267,7 +2335,7 @@ const CaptionStudioViz = (() => {
           if(event.key!=="Enter"&&event.key!==" ")return;
           event.preventDefault();openRelationship();
         });
-        focusEdges.set(tag,{line,hit,caption,arrow,arrowHit,direction,count});
+        focusEdges.set(tag,{line,hit,arrow,arrowHit,direction,count});
         bindEdgeHover(control,tag);
       });
       edgeLayer.append(edgeGlow);
@@ -2446,6 +2514,7 @@ const CaptionStudioViz = (() => {
         wake();
       }else{
         const scale=scalePixels();pan={x:drag.px-dx/scale,y:drag.py-dy/scale};view();drawStrands();placeLabels();
+        if(focusEdges.size){syncEdgeMask(edgeViewport());paintEdgeCaption(hoveredPeer||focusedPeer||activePair);}
       }
     });
     function release(e,cancel=false){
@@ -2609,7 +2678,7 @@ const CaptionStudioViz = (() => {
     return stage;
   }
 
-  return Object.freeze({buildGraph,waterfall,constellation,colorForTag,setTagbenchPalette,tagbenchModel,tagbenchWaterfall,tagbenchConstellation,waterfallScale,waterfallColumns,constellationPrefs,elasticOffset,constellationAtlas,summarizeAtlasLoss,lossTone,captionWarnings,tagDirection,tagArrow,tagHueKey,bundledEdgeRoute,routeArrow,focusedLineStyle,auraDensity,auraCache,auraPaintAlpha,mergeAuraFields,coverZoomLevels,coverZoomOpacity,nebulaStyle,nebulaFocusPoint,countRadius,communityEnvelope,overviewBlend,coverResolution,coverLabelLines,coverSlideClock,scopedCoverSamples,focusSpacingFactor,focusSpreadOffset,separateFocusPeers,focusLayoutOffsets,scaleFocusLayout,focusSpreadSpring});
+  return Object.freeze({buildGraph,waterfall,constellation,colorForTag,setTagbenchPalette,tagbenchModel,tagbenchWaterfall,tagbenchConstellation,waterfallScale,waterfallColumns,constellationPrefs,elasticOffset,constellationAtlas,summarizeAtlasLoss,lossTone,captionWarnings,tagDirection,tagArrow,tagHueKey,bundledEdgeRoute,orbOutsideFraction,edgeCaptionPosition,routeArrow,focusedLineStyle,auraDensity,auraCache,auraPaintAlpha,mergeAuraFields,coverZoomLevels,coverZoomOpacity,nebulaStyle,nebulaFocusPoint,countRadius,communityEnvelope,overviewBlend,coverResolution,coverLabelLines,coverSlideClock,scopedCoverSamples,focusSpacingFactor,focusSpreadOffset,separateFocusPeers,focusLayoutOffsets,scaleFocusLayout,focusSpreadSpring});
 })();
 // A classic WebWorker can import this existing pure graph implementation
 // without maintaining a second constellation algorithm.

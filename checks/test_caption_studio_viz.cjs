@@ -619,7 +619,10 @@ try {
     map.resumeMap({...map.snapshotMap(),zoom:4,pan:{x:0,y:0}});
     const edge=allIn(map).find(n=>n.attrs.class==="studio-tb-pair-edge"&&n.attrs["aria-label"].includes("peer"));
     const other=allIn(map).find(n=>n.attrs.class==="studio-tb-pair-edge"&&n!==edge);
-    const line=edge.children[0],caption=edge.children[2],otherLine=other.children[0];
+    const line=edge.children[0],otherLine=other.children[0];
+    const caption=allIn(map).find(n=>n.attrs.class==="studio-tb-edge-caption");
+    assert.equal(caption.parent,root);
+    assert.equal(caption.attrs["pointer-events"],"none");
     assert.match(line.attrs.d,/^M .* C /);
     assert.equal(caption.attrs.visibility,"hidden");
     const base=Number(otherLine.attrs["stroke-opacity"]);
@@ -638,6 +641,10 @@ try {
     assert.ok(Number(otherLine.attrs["stroke-opacity"])<base);
     assert.equal(glow.attrs.visibility,"visible");
     assert.ok(glow.children.every(path=>path.attrs.d===line.attrs.d));
+    // The caption is above the masked edges and orbs, not inside the mask.
+    assert.equal(root.children[root.children.length-1],caption);
+    assert.equal(caption.attrs.visibility,"visible");
+    assert.equal(caption.children[1].children[0].textContent,"2");
     let repeatedWrites=0;
     for(const node of allIn(map)){
       const original=node.setAttribute;
@@ -675,6 +682,25 @@ try {
     const mask=allIn(map).find(n=>String(n.attrs.id||"").startsWith("tb-edge-clearance-"));
     assert.equal(mask.children[1].children.length,3);
     map.dispose();
+  }
+
+  // True circle area, not just center position, controls off-screen tags.
+  {
+    const bounds={left:0,top:0,right:100,bottom:100};
+    assert.equal(Viz.orbOutsideFraction({x:50,y:50},10,bounds),0);
+    assert.equal(Viz.orbOutsideFraction({x:0,y:50},10,bounds),.5);
+    assert.equal(Viz.orbOutsideFraction({x:-20,y:50},10,bounds),1);
+    assert.ok(Viz.orbOutsideFraction({x:6,y:50},10,bounds)<.2);
+    assert.ok(Viz.orbOutsideFraction({x:4,y:50},10,bounds)>.2);
+    assert.ok(Math.abs(Viz.orbOutsideFraction({x:0,y:0},10,bounds)-.75)<.001);
+    const route=Viz.bundledEdgeRoute({x:0,y:50},{x:100,y:50},5,5);
+    const disc={x:50,y:50,r:15};
+    const p=Viz.edgeCaptionPosition(route,bounds,[disc],20,10,2);
+    assert.ok(p&&Math.hypot(Math.max(0,Math.abs(p.x-disc.x)-10),Math.max(0,Math.abs(p.y-disc.y)-5))>=17);
+    const crowded=Viz.edgeCaptionPosition(route,bounds,[{x:50,y:50,r:100}],20,10,2);
+    assert.ok(crowded&&crowded.x>=12&&crowded.x<=88);
+    assert.equal(Viz.edgeCaptionPosition({...route,start:{x:-100,y:-100},end:{x:-80,y:-80},
+      c1:{x:-90,y:-100},c2:{x:-85,y:-90}},bounds,[],20,10,2),null);
   }
 
   // A dense focus retains the same bearings and all pairwise distances
