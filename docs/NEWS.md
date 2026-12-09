@@ -2,6 +2,8 @@
 
 ## Fizgig Advanced development (unreleased)
 
+**Optional model-specific updates.** Set `FIZGIG_UPDATE_MY_MODELS_ONLY=1` before updating to fetch default preview LoRAs and training adapters only for configured model families. Normal updates and existing files are unchanged. Adapted from Peter Neill ([@shootthesound](https://github.com/shootthesound)) in [upstream Fizgig](https://github.com/shootthesound/Fizgig/commit/45d4fdaf), with thanks to [Elzoz92 for #430](https://github.com/shootthesound/Fizgig/issues/430).
+
 **Studio: All blocks + / −.** Nudge all unlocked, applicable primary strengths by 0.05 with one undo step. The donor and each block’s enabled/disabled setting stay as they are. Adapted from Peter Neill ([@shootthesound](https://github.com/shootthesound)) in [upstream Fizgig](https://github.com/shootthesound/Fizgig/commit/8ae69af2), with thanks to [DarkAlchy for #441](https://github.com/shootthesound/Fizgig/issues/441).
 
 **Fixed seeds for individual Samples prompts.** End one or more prompt lines with `--seed 77` to reuse that seed in every training preview round. Unmarked lines still follow the normal Seed setting. Use the same seed on a with-trigger and without-trigger pair to compare them. Adapted from Peter Neill ([@shootthesound](https://github.com/shootthesound)) in [upstream Fizgig](https://github.com/shootthesound/Fizgig/commit/9a996539), with thanks to [NiceDragon8066 for #420](https://github.com/shootthesound/Fizgig/issues/420).

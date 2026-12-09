@@ -151,6 +151,27 @@ NVIDIA uses `pynvml` / `nvidia-smi`; the AMD readers (`vram_monitor.read_amd_gpu
 
 Three small models download on first use: InsightFace `buffalo_l` (~300 MB, during install), Florence-2 (~500 MB–1.5 GB, first AI caption), the WD EVA02 tagger (1.3 GB, first booru tagging), JoyCaption Beta One (16 GB, first used), and Helsinki-NLP `opus-mt-en-zh` (~300 MB, first bilingual translation). If you use the furry / anime face backends, two more download on first use: the deepghs anime head model (~40 MB) and DINOv2-base (~350 MB). See [face backends](FACE_BACKENDS.md).
 
+### Update only the default assets for your models
+
+By default, the updater fetches missing preview LoRAs and training adapters for Krea 2,
+Qwen Image 2.1, and MiniMax H3 even if you haven't set those models up yet. To fetch these
+default assets only for the models configured in Preferences, set
+`FIZGIG_UPDATE_MY_MODELS_ONLY=1` before running the updater.
+
+```powershell
+$env:FIZGIG_UPDATE_MY_MODELS_ONLY = "1"
+.\update_fizgig.bat
+```
+
+```bash
+FIZGIG_UPDATE_MY_MODELS_ONLY=1 ./update_fizgig.sh
+```
+
+The update names the files it skips. It does not delete existing downloads or touch unused model
+paths. Shared updater assets are still checked; the setting does not change explicit downloads
+or first-use fetching. On Windows the example applies to the current PowerShell session; use
+`Remove-Item Env:FIZGIG_UPDATE_MY_MODELS_ONLY` to unset it in that session.
+
 ## Model downloads
 
 Fizgig doesn't bundle weights; download only the family you use. **Preferences has a ⬇ Download models for me button** under each model card that downloads, verifies, and fills in the paths. Pressing **Start** on the Training tab for a model you haven't downloaded does the same for you, then starts the run once the files are in (Klein and Flux 3 need the token first, so those go through Preferences). Klein and Flux 3 Image Klein need a free HuggingFace token for BFL's licence; Krea 2 needs no account. Every row also has a manual **Download** link. From the command line:
