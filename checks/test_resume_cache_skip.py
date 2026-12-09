@@ -124,6 +124,12 @@ def test_the_text_stage_skips_by_caption(tmp_path):
         def __len__(self):
             return len(self.items)
     items = [It(i, f"cap {i}") for i in range(4)]
+    # Create actual cache headers; a path in the inventory alone is no longer a hit.
+    import torch
+    from safetensors.torch import save_file
+    for it in items[:3]:
+        save_file({"text_embed": torch.zeros(1)}, it.text_encoder_output_cache_path,
+                  metadata={"caption1": it.caption})
     files = [{os.path.normpath(it.text_encoder_output_cache_path) for it in items[:3]}]   # 3 cached, 1 not
 
     def run(**kw):
@@ -132,8 +138,11 @@ def test_the_text_stage_skips_by_caption(tmp_path):
                         sent.extend)
         return sorted(it.caption for it in sent)
     assert run(skip_existing=False) == ["cap 0", "cap 1", "cap 2", "cap 3"]       # no skip: all
-    assert run(skip_existing=True) == ["cap 3"]                                    # existence only (Klein's script)
+    assert run(skip_existing=True) == ["cap 3"]  # unchanged real caption headers
     assert run(skip_existing=True, text_matches=lambda p, c: c != "cap 1") == ["cap 1", "cap 3"]
+    save_file({"text_embed": torch.zeros(1)}, items[1].text_encoder_output_cache_path,
+              metadata={"caption1": "old caption"})
+    assert run(skip_existing=True) == ["cap 1", "cap 3"]
 
 
 class OwnLayoutDriver(CountingDriver):
