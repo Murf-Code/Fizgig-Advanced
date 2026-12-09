@@ -3343,7 +3343,7 @@ function vramCapacityBreakdown(plan) {
       {label:"LoRA weights",value:opt.weights_gib,color:"weights"},
       {label:"Gradients",value:opt.gradients_gib,color:"gradients"},
       {label:"Optimizer state",value:opt.state_gib,color:"state"},
-      {label:"EMA",value:plan.ema_storage_gib,color:"ema"},
+      {label:plan.ema_on_cpu?"CPU EMA — retained GPU allowance":"EMA",value:plan.ema_storage_gib,color:"ema"},
       {label:"Runtime allowance (unmeasured)",value:plan.display_runtime_allowance_gib ?? plan.runtime_allowance_gib ?? 0,color:"reserve"}
     ].filter(r => Number.isFinite(r.value) && r.value >= 0);
     const knownTotal = known.reduce((s,r)=>s+r.value,0);
@@ -3900,11 +3900,13 @@ function renderSystemRam(host, plan) {
     if(!c.phaseConsistent&&c.phases.length)
       v.summary.append(el("div",{class:"optimizer-vram-sub system-ram-warning",text:"Phase estimates do not reconcile with the launch budget."}));
     values.push(...c.phases);
+    if(finite(plan?.ema_cpu_host_gib))values.push({key:"ema_cpu_gib",label:"CPU EMA (included in phase peaks)",value:plan.ema_cpu_host_gib});
   }else if(plan?.host_components){
     const h=plan.host_components;
     for(const [key,label] of [["offloaded_weights_gib","Offloaded main-block weights"],["cpu_master_gib","CPU master copies"],
       ["staging_max_gib","Staging maximum"],["replay_snapshots_gib","Replay snapshots (modeled)"],
-      ["selective_anchor_gib","Selective anchors"],["selective_probe_cpu_gib","Selective probe buffers (modeled)"]])
+      ["selective_anchor_gib","Selective anchors"],["selective_probe_cpu_gib","Selective probe buffers (modeled)"],
+      ["ema_cpu_gib","CPU EMA shadow & staging (modeled)"]])
       if(finite(h[key]))values.push({key,label,value:h[key]});
     v.summary.append(el("div",{class:"total-vram-summary"},el("b",{text:"Peak unknown"}),
       el("span",{text:c.total===null?"Capacity unknown":fmt(c.total)+" usable RAM"})));
@@ -3952,7 +3954,7 @@ function renderSystemRam(host, plan) {
 function memoryEstimateIdentity(kind) {
   // Keep unknown/new settings conservative. Only exclude fields known not to
   // contribute to batch_plan.request/run_for or its model/GPU dependencies.
-  const unrelated = new Set(["__preset","SAMPLE_SEED","SAMPLE_STEPS","SAMPLE_CFG_SCALE",
+  const unrelated = new Set(["__preset","__opt_args","SAMPLE_SEED","SAMPLE_STEPS","SAMPLE_CFG_SCALE",
     "SAMPLE_EVERY_N_EPOCHS","SAMPLE_LATER","SAMPLE_UNTIL_EPOCH","SAMPLE_EVERY_AFTER"]);
   const values = Object.fromEntries(Object.entries(S.values || {}).filter(([key])=>!unrelated.has(key)));
   // The planner uses prompt presence, not its text. Resolution and enabled
