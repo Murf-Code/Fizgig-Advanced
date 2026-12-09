@@ -1639,10 +1639,22 @@ const CaptionStudioViz = (() => {
     }
     const edgeViewport=()=>({left:500+pan.x-500/zoom,right:500+pan.x+500/zoom,
       top:350+pan.y-350/zoom,bottom:350+pan.y+350/zoom});
-    function syncEdgeMask(bounds){
-      const margin=100/zoom;
-      const rect={x:bounds.left-margin,y:bounds.top-margin,width:bounds.right-bounds.left+2*margin,
-        height:bounds.bottom-bounds.top+2*margin};
+    function syncEdgeMask(discs,routes,scale){
+      // The mask lives in world coordinates, like its full-length paths.
+      // Never clip it to the camera: some WebViews retain the previous
+      // mask surface when only the SVG viewBox changes during a drag.
+      let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity;
+      const include=(p,r=0)=>{
+        left=Math.min(left,p.x-r);top=Math.min(top,p.y-r);
+        right=Math.max(right,p.x+r);bottom=Math.max(bottom,p.y+r);
+      };
+      for(const d of discs)include(d,d.r);
+      // A cubic stays inside its control-point hull. Include that hull
+      // plus arrowheads, hit strokes and the lightweight hover glow.
+      for(const route of routes)for(const p of [route.start,route.c1,route.c2,route.end])include(p);
+      if(!Number.isFinite(left))return;
+      const margin=Math.max(24/scale,1);
+      const rect={x:left-margin,y:top-margin,width:right-left+2*margin,height:bottom-top+2*margin};
       for(const [k,value] of Object.entries(rect)){paintAttr(maskBackground,k,value);paintAttr(edgeMask,k,value);}
     }
     function paintEdgeCaption(tag){
@@ -1718,14 +1730,16 @@ const CaptionStudioViz = (() => {
       const from=position(at.get(picked)),scale=Math.max(.001,scalePixels());
       const outer=n=>radius(n)+7/zoom;
       const gap=9/scale;
-      syncEdgeMask(edgeViewport());
+      const maskDiscs=[],maskRoutes=[];
       // Knock out every visible orb (including unrelated intermediates) and
       // its ring from the connection layer, without rerouting the nodes.
       for(const tag of focusedTags){
         const n=at.get(tag),p=position(n);
         let hole=edgeHoles.get(tag);
         if(!hole){hole=make("circle",{},maskHoles);edgeHoles.set(tag,hole);}
-        hole.setAttribute("cx",p.x);hole.setAttribute("cy",p.y);hole.setAttribute("r",outer(n)+4/scale);
+        const r=outer(n)+4/scale;
+        maskDiscs.push({...p,r});
+        paintAttr(hole,"cx",p.x);paintAttr(hole,"cy",p.y);paintAttr(hole,"r",r);
       }
       // Bundle by hue within angular sectors so distant opposite sides
       // never have to wrap around the selected orb. Sector identity comes
@@ -1746,6 +1760,7 @@ const CaptionStudioViz = (() => {
         const route=bundledEdgeRoute(from,to,outer(at.get(picked))+gap,outer(n)+gap,bundle);
         edge.strength=associationStrength(tag,edge.count??shared.get(tag));
         edge.route=route;
+        if(route)maskRoutes.push(route);
         edge.routePath=route?.path||"";
         edge.line.setAttribute("d",edge.routePath);edge.hit.setAttribute("d",edge.routePath);
         if(edge.arrow){
@@ -1754,6 +1769,7 @@ const CaptionStudioViz = (() => {
           edge.arrow.setAttribute("d",shape);edge.arrowHit?.setAttribute("d",shape);
         }
       }
+      syncEdgeMask(maskDiscs,maskRoutes,scale);
       paintFocusEdges();
     }
     const nodeGeometry=n=>{
@@ -2514,7 +2530,7 @@ const CaptionStudioViz = (() => {
         wake();
       }else{
         const scale=scalePixels();pan={x:drag.px-dx/scale,y:drag.py-dy/scale};view();drawStrands();placeLabels();
-        if(focusEdges.size){syncEdgeMask(edgeViewport());paintEdgeCaption(hoveredPeer||focusedPeer||activePair);}
+        if(focusEdges.size)paintEdgeCaption(hoveredPeer||focusedPeer||activePair);
       }
     });
     function release(e,cancel=false){

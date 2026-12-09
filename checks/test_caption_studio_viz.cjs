@@ -734,6 +734,57 @@ try {
     map.dispose();
   }
 
+  // Panning reveals the entire existing route, including portions far
+  // beyond the original viewport. Neither the mask nor its holes should
+  // be rewritten merely because the camera moved.
+  {
+    const m=Viz.tagbenchModel([{tags:["anchor","peer"]},{tags:["anchor"]}]);
+    const map=Viz.tagbenchConstellation(m,()=>{},"anchor",{
+      preferences:{celestial:false,elasticity:0},relationsForTag:()=>new Map([["peer",1]])
+    });
+    map.resumeMap({...map.snapshotMap(),zoom:4,pan:{x:0,y:0},
+      positions:[["anchor",480,350],["peer",1700,350]]});
+    const root=map.children[1],edge=allIn(map).find(n=>n.attrs.class==="studio-tb-pair-edge");
+    const mask=allIn(map).find(n=>String(n.attrs.id||"").startsWith("tb-edge-clearance-"));
+    const path=edge.children[0],route=path.attrs.d;
+    const points=route.match(/-?\d+(?:\.\d+)?(?:e[+-]?\d+)?/gi).map(Number);
+    const xs=points.filter((_,i)=>i%2===0),ys=points.filter((_,i)=>i%2===1);
+    const oldView=root.attrs.viewBox.split(" ").map(Number);
+    assert.ok(Math.max(...xs)>oldView[0]+oldView[2]+100);
+    const checkBounds=()=>{
+      const {x,y,width,height}=mask.attrs;
+      assert.ok(Math.min(...xs)>Number(x)&&Math.max(...xs)<Number(x)+Number(width));
+      assert.ok(Math.min(...ys)>Number(y)&&Math.max(...ys)<Number(y)+Number(height));
+      for(const hole of mask.children[1].children){
+        const cx=Number(hole.attrs.cx),cy=Number(hole.attrs.cy),r=Number(hole.attrs.r);
+        assert.ok(cx-r>=Number(x)&&cx+r<=Number(x)+Number(width));
+        assert.ok(cy-r>=Number(y)&&cy+r<=Number(y)+Number(height));
+      }
+    };
+    checkBounds();
+    const initialMask=JSON.stringify(mask.attrs),initialHoles=JSON.stringify(mask.children[1].children.map(n=>n.attrs));
+    edge.handlers.pointerenter();
+    const event=x=>({button:0,pointerId:1,clientX:x,clientY:0,
+      target:{closest:()=>null},preventDefault(){},stopPropagation(){}});
+    const writes=[];
+    for(const el of [mask,mask.children[0],...mask.children[1].children,path]){
+      const original=el.setAttribute;
+      el.setAttribute=function(...args){writes.push(args);return original.apply(this,args);};
+    }
+    root.handlers.pointerdown(event(0));
+    for(const x of [-100,-400,-800,-1200]){
+      root.handlers.pointermove(event(x));
+      checkBounds();
+      assert.equal(path.attrs.d,route);
+      assert.equal(JSON.stringify(mask.attrs),initialMask);
+      assert.equal(JSON.stringify(mask.children[1].children.map(n=>n.attrs)),initialHoles);
+    }
+    root.handlers.pointerup(event(-1200));
+    assert.ok(root.attrs.viewBox!==oldView.join(" "));
+    assert.equal(writes.length,0);
+    map.dispose();
+  }
+
   // Dragging on an orb or relationship pans without selecting or opening it.
   {
     const oldRAF=global.requestAnimationFrame,oldCancel=global.cancelAnimationFrame;
