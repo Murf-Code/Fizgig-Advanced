@@ -53,6 +53,25 @@ def _strip(key):
     return key
 
 
+def block_count(keys):
+    """Read the contiguous transformer block count from checkpoint weight names.
+
+    Adapted from upstream Fizgig 64ca8f21 (Apache-2.0); check the header before
+    allocating weights, and reject missing block indices.
+    """
+    ids = set()
+    for key in keys:
+        parts = _strip(key).split(".")
+        if len(parts) > 2 and parts[0] == "blocks" and parts[1].isdigit():
+            ids.add(int(parts[1]))
+    if not ids:
+        return 0
+    n = max(ids) + 1
+    if len(ids) != n:
+        raise RuntimeError("Anima checkpoint has missing transformer blocks.")
+    return n
+
+
 def _batched(key, v):
     """qwen (Lq, 1024) -> (1, Lq, 1024); t5_ids (Lt,) -> (1, Lt)."""
     return v if v.dim() == (3 if key == "qwen" else 2) else v[None]
@@ -116,10 +135,19 @@ class AnimaDriver(FrozenBlockStreamDriver, FamilyDriver):
     # ---- models ---------------------------------------------------------------------------------
     def load_dit(self, path, device):
         from accelerate import init_empty_weights
+        from safetensors import safe_open
         from safetensors.torch import load_file
         from fizgig.anima.model import Anima
+        with safe_open(path, framework="pt") as header:
+            n = block_count(header.keys())
+        want = self.description.n_blocks if self.description is not None else DIT_CONFIG["num_blocks"]
+        if n != want:
+            other = {28: "Anima", 40: "Anima 2.9B"}.get(n)
+            name = self.description.display_name if self.description is not None else "Anima"
+            raise RuntimeError(f"This DiT file has {n} blocks; {name} needs {want}"
+                               + (f" - pick {other} on the Training tab." if other else "."))
         with init_empty_weights():
-            dit = Anima(**DIT_CONFIG)
+            dit = Anima(**{**DIT_CONFIG, "num_blocks": n})
         sd = {_strip(k): v.to(DTYPE) for k, v in load_file(path).items()}
         missing, unexpected = dit.load_state_dict(sd, strict=False, assign=True)
         missing = [k for k in missing if not any(b in k for b in ("seq", "dim_spatial_range", "dim_temporal_range",
@@ -132,7 +160,8 @@ class AnimaDriver(FrozenBlockStreamDriver, FamilyDriver):
         return list(dit.blocks)
 
     def max_blocks_to_swap(self, dit=None):
-        return (len(dit.blocks) if dit is not None else DIT_CONFIG["num_blocks"]) - 2
+        return (len(dit.blocks) if dit is not None else
+                (self.description.n_blocks if self.description is not None else DIT_CONFIG["num_blocks"])) - 2
 
     def load_vae(self, path, device):
         from fizgig.krea2.vae_loader import load_vae
