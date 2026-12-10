@@ -22,7 +22,7 @@ def main():
     panel.columnconfigure(1,weight=1)
     ttk.Label(panel,text="Full-size Krea 2 GPU qualification",font=("Segoe UI",13,"bold")).grid(row=0,columnspan=3,sticky="w")
     ttk.Label(panel,text="Close Fizgig and other GPU workloads before starting. Synthetic latent execution only.",wraplength=680).grid(row=1,columnspan=3,sticky="w",pady=(0,8))
-    defaults=dict(raw="",archive="",precision="int8",swap=26,pixels=512,rank=4,block=24,cycles=1,seed=42,output="",resume="",vram_gib=10.0)
+    defaults=dict(raw="",archive="",precision="int8",swap=26,pixels=512,rank=4,block=24,cycles=1,seed=42,output="",resume="",vram_gib=10.0,directions=4,reuse=1)
     values={k:tk.StringVar(value=str(v)) for k,v in defaults.items()}
     def browse(key):
         p=(filedialog.askdirectory() if key=="output" else filedialog.askopenfilename(filetypes=[("Safetensors","*.safetensors"),("All files","*.*")]))
@@ -32,7 +32,7 @@ def main():
         ttk.Label(panel,text=labels[key]).grid(row=i,column=0,sticky="w")
         ttk.Entry(panel,textvariable=values[key]).grid(row=i,column=1,sticky="ew",padx=5,pady=2)
         ttk.Button(panel,text="Browse…",command=lambda k=key:browse(k)).grid(row=i,column=2)
-    for i,key in enumerate(("precision","swap","pixels","rank","block","cycles","seed","vram_gib"),6):
+    for i,key in enumerate(("precision","swap","pixels","rank","block","cycles","seed","vram_gib","directions","reuse"),6):
         ttk.Label(panel,text=key.replace("_"," ").capitalize()).grid(row=i,column=0,sticky="w")
         if key in ("precision","pixels"):
             ttk.Combobox(panel,textvariable=values[key],state="readonly",values=("int8","refined_int4") if key=="precision" else (512,768,1024)).grid(row=i,column=1,sticky="ew",padx=5,pady=2)
@@ -52,7 +52,7 @@ def main():
     def read_config():
         from run_latent_forge_full_gpu import validate_config
         c={k:v.get() for k,v in values.items()}
-        for k in ("swap","pixels","rank","block","cycles","seed"): c[k]=int(c[k])
+        for k in ("swap","pixels","rank","block","cycles","seed","directions","reuse"): c[k]=int(c[k])
         c["vram_gib"]=float(c["vram_gib"])
         return validate_config(c)
     def load_config():
