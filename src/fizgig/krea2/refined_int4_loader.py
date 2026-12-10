@@ -70,7 +70,7 @@ def check_device(device):
 
 @torch.no_grad()
 def load_refined_base(driver, raw_path, archive_path, device, blocks_to_swap,
-                      *, supports_backward=True, send_only=True):
+                      *, supports_backward=True, send_only=True, research_forward_only=False):
     """Load only the previously validated training execution configuration.
 
     Ordinary driver preview/validation loaders must continue to use their
@@ -81,7 +81,8 @@ def load_refined_base(driver, raw_path, archive_path, device, blocks_to_swap,
     device = torch.device(device)
     swap = int(blocks_to_swap)
     if (not isinstance(driver, Krea2Driver) or device.type != "cuda"
-            or not supports_backward
+            or (not supports_backward and not research_forward_only)
+            or (research_forward_only and supports_backward)
             or not 0 <= swap <= driver.max_blocks_to_swap()
             or (swap and not send_only)):
         raise ValueError("Refined INT4 requires CUDA, Krea 2 training and H2D-only swapping")
