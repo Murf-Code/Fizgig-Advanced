@@ -25,37 +25,7 @@ from fizgig.training.latent_forge.groups import FactorGroup
 from fizgig.training.latent_forge.session import ForgeSession,SessionConfig
 
 
-def validate_config(c):
-    if not isinstance(c,dict):
-        raise ValueError("expected configuration object")
-    allowed={"raw","archive","precision","swap","pixels","rank","block","cycles","seed","output","resume","vram_gib"}
-    if set(c)-allowed:
-        raise ValueError("unknown full-model qualification setting")
-    for key in ("raw","output"):
-        if not isinstance(c.get(key),str) or not c[key].strip():
-            raise ValueError(f"{key} path required")
-    p=c.get("precision","int8")
-    if p not in ("int8","refined_int4"):
-        raise ValueError("select INT8 or Refined INT4")
-    if p=="refined_int4" and not c.get("archive"):
-        raise ValueError("Refined INT4 archive required")
-    for key,default,lo,hi in (("swap",26,1,26),("rank",4,2,32),("block",24,0,27),
-                              ("cycles",1,1,8),("seed",42,0,2**31-1000)):
-        v=c.get(key,default)
-        if type(v)!=int or not lo<=v<=hi:
-            raise ValueError(f"invalid {key}")
-    if c.get("pixels",512) not in (512,768,1024):
-        raise ValueError("select 512, 768 or 1024 square pixels")
-    limit=c.get("vram_gib",10.0)
-    if type(limit) not in (float,int) or not 1<=limit<=128:
-        raise ValueError("invalid allocator limit")
-    if not all(isinstance(c.get(k,""),str) for k in ("archive","resume")):
-        raise ValueError("invalid optional path")
-    return dict(raw=c["raw"],archive=c.get("archive",""),precision=p,swap=c.get("swap",26),
-          pixels=c.get("pixels",512),rank=c.get("rank",4),block=c.get("block",24),
-          cycles=c.get("cycles",1),seed=c.get("seed",42),output=c["output"],
-          resume=c.get("resume",""),vram_gib=float(limit))
-
+from fizgig.training.latent_forge.qualification_config import validate_config
 
 def _identity(c):
     # Content identity, not a pathname or unverified user label.
