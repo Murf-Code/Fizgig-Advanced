@@ -5307,12 +5307,27 @@ class Handler(BaseHTTPRequestHandler):
                 if busy:
                     return self.json({"unavailable": True, "busy": True, "reason": "Memory estimate paused during training. It will refresh when the run ends."})
                 return self.json(batch_plan.poll_preview(str(b.get("token") or "")))
+            if path == "/api/latent_forge/config":
+                desc = get_family(b.get("family", ""))
+                vals = b.get("values") or {}
+                if desc is None or not isinstance(vals, dict) or not form.latent_forge_selected(desc, vals):
+                    return self.json({"error": "Select Latent Forge first."}, 400)
+                try:
+                    from fizgig.training.latent_forge.qualification_config import from_form
+                    prefs = load_prefs()
+                    files = {f.role: pref_path(prefs, f.pref_key) for f in desc.model_files}
+                    config = from_form(vals, files, default_output_dir())
+                except (ValueError, OSError) as exc:
+                    return self.json({"error": str(exc)}, 400)
+                return self.json({"config": config})
             if path == "/api/form/state":
                 if b.get("family") == refmod.KEY:
                     return self.json(form.refmod_state(b.get("values") or {}, b.get("image_folder") or ""))
                 desc = get_family(b.get("family", ""))
                 if desc is None:
                     return self.json({"error": "unknown family"}, 400)
+                if form.latent_forge_selected(desc, b.get("values") or {}):
+                    return self.json(form.latent_forge_state(desc, b.get("values") or {}))
                 prefs = load_prefs()
                 cap = captioner_for(prefs)
                 sp = desc.preview_speed()
