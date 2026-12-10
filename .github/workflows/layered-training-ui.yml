@@ -3,7 +3,7 @@ on:
   push:
     branches: [test/layered-training-ux, fizgig-wip]
   pull_request:
-    branches: [fizgig-wip]
+    branches: [fizgig-wip, fizgig-advanced]
   workflow_dispatch:
 jobs:
   presentation-regressions:
