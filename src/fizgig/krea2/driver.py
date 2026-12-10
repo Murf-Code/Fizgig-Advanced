@@ -140,7 +140,10 @@ class Krea2Driver(FamilyDriver):
         dit.enable_block_swap(num_blocks, BlockSwapConfig(torch.device(device), supports_backward=supports_backward,
                                                           h2d_only=bool(send_only)))
         dit.move_to_device_except_swap_blocks(torch.device(device))
-        dit.switch_block_swap_for_training()
+        if supports_backward:
+            dit.switch_block_swap_for_training()
+        else:
+            dit.switch_block_swap_for_inference()
 
     def block_swap_mode(self, dit, inference):
         if inference:
