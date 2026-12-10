@@ -143,3 +143,41 @@ def test_quantized_grouped_prefix_streaming(precision,ring,monkeypatch):
     assert all(p.grad is None for p in model.parameters())
     print("LATENT_FORGE_QUANT_GROUP "+json.dumps(dict(precision=precision,ring=ring,
           accepted=cached.accepted,full=a,cached=z),sort_keys=True))
+
+
+def test_quantized_group_budget_fallback_and_rollback(monkeypatch):
+    b,names,channels,cond=_make("refined_int4")
+    model=b.model
+    group=FactorGroup.create(b,names)
+    base=group.pack(b)
+    model.enable_block_swap(4,BlockSwapConfig(torch.device("cpu"),supports_backward=False,
+                           h2d_only=True,ring_size=2,match_classic_vram=False))
+    model.switch_block_swap_for_inference()
+    off=model.offloader
+    b=FamilyBackend(b.network,device="cpu")
+    bank=_cases((b,names,channels,cond),8200,2)
+    edit=base+.25
+    expected=group.predictor(b)(edit,bank[0])
+    with group.prefix_predictor(b,max_cache_bytes=1) as p:
+        assert torch.equal(p(edit,bank[0]),expected)
+        assert p.prefix.retained_bytes==0
+        assert torch.equal(p(edit,bank[0]),expected)
+        assert p.prefix.fallbacks==1 and p.prefix.hits==0
+    with group.prefix_predictor(b,max_cache_bytes=0) as p:
+        assert not p.validation_source_major
+        assert torch.equal(p(edit,bank[0]),expected)
+        assert p.prefix.fallbacks==1 and p.prefix.captures==0
+    masters={i:t.clone() for i,t in off.cpu_flat.items()}
+    with group.prefix_predictor(b) as p:
+        p(base,bank[0])
+        def fail(*args,**kwargs):
+            raise RuntimeError("injected grouped forward failure")
+        monkeypatch.setattr(model.blocks[7],"forward",fail)
+        with pytest.raises(RuntimeError,match="injected grouped"):
+            p(edit,bank[0])
+        assert p.prefix.closed and p.prefix.cache is None
+    assert off.epoch_ring_poisoned
+    for name,part in group.unpack(base).items():
+        factor=b.network.wrapped[name].adapters[b.adapter_name][1].weight
+        assert torch.equal(factor,part)
+    assert all(torch.equal(t,masters[i]) for i,t in off.cpu_flat.items())
