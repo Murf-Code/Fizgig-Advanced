@@ -74,6 +74,9 @@ def _optimizer(run):
         args = parse_optimizer_args(builtin_optimizer_args(key, raw))
         if key in ("muon", "muon_me"):
             defaults = parse_optimizer_args(MUON_DEFAULT_ARGS)
+            if key == "muon_me":
+                defaults.update(chunk_memory_mib=128, auto_memory_budget=False,
+                                memory_reserve_mib=768, memory_growth_steps=3)
             if any(k not in defaults or defaults[k] != v for k, v in args.items()):
                 return None
         elif args:
@@ -84,48 +87,59 @@ def _optimizer(run):
         return None
 
 
-def krea2_profile(run, inventory, mp, batch, gpu, card_gb, *, previews):
+def krea2_profile_assessment(run, inventory, mp, batch, gpu, card_gb, *, previews):
     """Return a scoped phase-model recipe, or None. One-factor interpolation
     remains provisional, and other GPUs/experimental configurations retain
     the existing planner. No fit guarantee is implied."""
-    if not same_card(gpu, card_gb) or len(inventory or ()) != 224:
-        return None
+    if not same_card(gpu, card_gb):
+        return None, "GPU is outside the RTX 4070 Ti calibration"
+    if len(inventory or ()) != 224:
+        return None, "LoRA target inventory differs from the 224-target reference"
     if str(run.get("network_type") or "lora").lower() != "lora":
-        return None
-    if any(run.get(k) for k in ("context_lora_path", "training_adapter", "auto_batch",
-                                "auto_reclaim", "video_reference", "finetune")):
-        return None
+        return None, "network type differs from the LoRA reference"
+    # Auto reclaim is a recovery operation between updates, not a different
+    # forward/backward recipe. The default preference must not disqualify
+    # ordinary steady-state training. Reclaim's transient peak is not measured.
+    for key in ("context_lora_path", "training_adapter", "auto_batch", "video_reference", "finetune"):
+        if run.get(key):
+            return None, f"{key} differs from the measured recipe"
     if str(run.get("compile_blocks") or "auto").lower() not in ("auto", "outside", "off"):
-        return None
+        return None, "compiled blocks are outside the measured recipe"
     if not run.get("global_replay") and str(run.get("compile_blocks") or "auto").lower() != "off":
-        return None
+        return None, "Standard calibration requires compile Off"
     from fizgig.families.thinning import parse_background_kept
     options = run.get("family_options") or {}
     if parse_background_kept(options.get("background_kept")) < 1 or str(options.get("krea2_native_gqa", "")).lower() in ("1", "true", "on", "yes"):
-        return None
+        return None, "experimental attention or background thinning is not calibrated"
     try:
         rank = int(run.get("network_dim") or 16)
         preview_mp = float(run.get("preview_mp", .589824))
         ema = float(run.get("ema_decay") or 0)
     except (ValueError, TypeError):
-        return None
+        return None, "invalid rank, preview area or EMA"
     opt = _optimizer(run)
-    if opt is None or not 8 <= rank <= 64 or not .24 <= mp <= 1.05 or batch not in (1, 2, 4):
-        return None
+    if opt is None:
+        return None, "optimizer or optimizer arguments are outside the measured recipes"
+    if not 8 <= rank <= 64 or not .24 <= mp <= 1.05 or batch not in (1, 2, 4):
+        return None, "rank, training area or batch is outside the calibrated range"
     if previews and not 0 < preview_mp <= .589825:
-        return None
+        return None, "preview area exceeds the calibrated canvas"
     if rank != 32 and opt != "muon_me":
-        return None
+        return None, "only Muon-ME has a measured rank sweep"
     if batch != 1 and not (rank == 32 and opt == "muon_me" and .95 <= mp <= 1.05
                             and run.get("global_replay")):
-        return None
+        return None, "this combined batch recipe was not measured"
     if not run.get("global_replay") and not (rank == 32 and opt == "muon_me" and batch == 1 and .95 <= mp <= 1.05):
-        return None
+        return None, "this Standard training recipe was not measured"
     if ema not in (0., .98):
-        return None
+        return None, "EMA decay differs from the measured recipe"
     return dict(opt=opt, rank=rank, mp=mp, batch=batch, previews=previews,
                 ema_gpu=bool(ema and not run.get("ema_on_cpu")),
-                replay=bool(run.get("global_replay")))
+                replay=bool(run.get("global_replay"))), ""
+
+
+def krea2_profile(run, inventory, mp, batch, gpu, card_gb, *, previews):
+    return krea2_profile_assessment(run, inventory, mp, batch, gpu, card_gb, previews=previews)[0]
 
 
 def krea2_phases(profile, precision, swap, storage, anchor):

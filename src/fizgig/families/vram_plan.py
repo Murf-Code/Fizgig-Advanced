@@ -632,7 +632,7 @@ def recipe_key(desc_key, precision, run, inventory, *, megapixels, pictures, swa
     if desc_key == "krea2":
         # Rebaseline all Krea2 phase observations. Older entries may reflect
         # an unhealthy optimizer or the additive preview estimate.
-        payload["replay_memory_schema"] = 3
+        payload["replay_memory_schema"] = 4
         payload["swap"] = swap
         payload["preview_mp"] = round(float(run.get("preview_mp", 1.)), 6)
     if desc_key == "anima":
@@ -752,8 +752,9 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         except ValueError as exc:
             packed_problem = str(exc)
     from fizgig.families import calibration_dec9 as dec9
-    measured_profile = (dec9.krea2_profile(run, inventory, megapixels, pictures, gpu, card_gb, previews=previews)
-                        if desc.key == "krea2" and include_adapter else None)
+    measured_profile, calibration_reason = (
+        dec9.krea2_profile_assessment(run, inventory, megapixels, pictures, gpu, card_gb, previews=previews)
+        if desc.key == "krea2" and include_adapter else (None, "adapter peak model not requested"))
     measured_phases = None
     def phase_model(p, n, c, anchor):
         return dec9.krea2_phases(measured_profile, p, n, c, anchor)
@@ -892,6 +893,11 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 reason += "; batch 4 paged heavily in calibration; reduce batch"
         elif pictures > 1:
             reason += "; fixed batch activation cost is provisional, not CUDA-qualified"
+        if measured_phases is None and desc.key == "krea2":
+            reason += "; Dec 9 phase reference not applied: " + (
+                calibration_reason or "precision or swap layout outside measured range")
+        elif measured_phases is not None and run.get("auto_reclaim"):
+            reason += "; normal training phases only; recovery-operation peak unmeasured"
         if estimated.status != "fits":
             reason += "; " + estimated.reason
     elif precision == "refined_int4":

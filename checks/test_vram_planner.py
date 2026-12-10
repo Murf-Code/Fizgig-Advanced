@@ -857,6 +857,26 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
     assert measured_auto["total_gb"] == observed_plan(measured_auto["swap"], optimizer_args="max_precond_dim=512",
         selective_global_replay=False)["total_gb"]
     assert observed_plan(26, optimizer_args="max_precond_dim=512", free=7.)["fits"] is False
+    # Reproduce the normal Setup path, not only hand-built recipes with
+    # reclaim artificially disabled. The default preference is enabled.
+    default_values = {**values, "vram_reclaim": {}, "SAMPLE_ENABLED": True,
+                      "SAMPLE_PROMPT": "a photo", "KREA2_SELECTIVE_BLOCK_CHECK": True}
+    default_run = batch_plan.run_for(desc, default_values, files)
+    assert default_run["auto_reclaim"]
+    req = batch_plan.request(desc, default_values, preview=True)
+    assert req[2] == pytest.approx(.984064)
+    def user_plan(swap):
+        return vram_plan.shared_plan(desc,driver,"refined_int4",swap,
+            run=default_run,megapixels=req[2],pictures=1,free_gb=10.8,
+            card_gb=11.99,margin_gb=.3,gpu="NVIDIA GeForce RTX 4070 Ti",
+            use_history=False,previews=True)
+    manual26 = user_plan(26)
+    assert manual26["measured_phase_reference"], manual26["reason"]
+    assert manual26["total_gb"] == pytest.approx(8.30625)
+    assert manual26["fits"] and manual26["phase_peaks"]["preview"]["gpu_gib"] < manual26["phase_peaks"]["train"]["gpu_gib"]
+    automatic = user_plan(-1)
+    assert automatic["fits"] and automatic["total_gb"] <= 10.8, automatic["reason"]
+    assert automatic["total_gb"] == pytest.approx(user_plan(automatic["swap"])["total_gb"])
     assert observed_plan(26, optimizer_args="max_precond_dim=512", gpu="NVIDIA GeForce RTX 3090")["measured_phase_reference"] is None
     assert observed_plan(26, optimizer_args="max_precond_dim=512", compile_blocks="on")["measured_phase_reference"] is None
     monkeypatch.setattr(hardware_plan,"host_memory_snapshot",

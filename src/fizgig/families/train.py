@@ -2474,6 +2474,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     except (TypeError, ValueError):
         _ema_on = str(ema_decay).lower().startswith("short")
     _ema_on_cpu = _ema_on_cpu and _ema_on
+    # Disable legacy history learning for CPU EMA without dropping its
+    # adapter inventory or calibrated phase estimate from the launch planner.
+    _vram_include_adapter = _vram_learn
     if _ema_on_cpu:
         _vram_learn = False
     # ... and beside them: the EMA shadow, the optimizer's step and compile, frozen LoRA files, a small card's reserve
@@ -2533,7 +2536,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             planned = vram_plan.shared_plan(
                 desc, driver, precision, blocks_to_swap, run=run_plan, megapixels=mp, pictures=bsz,
                 margin_gb=vram_margin_gb, gpu=_vram_gpu, previews=_vram_previews,
-                use_history=_vram_learn, include_adapter=_vram_learn)
+                use_history=_vram_learn, include_adapter=_vram_include_adapter)
             precision, blocks_to_swap, why = planned["precision"], planned["swap"], planned["reason"]
             if desc.key in ("krea2", "vimoo") and not finetune:
                 from fizgig.families.hardware_plan import enforce_launch_assessment
@@ -2638,7 +2641,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             if desc.key == "krea2" and not finetune:
                 planned = vram_plan.shared_plan(desc, driver, precision, blocks_to_swap, run=run_plan,
                     megapixels=_vram_mp, pictures=bsz, margin_gb=vram_margin_gb, gpu=_vram_gpu,
-                    previews=_vram_previews, use_history=_vram_learn, include_adapter=_vram_learn)
+                    previews=_vram_previews, use_history=_vram_learn, include_adapter=_vram_include_adapter)
                 from fizgig.families.hardware_plan import enforce_launch_assessment
                 gate = enforce_launch_assessment(planned, advisory_estimates=True)
                 if gate == "estimate_warning":

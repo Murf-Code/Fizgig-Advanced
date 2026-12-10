@@ -39,6 +39,18 @@ def test_phase_memory_reference_and_healthy_optimizers():
     assert phase(profile(),18)["allocator_train"] == pytest.approx(8.91015625)
     assert phase(profile(),17) is None
 
+def test_default_reclaim_preference_keeps_normal_phase_reference():
+    ordinary = phase(profile())
+    assert phase(profile(auto_reclaim=True)) == ordinary
+    assert phase(profile(auto_reclaim=False)) == ordinary
+    assert phase(profile(optimizer_args="chunk_memory_mib=128 auto_memory_budget=False")) == ordinary
+    assert profile(optimizer_args="chunk_memory_mib=256") is None
+    assert profile(optimizer_args="auto_memory_budget=True") is None
+    rejected, why = c.krea2_profile_assessment(
+        {**RUN, "compile_blocks": "on"}, inventory, .984064, 1, GPU, 11.99, previews=True)
+    assert rejected is None and "compiled" in why
+
+
 def test_resolution_and_batch_phases():
     def at(mp,b=1):
         return phase(c.krea2_profile(RUN,inventory,mp,b,GPU,11.99,previews=True))
