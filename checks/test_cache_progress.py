@@ -32,3 +32,32 @@ def test_dataset_items():
         datasource = [1, 2, 3]
     assert dataset_items(DS()) == 3
     assert dataset_items(object()) == 0
+
+
+def test_text_cache_progress_follows_successful_encoding(monkeypatch):
+    from types import SimpleNamespace
+    import pytest
+    from fizgig.scripts import cache_text
+
+    item = SimpleNamespace(text_encoder_output_cache_path="cache", caption="test")
+    dataset = SimpleNamespace(datasource=[item],
+        retrieve_text_encoder_output_cache_batches=lambda workers: iter([[item]]))
+    args = SimpleNamespace(num_workers=1, batch_size=8, skip_existing=False)
+    seen = []
+    monkeypatch.setattr(CacheProgress, "add", lambda self, n: seen.append(("count", n)))
+    def encode(batch):
+        seen.append(("encode", len(batch)))
+    cache_text.process_batches(args, [dataset], [set()], [set()], encode)
+    assert seen == [("encode", 1), ("count", 1)]
+
+    seen.clear()
+    def fail(batch):
+        raise RuntimeError("encode failed")
+    with pytest.raises(RuntimeError, match="encode failed"):
+        cache_text.process_batches(args, [dataset], [set()], [set()], fail)
+    assert seen == []
+
+    args.skip_existing = True
+    args.text_matches = lambda path, caption: True
+    cache_text.process_batches(args, [dataset], [{"cache"}], [set()], fail)
+    assert seen == [("count", 1)]

@@ -1959,6 +1959,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             max_grad_norm = 0.0
 
     # ---- data ------------------------------------------------------------------------------------
+    _dataset_setup_at = time.monotonic()
+    logger.info("[training] Preparing cached dataset...")
     shared_epoch = Value("i", 0)
     # the face's own loss weight (the face detector's oval): anything but 1 (0 = the face not at all); stills only
     face_phase = {"on": True, "epoch": 0, "ended": False}   # Boost the face's cycle: this epoch boosted? (per epoch)
@@ -2064,7 +2066,12 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             logger.info("[cache] Krea 2 encoder and VAE provenance verified for %d caches", len(seen))
 
     if not slider_prompts:
+        if desc.key == "krea2":
+            _verify_at = time.monotonic()
+            logger.info("[training] Verifying Krea 2 cached dataset...")
         _validate_krea2_cache(group, remember=True)
+        if desc.key == "krea2":
+            logger.info("[training] Cache verification complete (%.2fs)", time.monotonic() - _verify_at)
     if group.num_train_items == 0:
         raise RuntimeError("No training items - run the cache stages (families/cache.py) first.")
     # Validation hold-out (training/holdout.py): the pictures the run's list sets aside were left out of the dataset
@@ -2433,6 +2440,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     f"backward step only, not the loss in the log or the validation check")
 
     # ---- Auto precision / swap: planned on an empty card (the description's figures include the preview VAE)
+    logger.info("[training] Dataset preparation complete (%.2fs)", time.monotonic() - _dataset_setup_at)
+    _plan_at = time.monotonic()
+    logger.info("[vram] Resolving memory plan...")
     auto_precision = precision == "auto"
     from fizgig.families import vram_plan
     _res = user_config.get("general", {}).get("resolution") or [1024, 1024]
@@ -2578,6 +2588,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                      "train on the lead with a smaller base (Auto, int8 or 4-bit).")
         plan_label = "Auto" if requested_precision == "auto" or requested_swap == -1 else "Manual"
         logger.info(f"[precision] {plan_label} plan: {precision}, block swap {blocks_to_swap} ({why}); asked {req}")
+
+    logger.info("[vram] Initial memory planning complete (%.2fs)", time.monotonic() - _plan_at)
 
     # ---- torch.compile (Krea 2's rule), decided here on the empty card as the original does - the free VRAM its
     # checks read would be the loaded DiT's leftovers later - and applied last, after every LoRA has patched the

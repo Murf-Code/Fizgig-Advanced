@@ -62,7 +62,7 @@ def process_batches(args, datasets, all_files, all_paths, encode_fn, index_offse
         from fizgig.training.progress import CacheProgress, dataset_items
         shown = CacheProgress("captions", dataset_items(dataset))
         for batch in tqdm(_regroup(batches, bs_want)):
-            shown.add(len(batch))
+            scanned = len(batch)
             all_paths[i].update(os.path.normpath(item.text_encoder_output_cache_path) for item in batch)
 
             if args.skip_existing:
@@ -73,11 +73,14 @@ def process_batches(args, datasets, all_files, all_paths, encode_fn, index_offse
                          if os.path.normpath(item.text_encoder_output_cache_path) not in all_files[i]
                          or not _match(item.text_encoder_output_cache_path, item.caption)]
                 if not batch:
+                    shown.add(scanned)
                     continue
 
             bs = args.batch_size if args.batch_size is not None else len(batch)
             for j in range(0, len(batch), bs):
                 encode_fn(batch[j : j + bs])
+            # Count only verified or successfully saved captions.
+            shown.add(scanned)
 
 
 def _caption_matches(path, caption):
