@@ -323,6 +323,16 @@ class FamilyDriver:
         return None
 
     # ---- Latent Forge research interface --------------------------------------------------------
+    def latent_forge_readout_rows(self, dit, name, features, output, prediction):
+        """Optional direct-linear readout capability. Return aligned (Q, output) rows.
+
+        Only declare a projection whose output maps directly to the prediction
+        by slicing/permutation, with no downstream nonlinear transformations.
+        Features are the LoRA down projection, in forward arithmetic.
+        The backend checks that the returned output equals the actual prediction.
+        """
+        raise NotImplementedError("Latent Forge direct readout is not implemented for this family")
+
     def latent_forge_case(self, dit, latents, generator, *, min_t=0.0, max_t=1.0):
         """Return (opaque prediction state, exact target, objective ID, loss weight).
 
