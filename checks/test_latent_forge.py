@@ -43,7 +43,8 @@ def test_nonlinear_directional_response():
     torch.testing.assert_close(j, torch.diag((1-baseline.square()).flatten()), atol=1e-9, rtol=1e-9)
     coeff = subspace_update(j, desired - baseline, damping=1e-8)
     candidate = combine_directions(b, dirs, coeff)
-    assert (predict(candidate)-desired).norm() < .1 * (baseline-desired).norm()
+    with torch.no_grad():
+        assert (predict(candidate)-desired).norm() < .1 * (baseline-desired).norm()
     assert torch.equal(b, torch.tensor([[.2, -.3]], dtype=torch.float64))
 
 
