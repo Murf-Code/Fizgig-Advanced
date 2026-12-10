@@ -194,13 +194,12 @@ class FamilyBackend:
                     b.copy_(old)
 
     @torch.no_grad()
-    def readout_sample(self, name, factor, case):
-        """Capture only low-rank features at a declared direct prediction head.
+    def projection_sample(self, name, factor, case):
+        """Capture one projection's low-rank inputs and output in native arithmetic.
 
-        Hook is scoped to one forward and removed even on exceptions.
-        Recompute A(x) in the actual adapter branch's arithmetic. BF16
-        quantization/rounding means regression is a proposal, not exact
-        end-to-end equality; acceptance uses native forward evaluations.
+        This includes all local rows (e.g. image and text where applicable);
+        these are local activations, not aligned final latent errors.
+        Scoped hook, CPU copies, one forward and exact factor restoration.
         """
         with self._lock:
             self._assert_ready()
@@ -211,7 +210,7 @@ class FamilyBackend:
 
             def observe(_module, args, output):
                 if captured or len(args) != 1 or not torch.is_tensor(output):
-                    raise ValueError("direct readout must execute once as a linear projection")
+                    raise ValueError("sampled projection must execute once as a linear projection")
                 x = args[0]
                 if (down.weight.requires_grad and down.weight.dtype != x.dtype
                         and x.dtype in (torch.bfloat16, torch.float16)):
@@ -227,9 +226,16 @@ class FamilyBackend:
             finally:
                 handle.remove()
             if len(captured) != 1:
-                raise ValueError("direct readout was not executed")
+                raise ValueError("sampled projection was not executed")
+            return captured[0][0], captured[0][1], prediction
+
+    @torch.no_grad()
+    def readout_sample(self, name, factor, case):
+        """Align a declared direct linear head with its actual prediction."""
+        with self._lock:
+            features, raw_output, prediction = self.projection_sample(name, factor, case)
             q, output = self.driver.latent_forge_readout_rows(
-                self.model, name, *captured[0], prediction)
+                self.model, name, features, raw_output, prediction)
             if output.shape != prediction.shape or not torch.equal(output, prediction):
                 raise ValueError("projection output is not the actual prediction")
             if q.shape[:-1] != output.shape[:-1] or q.shape[-1] != factor.shape[1]:
