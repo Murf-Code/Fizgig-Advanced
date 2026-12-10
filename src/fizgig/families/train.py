@@ -2442,7 +2442,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     # ---- Auto precision / swap: planned on an empty card (the description's figures include the preview VAE)
     logger.info("[training] Dataset preparation complete (%.2fs)", time.monotonic() - _dataset_setup_at)
     _plan_at = time.monotonic()
-    logger.info("[vram] Resolving memory plan...")
+    say(logger, "[vram] Resolving memory plan...")
     auto_precision = precision == "auto"
     from fizgig.families import vram_plan
     _res = user_config.get("general", {}).get("resolution") or [1024, 1024]
@@ -2589,7 +2589,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         plan_label = "Auto" if requested_precision == "auto" or requested_swap == -1 else "Manual"
         logger.info(f"[precision] {plan_label} plan: {precision}, block swap {blocks_to_swap} ({why}); asked {req}")
 
-    logger.info("[vram] Initial memory planning complete (%.2fs)", time.monotonic() - _plan_at)
+    say(logger, f"[vram] Initial memory planning complete ({time.monotonic() - _plan_at:.2f}s)")
 
     # ---- torch.compile (Krea 2's rule), decided here on the empty card as the original does - the free VRAM its
     # checks read would be the loaded DiT's leftovers later - and applied last, after every LoRA has patched the
