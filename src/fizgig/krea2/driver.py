@@ -878,6 +878,17 @@ class Krea2Driver(FamilyDriver):
             per = self.loss_at(dit, latents, torch.cat(noises), t, cond, loss_mask=loss_mask, per=True, **extra)
         return per.mean(), {"t": float(t.mean()), "per": per, "ts": [float(v) for v in t]}
 
+    def latent_forge_case(self, dit, latents, generator, *, min_t=0.0, max_t=1.0):
+        from fizgig.krea2.sampling import patchify_block
+        patch = dit.config.patch
+        n = (latents.shape[-2] // patch) * (latents.shape[-1] // patch)
+        # Match training_loss and loss_at, including noise-before-t draw and BF16 arithmetic.
+        noise = torch.randn(latents.shape, generator=generator).to(latents.device, DTYPE)
+        t = self._sample_t(n, generator, min_t, max_t, self.timestep_spread).to(latents.device)
+        x0 = latents.to(DTYPE)
+        tb = t.view(-1, 1, 1, 1).to(DTYPE)
+        return {"xt": (1 - tb) * x0 + tb * noise, "t": t}, patchify_block(noise - x0, patch)[0], "flow_velocity", 1.0
+
     def noise_latents(self, latents, generator, *, min_t=0.0, max_t=1.0):
         patch = 2
         n_tokens = (latents.shape[-2] // patch) * (latents.shape[-1] // patch)
