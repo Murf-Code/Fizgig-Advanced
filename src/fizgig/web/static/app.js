@@ -3368,10 +3368,10 @@ function vramCapacityBreakdown(plan) {
       {label:"LoRA weights",value:opt.weights_gib,color:"weights"},
       {label:"Gradients",value:opt.gradients_gib,color:"gradients"},
       {label:"Optimizer state",value:opt.state_gib,color:"state"},
-      {label:plan.ema_on_cpu?"CPU EMA — retained GPU allowance":"EMA",value:plan.ema_storage_gib,color:"ema"},
-      {label:"Runtime allowance (unmeasured)",value:launchView ? (plan.runtime_allowance_gib ?? 0) : (plan.display_runtime_allowance_gib ?? plan.runtime_allowance_gib ?? 0),color:"reserve"},
+      {label:plan.ema_on_cpu?(plan.measured_phase_reference?"CPU EMA (host)":"CPU EMA — retained GPU allowance"):"EMA",value:plan.ema_storage_gib,color:"ema"},
+      {label:plan.measured_phase_reference?"Observed device overhead allowance":"Runtime allowance (unmeasured)",value:plan.measured_phase_reference?(plan.measured_gpu_allowance_gib??0):(launchView ? (plan.runtime_allowance_gib ?? 0) : (plan.display_runtime_allowance_gib ?? plan.runtime_allowance_gib ?? 0)),color:"reserve"},
       ...(launchView ? [{label:"Safety margin",value:margin,color:"reserve"},
-        {label:"Preview phase allowance",value:Math.max(0,(plan.phase_peaks?.preview?.gpu_gib ?? 0)-(plan.phase_peaks?.train?.gpu_gib ?? 0)),color:"other"}] : [])
+        {label:plan.measured_phase_reference?"Preview phase above training":"Preview phase allowance",value:Math.max(0,(plan.phase_peaks?.preview?.gpu_gib ?? 0)-(plan.phase_peaks?.train?.gpu_gib ?? 0)),color:"other"}] : [])
     ].filter(r => Number.isFinite(r.value) && r.value >= 0);
     const knownTotal = known.reduce((s,r)=>s+r.value,0);
     if (knownTotal <= total + 1e-8) {
@@ -3598,6 +3598,7 @@ function vramReductionActions(plan, capacity, values, keys) {
   const rank = Number(values.NETWORK_DIM);
   const alpha = Number(values.NETWORK_ALPHA);
   const standardLora = !String(values.NETWORK_TYPE || "").startsWith("LoKR");
+  const measuredKrea = plan.measured_hint_scope === "krea2" && standardLora;
   // Preserve rank, optimizer and resolution first. Krea 2 accepts 0–26 swaps.
   if (!resumed && keys.includes("KREA2_TRAINING_METHOD") && keys.includes("BLOCKS_SWAP") &&
       !plan.swap_auto && Number.isInteger(plan.swap) && plan.swap >= 0 && plan.swap < 26 &&
@@ -3618,7 +3619,25 @@ function vramReductionActions(plan, capacity, values, keys) {
     }
   }
   if (keys.includes("BATCH_SIZE") && !plan.batch_auto && batch > 1) {
-    actions.push({label:"Lower batch to 1",hint:"Reduces per-step activation memory.",values:{BATCH_SIZE:"1"}});
+    actions.push({label:"Lower batch to 1",hint:measuredKrea?"At about 1 MP, batch 2 used 2.46 GiB more allocator memory; batch 4 paged into RAM on the 4070 Ti.":"Reduces per-step activation memory.",values:{BATCH_SIZE:"1"}});
+  }
+  if (measuredKrea && !resumed) {
+    if (keys.includes("FAMILY_EMA_CPU") && !values.FAMILY_EMA_CPU && String(values.FAMILY_EMA||"").toLowerCase() !== "off" && values.FAMILY_EMA) {
+      actions.push({label:"Move EMA to CPU",hint:"Measured 0.47 GiB lower training allocator peak at rank 32; increases host RAM use.",values:{FAMILY_EMA_CPU:true}});
+    }
+    const mp=Number(values.DATASET_MEGAPIXELS), nextMp=[1,.75,.5,.25].find(n=>n<mp);
+    if (keys.includes("DATASET_MEGAPIXELS") && nextMp) {
+      actions.push({label:"Lower resolution to "+nextMp+" MP",hint:"Muon-ME at rank 32 measured about 0.5–0.62 GiB training savings per 0.25 MP; preview memory is independent.",values:{DATASET_MEGAPIXELS:String(nextMp)}});
+    }
+    if (keys.includes("FAMILY_PRECISION") && plan.precision==="int8") {
+      actions.push({label:"Consider Refined INT4",hint:"Measured 0.30 GiB lower training allocator peak at 26 swaps; savings increase with resident packed weights. Requires the Refined archive.",values:{FAMILY_PRECISION:"Refined INT4"}});
+    }
+    const cap=Number(values.PURESOAP_BOUND);
+    if (String(values.OPTIMIZER_TYPE||"").toLowerCase()==="puresoap" && cap>=1536 && keys.includes("PURESOAP_BOUND")) {
+      const args=String(values.OPTIMIZER_ARGS||"").trim();
+      const lower=args.match(/(?:^|\s)max_precond_dim=\d+(?=\s|$)/)?args.replace(/(^|\s)max_precond_dim=\d+(?=\s|$)/,"$1max_precond_dim=512"):(args?args+" ":"")+"max_precond_dim=512";
+      actions.push({label:"Use PureSOAP cap 512",hint:"512 and 1024 produced healthy previews; 1536/2048 had numerical failures. Wide-cap corrections need CUDA verification.",values:{PURESOAP_BOUND:"512",OPTIMIZER_ARGS:lower}});
+    }
   }
   return actions;
 }
@@ -3805,6 +3824,11 @@ function renderTotalVram(host, plan) {
       "Local observations: "+local.runs+" run(s), "+local.variants.length+
       " distinct runtime configurations; no combined peak."}));
   }
+  if (plan.measured_phase_reference) {
+    const m=plan.measured_phase_reference;
+    advanced.append(el("div",{class:"optimizer-vram-sub",text:"Dec 9 RTX 4070 Ti screening: independent load "+fmt(m.load)+", train "+fmt(m.train)+", preview "+fmt(m.preview)+" estimates include observed device-overhead allowances. Allocator training reference "+fmt(m.allocator_train)+". Extrapolation remains provisional."}));
+    if (m.batch_paging_risk) advanced.append(el("div",{class:"optimizer-vram-sub",text:"Batch 4 paged heavily in the matched calibration (5.31 GiB shared GPU memory, 657 s/it). Lower batch before increasing swap."}));
+  }
   if (launchWarning) advanced.append(el("div",{class:"optimizer-vram-sub",text:launchWarning}));
   const keys = (S.fam?.form?.sections || []).flatMap(s=>s.rows || []).filter(Boolean).map(r=>r.key);
   const actions = vramReductionActions(plan,c,S.values,keys);
@@ -3823,7 +3847,7 @@ function renderTotalVram(host, plan) {
     [plan.provisional ? "Estimated, not measured" : "",!plan.exact_targets ? "Target inventory unverified" : ""].filter(Boolean).join(" · ")}));
   advanced.append(residency);
   updateVramResidency(residency,plan);
-  advanced.append(el("div",{class:"optimizer-vram-sub",text:plan.launch_budget_display ? "Graph includes the maximum estimated launch phase and configured safety margin. No fixed device allowance; actual GPU peak remains unverified." : plan.display_calibration === "matched_replay_delta" ?
+  advanced.append(el("div",{class:"optimizer-vram-sub",text:plan.measured_phase_reference ? "Graph uses separate measured-reference phase estimates and the configured margin; current device use is added once." : plan.launch_budget_display ? "Graph includes the maximum estimated launch phase and configured safety margin. No fixed device allowance; actual GPU peak remains unverified." : plan.display_calibration === "matched_replay_delta" ?
     "Common provisional training reference plus modeled precision, rank, optimizer and EMA changes. Launch budget remains separate." : plan.provisional ?
     (Number.isFinite(plan.display_peak_gb) ? "Provisional measured reference plus modeled rank, optimizer and EMA changes. Reductions are not validated peak savings; the conservative launch budget is unchanged." :
      "Provisional combined phase estimate; component allocations are not separately calibrated.") :

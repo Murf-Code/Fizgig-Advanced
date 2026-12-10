@@ -400,6 +400,9 @@ def test_sol_live_caption_unpark_is_fatal(tmp_path, monkeypatch):
         raise ValueError("injected recoverable encoder failure")
     watcher = loss_watch.Watch.__new__(loss_watch.Watch)
     watcher.output_dir, watcher.watch = tmp_path, None
+    # Live caption refresh now checks the authoritative source path before
+    # parking. Populate the real watcher\'s folder fields in this fixture.
+    watcher.folders, watcher.image_dir, watcher.caption_ext = {}, "", ".txt"
     item = SimpleNamespace(item_key="image")
     watcher.group = SimpleNamespace(datasets=[SimpleNamespace(
         batch_manager=SimpleNamespace(buckets={(512, 512): [item]}))])

@@ -827,8 +827,9 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
     monkeypatch.setattr(hardware_plan,"host_memory_snapshot",lambda: {"host_available_gib":None,"host_total_gib":None})
     unknown = estimate(15)
     assert unknown["total_gb"]>0 and not unknown["fits"] and unknown["host_fit"] is None
-    # Dec 9 real-world regression: same recipe and 12 GB hardware as the
-    # observed successful 26-swap run. No fixed VRAM cap or forced launch.
+    # Dec 9 complete screening: the old high-cap observation was unhealthy.
+    # It must not confer fit or calibrated-reference status. The 512 cap and
+    # the matched healthy 24-swap recipe now get independent phase budgets.
     monkeypatch.setattr(hardware_plan,"host_memory_snapshot",
         lambda: {"host_available_gib":42.83,"host_total_gib":63.90})
     observed = {**run, "optimizer_type":"puresoap",
@@ -838,33 +839,29 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
         return vram_plan.shared_plan(desc,driver,"refined_int4",n,
             run={**observed,**changes},megapixels=1.,pictures=1,free_gb=free,
             card_gb=11.99,margin_gb=.3,gpu=gpu,use_history=False,previews=True)
-    observed_manual = observed_plan(26)
-    observed_auto = observed_plan(-1)
-    assert observed_manual["matched_refined_replay_anchor"] and observed_manual["fits"], observed_manual["reason"]
-    assert observed_auto["fits"] and observed_auto["swap"] <= 26, observed_auto["reason"]
-    assert observed_auto["total_gb"] == observed_plan(observed_auto["swap"])["total_gb"]
-    assert observed_manual["total_gb"] <= 10.8
-    assert observed_manual["training_reference_gib"] == observed_manual["phase_peaks"]["train"]["gpu_gib"]
-    assert observed_manual["phase_peaks"]["preview"]["gpu_gib"] > observed_manual["phase_peaks"]["train"]["gpu_gib"]
-    assert not observed_plan(26,free=7.)["fits"]
-    assert not observed_plan(25)["matched_refined_replay_anchor"]
-    assert not observed_plan(26,gpu="NVIDIA GeForce RTX 3090")["matched_refined_replay_anchor"]
-    assert not observed_plan(26,compile_blocks="on")["matched_refined_replay_anchor"]
-    assert not observed_plan(26,optimizer_args="max_precond_dim=512")["matched_refined_replay_anchor"]
-    # Older working configuration: not dependent on the special 1536-cap case.
+    unstable = observed_plan(26)
+    assert not unstable["matched_refined_replay_anchor"]
+    assert unstable["measured_phase_reference"] is None
     old = observed_plan(24, optimizer_args="max_precond_dim=512", selective_global_replay=False)
-    assert old["replay_anchor_model"] and not old["matched_refined_replay_anchor"]
-    assert old["total_gb"] < 10.8, old["reason"]
+    assert old["measured_phase_reference"] and not old["matched_refined_replay_anchor"]
+    assert old["fits"] and old["total_gb"] < 10.8, old["reason"]
+    assert old["phase_peaks"]["preview"]["gpu_gib"] < old["phase_peaks"]["train"]["gpu_gib"]
+    assert old["training_reference_gib"] + 1.10 == pytest.approx(old["phase_peaks"]["train"]["gpu_gib"])
+    assert old["total_gb"] == pytest.approx(max(x["gpu_gib"] for x in old["phase_peaks"].values()) + .3)
     auto_compile = observed_plan(24, optimizer_args="max_precond_dim=512",
         selective_global_replay=False, compile_blocks="auto")
-    assert auto_compile["replay_anchor_model"]
+    assert auto_compile["measured_phase_reference"]
     assert auto_compile["total_gb"] == old["total_gb"]
-    lighter = observed_plan(26, optimizer_args="max_precond_dim=512", selective_global_replay=False)
-    assert lighter["total_gb"] < observed_manual["total_gb"]
-    assert lighter["training_reference_gib"] == lighter["phase_peaks"]["train"]["gpu_gib"]
+    measured_auto = observed_plan(-1, optimizer_args="max_precond_dim=512", selective_global_replay=False)
+    assert measured_auto["fits"]
+    assert measured_auto["total_gb"] == observed_plan(measured_auto["swap"], optimizer_args="max_precond_dim=512",
+        selective_global_replay=False)["total_gb"]
+    assert observed_plan(26, optimizer_args="max_precond_dim=512", free=7.)["fits"] is False
+    assert observed_plan(26, optimizer_args="max_precond_dim=512", gpu="NVIDIA GeForce RTX 3090")["measured_phase_reference"] is None
+    assert observed_plan(26, optimizer_args="max_precond_dim=512", compile_blocks="on")["measured_phase_reference"] is None
     monkeypatch.setattr(hardware_plan,"host_memory_snapshot",
         lambda: {"host_available_gib":4.,"host_total_gib":64.})
-    assert not observed_plan(26)["fits"]
+    assert not observed_plan(26, optimizer_args="max_precond_dim=512")["fits"]
     # Restore known host telemetry before testing positive Standard Auto.
     monkeypatch.setattr(hardware_plan,"host_memory_snapshot",
         lambda: {"host_available_gib":42.83,"host_total_gib":63.90})

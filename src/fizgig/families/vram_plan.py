@@ -629,9 +629,14 @@ def recipe_key(desc_key, precision, run, inventory, *, megapixels, pictures, swa
         archive=file_identity(run.get("refined_archive")) if precision == "refined_int4" else None,
         frozen=[file_identity(run.get(k)) for k in ("training_adapter", "context_lora_path")],
         mp=round(float(megapixels), 6), pictures=int(pictures))
-    if desc_key == "krea2" and run.get("global_replay"):
-        # Earlier observations lack layout and effective preview identity.
+    if desc_key == "krea2":
+        # Rebaseline all Krea2 phase observations. Older entries may reflect
+        # an unhealthy optimizer or the additive preview estimate.
         payload["replay_memory_schema"] = 3
+        payload["swap"] = swap
+        payload["preview_mp"] = round(float(run.get("preview_mp", 1.)), 6)
+    if desc_key == "anima":
+        payload["memory_schema"] = 2
         payload["swap"] = swap
         payload["preview_mp"] = round(float(run.get("preview_mp", 1.)), 6)
     if run.get("ema_on_cpu"):
@@ -693,7 +698,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         if parse_background_kept(options.get("background_kept")) < 1:
             perf_terms.append(("Background thinning provisional reserve", 1.0))
     perf_reserve = sum(value for _, value in perf_terms)
-    replay_history = desc.key == "krea2" and bool(run.get("global_replay"))
+    replay_history = desc.key == "krea2"
     def keys_for(n):
         return {p: recipe_key(desc.key, p, run, inventory, megapixels=megapixels, pictures=pictures,
                               swap=n if replay_history else None) for p in desc.precisions}
@@ -1219,6 +1224,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         if include_adapter and not auto_requested and p == precision and n == swap else None)
     return dict(portable_memory_reference=portable_reference,
                 measured_phase_reference=measured_phases,
+                measured_hint_scope=(desc.key if desc.key in ("krea2","anima") and dec9.same_card(gpu, card_gb) else None),
                 measured_gpu_allowance_gib=(max(dec9.TRAIN_ALLOWANCE, dec9.LOAD_ALLOWANCE) if measured_phases is not None and desc.key == "krea2" else .50 if measured_phases is not None else None),
                 ema_storage_gib=ema_storage, ema_on_cpu=cpu_ema,
                 ema_cpu_host_gib=ema_host_gib if cpu_ema and ema_host_gib else None,
