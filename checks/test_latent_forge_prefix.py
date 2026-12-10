@@ -65,13 +65,73 @@ def test_prefix_exact_parity_budget_and_invalidation(late):
     assert all(torch.equal(t,snapshot[n]) for n,t in b.model.state_dict().items())
 
 
-def test_prefix_unsupported_family_fallback(internal_anima):
-    b,name,_,_=internal_anima
+@pytest.mark.parametrize("family", ["anima", "anima_29b"])
+def test_anima_prefix_parity_and_solver(internal_anima,family):
+    b,name,channels,cond=internal_anima
+    b=FamilyBackend(SimpleNamespace(dit=b.model,driver=get(family).load_driver(),
+                                    wrapped=b.network.wrapped),device="cpu")
+    fixture=(b,name,channels,cond)
     base=b.read_factor(name)
-    c=_cases(internal_anima,5000,1)[0]
+    c,d=_cases(fixture,5000,2)
+    edited=base+.5
+    state={n:t.clone() for n,t in b.model.state_dict().items()}
     with b.prefix_predictor(name) as p:
-        assert p.boundary is None
+        assert p.boundary==1
         assert torch.equal(p(base,c),b.predict(c,target_name=name,candidate=base))
+        assert torch.equal(p(edited,c),b.predict(c,target_name=name,candidate=edited))
+        assert p.hits==1 and p.retained_bytes>0
+        assert torch.equal(p(edited,d),b.predict(d,target_name=name,candidate=edited))
+        assert p.captures==2
+        d.state["t"].mul_(.5)
+        assert torch.equal(p(edited,d),b.predict(d,target_name=name,candidate=edited))
+        assert p.captures==3
+        size=p.retained_bytes
+    assert p.cache is None and p.retained_bytes==0
+    with b.prefix_predictor(name,max_cache_bytes=size-1) as p:
+        assert torch.equal(p(base,d),b.predict(d,target_name=name,candidate=base))
+        assert torch.equal(p(edited,d),b.predict(d,target_name=name,candidate=edited))
+        assert p.hits==0 and p.fallbacks==1
+    bank=_cases(fixture,5200,24)
+    directions=random_factor_directions(base,count=8,seed=82)
+    counts=[0]*len(b.model.blocks)
+    def hook(i):
+        def observe(*args):
+            counts[i]+=1
+        return observe
+    handles=[block.register_forward_hook(hook(i)) for i,block in enumerate(b.model.blocks)]
+    def run(predict):
+        counts[:]=[0]*len(counts)
+        start=time.perf_counter()
+        result=solve_cycle(base,directions,bank[:4],bank[12:18],bank[18:24],predict,
+                           scheme="one_sided",step=.25,damping=.001,radius=8.,
+                           gate=LossGate(.002,.10))
+        return result,list(counts),time.perf_counter()-start
+    try:
+        full,normal,t1=run(b.predictor(name))
+        with b.prefix_predictor(name) as p:
+            cached,reused,t2=run(p)
+            hits,peak=p.hits,p.peak_retained_bytes
+    finally:
+        for h in handles:h.remove()
+    assert torch.equal(full.factor,cached.factor)
+    assert full.selection==cached.selection and full.confirmation==cached.confirmation
+    assert full.accepted==cached.accepted
+    assert hits>=32
+    assert reused[0]==normal[0]-hits and reused[1:]==normal[1:]
+    assert all(torch.equal(t,state[n]) for n,t in b.model.state_dict().items())
+    print("LATENT_FORGE_ANIMA_PREFIX "+json.dumps(dict(family=family,accepted=cached.accepted,
+          full_blocks=sum(normal),cached_blocks=sum(reused),hits=hits,cache_bytes=peak,
+          full_seconds=t1,cached_seconds=t2),sort_keys=True))
+
+
+def test_prefix_unsupported_family_fallback():
+    from test_latent_forge_groups import _backend,_bank
+    b=_backend()
+    c=_bank(b)[0]
+    base=b.read_factor("left")
+    with b.prefix_predictor("left") as p:
+        assert p.boundary is None
+        assert torch.equal(p(base,c),b.predict(c,target_name="left",candidate=base))
         assert p.fallbacks==1 and p.captures==0
 
 
