@@ -156,7 +156,7 @@ class FamilyBackend:
         return self.predict_many(case, edits)
 
     @torch.no_grad()
-    def predict_many(self, case, edits):
+    def predict_many(self, case, edits, *, _prefix=None):
         """Atomically evaluate a set of native output-factor edits.
 
         Validate all edits before writing any factor. Restore every factor
@@ -184,8 +184,11 @@ class FamilyBackend:
             try:
                 for b, _, candidate in pending:
                     b.copy_(candidate)
-                prediction = self.driver.predict(self.model, _tree(case.state, self.device),
-                                                 _tree(case.conditioning, "cpu"))
+                if _prefix is None:
+                    prediction = self.driver.predict(self.model, _tree(case.state, self.device),
+                                                     _tree(case.conditioning, "cpu"))
+                else:
+                    prediction = _prefix._forward(case, edits)
                 if not isinstance(prediction, torch.Tensor) or prediction.shape != case.target.shape or not torch.isfinite(prediction).all():
                     raise ValueError("invalid family prediction")
                 return prediction.detach().to("cpu", copy=True)
@@ -246,3 +249,13 @@ class FamilyBackend:
         """Bind a native factor to the generic solve_cycle predictor signature."""
         self._factor(name)
         return lambda factor, case: self.predict(case, target_name=name, candidate=factor)
+
+
+    def prefix_predictor(self, name, *, max_cache_bytes=64*1024*1024):
+        """A one-case cache for one target, owned by a single correction cycle.
+
+        No persistent cache across cycles. Unsupported families use ordinary
+        native forwards. The caller must close the predictor after use.
+        """
+        from .prefix import PrefixPredictor
+        return PrefixPredictor(self, (name,), max_cache_bytes=max_cache_bytes)
