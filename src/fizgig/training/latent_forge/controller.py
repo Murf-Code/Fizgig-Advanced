@@ -24,7 +24,8 @@ class CycleResult:
 @torch.no_grad()
 def solve_cycle(base, directions, discovery, selection, confirmation, predict, *,
                 step=1e-3, damping=1e-4, radius=1.0, fractions=(1., .5, .25),
-                gate=LossGate(), max_directions=8, max_response_elements=2_000_000):
+                gate=LossGate(), max_directions=8, max_response_elements=2_000_000,
+                scheme="central"):
     """One teacher-free analytical learning cycle in a fixed small subspace.
 
     predict(native_factor, challenge) returns its family-native prediction; it must
@@ -49,7 +50,7 @@ def solve_cycle(base, directions, discovery, selection, confirmation, predict, *
     original = base.detach().cpu().clone()
     coeff = streaming_subspace_update(predict, original, ds, banks[0], step=step,
                                      damping=damping, radius=radius,
-                                     max_response_elements=max_response_elements)
+                                     max_response_elements=max_response_elements, scheme=scheme)
 
     return screen_candidates(original, ((f, combine_directions(original, ds, coeff, fraction=f)) for f in fractions),
                              banks[1], banks[2], predict, gate=gate)
