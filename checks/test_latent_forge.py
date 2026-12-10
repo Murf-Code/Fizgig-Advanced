@@ -60,7 +60,7 @@ def test_reject_rounded_perturbation_and_bad_shape():
 def _fixture_bank():
     # sigma=0: clean is visible, independent sampled noise contributes
     # irreducible target variation. Average many tokens per source.
-    return [challenge(torch.linspace(-3, 3, 256).reshape(-1, 1),
+    return [challenge((torch.linspace(-3, 3, 256) * (1 + .01*i) + .03*i).reshape(-1, 1),
                       source_id=str(i), seed=100+i, sigma=0.)
             for i in range(18)]
 
@@ -104,3 +104,10 @@ def test_cycle_fail_closed_on_source_leak_and_response_budget():
     with pytest.raises(MemoryError):
         solve_cycle(base, [torch.ones_like(base)], bank[:10], bank[10:14], bank[14:], lambda b,c: c.noisy,
                     max_response_elements=1)
+
+
+def test_cycle_rejects_wrong_prediction_layout_even_with_equal_element_count():
+    bank = _fixture_bank()
+    with pytest.raises(ValueError, match="shapes differ"):
+        solve_cycle(torch.zeros(1, 1), [torch.ones(1, 1)], bank[:10], bank[10:14], bank[14:],
+                    lambda b,c: c.noisy.T)
