@@ -1,8 +1,8 @@
-name: Frozen LoRA research CPU
+name: Latent Forge research CPU
 on:
   push:
     branches:
-      - research/frozen-resolution-lora
+      - research/latent-forge
   workflow_dispatch:
 jobs:
   frozen-research-cpu:
