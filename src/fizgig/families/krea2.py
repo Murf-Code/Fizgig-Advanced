@@ -39,9 +39,10 @@ KREA2 = FamilyDescription(
         key="KREA2_TRAINING_METHOD",
         label="Training method",
         choices=(("Standard", ""),
-                 ("Global replay", "training_method=global_replay")),
+                 ("Global replay", "training_method=global_replay"),
+                 ("Latent Forge", "training_method=latent_forge")),
         # the test build's label for the method its runs used; its other labels land on Standard
-        choice_values=("", "Selective global replay H2D (experimental)"),
+        choice_values=("", "Selective global replay H2D (experimental)", "latent_forge"),
         default="Standard",
         section="other",
         mode="lora",
@@ -50,8 +51,48 @@ KREA2 = FamilyDescription(
                       ("Global replay", "First runs the whole model once to get the real loss, then replays it one "
                        "block at a time to work out each block's update. Only one block's working memory is held at "
                        "once, so it's faster and lighter on VRAM when blocks are swapped, and nothing is "
-                       "approximated. Needs a standard LoRA.")),
+                       "approximated. Needs a standard LoRA."),
+                      ("Latent Forge", "Experimental direct latent-guided correction. Qualification only; no conventional optimizer or dataset training yet.")),
         summary="{}",
+    ), FamilyOption(
+        key="LF_PRECISION", label="Base precision", kind="choice",
+        choices=(("Native INT8", ""), ("Refined INT4", "")),
+        default="Native INT8", section="other", mode="lora",
+        requires="KREA2_TRAINING_METHOD=Latent Forge", hint="Uses model files in Preferences.",
+    ), FamilyOption(
+        key="LF_PIXELS", label="Qualification resolution", kind="choice",
+        choices=(("512", ""), ("768", ""), ("1024", "")),
+        default="512", section="other", mode="lora",
+        requires="KREA2_TRAINING_METHOD=Latent Forge", hint="Square synthetic latent inputs; not dataset resolution.",
+    ), FamilyOption(
+        key="LF_RANK", label="LoRA rank", kind="choice",
+        choices=(("2", ""), ("4", ""), ("8", ""), ("16", ""), ("32", "")),
+        default="4", section="other", mode="lora",
+        requires="KREA2_TRAINING_METHOD=Latent Forge", hint="Rank of the selected projection's A and B factors.",
+    ), FamilyOption(
+        key="LF_BLOCK", label="Correction block", kind="entry",
+        default="24", section="other", mode="lora",
+        requires="KREA2_TRAINING_METHOD=Latent Forge", hint="One transformer block, 0–27.",
+    ), FamilyOption(
+        key="LF_SWAP", label="Block swap", kind="entry",
+        default="26", section="other", mode="lora",
+        requires="KREA2_TRAINING_METHOD=Latent Forge", hint="Explicit H2D block swap, 1–26.",
+    ), FamilyOption(
+        key="LF_CYCLES", label="Correction cycles", kind="entry",
+        default="1", section="other", mode="lora",
+        requires="KREA2_TRAINING_METHOD=Latent Forge", hint="1–8 independent synthetic challenge cycles.",
+    ), FamilyOption(
+        key="LF_SEED", label="Seed", kind="entry",
+        default="42", section="other", mode="lora",
+        requires="KREA2_TRAINING_METHOD=Latent Forge", hint="Deterministic adapter initialization and challenge generation.",
+    ), FamilyOption(
+        key="LF_VRAM", label="Qualification allocator limit (GiB)", kind="entry",
+        default="10", section="other", mode="lora",
+        requires="KREA2_TRAINING_METHOD=Latent Forge", hint="Dedicated test limit; not a production VRAM estimate or spill guarantee.",
+    ), FamilyOption(
+        key="LF_RESUME", label="Resume checkpoint (optional)", kind="entry",
+        default="", section="other", mode="lora",
+        requires="KREA2_TRAINING_METHOD=Latent Forge", hint="Path to a Latent Forge research safetensors checkpoint.",
     ), FamilyOption(
         key="KREA2_SELECTIVE_BLOCK_CHECK",
         label="Selective block check",
