@@ -156,7 +156,8 @@ def test_cuda_latent_forge_native_cycle(late,ring,pinned,monkeypatch):
             assert torch.equal(result.factor,ref.factor)
             assert result.selection==ref.selection and result.confirmation==ref.confirmation
             assert result.accepted==ref.accepted
-        assert z["hits"]==56
+        expected_hits=32+6*sum("skipped" not in x for x in cached.selection)+6*int(cached.confirmation is not None)
+        assert z["hits"]==expected_hits
         assert 0<z["h2d_bytes"]<a["h2d_bytes"]
         assert z["d2h_bytes"]==a["d2h_bytes"]==0
         assert all(torch.equal(t,masters[i]) for i,t in off.cpu_flat.items())
@@ -164,5 +165,37 @@ def test_cuda_latent_forge_native_cycle(late,ring,pinned,monkeypatch):
         print("LATENT_FORGE_CUDA_CYCLE "+json.dumps(dict(ring=ring,pinned=pinned,
               accepted=cached.accepted,full=a,cached=z,device=torch.cuda.get_device_name(device),
               torch=torch.__version__,cuda=torch.version.cuda),sort_keys=True))
+    finally:
+        off.retire()
+
+
+@pytest.mark.parametrize("pinned",[False,True],ids=["staged","direct"])
+@torch.no_grad()
+def test_cuda_interrupted_suffix_never_reuses_slot(pinned):
+    device=_device()
+    blocks=nn.ModuleList([nn.Linear(128,128,bias=False) for _ in range(8)]).requires_grad_(False)
+    off=LoRAStreamOffloader("latent-forge-failure",blocks,8,4,False,device,
+                           ring_size=2,use_pinned_memory=pinned)
+    try:
+        off.prepare_block_devices_before_forward(blocks)
+        _check_policy(off,pinned)
+        x=torch.ones(1,128,device=device)
+        with pytest.raises(RuntimeError,match="injected"):
+            with off.latent_forge_forward(5):
+                off.wait_for_block(5)
+                if hasattr(torch.cuda,"_sleep"):
+                    torch.cuda._sleep(200_000)
+                pending=blocks[5](x)
+                # Deliberately fail after launching compute but before the
+                # free event is recorded. Neither slot may be recycled.
+                raise RuntimeError("injected failure with outstanding CUDA work")
+        assert off.epoch_ring_poisoned
+        before=dict(off.transfers)
+        with pytest.raises(RuntimeError,match="restart required"):
+            with off.latent_forge_forward(0):
+                pytest.fail("poisoned ring accepted another pass")
+        assert off.transfers==before
+        torch.cuda.synchronize(device)
+        assert torch.isfinite(pending).all()
     finally:
         off.retire()
