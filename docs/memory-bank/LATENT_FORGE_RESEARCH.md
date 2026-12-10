@@ -15,3 +15,6 @@ Investigate forward-only, latent-guided LoRA learning. Four modes: repair, refin
 
 ## Step 0 — inherited evidence
 GitHub Actions run 48467400917 on frozen-resolution branch: 16 passed, 1 failed. Failure in test_paper_projection_on_adapter_matches_dense_reference: dense equivalence, shape and original preservation passed, default numerical rank of result-minus-original returned 2. Need scale-aware tolerance and independent explicit outer-product comparison. No GPU data. Original prototype uses pooled block activations and two output-factor attenuations; no swap, no export, no same-input teacher cache. These remain limitations, not production features.
+
+## Step 1 — numerical baseline correction
+Commits 92bdd846 (test) and a69df9a6 (CI). Keep original dense equivalence and add explicit rank-one outer-product comparison; numerical rank threshold scales with original operand norms, not tiny difference. This addresses subtractive roundoff, not a relaxation of mathematical correctness. Dedicated workflow now triggers on research/latent-forge. Re-run pending; do not report green until checked.
