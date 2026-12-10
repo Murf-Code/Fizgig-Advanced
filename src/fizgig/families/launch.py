@@ -1428,10 +1428,25 @@ def reclaim_flags(prefs):
     return out
 
 
+def latent_forge_requested(desc, inputs):
+    if desc.key != "krea2":
+        return False
+    options = inputs.get("FAMILY_OPTIONS") or {}
+    return any(str(v).strip().lower() in ("latent forge", "latent_forge")
+               for v in (inputs.get("KREA2_TRAINING_METHOD"), options.get("KREA2_TRAINING_METHOD"),
+                         options.get("training_method")))
+
+
+LATENT_FORGE_RESEARCH_ONLY = ("Latent Forge dataset training is not qualified yet. "
+                              "Use the qualification settings in Training method.")
+
+
 def train_command(desc, inputs, plan):
     """families/train.py. Model paths from the description's roles, training settings from the run's settings,
     previews from the sample settings. Preview prompt files and console lines go into `plan`."""
     st = inputs
+    if latent_forge_requested(desc, st):
+        raise ValueError(LATENT_FORGE_RESEARCH_ONLY)
     cmd = [st["python"], os.path.join(st["repo_dir"], desc.train_script), "--family", desc.key,
            "--dit", _model(st, desc, "dit"),
            "--dataset_config", st["DATASET_CONFIG"],
@@ -2793,6 +2808,8 @@ def plan(desc, inputs):
     """The whole launch: problems first (a plan with problems must not start), then the stages in order."""
     from fizgig.families.checks import tidy_name
     inputs = dict(inputs)
+    if latent_forge_requested(desc, inputs):
+        return LaunchPlan(problems=[LATENT_FORGE_RESEARCH_ONLY])
     requested = _s(inputs.get("RESUME_TRAINING"))
     if requested and not os.path.isfile(requested):
         from fizgig.training.state_safety import resolve_state
