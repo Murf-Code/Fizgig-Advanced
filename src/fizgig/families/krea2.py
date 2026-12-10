@@ -82,6 +82,14 @@ KREA2 = FamilyDescription(
         default="1", section="other", mode="lora",
         requires="KREA2_TRAINING_METHOD=Latent Forge", hint="1–8 independent synthetic challenge cycles.",
     ), FamilyOption(
+        key="LF_DIRECTIONS", label="Response directions", kind="choice",
+        choices=(("2", ""), ("4", ""), ("8", "")), default="4", section="other", mode="lora",
+        requires="KREA2_TRAINING_METHOD=Latent Forge", hint="Number of analytical response probes per discovery source.",
+    ), FamilyOption(
+        key="LF_REUSE", label="Adaptive directions", kind="entry",
+        default="1", section="other", mode="lora",
+        requires="KREA2_TRAINING_METHOD=Latent Forge", hint="Maximum accepted-history directions; 0 disables reuse. Must be below response direction count.",
+    ), FamilyOption(
         key="LF_SEED", label="Seed", kind="entry",
         default="42", section="other", mode="lora",
         requires="KREA2_TRAINING_METHOD=Latent Forge", hint="Deterministic adapter initialization and challenge generation.",
