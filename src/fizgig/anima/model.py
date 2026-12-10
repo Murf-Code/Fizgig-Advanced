@@ -1082,6 +1082,10 @@ class Anima(nn.Module):
         t5_input_ids: Optional[torch.Tensor] = None,
         t5_attn_mask: Optional[torch.Tensor] = None,
         token_keep: Optional[torch.Tensor] = None,
+        *,
+        prefix_boundary: Optional[int] = None,
+        prefix_capture: Optional[dict] = None,
+        prefix_cache: Optional[dict] = None,
     ) -> torch.Tensor:
         """
         With token_keep, return selected patch rows in the original rotary positions
@@ -1097,51 +1101,77 @@ class Anima(nn.Module):
             t5_input_ids: Optional T5 token IDs (triggers LLM adapter when provided)
             t5_attn_mask: Optional T5 attention mask
         """
-        # Run LLM adapter inside forward for correct DDP gradient synchronization
-        if t5_input_ids is not None and self.use_llm_adapter and hasattr(self, "llm_adapter"):
-            crossattn_emb = self.llm_adapter(
-                source_hidden_states=crossattn_emb,
-                target_input_ids=t5_input_ids,
-                target_attention_mask=t5_attn_mask,
-                source_attention_mask=source_attention_mask,
+        if prefix_boundary is not None:
+            if self.training or torch.is_grad_enabled() or token_keep is not None:
+                raise ValueError("Anima prefix reuse requires full-grid no-grad evaluation")
+            if not 0 <= prefix_boundary < len(self.blocks):
+                raise ValueError("invalid Anima prefix boundary")
+            if (prefix_capture is None) == (prefix_cache is None):
+                raise ValueError("provide exactly one prefix capture or cache")
+        elif prefix_capture is not None or prefix_cache is not None:
+            raise ValueError("prefix boundary required")
+        if prefix_cache is not None:
+            if prefix_cache["boundary"] != prefix_boundary:
+                raise ValueError("Anima prefix boundary mismatch")
+            x_B_T_H_W_D = prefix_cache["hidden"]
+            t_embedding_B_T_D = prefix_cache["time"]
+            crossattn_emb = prefix_cache["context"]
+            block_kwargs = prefix_cache["kwargs"]
+            adaln_lora_B_T_3D = block_kwargs["adaln_lora_B_T_3D"]
+            use_fp32 = prefix_cache["use_fp32"]
+            attn_params = None
+            start = prefix_boundary
+        else:
+            start = 0
+            # Run LLM adapter inside forward for correct DDP gradient synchronization
+            if t5_input_ids is not None and self.use_llm_adapter and hasattr(self, "llm_adapter"):
+                crossattn_emb = self.llm_adapter(
+                    source_hidden_states=crossattn_emb,
+                    target_input_ids=t5_input_ids,
+                    target_attention_mask=t5_attn_mask,
+                    source_attention_mask=source_attention_mask,
+                )
+                if t5_attn_mask is not None:
+                    crossattn_emb[~t5_attn_mask.bool()] = 0
+
+            x_B_T_H_W_D, rope_emb_L_1_1_D, extra_pos_emb = self.prepare_embedded_sequence(
+                x_B_C_T_H_W,
+                fps=fps,
+                padding_mask=padding_mask,
             )
-            if t5_attn_mask is not None:
-                crossattn_emb[~t5_attn_mask.bool()] = 0
 
-        x_B_T_H_W_D, rope_emb_L_1_1_D, extra_pos_emb = self.prepare_embedded_sequence(
-            x_B_C_T_H_W,
-            fps=fps,
-            padding_mask=padding_mask,
-        )
+            if token_keep is not None:
+                if x_B_T_H_W_D.shape[:2] != (1, 1) or rope_emb_L_1_1_D is None:
+                    raise ValueError("Kept tokens require one still image with rotary positions.")
+                keep = token_keep.to(x_B_T_H_W_D.device)
+                x_B_T_H_W_D = x_B_T_H_W_D.flatten(1, 3).index_select(1, keep)[:, None, None]
+                rope_emb_L_1_1_D = rope_emb_L_1_1_D.index_select(0, keep)
+                if extra_pos_emb is not None:
+                    extra_pos_emb = extra_pos_emb.flatten(1, 3).index_select(1, keep)[:, None, None]
+            _n = x_B_T_H_W_D.shape[1] * x_B_T_H_W_D.shape[2] * x_B_T_H_W_D.shape[3]
+            attn_probe.layout((0, _n), 0, _n, kv_total=-1)       # the picture's tokens read the text (any length)
+            if timesteps_B_T.ndim == 1:
+                timesteps_B_T = timesteps_B_T.unsqueeze(1)
+            t_embedding_B_T_D, adaln_lora_B_T_3D = self.t_embedder(timesteps_B_T)
+            t_embedding_B_T_D = self.t_embedding_norm(t_embedding_B_T_D)
 
-        if token_keep is not None:
-            if x_B_T_H_W_D.shape[:2] != (1, 1) or rope_emb_L_1_1_D is None:
-                raise ValueError("Kept tokens require one still image with rotary positions.")
-            keep = token_keep.to(x_B_T_H_W_D.device)
-            x_B_T_H_W_D = x_B_T_H_W_D.flatten(1, 3).index_select(1, keep)[:, None, None]
-            rope_emb_L_1_1_D = rope_emb_L_1_1_D.index_select(0, keep)
-            if extra_pos_emb is not None:
-                extra_pos_emb = extra_pos_emb.flatten(1, 3).index_select(1, keep)[:, None, None]
-        _n = x_B_T_H_W_D.shape[1] * x_B_T_H_W_D.shape[2] * x_B_T_H_W_D.shape[3]
-        attn_probe.layout((0, _n), 0, _n, kv_total=-1)       # the picture's tokens read the text (any length)
-        if timesteps_B_T.ndim == 1:
-            timesteps_B_T = timesteps_B_T.unsqueeze(1)
-        t_embedding_B_T_D, adaln_lora_B_T_3D = self.t_embedder(timesteps_B_T)
-        t_embedding_B_T_D = self.t_embedding_norm(t_embedding_B_T_D)
+            block_kwargs = {
+                "rope_emb_L_1_1_D": rope_emb_L_1_1_D,
+                "adaln_lora_B_T_3D": adaln_lora_B_T_3D,
+                "extra_per_block_pos_emb": extra_pos_emb,
+            }
 
-        block_kwargs = {
-            "rope_emb_L_1_1_D": rope_emb_L_1_1_D,
-            "adaln_lora_B_T_3D": adaln_lora_B_T_3D,
-            "extra_per_block_pos_emb": extra_pos_emb,
-        }
+            attn_params = None
 
-        attn_params = None
+            # Determine whether to use float32 for block computations based on input dtype (use float32 for better stability when input is float16)
+            use_fp32 = x_B_T_H_W_D.dtype == torch.float16
 
-        # Determine whether to use float32 for block computations based on input dtype (use float32 for better stability when input is float16)
-        use_fp32 = x_B_T_H_W_D.dtype == torch.float16
-
-        for block_idx, block in enumerate(self.blocks):
-
+        for block_idx in range(start, len(self.blocks)):
+            block = self.blocks[block_idx]
+            if prefix_capture is not None and block_idx == prefix_boundary:
+                prefix_capture.update(boundary=block_idx, hidden=x_B_T_H_W_D,
+                                      time=t_embedding_B_T_D, context=crossattn_emb,
+                                      kwargs=block_kwargs, use_fp32=use_fp32)
             x_B_T_H_W_D = block(x_B_T_H_W_D, t_embedding_B_T_D, crossattn_emb, attn_params, use_fp32, **block_kwargs)
 
 
