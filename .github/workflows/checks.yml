@@ -259,6 +259,12 @@ jobs:
       # The full upstream suite is run separately; this workflow keeps UI
       # checks and the Krea 2 mixed-target regression fast and focused.
 
+      - name: Release audit regressions for preview, resume and public metadata
+        run: >-
+          python -m pytest -q checks/test_closeup_masks.py checks/test_continue.py checks/test_crop_or_separate.py
+          checks/test_hf_token_retry.py checks/test_krea2_calibration_lifecycle.py checks/test_lora_training_metadata.py
+          checks/test_reg_with_folder_table.py checks/test_save_stop.py
+
   windows_webview2_diag:
     name: Windows WebView2 diagnostic smoke
     runs-on: windows-latest

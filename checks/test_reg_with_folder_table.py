@@ -106,20 +106,17 @@ def test_krea2_methods_leave_the_table_and_reg_alone(tmp_path):
         assert "loss_weight = 0.5" in toml and "is_reg = true" in toml
 
 
-def test_training_maps_with_global_replay_is_refused_at_start(tmp_path):
+def test_training_maps_are_available_with_both_krea2_methods(tmp_path):
     train, reg = _tree(tmp_path)
-    for method, refused in (("Global replay", True), ("Standard", False)):
+    for method in ("Standard", "Global replay"):
         st = _inputs(tmp_path, train, reg, TRAINING_MAPS=True, KREA2_TRAINING_METHOD=method)
         assert st["TRAINING_MAPS"] is True
-        probs = [p for p in launch.krea2_method_problems(DESC, st) if "Training maps" in p]
-        assert bool(probs) == refused, (method, probs)
-    st = _inputs(tmp_path, train, reg, TRAINING_MAPS=False, KREA2_TRAINING_METHOD="Global replay")
-    assert launch.krea2_method_problems(DESC, st) == []
-    assert launch.krea2_method_problems(get_family("anima"), {"TRAINING_MAPS": True}) == []
+        assert st["FAMILY_OPTIONS"]["KREA2_TRAINING_METHOD"] == method
+        assert not any("Training maps" in p for p in launch.start_problems(DESC, st))
+        assert "--training_maps" in launch.train_command(DESC, st, _Plan())
 
 
-def test_start_lists_the_training_maps_refusal(tmp_path):
+def test_training_maps_remain_opt_in_with_global_replay(tmp_path):
     train, reg = _tree(tmp_path)
-    st = _inputs(tmp_path, train, reg, TRAINING_MAPS=True, KREA2_TRAINING_METHOD="Global replay")
-    assert st["FAMILY_OPTIONS"]["KREA2_TRAINING_METHOD"] == "Global replay"
-    assert any("Training maps can't be used" in p for p in launch.start_problems(DESC, st))
+    st = _inputs(tmp_path, train, reg, TRAINING_MAPS=False, KREA2_TRAINING_METHOD="Global replay")
+    assert "--training_maps" not in launch.train_command(DESC, st, _Plan())

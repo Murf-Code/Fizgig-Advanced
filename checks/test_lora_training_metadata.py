@@ -45,7 +45,8 @@ def _md(tmp_path):
             "execution": {"caption_dropout": 0.2, "batch_size": 1, "gradient_accumulation_steps": 2},
             "validation": {"holdout_images": 4, "early_stop": False},
             "private": {"username": "PrivateName", "tags": ["private tag"],
-                        "caption": "a private caption", "source_path": str(tmp_path)},
+                        "caption": "a private caption", "source_path": str(tmp_path / "private-source.png"),
+                        "paired_file_paths_local": ["private-pair.png"], "review_username_hint": "private-user"},
         })
     return md, dss
 
@@ -97,7 +98,8 @@ def test_no_paths_tags_captions_or_user_info_leak(tmp_path):
     md, _ = _md(tmp_path)
     blob = json.dumps(md)
     for bad in (str(tmp_path), "Stable_Diffusion", "private project folder", "PrivateName",
-                "Close ups", "private tag", "private caption", "source_path", "username"):
+                "Close ups", "private tag", "private caption", "source_path", "username",
+                "private-source.png", "private-pair.png", "private-user", "paired_file_paths_local"):
         assert bad not in blob, bad
     md2 = M.training_metadata(base_model=f"/x/{SECRET}.safetensors", training_method=SECRET,
                               datasets=[_ds(f"/home/u/{SECRET}", 1)])

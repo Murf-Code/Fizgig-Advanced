@@ -69,7 +69,9 @@ def test_page():
     from fizgig.web import server
     src = open(server.__file__, encoding="utf-8").read()
     assert 'bool(b.get("separate"))' in src
-    # while a run trains, the tabs open at the run's graph / previews
-    assert 'TAB_RUN_SPOT = {training: "#tab-training .run-card", samples: "#galleryCard"}' in js
+    # Training loads its live graph on entry; Samples targets previews after the gallery loads.
+    assert 'const previewsOnEntry=name==="samples"&&(forcePreview||training());' in js
+    assert 'if(previewsOnEntry)scrollToSamplePreviews(loading);' in js
+    assert 'runSummary(); runLossTick(!!(S.run && (S.run.running || S.run.state === "starting"))); loadCheckpoints();' in js
     assert "showTab(b.dataset.tab); tabRunScroll(b.dataset.tab);" in js
     assert 'id="galleryCard"' in html and 'class="section-card accent-card run-card"' in html

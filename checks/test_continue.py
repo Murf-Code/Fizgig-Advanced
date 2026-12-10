@@ -1,9 +1,14 @@
 """Continue on Runs & outputs: a run trains on from its newest save, with its own settings and into its own record; a
 run that trained all its epochs asks how far to go first; a run training here puts it on the queue."""
+import json
 import os
 import time
 
 import pytest
+import torch
+from safetensors.torch import save_file
+
+from fizgig.training.state_safety import seal_state
 
 from fizgig.web import history, server
 from fizgig.web import queue as webqueue
@@ -14,7 +19,12 @@ def _state(out, name, epoch, done=True, age=0):
     os.makedirs(d)
     if done:                                    # the commit marker, written last
         marker = os.path.join(d, "training_state.json")
-        open(marker, "w").close()
+        with open(marker, "w", encoding="utf-8") as f:
+            json.dump({"epoch": epoch, "integrity_version": 1}, f)
+        save_file({"adapter": torch.ones(1)}, os.path.join(d, "lora.safetensors"))
+        torch.save({"state": {}, "param_groups": []}, os.path.join(d, "optimizer.pt"))
+        torch.save({"torch": torch.Generator().manual_seed(1).get_state()}, os.path.join(d, "rng.pt"))
+        seal_state(d)
         if age:                                 # saved that many seconds ago
             os.utime(marker, (time.time() - age, time.time() - age))
     return d
