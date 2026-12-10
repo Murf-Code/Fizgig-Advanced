@@ -65,22 +65,46 @@ def solve_cycle(base, directions, discovery, selection, confirmation, predict, *
     prediction, j = directional_response(vector, original, ds, step=step)
     coeff = subspace_update(j, residual(prediction, target), damping=damping, radius=radius)
 
-    def losses(factor, bank):
-        return [weights[c.source_id] * float(residual(predict(factor.clone(), c), c.target).square().mean()) for c in bank]
+    return screen_candidates(original, ((f, combine_directions(original, ds, coeff, fraction=f)) for f in fractions),
+                             banks[1], banks[2], predict, gate=gate)
 
-    before = losses(original, banks[1])
+
+@torch.no_grad()
+def screen_candidates(original, candidates, selection, confirmation, predict, *, gate=LossGate()):
+    """Shared native-forward acceptance policy; confirm only the winner.
+
+    Discovery separation is checked by the calling solver. Never choose a
+    runner-up using the confirmation scores.
+    """
+    selection, confirmation = tuple(selection), tuple(confirmation)
+    if not selection or not confirmation:
+        raise ValueError("nonempty evaluation splits required")
+    if {c.source_id for c in selection} & {c.source_id for c in confirmation}:
+        raise ValueError("evaluation source overlap")
+
+    def losses(factor, bank):
+        out = []
+        for c in bank:
+            weight = float(getattr(c, "loss_weight", 1.0))
+            if not math.isfinite(weight) or weight <= 0:
+                raise ValueError("invalid challenge loss weight")
+            out.append(weight * float(residual(predict(factor.clone(), c), c.target).square().mean()))
+        return out
+
+    before = losses(original, selection)
     attempts, winner = [], None
-    for fraction in fractions:
-        candidate = combine_directions(original, ds, coeff, fraction=fraction)
+    for label, candidate in candidates:
+        if candidate.shape != original.shape or candidate.dtype != original.dtype or not torch.isfinite(candidate).all():
+            raise ValueError("candidate must preserve native shape and dtype")
         if torch.equal(candidate, original):
-            attempts.append({"fraction": fraction, "skipped": "native no-op"})
+            attempts.append({"fraction": label, "skipped": "native no-op"})
             continue
-        report = paired_gate(before, losses(candidate, banks[1]), gate)
-        attempts.append({"fraction": fraction, **report})
+        report = paired_gate(before, losses(candidate, selection), gate)
+        attempts.append({"fraction": label, **report})
         if report["passed"] and (winner is None or report["relative_gain"] > winner[0]):
-            winner = report["relative_gain"], candidate
+            winner = report["relative_gain"], candidate.clone()
     if winner is None:
-        return CycleResult(False, original, tuple(attempts), None)
+        return CycleResult(False, original.clone(), tuple(attempts), None)
     candidate = winner[1]
-    result = paired_gate(losses(original, banks[2]), losses(candidate, banks[2]), gate)
-    return CycleResult(result["passed"], candidate if result["passed"] else original, tuple(attempts), result)
+    result = paired_gate(losses(original, confirmation), losses(candidate, confirmation), gate)
+    return CycleResult(result["passed"], candidate if result["passed"] else original.clone(), tuple(attempts), result)
