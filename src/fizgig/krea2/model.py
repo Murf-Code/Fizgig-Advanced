@@ -540,6 +540,7 @@ class SingleStreamDiT(nn.Module):
         resume_from: int | None = None,
         cached: "KreaActivationCacheEntry | None" = None,
         new_cache: "KreaActivationCacheEntry | None" = None,
+        capture_only: int | None = None,
     ) -> Tensor:
         """Inference forward with per-block activation caching (Studio's Reuse unchanged blocks).
 
@@ -550,6 +551,8 @@ class SingleStreamDiT(nn.Module):
         only (no gradient checkpointing). Numerically identical to forward() for resume_from=None.
         """
         nblocks = len(self.blocks)
+        if capture_only is not None and (new_cache is None or not 0 <= capture_only < nblocks):
+            raise ValueError("invalid single-boundary cache capture")
         dev = next(self.parameters()).device
 
         if (resume_from is not None and cached is not None and cached.block_inputs
@@ -591,7 +594,7 @@ class SingleStreamDiT(nn.Module):
         for index in range(start, nblocks):
             if self.blocks_to_swap:
                 self.offloader.wait_for_block(index)
-            if new_cache is not None:
+            if new_cache is not None and (capture_only is None or index == capture_only):
                 new_cache.block_inputs[index] = combined
             combined = self.blocks[index](combined, tvec, freqs, attn_params)
             if self.blocks_to_swap:
