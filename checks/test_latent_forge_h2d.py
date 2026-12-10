@@ -28,7 +28,7 @@ def _stream(backend, ring, *, backward=False, h2d=True):
 
 @pytest.mark.parametrize("ring",[1,2])
 def test_h2d_suffix_cycle_parity_and_actual_transfer_counts(late,ring,monkeypatch):
-    b,name,_,_=late
+    b,name,channels,cond=late
     base=b.read_factor(name)
     bank=_cases(late,7100,24)
     ds=random_factor_directions(base,count=8,seed=82)
@@ -43,6 +43,8 @@ def test_h2d_suffix_cycle_parity_and_actual_transfer_counts(late,ring,monkeypatc
     prediction=b.predict(c,target_name=name,candidate=edited)
     off=_stream(b,ring)
     b=FamilyBackend(b.network,device="cpu")
+    bank=_cases((b,name,channels,cond),7100,24)
+    c=bank[0]
     masters={i:t.clone() for i,t in off.cpu_flat.items()}
     assert torch.equal(b.predict(c,target_name=name,candidate=edited),prediction)
     loads=[]
@@ -91,11 +93,11 @@ def test_h2d_suffix_cycle_parity_and_actual_transfer_counts(late,ring,monkeypatc
 
 
 def test_h2d_suffix_failure_poisons_ring_and_restores_adapter(late,monkeypatch):
-    b,name,_,_=late
+    b,name,channels,cond=late
     off=_stream(b,2)
     b=FamilyBackend(b.network,device="cpu")
     base=b.read_factor(name)
-    c=_cases(late,7200,1)[0]
+    c=_cases((b,name,channels,cond),7200,1)[0]
     p=b.prefix_predictor(name)
     p(base,c)
     def fail(*args,**kwargs):
