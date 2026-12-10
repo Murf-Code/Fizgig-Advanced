@@ -150,29 +150,47 @@ class FamilyBackend:
 
     @torch.no_grad()
     def predict(self, case, *, target_name=None, candidate=None):
+        if (target_name is None) != (candidate is None):
+            raise ValueError("candidate and target name must be supplied together")
+        edits = {} if target_name is None else {target_name: candidate}
+        return self.predict_many(case, edits)
+
+    @torch.no_grad()
+    def predict_many(self, case, edits):
+        """Atomically evaluate a set of native output-factor edits.
+
+        Validate all edits before writing any factor. Restore every factor
+        even if a later write or the model forward raises. As elsewhere,
+        the session must exclusively own the model; not a live trainer.
+        """
         with self._lock:
             self._assert_ready()
             if not isinstance(case, FamilyChallenge) or case._owner is not self._owner:
                 raise ValueError("challenge belongs to another model session")
-            if (target_name is None) != (candidate is None):
-                raise ValueError("candidate and target name must be supplied together")
-            b = old = None
-            if target_name is not None:
-                b, _ = self._factor(target_name)
+            if not isinstance(edits, dict):
+                raise ValueError("expected named factor edits")
+            pending = []
+            seen = set()
+            for name, candidate in edits.items():
+                b, _ = self._factor(name)
+                if id(b) in seen:
+                    raise ValueError("aliased output factors cannot be edited twice")
+                seen.add(id(b))
                 if not isinstance(candidate, torch.Tensor) or candidate.shape != b.shape or candidate.dtype != b.dtype or not torch.isfinite(candidate).all():
                     raise ValueError("candidate must preserve native factor shape and dtype")
-                old = b.detach().to("cpu", copy=True)
+                # Snapshot candidate as well: a caller must not alias a model
+                # tensor whose contents change during another edit.
+                pending.append((b, b.detach().to("cpu", copy=True), candidate.detach().to("cpu", copy=True)))
             try:
-                if b is not None:
+                for b, _, candidate in pending:
                     b.copy_(candidate)
-                # No family assumptions about tensor layout, text encoders or output.
                 prediction = self.driver.predict(self.model, _tree(case.state, self.device),
                                                  _tree(case.conditioning, "cpu"))
                 if not isinstance(prediction, torch.Tensor) or prediction.shape != case.target.shape or not torch.isfinite(prediction).all():
                     raise ValueError("invalid family prediction")
                 return prediction.detach().to("cpu", copy=True)
             finally:
-                if b is not None:
+                for b, old, _ in pending:
                     b.copy_(old)
 
     @torch.no_grad()
