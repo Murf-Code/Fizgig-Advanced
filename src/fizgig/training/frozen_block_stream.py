@@ -50,6 +50,9 @@ class FrozenBlockStream:
         self.device = torch.device(device)
         self.supports_backward = supports_backward
         self.forward_only = not supports_backward
+        # Forward-only diagnostic counters: logical base-weight materializations.
+        # CPU tests exercise the same copies but do not measure PCIe traffic.
+        self.forward_transfers = {"blocks": 0, "copies": 0, "bytes": 0}
         blocks = list(blocks)
         if not 0 < int(count) <= len(blocks) - 2:
             raise ValueError(f"Blocks Swap must be 1..{len(blocks)-2}")
@@ -102,6 +105,10 @@ class FrozenBlockStream:
                 weights["block." + (name + "." if name else "") + "weight"] = w.detach().to(self.device, copy=True)
             if len(weights) != len(wanted):
                 raise RuntimeError("Frozen stream block layout changed")
+            if self.forward_only and not torch.is_grad_enabled():
+                self.forward_transfers["blocks"] += 1
+                self.forward_transfers["copies"] += len(weights)
+                self.forward_transfers["bytes"] += sum(w.numel() * w.element_size() for w in weights.values())
             return functional_call(proxy, weights, args, kwargs, tie_weights=False, strict=False)
 
         def forward(*args, **kwargs):
