@@ -102,8 +102,10 @@ def qualify(config,emit=print):
     output.mkdir(parents=True,exist_ok=True)
     checkpoint=output/"latent-forge-resume.safetensors"
     export=output/"latent-forge-adapter.safetensors"
-    if not c["resume"] and (checkpoint.exists() or export.exists()):
-        raise FileExistsError("choose an empty output folder or explicit resume")
+    if checkpoint.exists() or export.exists() or (output/"qualification.json").exists():
+        if not c["resume"] or Path(c["resume"]).resolve()!=checkpoint.resolve() or not checkpoint.is_file():
+            raise FileExistsError("choose a new output folder or resume this folder's own checkpoint")
+    emit("Hashing model files for strict checkpoint identity.")
     identity=_identity(c)
     driver=get("krea2").load_driver()
     emit("Loading actual Krea 2 base; close other GPU workloads. Allocator cap is not a WDDM spill guarantee.")
@@ -143,14 +145,25 @@ def qualify(config,emit=print):
                     copier=type(off.copier).__name__,streamed_blocks=off.S,ring_slots=off.B,
                     load_peak_allocated=torch.cuda.max_memory_allocated(device),
                     load_peak_reserved=torch.cuda.max_memory_reserved(device),allocator_limit=limit)
+        def publish(status):
+            report["status"]=status
+            tmp=output/"qualification.json.tmp"
+            tmp.write_text(json.dumps(report,indent=2,sort_keys=True),encoding="utf-8")
+            os.replace(tmp,output/"qualification.json")
+        publish("running")
         for _ in range(c["cycles"]):
+            emit(f"Cycle {session.cycle+1}: checking native prefix parity")
             bank=_bank(b,c,session.cycle)
-            # Exact parity before allowing the analytical cycle.
+            # Check a different B candidate on the retained prefix, not just
+            # a duplicate evaluation of the capture factor.
             ordinary=group.predictor(b)(session.factor,bank[0])
+            edited=session.factor.clone()
+            edited[-group.sizes[-1]:]+=.03125
+            expected=group.predictor(b)(edited,bank[0])
             with group.prefix_predictor(b,max_cache_bytes=cfg.max_cache_bytes) as p:
                 capture=p(session.factor,bank[0])
-                reused=p(session.factor,bank[0])
-                if not (torch.equal(ordinary,capture) and torch.equal(ordinary,reused) and p.prefix.hits==1):
+                reused=p(edited,bank[0])
+                if not (torch.equal(ordinary,capture) and torch.equal(expected,reused) and p.prefix.hits==1):
                     raise RuntimeError("full-size native prefix parity failed")
             off.fence_epoch_ring()
             torch.cuda.reset_peak_memory_stats(device)
@@ -170,12 +183,10 @@ def qualify(config,emit=print):
                 raise RuntimeError("full-size resume parity failed")
             session=restored
             report["cycles"].append(row)
+            publish("running")
             emit(json.dumps(row,sort_keys=True))
-        report["status"]="completed"
         report["accepted_total"]=session.accepted
-        tmp=output/"qualification.json.tmp"
-        tmp.write_text(json.dumps(report,indent=2,sort_keys=True),encoding="utf-8")
-        os.replace(tmp,output/"qualification.json")
+        publish("completed")
         return report
     finally:
         if isinstance(off,LoRAStreamOffloader):
