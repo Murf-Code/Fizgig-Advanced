@@ -3,7 +3,7 @@
 The solver does not import model families. Drivers implement latent_forge_case
 and their existing predict() method. The bridge uses the shared FamilyLoRA
 module map, not architecture-specific paths. Initial scope: isolated,
-uncompiled, unswapped eval models and standard two-factor linear LoRA.
+uncompiled eval models with explicitly qualified stream protocols and standard two-factor linear LoRA.
 """
 from dataclasses import dataclass, field
 import copy
@@ -74,8 +74,9 @@ class FamilyBackend:
             raise ValueError("driver options changed during Latent Forge session")
         if any(m.training for m in self.model.modules()):
             raise ValueError("Latent Forge requires an isolated eval model")
-        if getattr(self.driver, "global_replay", False) or getattr(self.model, "blocks_to_swap", 0) or getattr(self.model, "offloader", None) is not None or getattr(self.model, "_frozen_block_stream", None) is not None:
-            raise ValueError("initial Latent Forge backend requires unswapped Standard forward")
+        if getattr(self.driver, "global_replay", False):
+            raise ValueError("Latent Forge requires Standard forward, not Global Replay")
+        self.driver.latent_forge_validate_stream(self.model, self.device)
         if any(getattr(m, "_handles_checkpointing", False) or getattr(m, "_refined_compiled_math", None) is not None
                or hasattr(m, "_orig_mod") for m in self.model.modules()):
             raise ValueError("compiled model is not qualified")
@@ -185,7 +186,7 @@ class FamilyBackend:
                 for b, _, candidate in pending:
                     b.copy_(candidate)
                 if _prefix is None:
-                    prediction = self.driver.predict(self.model, _tree(case.state, self.device),
+                    prediction = self.driver.latent_forge_predict(self.model, _tree(case.state, self.device),
                                                      _tree(case.conditioning, "cpu"))
                 else:
                     prediction = _prefix._forward(case, edits)
