@@ -1,7 +1,7 @@
 """Bounded, cycle-local family prefix reuse; no persistent model cache."""
 import torch
 
-from .family_backend import _tree
+from .family_backend import _tree, factor_address
 
 
 def _stamp(value):
@@ -31,12 +31,17 @@ class PrefixPredictor:
             raise ValueError("unique nonempty prefix edit names required")
         modules = list(backend.model.named_modules(remove_duplicate=False))
         params = list(backend.model.named_parameters(remove_duplicate=False))
+        paths = []
+        seen = set()
         for name in self.names:
+            path, _ = factor_address(name)
             b,_ = backend._factor(name)
-            wrapped = backend.network.wrapped[name]
-            if [n for n,m in modules if m is wrapped] != [name] or sum(p is b for _,p in params)!=1:
+            wrapped = backend.network.wrapped[path]
+            if [n for n,m in modules if m is wrapped] != [path] or sum(p is b for _,p in params)!=1 or id(b) in seen:
                 raise ValueError("prefix edit path is aliased or not canonical")
-        self.boundary = backend.driver.latent_forge_prefix_boundary(backend.model,self.names)
+            seen.add(id(b))
+            paths.append(path)
+        self.boundary = backend.driver.latent_forge_prefix_boundary(backend.model,tuple(dict.fromkeys(paths)))
         self.max_cache_bytes = max_cache_bytes
         self.validation_source_major = bool(validation_source_major and self.boundary is not None and max_cache_bytes > 0)
         self.cache = self.case = self.stamp = None
