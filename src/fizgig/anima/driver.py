@@ -318,9 +318,23 @@ class AnimaDriver(FrozenBlockStreamDriver, FamilyDriver):
         per = picture_losses((pred - (noise - x0)).pow(2).mean(dim=1).flatten(1), mw)
         return per.mean(), {"t": float(t.mean()), "per": per, "ts": [float(v) for v in t]}
 
+    def latent_forge_validate_stream(self, dit, device):
+        from fizgig.training.frozen_block_stream import FrozenBlockStream
+        from fizgig.families.lora import LoRAFactor
+        stream = getattr(dit, "_frozen_block_stream", None)
+        if stream is None:
+            return super().latent_forge_validate_stream(dit, device)
+        if (type(stream) is not FrozenBlockStream or stream.model is not dit
+                or stream.device != torch.device(device)
+                or not stream.forward_only or stream.supports_backward
+                or getattr(dit, "offloader", None) is not None
+                or getattr(dit, "blocks_to_swap", 0) != stream.count):
+            raise ValueError("Latent Forge requires an exclusive forward-only frozen block stream")
+        if any(m.weight is None or m.weight.requires_grad or m.weight.device.type != "cpu"
+               or isinstance(m, LoRAFactor) for m in stream.modules):
+            raise ValueError("Latent Forge requires immutable CPU base masters, never streamed LoRA factors")
+
     def latent_forge_prefix_boundary(self, dit, names):
-        if getattr(dit, "_frozen_block_stream", None) is not None:
-            return None
         indices = []
         for name in names:
             parts = name.split(".")
