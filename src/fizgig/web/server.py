@@ -2546,6 +2546,9 @@ def _run_stages(stages, out_dir):
             if str((_run.get("progress") or {}).get("note") or "").startswith("Caching"):
                 _run["progress"] = None          # the last stage's cache count isn't this stage's
         append_log(f"\n▶ {stage.name}\n")
+        stage_started = time.monotonic()
+        if stage.name == "Training":
+            append_log("[training] Initializing trainer (starting Python and loading dependencies)...\n")
         try:
             with _lock:
                 # Atomically claim the next stage and its subprocess. Stop must
@@ -2653,6 +2656,7 @@ def _run_stages(stages, out_dir):
         if stage.name == "Training":
             _consume_resumed_pause(out_dir)
         if "cach" in stage.name.lower():
+            append_log(f"[cache] {stage.name} process finished ({time.monotonic() - stage_started:.2f}s)\n")
             push_notifications.emit("cache", _run.get("lora"))
     paused = ((os.path.exists(os.path.join(out_dir, ".pause_requested")) or _run["pause"])
               and _run.get("family") != refmod.KEY                   # a RefMod finishes in one go

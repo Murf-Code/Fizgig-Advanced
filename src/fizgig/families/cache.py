@@ -19,6 +19,8 @@ import hashlib
 import logging
 import os
 import sys
+import time
+from contextlib import contextmanager
 
 import torch
 
@@ -45,6 +47,14 @@ def release_between_pictures():
         torch.cuda.empty_cache()
 logging.basicConfig(level=logging.INFO)
 FORMAT_VERSION = "1.0.0"
+
+
+@contextmanager
+def _cache_phase(label):
+    start = time.monotonic()
+    logger.info("[cache] %s...", label)
+    yield
+    logger.info("[cache] %s complete (%.2fs)", label, time.monotonic() - start)
 
 
 def _clean(t, what, key, *, strict=False):
@@ -230,7 +240,9 @@ def _encode_text_with_references(args, datasets, driver, te, desc):
                 c = driver.encode_text_with_references(te(), [it.caption], [it.control_content])[0]
                 logger.info(f"text cache: {it.item_key} with {len(it.control_content)} before-image(s) at {refs}")
                 save_cond(desc, it, c, refs, enc)
-    post_process(datasets, files, paths, args.keep_cache)
+    with _cache_phase("Finalizing text cache files"):
+        with _cache_phase("Finalizing text cache files"):
+            post_process(datasets, files, paths, args.keep_cache)
 
 
 def _encode_tag_variants(args, datasets, driver, te, desc):
@@ -240,9 +252,10 @@ def _encode_tag_variants(args, datasets, driver, te, desc):
     if not any(settings_of(ds) for ds in datasets):
         return
     workers = args.num_workers if args.num_workers is not None else max(1, os.cpu_count() - 1)
-    build_for_datasets(datasets, lambda caps: driver.encode_text(te(), caps), arch=desc.arch_id, num_workers=workers,
-                       batch=min(int(args.batch_size or 8), 64), clean=lambda v, k: _clean(v, k, "caption variant", strict=desc.arch_id == "krea2drv"),
-                       compact=getattr(desc, "text_cache_trim", False))
+    with _cache_phase("Preparing caption variants"):
+        build_for_datasets(datasets, lambda caps: driver.encode_text(te(), caps), arch=desc.arch_id, num_workers=workers,
+                           batch=min(int(args.batch_size or 8), 64), clean=lambda v, k: _clean(v, k, "caption variant", strict=desc.arch_id == "krea2drv"),
+                           compact=getattr(desc, "text_cache_trim", False))
 
 
 def main():
@@ -292,6 +305,7 @@ def main():
                                 f"up to {limit} (photo.png, then photo_1.png, photo_2.png ...)"))
 
     aux = dict(a.split("=", 1) for a in args.aux if "=" in a)
+    _cache_started = time.monotonic()
     _stage(args, desc, driver, datasets, device, aux, pairs)
     if args.holdout_cache:
         # the validation hold-out's pictures (training/holdout.py): left out above, cached here on their own - plain
@@ -306,6 +320,8 @@ def main():
             for ds in held:
                 os.makedirs(ds.cache_directory, exist_ok=True)
             _stage(args, desc, driver, held, device, aux, pairs, variants=False)
+    logger.info("[cache] %s caching complete (%.2fs); shutting down cache process",
+                args.stage, time.monotonic() - _cache_started)
 
 
 def _stage(args, desc, driver, datasets, device, aux, pairs, variants=True):
@@ -362,7 +378,9 @@ def _stage(args, desc, driver, datasets, device, aux, pairs, variants=True):
         if pairs and not args.slider:
             te = _Lazy(lambda: driver.load_reference_text_encoder(args.model, device))
             _encode_text_with_references(args, datasets, driver, te, desc)
-            te.unload(driver.unload_text_encoder)
+            if te.loaded:
+                with _cache_phase("Releasing text encoder"):
+                    te.unload(driver.unload_text_encoder)
             return
         if args.batch_size is None:
             args.batch_size = 8
@@ -383,13 +401,16 @@ def _stage(args, desc, driver, datasets, device, aux, pairs, variants=True):
         if pilot is not None:
             workers=args.num_workers if args.num_workers is not None else 1
             items=(it for b in datasets[0].retrieve_text_encoder_output_cache_batches(workers) for it in b)
-            n=pilot.build(items,lambda caps: driver.encode_text(te(),caps),
-                          compact=getattr(desc,"text_cache_trim",False),
-                          clean=lambda v,k: _clean(v,k,"planned caption variant",strict=True))
+            with _cache_phase("Preparing planned caption variants"):
+                n=pilot.build(items,lambda caps: driver.encode_text(te(),caps),
+                              compact=getattr(desc,"text_cache_trim",False),
+                              clean=lambda v,k: _clean(v,k,"planned caption variant",strict=True))
             logger.info(f"[TCR] encoded {n} new planned variants")
         elif variants:
             _encode_tag_variants(args, datasets, driver, te, desc)
-        te.unload(driver.unload_text_encoder)
+        if te.loaded:
+            with _cache_phase("Releasing text encoder"):
+                te.unload(driver.unload_text_encoder)
 
 
 class _Lazy:
