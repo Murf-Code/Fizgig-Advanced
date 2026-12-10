@@ -207,3 +207,37 @@ console.log("Form retry coalescing, earlier deadline and stale generation passed
   assert.equal(nodes.get("streamPin").checked,true);assert.equal(nodes.get("streamPin").disabled,false);
   console.log("Training memory consolidates pinning, preserves defaults, saves once and survives redraw or failure.");
 })().catch(e=>{console.error(e);process.exitCode=1;});
+
+
+(async()=>{
+  // The calibration shortcut must be immediately beside Start and share one launch.
+  const html=fs.readFileSync("src/fizgig/web/static/index.html","utf8");
+  assert.match(html,/id="btnStart"[^>]*>Start Training<\/button>\s*<button[^>]*id="btnCalibrationStart"[^>]*>Start Test Queue<\/button>/);
+  assert.match(src,/\$\(id\)\?\.addEventListener\("click", startVramCalibration\)/);
+  const state={run:{web_queue:{items:[]}}}, nodes=Object.fromEntries(
+    ["vramCalibrationStart","btnCalibrationStart","btnStart","vramCalibrationStatus"].map(id=>[id,{}]));
+  const requests=[],notices=[],problems=[];
+  let polls=0;
+  const launch=new Function("S","$","api","trainingActionNotice","showProblems","pollRun","renderWebQueue",
+    cut("async function startVramCalibration()", "// the web UI's own queue: reorder")+ "return startVramCalibration;")(
+    state,id=>nodes[id],(path,body)=>new Promise((resolve,reject)=>requests.push({path,body,resolve,reject})),
+    (...args)=>notices.push(args),(...args)=>problems.push(args),async()=>{polls++;},()=>{for(const id of ["vramCalibrationStart","btnCalibrationStart"])nodes[id].disabled=state.starting;});
+  const first=launch();await launch();
+  assert.equal(requests.length,1);
+  assert.equal(requests[0].path,"/api/calibration/start");
+  assert.deepEqual(requests[0].body,{});
+  assert.ok(nodes.vramCalibrationStart.disabled && nodes.btnCalibrationStart.disabled && nodes.btnStart.disabled);
+  requests[0].resolve({ok:true,total:41,estimate:{low_minutes:10,high_minutes:20},log:"final.log"});
+  await first;
+  assert.equal(polls,1);
+  assert.equal(state.starting,false);
+  assert.equal(state.trainingLeafAwaitStart,true);
+  assert.match(nodes.vramCalibrationStatus.textContent,/41 one-epoch runs.*final.log/);
+  assert.match(problems.at(-1)[1],/41 one-epoch runs/);
+  const second=launch();requests[1].reject(new Error("Finish or clear the normal queue first."));await second;
+  assert.equal(state.starting,false);
+  assert.equal(nodes.btnCalibrationStart.disabled,false);
+  assert.deepEqual(problems.at(-1)[0],["Finish or clear the normal queue first."]);
+  assert.equal(notices.at(-1)[1],"error");
+  console.log("Calibration shortcut placement, single-flight launch, success and visible errors passed.");
+})().catch(e=>{console.error(e);process.exitCode=1;});
