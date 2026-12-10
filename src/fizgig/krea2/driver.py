@@ -229,7 +229,7 @@ class Krea2Driver(FamilyDriver):
             h, m = h[None], m[None]
         return gather_valid_text(h.to(device=device, dtype=DTYPE), m.to(device).bool())
 
-    def _forward(self, dit, noised, t, cond, *, keep=None, gathered=None):
+    def _forward(self, dit, noised, t, cond, *, keep=None, gathered=None, tread_route=None):
         """The DiT's velocity for a noised latent (B, 16, h, w) at t (B,), image tokens only."""
         from fizgig.krea2.sampling import prepare
         from fizgig.families.thinning import gather_tokens
@@ -242,7 +242,8 @@ class Krea2Driver(FamilyDriver):
             pos = torch.cat((gather_tokens(pos[:, :n], keep), pos[:, n:]), dim=1)
             mask = torch.cat((gather_tokens(mask[:, :n], keep), mask[:, n:]), dim=1)
         with torch.autocast(device_type=device.type, dtype=DTYPE):
-            return dit(img=img, context=txt, t=t.to(DTYPE), pos=pos, mask=mask)
+            extra = {"tread_route": tread_route} if tread_route is not None else {}
+            return dit(img=img, context=txt, t=t.to(DTYPE), pos=pos, mask=mask, **extra)
 
     @property
     def global_replay(self):
@@ -759,7 +760,7 @@ class Krea2Driver(FamilyDriver):
             self._pending_block_local = None
 
     def loss_at(self, dit, latents, noise, t, cond, *, diff_ref=None, diff_weight=0.0, loss_mask=None, prior=None,
-                per=False, keep=None, gathered=None):
+                per=False, keep=None, gathered=None, tread_route=None):
         """The training loss for a given latent, noise and t - the original compute_loss's arithmetic, in the same
         dtype order. training_loss draws noise and t; tests call this directly to compare with the original. per:
         each picture's own loss, (B,) (training_loss_batch)."""
@@ -777,6 +778,10 @@ class Krea2Driver(FamilyDriver):
                 raise ValueError("Krea 2 background thinning needs masked, unpaired images.")
             target = gather_tokens(target, keep)
         extra = {"keep": keep, "gathered": gathered} if keep is not None or gathered is not None else {}
+        if tread_route is not None:
+            if self.global_replay or keep is not None or prior is not None or diff_ref is not None or diff_weight:
+                raise ValueError("initial TREAD loss probe requires Standard without thinning, prior or paired loss")
+            extra["tread_route"] = tread_route
         base = prior_base(prior, loss_mask, lambda: self._forward(dit, noised, t, cond, **extra))
         pred = self._forward(dit, noised, t, cond, **extra)
         w = None
