@@ -52,19 +52,15 @@ def _model(seed):
     return backend,name,2,cond
 
 
-def _train_control(b,name,base,bank,kind,budget):
+def _train_control(b,name,base,bank,kind,budget,gate_reserve):
     factor=b.network.wrapped[name].adapters[b.adapter_name][1].weight
     saved=factor.detach().clone()
     opt=MuonME([factor],lr=.03,weight_decay=0.) if kind=="muon_me" else torch.optim.AdamW([factor],lr=.03,weight_decay=0.)
-    # Use exactly the same four discovery sources, cycling in fixed order.
-    # Estimate cost of 36 gate calls from six actual probe forwards, count
-    # probes and optimizer setup in wall time. Report actual elapsed rather
-    # than asserting exact timing equality on a shared CI host.
-    started=time.perf_counter()
-    for c in bank[12:18]:
-        b.predict(c,target_name=name,candidate=base)
-    probe=time.perf_counter()-started
-    available=max(0.,budget-7*probe)
+    # Use exactly the same four discovery sources. Reserve the actual
+    # cached validation duration observed in the paired analytical arm.
+    # Full-forward probe timing would grossly overestimate validation cost
+    # on a 28-block late edit and starve the conventional optimizer.
+    available=max(0.,budget-gate_reserve)
     train_start=time.perf_counter()
     candidates=[]
     steps=0
@@ -120,14 +116,14 @@ def test_28_block_matched_time(seed):
                 counts[i]+=1
             return observe
         handles=[m.register_forward_hook(hook(i)) for i,m in enumerate(b.model.blocks)]
-        budget=None
+        budget=gate_reserve=None
         try:
             for method in ("random_uncached","random_cached","activation_cached","muon_me","adamw"):
                 counts[:]=[0]*28
                 start=time.perf_counter()
                 hits=steps=0
                 if method in ("muon_me","adamw"):
-                    result,steps=_train_control(b,name,base,bank,method,budget)
+                    result,steps=_train_control(b,name,base,bank,method,budget,gate_reserve)
                 else:
                     ds=(activation_directions(b,name,base,bank[:4],count=8) if method=="activation_cached"
                         else random_factor_directions(base,count=8,seed=seed+82))
@@ -138,8 +134,21 @@ def test_28_block_matched_time(seed):
                         uncached_counts=list(counts)
                     else:
                         with b.prefix_predictor(name) as p:
-                            result=solve_cycle(base,ds,bank[:4],bank[12:18],bank[18:24],p,**kwargs)
+                            validation_started=[]
+                            selection_ids={c.source_id for c in bank[12:18]}
+                            def measured_predict(factor,case):
+                                if not validation_started and case.source_id in selection_ids:
+                                    validation_started.append(time.perf_counter())
+                                return p(factor,case)
+                            measured_predict.validation_source_major=p.validation_source_major
+                            result=solve_cycle(base,ds,bank[:4],bank[12:18],bank[18:24],measured_predict,**kwargs)
                             hits=p.hits
+                            if method=="random_cached":
+                                gate_reserve=time.perf_counter()-validation_started[0]
+                                # If selection rejects, reserve additional
+                                # confirmation work for a control that passes.
+                                if result.confirmation is None:
+                                    gate_reserve*=1.5
                         if method=="random_cached":
                             assert torch.equal(result.factor,uncached.factor)
                             assert result.selection==uncached.selection and result.confirmation==uncached.confirmation
@@ -157,7 +166,8 @@ def test_28_block_matched_time(seed):
                 print("LATENT_FORGE_28BLOCK "+json.dumps(dict(seed=seed,method=method,
                     accepted=result.accepted,initial=initial,loss=loss,broad_initial=broad_initial,
                     broad_loss=wide,seconds=elapsed,wall_target=budget if method in ("muon_me","adamw") else None,
-                    steps=steps,block_calls=block_calls,cache_hits=hits),sort_keys=True))
+                    steps=steps,block_calls=block_calls,cache_hits=hits,
+                    validation_reserve=gate_reserve if method in ("muon_me","adamw") else None),sort_keys=True))
         finally:
             for h in handles:h.remove()
     finally:
