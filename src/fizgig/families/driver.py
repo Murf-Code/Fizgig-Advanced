@@ -323,6 +323,16 @@ class FamilyDriver:
         return None
 
     # ---- Latent Forge research interface --------------------------------------------------------
+    def latent_forge_validate_stream(self, dit, device):
+        """Reject unknown stream layouts; families explicitly qualify their own."""
+        if (getattr(dit, "blocks_to_swap", 0) or getattr(dit, "offloader", None) is not None
+                or getattr(dit, "_frozen_block_stream", None) is not None):
+            raise ValueError("Latent Forge streaming is not qualified for this family")
+
+    def latent_forge_predict(self, dit, state, cond):
+        """Native forward with optional family-specific residency protocol."""
+        return self.predict(dit, state, cond)
+
     def latent_forge_prefix_boundary(self, dit, names):
         """Earliest safe resume boundary for all edited modules, or None.
 
