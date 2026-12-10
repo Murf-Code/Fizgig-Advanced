@@ -322,6 +322,18 @@ class FamilyDriver:
         side-by-side still strip (a clip family lays its clips side by side)."""
         return None
 
+    # ---- Latent Forge research interface --------------------------------------------------------
+    def latent_forge_case(self, dit, latents, generator, *, min_t=0.0, max_t=1.0):
+        """Return (opaque prediction state, exact target, objective ID, loss weight).
+
+        Use the family's actual training draw, dtype order, layout and target.
+        Do not recover flow targets by dividing rounded noisy latents by t.
+        All tensors are CPU when latents are CPU; predict() owns the forward.
+        No masks, paired/reference objectives or training hooks in this first contract.
+        Override explicitly; unsupported families fail closed.
+        """
+        raise NotImplementedError("Latent Forge objective is not implemented for this family")
+
     def noise_latents(self, latents, generator, *, min_t: float = 0.0, max_t: float = 1.0) -> dict:
         """A noised training input for latents (1, C, h, w), drawn by the family's own timestep rule. Opaque to
         the caller; handed back to predict()."""
