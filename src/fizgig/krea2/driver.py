@@ -878,6 +878,17 @@ class Krea2Driver(FamilyDriver):
             per = self.loss_at(dit, latents, torch.cat(noises), t, cond, loss_mask=loss_mask, per=True, **extra)
         return per.mean(), {"t": float(t.mean()), "per": per, "ts": [float(v) for v in t]}
 
+    def latent_forge_readout_rows(self, dit, name, features, output, prediction):
+        if name != "last.linear":
+            raise ValueError("Krea 2 direct readout requires last.linear")
+        if prediction.ndim != 3 or output.ndim != 3 or features.ndim != 3:
+            raise ValueError("unexpected Krea 2 readout layout")
+        n = prediction.shape[1]
+        if output.shape[0] != prediction.shape[0] or output.shape[1] < n or features.shape[:2] != output.shape[:2]:
+            raise ValueError("unaligned Krea 2 readout rows")
+        # Model.forward returns only the image prefix, never text/padding.
+        return features[:, :n], output[:, :n]
+
     def latent_forge_case(self, dit, latents, generator, *, min_t=0.0, max_t=1.0):
         from fizgig.krea2.sampling import patchify_block
         patch = dit.config.patch
