@@ -251,11 +251,12 @@ class FamilyBackend:
         return lambda factor, case: self.predict(case, target_name=name, candidate=factor)
 
 
-    def prefix_predictor(self, name, *, max_cache_bytes=64*1024*1024):
+    def prefix_predictor(self, name, *, max_cache_bytes=64*1024*1024, validation_source_major=True):
         """A one-case cache for one target, owned by a single correction cycle.
 
         No persistent cache across cycles. Unsupported families use ordinary
         native forwards. The caller must close the predictor after use.
         """
         from .prefix import PrefixPredictor
-        return PrefixPredictor(self, (name,), max_cache_bytes=max_cache_bytes)
+        return PrefixPredictor(self, (name,), max_cache_bytes=max_cache_bytes,
+                               validation_source_major=validation_source_major)
