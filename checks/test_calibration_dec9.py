@@ -64,3 +64,15 @@ def test_scope_and_anima_two_points():
     assert a(anima,.495616)["allocator_train"] == pytest.approx(3.470703125)
     assert a({**anima,"network_dim":32},.984064)["allocator_train"] == 4.59375
     assert a(anima,.984064) is None
+
+
+def test_pressure_warning_without_validation():
+    from fizgig.training.slow_step import AllocatorPressureWatch
+    w = AllocatorPressureWatch(11.99,4,26,26)
+    assert w.observe(9.36,8.0,17.5) is None
+    assert w.observe(14.375,12.0096,657.47) is None
+    assert w.observe(9.36,8.0,17.5) is None
+    assert w.observe(14.375,12.0096,657.47) is None
+    msg = w.observe(14.375,12.0096,657.47)
+    assert "Possible system RAM spill" in msg and "reduce batch size" in msg
+    assert w.observe(14.375,12.0096,657.47) is None
