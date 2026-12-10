@@ -264,24 +264,23 @@ def enforce_launch_assessment(plan, *, qualification=False, require_auto_budget=
     Qualification is explicitly allowed to collect missing peak evidence.
     Launch callers may opt into advisory estimates for resolved configurations.
     A modeled phase peak or unknown budget is not a proven capacity failure.
-    Incompatible settings, unresolved layouts and known storage shortfalls
-    remain hard errors. The default preserves the strict assessment API.
+    In advisory launch mode even storage estimates are warnings. Incompatible
+    settings and unresolved layouts remain hard errors. Strict assessment remains available.
     """
     if plan.get("eligibility_reason"):
         raise RuntimeError("Memory preflight: " + plan["eligibility_reason"])
     if plan.get("optimizer_unqualified"):
         raise RuntimeError("Memory preflight: Refined INT4 optimizer has no supported LoRA memory model")
-    if plan.get("gpu_storage_fit") is False:
-        raise RuntimeError("Memory preflight: " + plan["reason"])
-    if plan.get("host_storage_fit") is False:
-        raise RuntimeError("Memory preflight: " + plan["reason"])
     total, free = plan.get("total_gb"), plan.get("free_gb")
     if advisory_estimates:
         if not plan.get("precision") or plan.get("precision") == "auto" or type(plan.get("swap")) is not int or plan["swap"] < 0:
             raise RuntimeError("Memory preflight: compatible precision/block swap could not be resolved")
-        if plan.get("fits"):
+        if (plan.get("fits") and plan.get("gpu_storage_fit") is not False
+                and plan.get("host_storage_fit") is not False and plan.get("host_fit") is not False):
             return "estimated_fit"
         return "estimate_warning"
+    if plan.get("gpu_storage_fit") is False or plan.get("host_storage_fit") is False:
+        raise RuntimeError("Memory preflight: " + plan["reason"])
     if plan.get("host_fit") is False:
         raise RuntimeError("Memory preflight: " + plan["reason"])
     manual = (manual_vram and not require_auto_budget and not plan.get("auto_no_fit")

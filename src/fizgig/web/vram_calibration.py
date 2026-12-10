@@ -25,23 +25,8 @@ def is_stress(values):
     return bool(_case_id(values) and str(values.get("DATASET_MEGAPIXELS")) == "1.5")
 
 
-def stress_plan_issue(plan, free_bytes, reserved_bytes):
-    """A deliberately strict admission check for the optional stress case only."""
-    if not plan or not plan.get("fits"):
-        return "No verified estimated fit: " + str((plan or {}).get("reason") or "plan unavailable")
-    peak = plan.get("peak_gb")
-    if peak is None or not math.isfinite(float(peak)) or float(peak) < 0:
-        return "Estimated peak unavailable"
-    # Reserved bytes are already charged to the current process; free +
-    # reserved is an upper bound on its available allocator budget.
-    budget = (free_bytes + reserved_bytes) / GIB - STRESS_RESERVE_GIB
-    if free_bytes < STRESS_RESERVE_GIB*GIB or peak > budget:
-        return f"Estimated peak {peak:.2f} GiB exceeds guarded budget {budget:.2f} GiB"
-    return None
-
-
 def stress_pressure_reason(used, total, shared=None, baseline_shared=None):
-    """Sampled dedicated pressure, not shared memory alone, triggers abort."""
+    """Sampled dedicated pressure produces an advisory warning only."""
     if not total or used is None:
         return None
     free = max(0,total-used)/GIB

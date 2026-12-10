@@ -89,13 +89,9 @@ def test_queue_skips_benchmark_start_failure_but_holds_normal_queue(tmp_path, mo
     assert queue.status()["held"] and len(queue.status()["items"])==1
 
 
-def test_stress_guard_requires_fit_and_extra_headroom():
+def test_stress_pressure_is_reported_without_admission_guard():
     g=cal.GIB
-    assert cal.stress_plan_issue({"fits":True,"peak_gb":9.5},10*g,1*g) is None
-    assert cal.stress_plan_issue({"fits":True,"peak_gb":10.1},10*g,1*g)
-    assert cal.stress_plan_issue({"fits":False,"reason":"estimated shortage"},10*g,0)
-    assert cal.stress_plan_issue({"fits":True,"peak_gb":None},10*g,0)
-    assert cal.stress_plan_issue({"fits":True,"peak_gb":1},int(.4*g),3*g)
+    assert not hasattr(cal, "stress_plan_issue")
     assert cal.stress_pressure_reason(11*g,12*g) is None
     assert cal.stress_pressure_reason(int(11.6*g),12*g)
     assert cal.stress_pressure_reason(int(11.3*g),12*g,2*g,1*g)
@@ -115,3 +111,15 @@ def test_first_case_samples_and_prioritizes_krea2(tmp_path, monkeypatch):
     assert sum(bool(c["values"]["SAMPLE_AT_FIRST"]) for c in cases) == 1
     cases,_=cal.begin([other])
     assert cases[0]["values"]["SAMPLE_AT_FIRST"] and not cases[1]["values"]["SAMPLE_AT_FIRST"]
+
+
+def test_stress_calibration_does_not_cap_or_terminate_training():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    trainer = (root / "src/fizgig/families/train.py").read_text(encoding="utf-8")
+    server = (root / "src/fizgig/web/server.py").read_text(encoding="utf-8")
+    assert "FIZGIG_VRAM_STRESS_GUARD" not in trainer
+    assert 'env["FIZGIG_VRAM_STRESS_GUARD"] = "1"' not in server
+    block = server.split("# Calibration pressure is diagnostic",1)[1].split("mine = ",1)[0]
+    assert "logger.warning" in block
+    assert ".terminate(" not in block and ".kill(" not in block

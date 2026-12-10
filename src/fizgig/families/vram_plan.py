@@ -1155,8 +1155,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     estimate_launch_allowed = bool(desc.key in ("krea2", "vimoo") and p not in ("auto", None, "")
         and type(n) is int and n >= 0 and not eligibility_reason
         and not (p == "refined_int4" and not packed_optimizer_supported(opt))
-        and not (p == "refined_int4" and (estimated is None or not exact))
-        and gpu_storage_fit is not False and host_storage_fit is not False)
+        and not (p == "refined_int4" and (estimated is None or not exact)))
     over_budget = ((total is not None and free_gb is not None and total > free_gb)
                    or host_fit is False or gpu_storage_fit is False)
     optimizer_inventory = (optimizer_components(desc, shapes, rank, opt, optimizer_args=args, exact=exact)

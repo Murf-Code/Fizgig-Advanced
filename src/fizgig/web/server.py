@@ -262,20 +262,15 @@ def _poll_stats_loop():
                 peaks = _run.setdefault("calibration_phase_peaks",{}).setdefault(phase,{})
                 peaks["device_used"] = max(peaks.get("device_used",0),vu)
                 peaks["system_ram_used"] = max(peaks.get("system_ram_used",0),ru)
-            # Independent whole-device check also covers the cache stages and
-            # memory not managed by PyTorch. A guard failure is a failed case,
-            # not a user Stop that would hold the whole calibration queue.
+            # Calibration pressure is diagnostic, not a reason to terminate.
             proc = _run.get("proc")
             if (_run["state"] == "running" and _run.get("calibration_stress") and proc is not None
-                    and proc.poll() is None and not _run.get("calibration_guard_reason")):
+                    and proc.poll() is None and not _run.get("calibration_pressure_warning")):
                 reason = vcal.stress_pressure_reason(vu,vt,_stats.get("shared_gpu_bytes"),
                     (_run.get("calibration_baseline") or {}).get("shared_gpu_bytes"))
                 if reason:
-                    _run["calibration_guard_reason"] = reason
-                    try:
-                        proc.terminate()
-                    except OSError:
-                        logger.exception("Could not terminate guarded calibration process")
+                    _run["calibration_pressure_warning"] = reason
+                    logger.warning("[calibration] %s; continuing with requested settings", reason)
             mine = {"running": _run["proc"] is not None and _run["proc"].poll() is None, "state": _run["state"],
                     "lora": _run["lora"], "output_dir": _run["output_dir"]}
         time.sleep(1.0)
@@ -2481,8 +2476,6 @@ def _popen(cmd, *, run_id=None):
     env.pop("FIZGIG_VRAM_STRESS_GUARD",None)
     if vcal.is_case(_run.get("values")):
         env["FIZGIG_VRAM_CALIBRATION"] = "1"
-        if vcal.is_stress(_run.get("values")):
-            env["FIZGIG_VRAM_STRESS_GUARD"] = "1"
     if run_id is not None:
         env["FIZGIG_RUN_ID"] = str(run_id)
     kw = {}

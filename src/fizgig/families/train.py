@@ -2647,38 +2647,6 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 "optimizer_components","storage_components","training_reference_gib","preview_reference_gib")}
                 if planned is not None else None)},default=str))
 
-    # The optional calibration stress case must not deliberately run into
-    # paging. Never impose this admission/allocator policy on normal training.
-    stress_guard = os.environ.get("FIZGIG_VRAM_STRESS_GUARD") == "1"
-    if stress_guard:
-        from fizgig.web.vram_calibration import STRESS_RESERVE_GIB, stress_plan_issue, stress_pressure_reason
-        if not torch.cuda.is_available():
-            raise RuntimeError("[calibration guard] CUDA memory telemetry unavailable")
-        free_bytes, total_bytes = torch.cuda.mem_get_info(device)
-        reserved_bytes = torch.cuda.memory_reserved(device)
-        issue = stress_plan_issue(planned, free_bytes, reserved_bytes)
-        if issue:
-            logger.info("[calibration-json] %s", json.dumps({"event":"stress_guard","status":"not_admitted",
-                "reason":issue,"free_bytes":free_bytes,"reserved_bytes":reserved_bytes}))
-            raise RuntimeError("[calibration guard] " + issue)
-        limit = min(total_bytes, free_bytes + reserved_bytes - int(STRESS_RESERVE_GIB*2**30))
-        if limit <= reserved_bytes:
-            raise RuntimeError("[calibration guard] Insufficient allocator headroom")
-        torch.cuda.set_per_process_memory_fraction(limit/total_bytes, device=device)
-        logger.info("[calibration-json] %s", json.dumps({"event":"stress_guard","status":"admitted",
-            "allocator_limit_bytes":limit,"reserve_gib":STRESS_RESERVE_GIB,"free_bytes":free_bytes}))
-
-    def _stress_check(phase):
-        if not stress_guard:
-            return
-        free_bytes, total_bytes = torch.cuda.mem_get_info(device)
-        issue = stress_pressure_reason(total_bytes-free_bytes, total_bytes)
-        if issue:
-            logger.info("[calibration-json] %s", json.dumps({"event":"stress_guard","status":"aborted",
-                "phase":phase,"reason":issue,"free_bytes":free_bytes,
-                "reserved_peak_gib":torch.cuda.max_memory_reserved(device)/2**30}))
-            raise RuntimeError("[calibration guard] " + issue)
-
     # Bind the actual resolved base after planning, not the requested label.
     if desc.key == "krea2":
         if precision == "refined_int4" and refined_base is None:
@@ -2970,7 +2938,6 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             "reserved_gib":torch.cuda.memory_reserved()/2**30,
             "load_interval_reserved_peak_gib":torch.cuda.max_memory_reserved()/2**30,
             "load_interval_allocated_peak_gib":torch.cuda.max_memory_allocated()/2**30},default=str))
-    _stress_check("model_load")
     if resolved_krea2_base is not None:
         resolved_krea2_base["swap"] = int(swapped)
     if int8_rotated_backward:            # experimental, opt-in (modules/int8_train.py): an INT8 backward too
@@ -3239,7 +3206,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     frozen_files=(context_lora_path, training_adapter), card_gb=quant.card_gb(),
                     megapixels=_vram_mp, pictures=bsz, shapes=[shape for _,shape in actual])
                 if actual_extra > planned["adapter_extra_gb"] + 1e-8:
-                    raise RuntimeError("Auto VRAM plan underestimated the loaded adapter map; choose explicit precision/swap with more headroom and restart.")
+                    say(logger, "[vram] Loaded adapter memory exceeds the estimate; continuing with the requested settings. Monitor VRAM and system RAM.", logging.WARNING)
     if vesper_candidate:
         from fizgig.families.lora import TRAINABLE
         scales = {id(w.adapters[TRAINABLE][0].weight): w.scales[TRAINABLE]
@@ -5348,7 +5315,6 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if _prefix_rng is not None and epoch == start_epoch:
             _batches = _epoch_order.restore_before_next_batch(_batches, len(_prefix), _prefix_rng)
         for i, batch, _only in _batches:
-            _stress_check("before_batch")
             _cur = None
             if _only is None:
                 _bk = _batch_key(batch, i)
@@ -5654,7 +5620,6 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                  lr=f"{_step_rate(raw=True):.2e}",
                                  **({"gn": f"{last_gn[0]:.3g}"} if last_gn[0] is not None else {}), refresh=False)
             progress.update(1)
-            _stress_check("after_batch")
             if stop_now[0]:                    # early stop at a check every N steps
                 break
 
