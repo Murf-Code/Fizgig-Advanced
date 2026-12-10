@@ -3200,7 +3200,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     frozen_files=(context_lora_path, training_adapter), card_gb=quant.card_gb(),
                     megapixels=_vram_mp, pictures=bsz, shapes=[shape for _,shape in actual])
                 if actual_extra > planned["adapter_extra_gb"] + 1e-8:
-                    raise RuntimeError("Auto VRAM plan underestimated the loaded adapter map; choose explicit precision/swap with more headroom and restart.")
+                    say(logger, "[vram] Loaded adapter memory exceeds the estimate; continuing with the requested settings. Monitor VRAM and system RAM.", logging.WARNING)
     if vesper_candidate:
         from fizgig.families.lora import TRAINABLE
         scales = {id(w.adapters[TRAINABLE][0].weight): w.scales[TRAINABLE]
