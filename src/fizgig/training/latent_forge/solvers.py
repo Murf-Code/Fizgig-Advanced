@@ -70,8 +70,8 @@ def subspace_update(response, residual, *, damping=1e-4, radius=1.0):
 
 
 @torch.no_grad()
-def directional_response(predict, base, directions, *, step=1e-3):
-    """Measure central finite differences of actual native-precision predictions.
+def directional_response(predict, base, directions, *, step=1e-3, scheme="central", sign=1):
+    """Measure central or one-sided finite differences of native predictions.
 
     predict(factor) must be deterministic and must not mutate its argument or
     live model state. Native-dtype perturbations may round away: reject those
@@ -80,6 +80,8 @@ def directional_response(predict, base, directions, *, step=1e-3):
     Intended only for bounded research fixtures; not a streaming GPU solver.
     """
     _positive(step, "step")
+    if scheme not in ("central", "one_sided") or sign not in (-1, 1):
+        raise ValueError("invalid difference scheme or sign")
     b = _cpu64(base)
     native = base.detach().cpu().clone()
     baseline = _cpu64(predict(native.clone()))
@@ -88,14 +90,24 @@ def directional_response(predict, base, directions, *, step=1e-3):
         d = _cpu64(direction)
         if d.shape != b.shape or not d.numel() or d.norm() == 0:
             raise ValueError("invalid edit direction")
-        plus = (b + step * d).to(native.dtype)
-        minus = (b - step * d).to(native.dtype)
-        if torch.equal(plus, minus):
-            raise ValueError("perturbation rounded away in native precision")
-        p, m = _cpu64(predict(plus)), _cpu64(predict(minus))
-        if p.shape != baseline.shape or m.shape != baseline.shape:
-            raise ValueError("prediction shape changed")
-        columns.append(((p - m) / (2 * step)).reshape(-1))
+        if scheme == "central":
+            plus = (b + step * d).to(native.dtype)
+            minus = (b - step * d).to(native.dtype)
+            if torch.equal(plus, minus):
+                raise ValueError("perturbation rounded away in native precision")
+            p, m = _cpu64(predict(plus)), _cpu64(predict(minus))
+            if p.shape != baseline.shape or m.shape != baseline.shape:
+                raise ValueError("prediction shape changed")
+            response = (p - m) / (2 * step)
+        else:
+            edited = (b + sign * step * d).to(native.dtype)
+            if torch.equal(edited, native):
+                raise ValueError("perturbation rounded away in native precision")
+            p = _cpu64(predict(edited))
+            if p.shape != baseline.shape:
+                raise ValueError("prediction shape changed")
+            response = (p - baseline) / (sign * step)
+        columns.append(response.reshape(-1))
     if not columns:
         raise ValueError("no edit directions")
     return baseline, torch.stack(columns, dim=1)
@@ -124,10 +136,11 @@ def combine_directions(base, directions, coefficients, *, fraction=1.0):
 
 @torch.no_grad()
 def streaming_subspace_update(predict, base, directions, cases, *, step=1e-3,
-                              damping=1e-4, radius=1., max_response_elements=2_000_000):
+                              damping=1e-4, radius=1., max_response_elements=2_000_000,
+                              scheme="central"):
     """Accumulate weighted J^T J and J^T e one source at a time.
 
-    Same central differences and damped normal equations as the dense solver,
+    Central or alternating-sign one-sided differences and damped normal equations,
     but response memory scales with the largest case, not the entire bank.
     The element budget bounds one dense per-case response (not model memory,
     transient copies, the input bank or direction storage).
@@ -143,7 +156,7 @@ def streaming_subspace_update(predict, base, directions, cases, *, step=1e-3,
         raise MemoryError("per-case response matrix exceeds configured element budget")
     gram = torch.zeros(k, k, dtype=torch.float64)
     cross = torch.zeros(k, dtype=torch.float64)
-    for case in bank:
+    for i, case in enumerate(bank):
         weight = float(getattr(case, "loss_weight", 1.0))
         _positive(weight, "challenge loss weight")
         target = _cpu64(case.target)
@@ -156,7 +169,8 @@ def streaming_subspace_update(predict, base, directions, cases, *, step=1e-3,
                 raise ValueError("prediction and target shapes differ")
             return result
 
-        baseline, j = directional_response(checked, base, ds, step=step)
+        baseline, j = directional_response(checked, base, ds, step=step,
+                                           scheme=scheme, sign=1 if i % 2 == 0 else -1)
         e = (target - baseline).reshape(-1)
         w = weight / e.numel()
         gram.addmm_(j.T, j, alpha=w)
