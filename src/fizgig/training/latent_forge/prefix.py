@@ -22,7 +22,7 @@ class PrefixPredictor:
     lifetime. External model mutation is forbidden by the backend contract.
     Unsupported families or over-budget entries use normal native prediction.
     """
-    def __init__(self, backend, names, *, max_cache_bytes):
+    def __init__(self, backend, names, *, max_cache_bytes, validation_source_major=True):
         if not isinstance(max_cache_bytes,int) or max_cache_bytes < 0:
             raise ValueError("invalid prefix cache byte budget")
         self.backend = backend
@@ -38,6 +38,7 @@ class PrefixPredictor:
                 raise ValueError("prefix edit path is aliased or not canonical")
         self.boundary = backend.driver.latent_forge_prefix_boundary(backend.model,self.names)
         self.max_cache_bytes = max_cache_bytes
+        self.validation_source_major = bool(validation_source_major and self.boundary is not None and max_cache_bytes > 0)
         self.cache = self.case = self.stamp = None
         self.retained_bytes = self.peak_retained_bytes = self.hits = self.captures = self.fallbacks = 0
         self.closed = False
