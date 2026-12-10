@@ -13,6 +13,9 @@ on:
       - 'src/fizgig/web/server.py'
       - 'checks/test_puresoap_release.py'
       - 'checks/test_vram_planner.py'
+      - 'checks/test_calibration_dec9.py'
+      - 'checks/test_came.py'
+      - 'src/fizgig/training/came.py'
       - 'checks/test_vram_inventory_native.py'
       - 'src/fizgig/web/batch_plan.py'
       - '.github/workflows/puresoap-wip.yml'
@@ -32,7 +35,7 @@ jobs:
       - run: |
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -r checks/requirements.txt
-      - run: python -m pytest -q checks/test_puresoap_release.py checks/test_vram_planner.py
+      - run: python -m pytest -q checks/test_puresoap_release.py checks/test_vram_planner.py checks/test_calibration_dec9.py checks/test_came.py
       - run: node --check src/fizgig/web/static/app.js
       - run: pip install bitsandbytes==0.50.2
       - run: python -m pytest -q checks/test_vram_inventory_native.py

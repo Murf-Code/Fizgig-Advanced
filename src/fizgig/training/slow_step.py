@@ -55,3 +55,33 @@ def warmup_line(now_s, start_s):
     if now_s < 0.9 * start_s:
         return f"[warm-up] Still speeding up: {now_s:.2f} s/step now, from {start_s:.1f} s at the start."
     return f"[warm-up] Not faster yet: {now_s:.2f} s/step now, {start_s:.1f} s at the start."
+
+
+class AllocatorPressureWatch:
+    """Observe clean-step allocator pressure even without validation.
+    Allocator reserve is risk evidence, not measured shared GPU memory.
+    Never stop or automatically alter the user's recipe.
+    """
+    def __init__(self, card_gib, batch, blocks_to_swap=0, max_swap=0):
+        self.card = float(card_gib or 0.)
+        self.batch = int(batch)
+        self.swap = int(blocks_to_swap or 0)
+        self.max_swap = int(max_swap or 0)
+        self.consecutive = 0
+        self.told = False
+
+    def observe(self, reserved_gib, allocated_gib, step_s):
+        if self.told or self.card <= 0:
+            return None
+        # Two successive clean steps: avoid diagnosing a transient cache.
+        pressure = (reserved_gib > self.card + .25 and
+                    (allocated_gib >= .9*self.card or step_s >= 60.))
+        self.consecutive = self.consecutive + 1 if pressure else 0
+        if self.consecutive < 2:
+            return None
+        self.told = True
+        suggestion = ("reduce batch size" if self.batch > 1 else
+                      f"consider Blocks Swap {min(self.swap+2,self.max_swap)}" if self.swap < self.max_swap else
+                      "lower resolution or rank")
+        return (f"[vram] Allocator reserve {reserved_gib:.1f}/{self.card:.1f} GiB; "
+                f"{step_s:.1f} s/step. Possible system RAM spill; {suggestion}.")

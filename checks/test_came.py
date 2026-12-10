@@ -121,3 +121,21 @@ def test_invalid_args_preflight_and_build_without_fallback(args, diagnostic):
     p = nn.Parameter(torch.zeros(4, 4))
     with pytest.raises(ValueError, match=diagnostic):
         create_optimizer("came", [p], 5e-5, args)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_confidence_weighting_cannot_amplify_final_update(dtype):
+    # Constant sparse gradients / zero initialized factors create tiny
+    # residual estimates. The final confidence-adjusted RMS must be bounded,
+    # not only the intermediate Adafactor direction.
+    p = nn.Parameter(torch.zeros(32, 1536, dtype=dtype))
+    opt = CAME([p], lr=.0004, clip_threshold=1.)
+    for i in range(24):
+        grad = torch.zeros_like(p)
+        grad[:, :16] = 1e-5 if i % 8 < 4 else -1e-5
+        p.grad = grad
+        before = p.detach().float().clone()
+        opt.step()
+        assert torch.isfinite(p).all()
+        rms = (p.detach().float()-before).square().mean().sqrt()
+        assert rms <= .00042  # allow BF16 store rounding

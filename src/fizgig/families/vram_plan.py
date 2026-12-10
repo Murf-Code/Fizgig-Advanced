@@ -629,9 +629,14 @@ def recipe_key(desc_key, precision, run, inventory, *, megapixels, pictures, swa
         archive=file_identity(run.get("refined_archive")) if precision == "refined_int4" else None,
         frozen=[file_identity(run.get(k)) for k in ("training_adapter", "context_lora_path")],
         mp=round(float(megapixels), 6), pictures=int(pictures))
-    if desc_key == "krea2" and run.get("global_replay"):
-        # Earlier observations lack layout and effective preview identity.
-        payload["replay_memory_schema"] = 2
+    if desc_key == "krea2":
+        # Rebaseline all Krea2 phase observations. Older entries may reflect
+        # an unhealthy optimizer or the additive preview estimate.
+        payload["replay_memory_schema"] = 3
+        payload["swap"] = swap
+        payload["preview_mp"] = round(float(run.get("preview_mp", 1.)), 6)
+    if desc_key == "anima":
+        payload["memory_schema"] = 2
         payload["swap"] = swap
         payload["preview_mp"] = round(float(run.get("preview_mp", 1.)), 6)
     if run.get("ema_on_cpu"):
@@ -693,7 +698,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         if parse_background_kept(options.get("background_kept")) < 1:
             perf_terms.append(("Background thinning provisional reserve", 1.0))
     perf_reserve = sum(value for _, value in perf_terms)
-    replay_history = desc.key == "krea2" and bool(run.get("global_replay"))
+    replay_history = desc.key == "krea2"
     def keys_for(n):
         return {p: recipe_key(desc.key, p, run, inventory, megapixels=megapixels, pictures=pictures,
                               swap=n if replay_history else None) for p in desc.precisions}
@@ -746,6 +751,12 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 raise ValueError("Refined INT4 archive is missing or has the wrong size")
         except ValueError as exc:
             packed_problem = str(exc)
+    from fizgig.families import calibration_dec9 as dec9
+    measured_profile = (dec9.krea2_profile(run, inventory, megapixels, pictures, gpu, card_gb, previews=previews)
+                        if desc.key == "krea2" and include_adapter else None)
+    measured_phases = None
+    def phase_model(p, n, c, anchor):
+        return dec9.krea2_phases(measured_profile, p, n, c, anchor)
     packed_joint = (desc.key == "krea2" and
                     (precision == "refined_int4" or run.get("refined_auto") or run.get("refined_auto_resolved")))
     full_joint_inventory = (target_inventory(driver, dit, global_replay=True)
@@ -754,7 +765,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     if (desc.key == "krea2" and full_joint_inventory is not None and inventory is not None and pictures >= 1
             and math.isfinite(megapixels) and megapixels > 0
             and (precision == "refined_int4" or (precision == "auto" and run.get("refined_auto"))
-                 or (precision == "int8" and run.get("refined_auto_resolved")) or batched_native)):
+                 or (precision == "int8" and (run.get("refined_auto_resolved") or measured_profile is not None)) or batched_native)):
         from fizgig.krea2.refined_int4_archive import available_archive, auto_device_supported
         try:
             raw_gib = os.path.getsize(dit)/2**30
@@ -813,25 +824,9 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 and _args(args).get("research_r13") == "compact"
                 and _args(args).get("budget") == "snr_inv"
                 and current["compile_gib"] == 0.)
-            # Dec 9 observed run: RTX 4070 Ti (12 GB), Refined INT4,
-            # 26 swaps, rank32/1 MP, batch1, PureSOAP cap1536, EMA,
-            # selective replay, compile off. At step 83 the device showed
-            # 11.4/12 GB, torch reserved 8.25 GiB and 4.48 s/step.
-            # This supports using the existing measured replay anchor plus
-            # actual optimizer growth, rather than stacking an older native
-            # training floor on it. Not a full-run peak qualification: retain
-            # preview/selector/optimizer/host costs and upward history.
-            matched_refined_26 = bool(include_adapter and pictures == 1
-                and run.get("global_replay") and selective and int(rank) == 32
-                and 0.95 <= megapixels <= 1.05 and ema and not cpu_ema
-                and str(opt).lower() == "puresoap" and _soap_cap(opt, args) == 1536
-                and _args(args).get("precondition_frequency", 10) == 10
-                and str(run.get("compile_blocks") or "auto").lower() == "off"
-                and current["compile_gib"] == 0. and not perf_reserve
-                and not run.get("context_lora_path") and not run.get("training_adapter")
-                and not run.get("auto_batch") and card_gb is not None
-                and 11.5 <= card_gb <= 12.5
-                and str(gpu or "").strip().lower().endswith("rtx 4070 ti"))
+            # The full calibration reproduced noise at 1536/2048. Retire the
+            # earlier exception based on an unhealthy high-cap PureSOAP run.
+            matched_refined_26 = False
             candidates = krea2_estimated_candidates(full_joint_inventory, raw_gib, megapixels,
                 native_peak=native_peak, global_replay=bool(run.get("global_replay")),
                 refined_available=refined_ok and (precision == "refined_int4" or bool(run.get("refined_auto")) or bool(run.get("refined_auto_resolved"))),
@@ -846,12 +841,12 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 host_total_gib=host["host_total_gib"], direct_pin=quant.pin_swap_requested(),
                 preview_mp=run.get("preview_mp", 1.), calibrated_replay=calibrated_replay,
                 ema_host_gib=ema_host_gib + sf_backup_gib, matched_refined_26=matched_refined_26,
-                replay_anchor_model=replay_anchor_model)
+                replay_anchor_model=replay_anchor_model, phase_model=phase_model)
             estimated, assessed = choose_replay_estimate(candidates,
                 Budget(free_gb, host["host_available_gib"], safety, REPLAY_HOST_MARGIN_GIB),
                 # Capacity policy applies to all eligible replay workloads,
-                # including higher ranks/MP. The legacy-floor exception
-                # remains restricted to calibrated_replay.
+                # including higher ranks/MP. The legacy-floor exception remains
+                # restricted to calibrated_replay.
                 precision=precision, swap=swap,
                 pressure_trial=bool(run.get("global_replay")))
     # Auto still prefers a fitting candidate. If no estimated fit exists,
@@ -884,12 +879,18 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     if estimated is not None:
         p, n = estimated.candidate.precision, estimated.candidate.swap
         used_refined_anchor = bool(matched_refined_26 and p == "refined_int4" and n == 26)
+        measured_phases = phase_model(p, n, krea2_replay_storage(full_joint_inventory, p, n, megapixels, pictures),
+                                     krea2_replay_storage(full_joint_inventory, p, 26, megapixels))
         reason = ("Provisional measured replay-anchor estimate" if replay_anchor_model else
                   "Provisional matched RTX 4070 Ti PureSOAP replay-anchor estimate" if used_refined_anchor else
-                  "Trial measured-anchor replay estimate" if calibrated_replay else "Provisional joint RAM/VRAM estimate from Phase 13–16 and exact block storage"
+                  "Provisional calibrated replay-anchor estimate" if calibrated_replay else "Provisional joint RAM/VRAM estimate from Phase 13–16 and exact block storage"
                   if run.get("global_replay") else
                   "Provisional Standard estimate: full checkpoint boundaries, replay anchor and native training floor; not a measured Standard peak")
-        if pictures > 1:
+        if measured_phases is not None:
+            reason = "Dec 9 measured phase model (provisional 4070 Ti interpolation)"
+            if measured_phases["batch_paging_risk"]:
+                reason += "; batch 4 paged heavily in calibration; reduce batch"
+        elif pictures > 1:
             reason += "; fixed batch activation cost is provisional, not CUDA-qualified"
         if estimated.status != "fits":
             reason += "; " + estimated.reason
@@ -916,11 +917,20 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         p, n, reason = "int8", swap, "Batched replay: joint memory estimate unavailable"
         packed_problem = reason
     else:
-        p, n, reason = quant.plan(desc, driver, precision, swap, free_gb=free_gb,
+        # For explicit Anima INT8 Auto-swap, try the measured zero-swap
+        # layout before the older family table. Do not change precision.
+        anima_zero = (dec9.anima_phases(run, "int8", 0, megapixels, pictures, gpu, card_gb, previews=previews)
+                      if desc.key == "anima" and include_adapter and inventory is not None and precision == "int8" and swap in (-1,0) else None)
+        if anima_zero is not None and (swap == 0 or (free_gb is not None and max(anima_zero[k] for k in ("load","train","preview")) + safety + corr.get("int8",(0.,""))[0] <= free_gb)):
+            p, n, reason = "int8", 0, "Dec 9 measured Anima INT8 phase reference"
+        else:
+            p, n, reason = quant.plan(desc, driver, precision, swap, free_gb=free_gb,
                                   margin_gb=safety, megapixels=megapixels, pictures=pictures,
                                   extra_gb={p: extra + perf_reserve + 2*selector_block + c for p, (c, _) in corr.items()}
                                   or (extra + perf_reserve + 2*selector_block), dit_path=dit,
                                   retire_krea_nf4=bool(run.get("retire_krea_nf4")))
+    if desc.key == "anima" and include_adapter and inventory is not None:
+        measured_phases = dec9.anima_phases(run, p, n, megapixels, pictures, gpu, card_gb, previews=previews)
     if replay_history and swap == -1 and n >= 0:
         keys = keys_for(n)
         if estimated is not None:
@@ -1035,9 +1045,9 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         if math.isfinite(visual_peak) and visual_peak >= 0:
             display_peak, display_breakdown = visual_peak, visual
     # Compare both replay precisions on the same signed native reference.
-    # The packed engineering reserve is not measured physical consumption;
-    # it remains in total/phase_peaks and the actual launch decision. Do not
-    # transport a learned correction from one precision to the other.
+    # Keep the matched physical reference for allocator learning and precision
+    # comparisons; the main joint-budget graph uses the actual launch peak.
+    # Do not transport a learned correction between precisions.
     # Standard has no paired training anchor and retains its prior estimate.
     display_calibration = None
     if (desc.key == "krea2" and p in ("int8", "refined_int4")
@@ -1140,6 +1150,24 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     if (desc.key == "krea2" and str(run.get("compile_blocks") or "").lower() == "on"
             and (run.get("global_replay") or p == "refined_int4" or n > 0)):
         reason += "; experimental compilation peak is not calibrated"
+    if measured_phases is not None:
+        # Both the graph and launch use the largest independent phase, not
+        # the old native floor or training peak plus a preview allowance.
+        measured_peak = max(measured_phases[k] for k in ("load", "train", "preview"))
+        peak = measured_peak + correction_value
+        total = peak + safety
+        breakdown = [["Dec 9 calibrated incremental device peak", measured_peak]]
+        if correction_value:
+            breakdown.append(["Learned upward adjustment", correction_value])
+        breakdown.append(["Safety margin", safety])
+        display_peak = peak
+        display_breakdown = breakdown[:-1]
+        display_calibration = "dec9_measured_phases"
+        if phase_peaks is None:
+            phase_peaks = {k: {"gpu_gib": measured_phases[k] + (correction_value if k != "preview" or previews else 0.), "host_gib": None}
+                           for k in ("load","train","preview")}
+        if desc.key == "anima":
+            reason = "Dec 9 measured Anima INT8 phase reference (provisional)"
     auto_requested = precision == "auto" or swap == -1
     # A manual choice may accept an estimated GPU peak shortfall only with
     # verified storage, known budgets and no compatibility/host blockers.
@@ -1180,9 +1208,12 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         preview_reference = phase_peaks["preview"]["gpu_gib"] - correction_value
     elif train_reference is not None:
         preview_reference = train_reference
+    if measured_phases is not None:
+        train_reference = measured_phases["allocator_train"]
+        preview_reference = measured_phases["allocator_preview"] if previews else None
     # Absolute modeled tensor inventory, partitioned out of the existing
     # display peak by the UI. Never add these a second time to a peak.
-    ema_storage = (ema_shadow_gb(shapes, rank) if ema else 0.) if optimizer_inventory and exact else None
+    ema_storage = (ema_shadow_gb(shapes, rank) if ema and not (cpu_ema and measured_phases is not None) else 0.) if optimizer_inventory and exact else None
     from fizgig.families.hardware_plan import REPLAY_DEVICE_ALLOWANCE_GIB, REPLAY_HOST_ALLOWANCE_GIB
     # Keep portable observed allocation references separate from the current
     # device's conservative launch peak. A nominal source run is not a fit test.
@@ -1191,13 +1222,17 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         previews=previews, card_gb=card_gb, free_gb=free_gb, margin_gb=safety)
         if include_adapter and not auto_requested and p == precision and n == swap else None)
     return dict(portable_memory_reference=portable_reference,
+                measured_phase_reference=measured_phases,
+                measured_hint_scope=(desc.key if desc.key in ("krea2","anima") and dec9.same_card(gpu, card_gb) else None),
+                measured_gpu_allowance_gib=(max(dec9.TRAIN_ALLOWANCE, dec9.LOAD_ALLOWANCE) if measured_phases is not None and desc.key == "krea2" else .50 if measured_phases is not None else None),
                 ema_storage_gib=ema_storage, ema_on_cpu=cpu_ema,
                 ema_cpu_host_gib=ema_host_gib if cpu_ema and ema_host_gib else None,
                 manual_vram_advisory=manual_vram_advisory,
                 estimate_launch_allowed=estimate_launch_allowed, host_storage_fit=host_storage_fit,
+                launch_budget_display=estimated is not None and desc.key == "krea2",
                 runtime_allowance_gib=REPLAY_DEVICE_ALLOWANCE_GIB if estimated is not None else None,
-                shared_launch_display=estimated is not None and desc.key == "krea2",
-                display_runtime_allowance_gib=REPLAY_DEVICE_ALLOWANCE_GIB if estimated is not None else None,
+                display_runtime_allowance_gib=(0. if display_calibration else
+                    REPLAY_DEVICE_ALLOWANCE_GIB if estimated is not None else None),
                 display_calibration=display_calibration,
                 matched_refined_replay_anchor=used_refined_anchor,
                 replay_anchor_model=replay_anchor_model and estimated is not None,
@@ -1217,7 +1252,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 optimizer_components=optimizer_inventory,
                 precision=p, swap=n, pictures=int(pictures), reason=reason, extra_gb=extra + perf_reserve, adapter_extra_gb=extra, performance_reserve_gb=perf_reserve, extra_why=why,
                 batch_extra_gb=(batch_extra if split_batch and estimated is None else None),
-                batch_memory_calibrated=(pictures <= 1 or (batch_extra > 0 and base is not None and estimated is None)),
+                batch_memory_calibrated=(pictures <= 1 or (measured_phases is not None and pictures == 2) or (batch_extra > 0 and base is not None and estimated is None)),
                 corrections={p: c for p, (c, _) in corr.items()},
                 correction_notes=sorted({w for _, w in corr.values() if w}),
                 peak_gb=peak, total_gb=total, free_gb=free_gb, card_gb=card_gb,

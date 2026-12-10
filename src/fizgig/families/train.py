@@ -4861,6 +4861,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     from fizgig.training import slow_step as _slow_step
     slow_watch = _slow_step.SlowStepWatch(max(0, blocks_to_swap) if swapped else 0,
                                           driver.max_blocks_to_swap() if desc.streams_blocks(precision) else 0)
+    _pressure_watch = (_slow_step.AllocatorPressureWatch(torch.cuda.get_device_properties(device).total_memory/2**30,
+        bsz, max(0, blocks_to_swap) if swapped else 0,
+        driver.max_blocks_to_swap() if desc.streams_blocks(precision) else 0) if torch.cuda.is_available() and torch.device(device).type == "cuda" else None)
 
     def _val_run():
         """A validation check; its time per forward pass sets what a training step should take (slow_step)."""
@@ -5556,6 +5559,13 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     _slow_msg = slow_watch.observe(step_clock["t"])
                     if _slow_msg:
                         say(logger, _slow_msg, logging.WARNING)
+                    if _pressure_watch is not None and not _pressure_watch.told and not slow_watch.told:
+                        # Read existing allocator counters without a device sync.
+                        _pressure_msg = _pressure_watch.observe(torch.cuda.memory_reserved(device)/2**30,
+                            torch.cuda.max_memory_allocated(device)/2**30, step_clock["t"])
+                        if _pressure_msg:
+                            say(logger, _pressure_msg, logging.WARNING)
+                            slow_watch.told = True
                 if vram_watch is not None:
                     if not step_clock["dirty"]:
                         _ev = vram_watch.observe(step_clock["t"])

@@ -101,6 +101,12 @@ class SOAP(optim.Optimizer):
                 raise ValueError("PureSOAP requires FP32 or BF16 two-dimensional LoRA factors")
         self._puresoap_recipe = fixed
 
+    def _wide_puresoap(self, grad, cap):
+        # The 512/1024 recipes skip Krea2\'s wide K/V axis. Keep those
+        # trajectories and native SOAP unchanged; stabilize only genuinely
+        # wide enabled axes in the public bounded recipe.
+        return getattr(self, "_puresoap_recipe", None) is not None and any(1024 < d <= cap for d in grad.shape)
+
     def load_state_dict(self, state_dict):
         """Check native unmerged state geometry before PyTorch installs a checkpoint.
 
@@ -301,6 +307,14 @@ class SOAP(optim.Optimizer):
                 if group["normalize_grads"]:
                     norm_grad = norm_grad / (1e-30+torch.mean(norm_grad**2)**0.5)
                 
+                if self._wide_puresoap(grad, group["max_precond_dim"]):
+                    # With equal betas, Cauchy-Schwarz bounds the bias-corrected
+                    # Adam direction RMS by one in an orthonormal basis. A
+                    # larger update means projected moment inconsistency.
+                    # Limit only the final direction, not the covariance/grad.
+                    bound = group["lr"] / step_size if step_size else 1.
+                    rms = norm_grad.norm() / (norm_grad.numel() ** .5)
+                    norm_grad.div_((rms / max(bound, 1e-30)).clamp_min(1.))
                 target = p.float() if bf16_factor else p
                 target.add_(norm_grad, alpha=-step_size)
                 
@@ -386,7 +400,12 @@ class SOAP(optim.Optimizer):
         """
         Updates the preconditioner matrices and the eigenbases (L, R, Q_L, Q_R in the paper).
         """
-        if state["Q"] is not None:
+        wide = self._wide_puresoap(grad, max_precond_dim)
+        refresh = state["step"] > 0 and state["step"] % state["precondition_frequency"] == 0
+        # An unchanged basis needs no round trip. For an overcomplete wide
+        # eigenbasis, repeated finite-precision round trips inject first
+        # moment into nearly zero-variance directions before the first QR.
+        if state["Q"] is not None and (not wide or refresh):
             state["exp_avg"] = self.project_back(state["exp_avg"], state, merge_dims=merge_dims, max_precond_dim=max_precond_dim)
         if grad.dim() == 1:
             if precondition_1d and grad.shape[0] <= max_precond_dim:
@@ -416,13 +435,30 @@ class SOAP(optim.Optimizer):
         if state['Q'] is None:
             with soap_refresh("eigh", grad.device):
                 state['Q'] = self.get_orthogonal_matrix(state['GG'])
-        if state['step'] > 0 and state['step'] % state['precondition_frequency'] == 0:
+        if refresh:
+            old_basis = state["Q"] if wide else None
+            old_variance = state["exp_avg_sq"] if wide else None
             with soap_refresh("qr", grad.device):
-                state['Q'] = self.get_orthogonal_matrix_QR(state, max_precond_dim, merge_dims)
-            # state['Q'] = self.get_fast_QR(state, max_precond_dim, merge_dims)             
-
-        if state["step"] > 0:
-            state["exp_avg"] = self.project(state["exp_avg"], state, merge_dims=merge_dims, max_precond_dim=max_precond_dim) 
+                state["Q"] = self.get_orthogonal_matrix_QR(state, max_precond_dim, merge_dims)
+                if wide:
+                    # Transport diagonal second moments into the new basis;
+                    # a permutation alone is insufficient when QR mixes axes.
+                    # Stream one axis at a time, keeping the native state layout.
+                    v = old_variance
+                    for axis, (old, new) in enumerate(zip(old_basis, state["Q"])):
+                        if len(old):
+                            overlap = old.T @ new
+                            overlap.square_()
+                            v = torch.tensordot(v, overlap, dims=([axis], [0])).movedim(-1, axis)
+                            del overlap
+                    state["exp_avg_sq"] = v.clamp_min_(0.)
+        if state["step"] > 0 and (not wide or refresh):
+            state["exp_avg"] = self.project(state["exp_avg"], state, merge_dims=merge_dims, max_precond_dim=max_precond_dim)
+            if wide:
+                # Diagonal transport discards off-diagonal covariance; restore
+                # the equal-beta moment bound even for degenerate eigenspaces.
+                limit = state["exp_avg_sq"].sqrt()
+                state["exp_avg"].clamp_(min=-limit, max=limit)
 
     def project_back(self, grad, state, merge_dims=False, max_precond_dim=10000):
         """

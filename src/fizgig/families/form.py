@@ -2303,7 +2303,8 @@ def _option_values(desc, values):
 def inputs(desc, values, *, models, python, repo_dir, image_folder, cache_root, samples_dir, inference_int8=False,
            captioner="", caption_overrides=None, vram_reclaim=None, recaption_with=None, caption_concept=""):
     """The launch plan's inputs from the form's values, as the desktop's _family_launch_inputs builds them."""
-    v = {**DEFAULTS, **({"SAMPLE_PROMPT": desc.sample_prompt} if desc.sample_prompt else {}), **values}
+    from fizgig.training.vesper import normalize_calibration_case
+    v = {**DEFAULTS, **({"SAMPLE_PROMPT": desc.sample_prompt} if desc.sample_prompt else {}), **normalize_calibration_case(values)}
     kind = _kind(desc, v)
     b = lambda k: bool(v.get(k))
     s = lambda k: str(v.get(k, "") if v.get(k) is not None else "").strip()

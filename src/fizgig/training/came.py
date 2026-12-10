@@ -6,8 +6,8 @@ Copyright (c) 2023 Yang Luo. Brought in under the MIT License (full text in docs
 How Fizgig uses it: `create_optimizer("came", ...)` in fizgig/training/optimizers.py uses this copy only, never an
 installed `came_pytorch` package. It runs at the rate it is given (the Learning Rate box), so Adaptive LR and the
 scheduler drive it like AdamW (#416, sam00778; Fizgig integration by Peter Neill / shootthesound).
-Advanced adds argument checks, FP32 state preservation on BF16/FP16 resume, and device-native state allocation;
-the confidence-guided update is unchanged.
+Advanced adds argument checks, FP32 state preservation on BF16/FP16 resume, device-native state allocation,
+and a final confidence-update RMS bound for stable fixed-rate LoRA training.
 """
 
 import torch
@@ -216,6 +216,12 @@ class CAME(torch.optim.Optimizer):
                 else:
                     update = exp_avg.clone()
 
+                # The upstream clip occurs *before* confidence weighting.
+                # In near-zero residual directions that weighting can amplify
+                # the already clipped update by orders of magnitude (LoRA
+                # zero-initialized factors are particularly susceptible).
+                # Apply the same explicit clip threshold to the final update.
+                update.div_((self._rms(update) / group["clip_threshold"]).clamp_(min=1.0))
                 if group["weight_decay"] != 0:
                     p.data.add_(
                             p.data, alpha=-group["weight_decay"] * group["lr"]

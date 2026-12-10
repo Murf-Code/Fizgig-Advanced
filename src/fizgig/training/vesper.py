@@ -30,6 +30,34 @@ def resolved_epochs(steps_per_epoch, short=False):
 COMPACT_ARGS = ("magnitude_scale=3 balance=False max_delta_norm=0.1 ball_iters=1 "
                 "tangent_lr_scale=2 budget=snr_inv tangent_clip=1.0 research_r13=compact")
 
+def calibration_case_values():
+    """Canonical synthetic calibration recipe; keep the suite\'s explicit LR."""
+    return dict(OPTIMIZER_TYPE="lora_tsd", OPTIMIZER_ARGS=COMPACT_ARGS,
+                POLORA_MAGNITUDE="3")
+
+
+def normalize_calibration_case(values):
+    """Repair only the known tagged fresh synthetic queue case. Normal user
+    jobs and resume requests retain strict recipe validation."""
+    import re
+    marker = str(values.get("__vram_calibration") or "")
+    lora = str(values.get("LORA_NAME") or "")
+    if (not re.fullmatch(r"[0-9a-f]{12}:[1-9][0-9]*", marker)
+            or not lora.startswith("vcal-"+marker.split(":",1)[0]+"-")
+            or not lora.endswith("-krea2-optimizer-lora_tsd")
+            or values.get("RESUME_TRAINING")
+            or str(values.get("OPTIMIZER_TYPE") or "").lower() != "lora_tsd"):
+        return values
+    from fizgig.training.optimizer_metadata import parse_optimizer_args
+    try:
+        args = parse_optimizer_args(str(values.get("OPTIMIZER_ARGS") or ""))
+    except ValueError:
+        return values
+    if args == {"research_r13":"compact", "budget":"snr_inv"}:
+        return {**values, **calibration_case_values()}
+    return values
+
+
 def is_candidate(optimizer, args):
     """Recognize the serialized compact recipe without importing torch."""
     if str(optimizer or "").strip().lower() != "lora_tsd":

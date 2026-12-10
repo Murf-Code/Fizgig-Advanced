@@ -20,6 +20,15 @@ on:
       - src/fizgig/families/vram_plan.py
       - src/fizgig/families/hardware_plan.py
       - src/fizgig/training/numerical_safety.py
+      - src/fizgig/training/soap.py
+      - src/fizgig/training/came.py
+      - src/fizgig/training/slow_step.py
+      - src/fizgig/training/vesper.py
+      - src/fizgig/families/calibration_dec9.py
+      - checks/test_calibration_dec9.py
+      - checks/test_puresoap_release.py
+      - checks/test_came.py
+      - checks/test_optimizer_vram_tabs.cjs
       - src/fizgig/krea2/**
       - src/fizgig/web/batch_plan.py
       - checks/test_vram_planner.py
@@ -95,5 +104,6 @@ jobs:
       - run: |
           python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
           python -m pip install -r checks/requirements.txt
-      - run: python -m pytest -q checks/test_vram_planner.py checks/test_hardware_plan.py checks/test_numerical_safety.py
+      - run: python -m pytest -q checks/test_vram_planner.py checks/test_hardware_plan.py checks/test_numerical_safety.py checks/test_calibration_dec9.py checks/test_puresoap_release.py checks/test_came.py
       - run: node checks/test_caption_studio_image.cjs && node checks/test_ui_conservative_lifecycle.cjs
+      - run: node checks/test_optimizer_vram_tabs.cjs && node checks/test_caption_sidebar_layout.cjs

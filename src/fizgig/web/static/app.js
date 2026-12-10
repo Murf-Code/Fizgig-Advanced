@@ -3379,11 +3379,12 @@ function vramCapacityBreakdown(plan) {
   // Contradictory telemetry is unknown, not extra physical capacity.
   const free = Number.isFinite(plan.free_gb) && plan.free_gb >= 0 &&
     (card === null || plan.free_gb <= card) ? plan.free_gb : null;
-  // Joint Krea 2 uses the same phase peak + margin for its primary bar
-  // and launch admission. Other families retain the physical reference view.
-  const shared = plan.shared_launch_display === true;
-  const excluded = label => !shared && /^(?:Safety margin|\d+ GB card reserve)$/i.test(label);
+  // Joint Krea 2 plans display exactly the assessed launch budget, including
+  // the configured margin. Other families keep their physical estimate view.
+  const launchView = plan.launch_budget_display === true;
+  const excluded = label => !launchView && /^(?:Safety margin|\d+ GB card reserve)$/i.test(label);
   const category = label => {
+    if (/^Safety margin$/i.test(label)) return "reserve";
     if (/additional batch memory/i.test(label)) return "batch";
     if (/active window BF16 weights/i.test(label)) return "weights";
     if (/clip activation estimate/i.test(label)) return "runtime";
@@ -3392,11 +3393,10 @@ function vramCapacityBreakdown(plan) {
     if (/^EMA(?: adjustment)?$/i.test(label)) return "ema";
     if (/rank adjustment/i.test(label)) return "adapter";
     if (/LoRA, gradients and optimizer state/i.test(label)) return "adapter";
-    if (/^Safety margin$/i.test(label)) return "reserve";
     if (/floor|learned upward|uncalibrated BF16 runtime headroom/i.test(label)) return "reserve";
     return "other";
   };
-  const modeled = !shared && Number.isFinite(plan.display_peak_gb) && plan.display_peak_gb >= 0;
+  const modeled = !launchView && Number.isFinite(plan.display_peak_gb) && plan.display_peak_gb >= 0;
   const b = modeled ? plan.display_breakdown : plan.breakdown;
   const displayBudget = modeled ? plan.display_peak_gb : budget;
   let rows = [], reductions = [], adjusted = false, aggregate = true;
@@ -3404,7 +3404,7 @@ function vramCapacityBreakdown(plan) {
     Math.abs(b.reduce((sum, r) => sum + r[1], 0) - displayBudget) < 1e-6 && b[0][1] >= 0 && !excluded(b[0][0]);
   const margin = Number.isFinite(plan.margin_gb) && plan.margin_gb >= 0 && plan.margin_gb <= budget ? plan.margin_gb : 0;
   const terms = valid ? b.filter(r => !excluded(r[0])) : [];
-  const total = shared ? budget : valid ? Math.max(0, terms.reduce((sum,r)=>sum+r[1],0)) : modeled ? displayBudget : Math.max(0,budget-margin);
+  const total = launchView ? budget : valid ? Math.max(0, terms.reduce((sum,r)=>sum+r[1],0)) : modeled ? displayBudget : Math.max(0,budget-margin);
   if (valid) {
     reductions = terms.slice(1).filter(r => r[1] < 0);
     const netBase = terms[0][1] + reductions.reduce((sum, r) => sum + r[1], 0);
@@ -3442,8 +3442,10 @@ function vramCapacityBreakdown(plan) {
       {label:"LoRA weights",value:opt.weights_gib,color:"weights"},
       {label:"Gradients",value:opt.gradients_gib,color:"gradients"},
       {label:"Optimizer state",value:opt.state_gib,color:"state"},
-      {label:plan.ema_on_cpu?"CPU EMA — retained GPU allowance":"EMA",value:plan.ema_storage_gib,color:"ema"},
-      {label:shared?"Safety margin":"Runtime allowance (unmeasured)",value:shared?margin:(plan.display_runtime_allowance_gib ?? plan.runtime_allowance_gib ?? 0),color:"reserve"}
+      {label:plan.ema_on_cpu?(plan.measured_phase_reference?"CPU EMA (host)":"CPU EMA — retained GPU allowance"):"EMA",value:plan.ema_storage_gib,color:"ema"},
+      {label:plan.measured_phase_reference?"Observed device overhead allowance":"Runtime allowance (unmeasured)",value:plan.measured_phase_reference?(plan.measured_gpu_allowance_gib??0):(launchView ? (plan.runtime_allowance_gib ?? 0) : (plan.display_runtime_allowance_gib ?? plan.runtime_allowance_gib ?? 0)),color:"reserve"},
+      ...(launchView ? [{label:"Safety margin",value:margin,color:"reserve"},
+        {label:plan.measured_phase_reference?"Preview phase above training":"Preview phase allowance",value:Math.max(0,(plan.phase_peaks?.preview?.gpu_gib ?? 0)-(plan.phase_peaks?.train?.gpu_gib ?? 0)),color:"other"}] : [])
     ].filter(r => Number.isFinite(r.value) && r.value >= 0);
     const knownTotal = known.reduce((s,r)=>s+r.value,0);
     if (knownTotal <= total + 1e-8) {
@@ -3465,7 +3467,7 @@ function vramCapacityBreakdown(plan) {
     scale:Math.max(card || 0,combined,0.000001),
     over:card === null ? null : Math.max(0,combined-card),
     freeHeadroom:free === null ? null : free-total,
-    spillEstimate:free === null ? null : Math.max(0,total-free),
+    spillEstimate:free === null ? null : Math.max(0,total-(launchView?margin:0)-free),
     launchRequired:budget, launchFree:free,
     launchOver:free === null ? null : Math.max(0,budget-free)};
 }
@@ -3630,7 +3632,7 @@ function vramSpillStatus(plan, c) {
   if (plan?.finetune || plan?.video_reference) return {tone:"muted",text:"Reference budget · actual fit unverified"};
   if (!c || c.freeHeadroom === null || !Number.isFinite(c.freeHeadroom))
     return {tone:"muted",text:"Spill risk unknown · free VRAM unavailable"};
-  if (plan?.gpu_storage_fit === false || c.freeHeadroom < -1e-8)
+  if (plan?.gpu_storage_fit === false || c.spillEstimate > 1e-8)
     return {tone:"danger",text:c.spillEstimate > 0
       ? (plan?.estimate_launch_allowed ? "Estimated VRAM spill risk · launch allowed" : "Estimated to exceed dedicated VRAM")
       : "Model storage exceeds free VRAM"};
@@ -3638,12 +3640,10 @@ function vramSpillStatus(plan, c) {
     return {tone:"muted",text:"Training blocked · see launch details"};
   if (c.launchOver > 0 || plan?.auto_no_fit || (plan?.estimate_launch_allowed && !plan?.fits))
     return {tone:"caution",text:plan?.estimate_launch_allowed ? "Memory estimate unverified · launch allowed" : plan?.manual_vram_advisory ?
-      "Over estimated launch budget · manual launch allowed" :
-      "Insufficient VRAM for Auto launch"};
+      "Estimated to fit in VRAM · manual launch warning" :
+      "Estimated to fit in VRAM · launch safety budget not met"};
   const launchHeadroom = Number.isFinite(plan?.peak_gb) && Number.isFinite(plan?.free_gb)
     ? plan.free_gb - plan.peak_gb : c.freeHeadroom;
-  if (plan?.shared_launch_display && plan.fits !== true)
-    return {tone:"caution",text:"Launch fit unverified · see memory details"};
   if (Math.min(c.freeHeadroom, launchHeadroom) < .5)
     return {tone:"caution",text:"Tight VRAM fit · spill risk if usage increases"};
   return {tone:"good",text:"Estimated to fit in dedicated VRAM"};
@@ -3672,6 +3672,7 @@ function vramReductionActions(plan, capacity, values, keys) {
   const rank = Number(values.NETWORK_DIM);
   const alpha = Number(values.NETWORK_ALPHA);
   const standardLora = !String(values.NETWORK_TYPE || "").startsWith("LoKR");
+  const measuredKrea = plan.measured_hint_scope === "krea2" && standardLora;
   // Preserve rank, optimizer and resolution first. Krea 2 accepts 0–26 swaps.
   if (!resumed && keys.includes("KREA2_TRAINING_METHOD") && keys.includes("BLOCKS_SWAP") &&
       !plan.swap_auto && Number.isInteger(plan.swap) && plan.swap >= 0 && plan.swap < 26 &&
@@ -3692,7 +3693,25 @@ function vramReductionActions(plan, capacity, values, keys) {
     }
   }
   if (keys.includes("BATCH_SIZE") && !plan.batch_auto && batch > 1) {
-    actions.push({label:"Lower batch to 1",hint:"Reduces per-step activation memory.",values:{BATCH_SIZE:"1"}});
+    actions.push({label:"Lower batch to 1",hint:measuredKrea?"At about 1 MP, batch 2 used 2.46 GiB more allocator memory; batch 4 paged into RAM on the 4070 Ti.":"Reduces per-step activation memory.",values:{BATCH_SIZE:"1"}});
+  }
+  if (measuredKrea && !resumed) {
+    if (keys.includes("FAMILY_EMA_CPU") && !values.FAMILY_EMA_CPU && String(values.FAMILY_EMA||"").toLowerCase() !== "off" && values.FAMILY_EMA) {
+      actions.push({label:"Move EMA to CPU",hint:"Measured 0.47 GiB lower training allocator peak at rank 32; increases host RAM use.",values:{FAMILY_EMA_CPU:true}});
+    }
+    const mp=Number(values.DATASET_MEGAPIXELS), nextMp=[1,.75,.5,.25].find(n=>n<mp);
+    if (keys.includes("DATASET_MEGAPIXELS") && nextMp) {
+      actions.push({label:"Lower resolution to "+nextMp+" MP",hint:"Muon-ME at rank 32 measured about 0.5–0.62 GiB training savings per 0.25 MP; preview memory is independent.",values:{DATASET_MEGAPIXELS:String(nextMp)}});
+    }
+    if (keys.includes("FAMILY_PRECISION") && plan.precision==="int8") {
+      actions.push({label:"Consider Refined INT4",hint:"Measured 0.30 GiB lower training allocator peak at 26 swaps; savings increase with resident packed weights. Requires the Refined archive.",values:{FAMILY_PRECISION:"Refined INT4"}});
+    }
+    const cap=Number(values.PURESOAP_BOUND);
+    if (String(values.OPTIMIZER_TYPE||"").toLowerCase()==="puresoap" && cap>=1536 && keys.includes("PURESOAP_BOUND")) {
+      const args=String(values.OPTIMIZER_ARGS||"").trim();
+      const lower=args.match(/(?:^|\s)max_precond_dim=\d+(?=\s|$)/)?args.replace(/(^|\s)max_precond_dim=\d+(?=\s|$)/,"$1max_precond_dim=512"):(args?args+" ":"")+"max_precond_dim=512";
+      actions.push({label:"Use PureSOAP cap 512",hint:"512 and 1024 produced healthy previews; 1536/2048 had numerical failures. Wide-cap corrections need CUDA verification.",values:{PURESOAP_BOUND:"512",OPTIMIZER_ARGS:lower}});
+    }
   }
   return actions;
 }
@@ -3793,7 +3812,7 @@ function renderTotalVram(host, plan) {
   const diagnostic=node=>{if(compact)secondary.push(node);else summary.append(node);};
   summary.append(el("div",{class:"total-vram-summary"},
     el("b",{text:fmt(c.combined)}),el("span",{text:budget})));
-  if(!compact) diagnostic(el("div",{class:"optimizer-vram-sub",text:"Training: "+fmt(c.total)+
+  if(!compact) diagnostic(el("div",{class:"optimizer-vram-sub",text:(plan.launch_budget_display ? "Launch budget: " : "Training: ")+fmt(c.total)+
     (c.occupied===null?" · existing GPU use unknown":" · existing use: "+fmt(c.occupied))}));
   summary.append(el("div",{class:"vram-spill-status vram-spill-"+spill.tone,text:spill.text}));
   if (c.launchFree !== null && (!compact || c.freeHeadroom<0)) {
@@ -3802,7 +3821,7 @@ function renderTotalVram(host, plan) {
       el("b",{text:fmt(Math.abs(c.freeHeadroom))+(c.freeHeadroom>=0?" headroom":" short")})));
   }
   if (c.launchOver > 0) summary.append(el("div",{class:"optimizer-vram-sub",
-    text:fmt(c.launchOver)+" over launch budget (includes configured safety margin)"+
+    text:fmt(c.launchOver)+" over launch budget (includes safety allowances)"+
       (plan.estimate_launch_allowed ? " · launch allowed" : plan.manual_vram_advisory ? " · manual launch allowed" : "")}));
   summary.append(el("div",{class:"optimizer-vram-sub",text:vramPlanLabel({...plan,auto_no_fit:false})+
     (plan.auto_no_fit?(plan.estimate_launch_allowed?" · estimate warning":" · candidate only"):"")}));
@@ -3847,13 +3866,10 @@ function renderTotalVram(host, plan) {
   advanced.append(memoryPlannerDetails(plan,plannerSummary,{consolidated:true}));
   if (c.launchFree !== null) {
     advanced.append(el("div",{class:"optimizer-vram-sub",text:"Configured safety margin: "+fmt(plan.margin_gb || 0)+
-      " · additional conservative difference: "+fmt(Math.max(0,c.launchRequired-c.total-(plan.margin_gb || 0)))}));
+      (plan.launch_budget_display ? " · included in graph" : " · additional conservative difference: "+fmt(Math.max(0,c.launchRequired-c.total-(plan.margin_gb || 0))))}));
   }
-  if (plan.shared_launch_display) {
-    advanced.append(el("div",{class:"optimizer-vram-sub",text:"The main bar includes the largest modeled phase (load, training or preview), existing GPU usage and the configured safety margin. Auto uses exactly this budget. Estimates are not measured peaks."}));
-    if (Number.isFinite(plan.display_peak_gb)) advanced.append(el("div",{class:"optimizer-vram-sub",text:"Training-only reference: "+fmt(plan.display_peak_gb)+" (not a separate launch check)."}));
-  } else if (plan.display_calibration === "matched_replay_delta") {
-    advanced.append(el("div",{class:"optimizer-vram-sub",text:"Matched replay estimate: both precisions use the native training reference; Refined INT4 adjusts for paired reserved-memory observations and resident weight bytes. Not a measured dedicated-memory peak. Training display excludes preview-only allowances."}));
+  if (plan.display_calibration === "matched_replay_delta") {
+    advanced.append(el("div",{class:"optimizer-vram-sub",text:(plan.launch_budget_display ? "Matched replay training reference (separate from the launch graph): "+fmt(plan.display_peak_gb)+". " : "")+"Both precisions use the native training reference; Refined INT4 adjusts for paired reserved-memory observations and resident weight bytes. Not a measured dedicated-memory peak."}));
     if (plan.runtime_allowance_gib > 0) advanced.append(el("div",{class:"optimizer-vram-sub",text:fmt(plan.runtime_allowance_gib)+" unmeasured device allowance retained in conservative launch model, not an additional measured allocation."}));
   }
   const portable = plan.portable_memory_reference;
@@ -3882,6 +3898,11 @@ function renderTotalVram(host, plan) {
       "Local observations: "+local.runs+" run(s), "+local.variants.length+
       " distinct runtime configurations; no combined peak."}));
   }
+  if (plan.measured_phase_reference) {
+    const m=plan.measured_phase_reference;
+    advanced.append(el("div",{class:"optimizer-vram-sub",text:"Dec 9 RTX 4070 Ti screening: independent load "+fmt(m.load)+", train "+fmt(m.train)+", preview "+fmt(m.preview)+" estimates include observed device-overhead allowances. Allocator training reference "+fmt(m.allocator_train)+". Extrapolation remains provisional."}));
+    if (m.batch_paging_risk) advanced.append(el("div",{class:"optimizer-vram-sub",text:"Batch 4 paged heavily in the matched calibration (5.31 GiB shared GPU memory, 657 s/it). Lower batch before increasing swap."}));
+  }
   if (launchWarning) advanced.append(el("div",{class:"optimizer-vram-sub",text:launchWarning}));
   const keys = (S.fam?.form?.sections || []).flatMap(s=>s.rows || []).filter(Boolean).map(r=>r.key);
   const actions = vramReductionActions(plan,c,S.values,keys);
@@ -3900,7 +3921,7 @@ function renderTotalVram(host, plan) {
     [plan.provisional ? "Estimated, not measured" : "",!plan.exact_targets ? "Target inventory unverified" : ""].filter(Boolean).join(" · ")}));
   advanced.append(residency);
   updateVramResidency(residency,plan);
-  advanced.append(el("div",{class:"optimizer-vram-sub",text:plan.display_calibration === "matched_replay_delta" ?
+  advanced.append(el("div",{class:"optimizer-vram-sub",text:plan.measured_phase_reference ? "Graph uses separate measured-reference phase estimates and the configured margin; current device use is added once." : plan.launch_budget_display ? "Graph includes the maximum estimated launch phase and configured safety margin. No fixed device allowance; actual GPU peak remains unverified." : plan.display_calibration === "matched_replay_delta" ?
     "Common provisional training reference plus modeled precision, rank, optimizer and EMA changes. Launch budget remains separate." : plan.provisional ?
     (Number.isFinite(plan.display_peak_gb) ? "Provisional measured reference plus modeled rank, optimizer and EMA changes. Reductions are not validated peak savings; the conservative launch budget is unchanged." :
      "Provisional combined phase estimate; component allocations are not separately calibrated.") :
