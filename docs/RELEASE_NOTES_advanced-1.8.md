@@ -187,4 +187,3 @@ See the repository [LICENSE](https://github.com/Murf-Code/Fizgig-Advanced/blob/6
 *Training & model settings, where you can change one advanced option at a time.*
 
 Keep your known-good preset and change one setting at a time. Compare at the same resolution, batch and swap count before judging throughput. Then look at your actual preview images as well as peak VRAM and step time. If a setting saves memory without speeding up the step, it can still be a win if it lets the run you want fit.
-
