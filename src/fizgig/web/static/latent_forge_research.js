@@ -34,12 +34,13 @@
   }
   if (typeof module !== "undefined" && module.exports) module.exports = {describe};
   if (typeof document === "undefined") return;
-  const input = document.getElementById("latentForgeReport");
-  const status = document.getElementById("latentForgeReportStatus");
-  const body = document.getElementById("latentForgeReportBody");
-  if (!input || !status || !body) return;
   let generation=0;
-  input.addEventListener("change", async () => {
+  document.addEventListener("change", async (event) => {
+    const input=event.target;
+    if (!input || input.id!=="latentForgeReport") return;
+    const status=document.getElementById("latentForgeReportStatus");
+    const body=document.getElementById("latentForgeReportBody");
+    if (!status || !body) return;
     const current=++generation;
     body.hidden=true;
     body.textContent="";
@@ -49,12 +50,12 @@
     try {
       if (file.size > 1048576) throw new Error("Report exceeds 1 MiB.");
       const report=JSON.parse(await file.text());
-      if (current!==generation) return;
+      if (current!==generation || !body.isConnected) return;
       body.textContent=describe(report);
       body.hidden=false;
       status.textContent="Imported hardware evidence (synthetic execution only; not independently verified).";
     } catch (e) {
-      if (current===generation) status.textContent=String(e.message || e);
+      if (current===generation && status.isConnected) status.textContent=String(e.message || e);
     }
   });
 })();
