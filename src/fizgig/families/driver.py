@@ -323,6 +323,23 @@ class FamilyDriver:
         return None
 
     # ---- Latent Forge research interface --------------------------------------------------------
+    def latent_forge_prefix_boundary(self, dit, names):
+        """Earliest safe resume boundary for all edited modules, or None.
+
+        Families explicitly opt in. Never infer execution order from generic
+        module names in the solver. Unsupported families use full forwards.
+        """
+        return None
+
+    def latent_forge_prefix_predict(self, dit, state, cond, boundary, cache=None):
+        """Return (native prediction, cache, retained tensor bytes).
+
+        With cache=None capture the exact prefix during a full prediction.
+        Otherwise resume from that boundary. Cache must be safe to reuse for
+        the identical input and changes strictly at/after the boundary.
+        """
+        raise NotImplementedError("family prefix reuse is not implemented")
+
     def latent_forge_readout_rows(self, dit, name, features, output, prediction):
         """Optional direct-linear readout capability. Return aligned (Q, output) rows.
 
