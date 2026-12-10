@@ -5,7 +5,7 @@ import math
 def validate_config(c):
     if not isinstance(c,dict):
         raise ValueError("expected configuration object")
-    allowed={"raw","archive","precision","swap","pixels","rank","block","cycles","seed","output","resume","vram_gib"}
+    allowed={"raw","archive","precision","swap","pixels","rank","block","cycles","seed","output","resume","vram_gib","directions","reuse"}
     if set(c)-allowed:
         raise ValueError("unknown full-model qualification setting")
     for key in ("raw","output"):
@@ -21,6 +21,9 @@ def validate_config(c):
         v=c.get(key,default)
         if type(v)!=int or not lo<=v<=hi:
             raise ValueError(f"invalid {key}")
+    directions,reuse=c.get("directions",4),c.get("reuse",1)
+    if type(directions)!=int or directions not in (2,4,8) or type(reuse)!=int or not 0<=reuse<directions:
+        raise ValueError("adaptive directions must be below response direction count")
     if c.get("pixels",512) not in (512,768,1024):
         raise ValueError("select 512, 768 or 1024 square pixels")
     limit=c.get("vram_gib",10.0)
@@ -31,7 +34,7 @@ def validate_config(c):
     return dict(raw=c["raw"],archive=c.get("archive",""),precision=p,swap=c.get("swap",26),
           pixels=c.get("pixels",512),rank=c.get("rank",4),block=c.get("block",24),
           cycles=c.get("cycles",1),seed=c.get("seed",42),output=c["output"],
-          resume=c.get("resume",""),vram_gib=float(limit))
+          resume=c.get("resume",""),vram_gib=float(limit),directions=directions,reuse=reuse)
 
 
 
@@ -47,7 +50,7 @@ def from_form(values, files, default_output):
     c={"raw":str(files.get("dit") or ""), "archive":str(files.get("refined_int4_archive") or ""),
        "precision":precision,"output":str(output),"resume":str(values.get("LF_RESUME") or "")}
     for field,key,default in (("swap","LF_SWAP",26),("pixels","LF_PIXELS",512),("rank","LF_RANK",4),
-                              ("block","LF_BLOCK",24),("cycles","LF_CYCLES",1),("seed","LF_SEED",42)):
+                              ("block","LF_BLOCK",24),("cycles","LF_CYCLES",1),("seed","LF_SEED",42),("directions","LF_DIRECTIONS",4),("reuse","LF_REUSE",1)):
         c[field]=int(str(values.get(key,default)).strip())
     c["vram_gib"]=float(str(values.get("LF_VRAM",10)).strip())
     c=validate_config(c)
