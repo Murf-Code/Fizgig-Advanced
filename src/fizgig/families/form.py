@@ -1501,12 +1501,42 @@ def _uncaptioned(folder, ext):
                and os.path.splitext(n)[0] not in caps)
 
 
+def latent_forge_selected(desc, values):
+    return desc.key == "krea2" and str((values or {}).get("KREA2_TRAINING_METHOD", "")).strip().lower() in ("latent forge", "latent_forge")
+
+
+def latent_forge_state(desc, values):
+    """Only controls actually consumed by the isolated qualification runner.
+
+    Never force or overwrite hidden conventional values: switching methods
+    restores the original optimizer, dataset, preview and memory settings.
+    """
+    keep = {"KREA2_TRAINING_METHOD", "LORA_OUTPUT_DIR", "LORA_NAME"}
+    keep.update(o.key for o in desc.options if o.key.startswith("LF_"))
+    hidden = set()
+    for section in form(desc)["sections"]:
+        rows = section["rows"]
+        visible = [r for r in rows if r and r["key"] in keep]
+        hidden.update(r["key"] for r in rows if r and r["key"] not in keep)
+        if not visible:
+            hidden.add(section["id"])
+    return {"hidden": sorted(hidden), "disabled": [], "notes": {},
+            "kind": "standard", "media": ["photo"], "turbo_file": False,
+            "force": {}, "actions": {}, "shown": {}, "checkpoint_file": False,
+            "labels": {}, "checkpoint_turbo": False, "disabled_choices": {},
+            "poll": False, "tips": {}, "folders": [], "folder_items": 0,
+            "latent_forge": True,
+            "vram_plan": {"unavailable": True, "reason": "Latent Forge GPU memory is not qualified."}}
+
+
 def state(desc, values, image_folder="", captioner="", speed_file=False, checkpoint_file=False, base_file="",
           checkpoint_path="", look_file=False, look_fetch=("", None), recaption_with=None, speed_missing=""):
     """What the current values hide, grey out or note (see the module docstring), and force: values the page sets
     (as the desktop unticks what automagic3 owns). captioner: the shared captioner's file when it is set and on disk
     (auto-recaption needs it); speed_file: the preview Turbo LoRA is set and on disk; checkpoint_file: the preview
     checkpoint (Klein's Distilled) is."""
+    if latent_forge_selected(desc, values):
+        return latent_forge_state(desc, values)
     hidden, disabled, notes, force, actions = set(), set(), {}, {}, {}
     disabled_choices = {}                         # {key: {choice: why}}: single choices greyed in a row of pills
     tips = {}                                     # {key: why}: a greyed row's reason, on hover
