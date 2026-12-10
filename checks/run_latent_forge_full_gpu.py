@@ -103,7 +103,7 @@ def qualify(config,emit=print):
         model.eval()
         b=FamilyBackend(SimpleNamespace(dit=model,driver=driver,wrapped={name:layer}),device=device)
         group=FactorGroup.both(b,[name])
-        cfg=SessionConfig(seed=c["seed"],directions=4,reuse=1,
+        cfg=SessionConfig(seed=c["seed"],directions=c["directions"],reuse=c["reuse"],
                 max_basis_elements=8_000_000,max_response_elements=4_000_000)
         session=(ForgeSession.load(c["resume"],b,group,identity=identity) if c["resume"]
                  else ForgeSession(b,group,identity=identity,config=cfg))
