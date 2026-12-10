@@ -5,6 +5,7 @@ predictors must implement reversible evaluation themselves. A returned factor
 is a research candidate, not permission to modify an active training run.
 """
 from dataclasses import dataclass
+from itertools import islice
 import math
 import torch
 
@@ -57,41 +58,102 @@ def solve_cycle(base, directions, discovery, selection, confirmation, predict, *
 
 
 @torch.no_grad()
-def screen_candidates(original, candidates, selection, confirmation, predict, *, gate=LossGate()):
+def screen_candidates(original, candidates, selection, confirmation, predict, *, gate=LossGate(),
+                      source_major=None, max_candidate_bytes=64*1024*1024):
     """Shared native-forward acceptance policy; confirm only the winner.
 
-    Discovery separation is checked by the calling solver. Never choose a
-    runner-up using the confirmation scores.
+    Prefix predictors opt into source-major evaluation: baseline and all
+    candidates for one challenge are adjacent, so a single prefix is enough.
+    Keep original candidate and source ordering for paired_gate and ties.
+    Candidate groups are bounded by native tensor payload and eight entries;
+    the budget excludes original/winner, temporary clones and scalar scores.
+    If even one candidate exceeds the budget, use the original serial path.
+    Predict must be deterministic and free of persistent side effects.
     """
     selection, confirmation = tuple(selection), tuple(confirmation)
     if not selection or not confirmation:
         raise ValueError("nonempty evaluation splits required")
     if {c.source_id for c in selection} & {c.source_id for c in confirmation}:
         raise ValueError("evaluation source overlap")
+    if not isinstance(max_candidate_bytes, int) or max_candidate_bytes < 0:
+        raise ValueError("invalid candidate memory budget")
+    if source_major is None:
+        source_major = bool(getattr(predict, "validation_source_major", False))
+    factor_bytes = original.numel() * original.element_size()
+    if not factor_bytes:
+        raise ValueError("empty original factor")
+    batch_size = min(8, max_candidate_bytes // factor_bytes)
+    source_major = source_major and batch_size > 0
+
+    def loss(factor, c):
+        weight = float(getattr(c, "loss_weight", 1.0))
+        if not math.isfinite(weight) or weight <= 0:
+            raise ValueError("invalid challenge loss weight")
+        return weight * float(residual(predict(factor.clone(), c), c.target).square().mean())
 
     def losses(factor, bank):
-        out = []
-        for c in bank:
-            weight = float(getattr(c, "loss_weight", 1.0))
-            if not math.isfinite(weight) or weight <= 0:
-                raise ValueError("invalid challenge loss weight")
-            out.append(weight * float(residual(predict(factor.clone(), c), c.target).square().mean()))
-        return out
+        return [loss(factor, c) for c in bank]
 
-    before = losses(original, selection)
+    def validated():
+        for label, candidate in candidates:
+            if candidate.shape != original.shape or candidate.dtype != original.dtype or not torch.isfinite(candidate).all():
+                raise ValueError("candidate must preserve native shape and dtype")
+            if torch.equal(candidate, original):
+                yield label, None
+            else:
+                # A lazy generator may reuse its own buffer; snapshot each
+                # grouped candidate before advancing the generator.
+                yield label, candidate.detach().clone() if source_major else candidate
+
     attempts, winner = [], None
-    for label, candidate in candidates:
-        if candidate.shape != original.shape or candidate.dtype != original.dtype or not torch.isfinite(candidate).all():
-            raise ValueError("candidate must preserve native shape and dtype")
-        if torch.equal(candidate, original):
+
+    def record(label, candidate, before, after):
+        nonlocal winner
+        if candidate is None:
             attempts.append({"fraction": label, "skipped": "native no-op"})
-            continue
-        report = paired_gate(before, losses(candidate, selection), gate)
+            return
+        report = paired_gate(before, after, gate)
         attempts.append({"fraction": label, **report})
         if report["passed"] and (winner is None or report["relative_gain"] > winner[0]):
             winner = report["relative_gain"], candidate.clone()
+
+    if not source_major:
+        before = losses(original, selection)
+        for label, candidate in validated():
+            record(label, candidate, before,
+                   None if candidate is None else losses(candidate, selection))
+    else:
+        before = None
+        stream = iter(validated())
+        while True:
+            group = list(islice(stream, batch_size))
+            if not group:
+                if before is None:
+                    before = losses(original, selection)
+                break
+            first = before is None
+            if first:
+                before = []
+            after = [[] for _ in group]
+            for c in selection:
+                if first:
+                    before.append(loss(original, c))
+                for i, (_, candidate) in enumerate(group):
+                    if candidate is not None:
+                        after[i].append(loss(candidate, c))
+            for (label, candidate), scores in zip(group, after):
+                record(label, candidate, before, scores)
+            # Do not retain the preceding group while assembling the next.
+            del group, after, candidate, scores
     if winner is None:
         return CycleResult(False, original.clone(), tuple(attempts), None)
     candidate = winner[1]
-    result = paired_gate(losses(original, confirmation), losses(candidate, confirmation), gate)
+    if source_major:
+        before, after = [], []
+        for c in confirmation:
+            before.append(loss(original, c))
+            after.append(loss(candidate, c))
+    else:
+        before, after = losses(original, confirmation), losses(candidate, confirmation)
+    result = paired_gate(before, after, gate)
     return CycleResult(result["passed"], candidate if result["passed"] else original.clone(), tuple(attempts), result)
