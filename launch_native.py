@@ -98,7 +98,9 @@ def splash(proc, ready, desktop=False, prefs=None):
                 w, h = min(sw,1440), min(sh,920)
                 x, y = max(0,(sw-w)//2), max(0,(sh-h)//2)
             window.overrideredirect(True)
-            window.attributes('-topmost', True)
+            # The splash is a normal z-order window: users can switch to
+            # other applications while Fizgig starts. Never pin it above them.
+            window.attributes('-topmost', False)
             window.bind('<Escape>', lambda _e: window.destroy())
             window.bind('<Button-1>', lambda _e: window.destroy())
             window.geometry('%dx%d+%d+%d' % (w,h,x,y))
