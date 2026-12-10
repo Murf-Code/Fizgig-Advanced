@@ -3445,7 +3445,7 @@ function vramCapacityBreakdown(plan) {
       {label:plan.ema_on_cpu?(plan.measured_phase_reference?"CPU EMA (host)":"CPU EMA — retained GPU allowance"):"EMA",value:plan.ema_storage_gib,color:"ema"},
       {label:plan.measured_phase_reference?"Observed device overhead allowance":"Runtime allowance (unmeasured)",value:plan.measured_phase_reference?(plan.measured_gpu_allowance_gib??0):(launchView ? (plan.runtime_allowance_gib ?? 0) : (plan.display_runtime_allowance_gib ?? plan.runtime_allowance_gib ?? 0)),color:"reserve"},
       ...(launchView ? [{label:"Safety margin",value:margin,color:"reserve"},
-        {label:plan.measured_phase_reference?"Preview phase above training":"Preview phase allowance",value:Math.max(0,(plan.phase_peaks?.preview?.gpu_gib ?? 0)-(plan.phase_peaks?.train?.gpu_gib ?? 0)),color:"other"}] : [])
+        {label:plan.measured_phase_reference?"Preview phase above training":"Uncalibrated preview contingency",value:Math.max(0,(plan.phase_peaks?.preview?.gpu_gib ?? 0)-(plan.phase_peaks?.train?.gpu_gib ?? 0)),color:"other"}] : [])
     ].filter(r => Number.isFinite(r.value) && r.value >= 0);
     const knownTotal = known.reduce((s,r)=>s+r.value,0);
     if (knownTotal <= total + 1e-8) {
@@ -3917,8 +3917,11 @@ function renderTotalVram(host, plan) {
     }
     detail.append(help);
   }
-  if (!plan.exact_targets || plan.provisional) lower.append(el("div",{class:"optimizer-vram-sub",text:
-    [plan.provisional ? "Estimated, not measured" : "",!plan.exact_targets ? "Target inventory unverified" : ""].filter(Boolean).join(" · ")}));
+  if (!plan.exact_targets || plan.provisional || plan.phase_estimate_source) lower.append(el("div",{class:"optimizer-vram-sub",text:
+    [plan.phase_estimate_source === "calibrated_phases" ? "Calibrated phase estimate" :
+      plan.phase_estimate_source === "provisional_joint_phases" ? "Provisional phase estimate · not calibrated for this recipe" :
+      plan.phase_estimate_source === "family_reference" ? "Family reference estimate" :
+      plan.provisional ? "Estimated, not measured" : "",!plan.exact_targets ? "Target inventory unverified" : ""].filter(Boolean).join(" · ")}));
   advanced.append(residency);
   updateVramResidency(residency,plan);
   advanced.append(el("div",{class:"optimizer-vram-sub",text:plan.measured_phase_reference ? "Graph uses separate measured-reference phase estimates and the configured margin; current device use is added once." : plan.launch_budget_display ? "Graph includes the maximum estimated launch phase and configured safety margin. No fixed device allowance; actual GPU peak remains unverified." : plan.display_calibration === "matched_replay_delta" ?

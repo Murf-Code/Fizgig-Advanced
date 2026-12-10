@@ -507,27 +507,24 @@ def test_krea2_small_card_uses_configured_margin_and_lower_resolution():
         assert assess(anchor, Budget(10.8,4.,.3,2.)).status == "no_fit"
 
 
-def test_matched_refined_anchor_is_limited_to_observed_layout_and_keeps_phase_costs():
+def test_calibrated_phases_never_consult_family_floor():
     from fizgig.families.hardware_plan import krea2_estimated_candidates
     shapes = {"attn.wq": (6144,6144), "attn.wk": (1536,6144), "attn.wv": (1536,6144),
               "attn.gate": (6144,6144), "attn.wo": (6144,6144), "mlp.up": (16384,6144),
               "mlp.gate": (16384,6144), "mlp.down": (6144,16384)}
     inventory = [(f"blocks.{i}.{name}", shape) for i in range(28) for name,shape in shapes.items()]
-    kwargs = dict(native_peak=lambda n: 13., swaps=(25,26), refined_available=True,
-        previews=True, optimizer_growth_gib=1.4, selective_gpu_gib=.05,
-        host_available_gib=48., host_total_gib=64.)
-    base = krea2_estimated_candidates(inventory,24.48,1.,**kwargs)
-    adjusted = krea2_estimated_candidates(inventory,24.48,1.,matched_refined_26=True,**kwargs)
-    for before, after in zip(base,adjusted):
-        if (after.precision,after.swap) == ("refined_int4",26):
-            assert after.peaks[1].gpu_gib < before.peaks[1].gpu_gib
-            assert after.peaks[2].gpu_gib == pytest.approx(after.peaks[1].gpu_gib+1.)
-            assert [p.host_gib for p in after.peaks] == [p.host_gib for p in before.peaks]
-        else:
-            assert after == before
-    standard = krea2_estimated_candidates(inventory,24.48,1.,global_replay=False,**kwargs)
-    assert standard == krea2_estimated_candidates(inventory,24.48,1.,global_replay=False,
-        matched_refined_26=True,**kwargs)
+    def forbidden(n):
+        raise AssertionError("calibrated recipe consulted the family floor")
+    def measured(p,n,storage,anchor):
+        return dict(load=6.,train=8.,preview=6.5)
+    candidates = krea2_estimated_candidates(inventory,24.48,1.,
+        native_peak=forbidden, refined_native_peak=forbidden, swaps=(26,),
+        refined_available=True, previews=True, history_gib=.25,
+        optimizer_growth_gib=1.4, selective_gpu_gib=.05, phase_model=measured)
+    assert len(candidates) == 2
+    for candidate in candidates:
+        assert [phase.gpu_gib for phase in candidate.peaks] == [6.25,8.25,6.75]
+
 
 
 def test_runtime_memory_estimates_including_storage_are_advisory_but_layout_is_not():

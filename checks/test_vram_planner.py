@@ -540,8 +540,9 @@ def test_shared_auto_joint_budget_prefers_packed_only_when_native_cannot_fit(tmp
             megapixels=mp, pictures=pictures, free_gb=gpu, card_gb=32., margin_gb=1.5,
             use_history=False, include_adapter=False)
     for precision in ("int8", "refined_int4"):
-        # Native fixed batch 1 historically uses the legacy planner, so compare
-        # only joint multi-image plans here; neither may hide the host costs.
+        # Explicit native and packed replay now share the joint phase planner.
+        one = plan(48., gpu=40., swap=26, precision=precision, pictures=1)
+        assert one["provisional"] and one["phase_estimate_source"] == "provisional_joint_phases"
         two = plan(48., gpu=40., swap=26, precision=precision, pictures=2)
         four = plan(48., gpu=40., swap=26, precision=precision, pictures=4)
         assert two["provisional"] and four["provisional"]
@@ -789,6 +790,8 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
         relative = hardware_plan.replay_precision_delta(census,n,1.,32)
         assert abs(packed_plan["display_peak_gb"]-native["display_peak_gb"]-relative)<1e-8
         assert abs(native_joint["display_peak_gb"]-native["display_peak_gb"])<1e-8
+        assert native["phase_estimate_source"] == "provisional_joint_phases"
+        assert native["total_gb"] == pytest.approx(native_joint["total_gb"])
         assert packed_plan["display_runtime_allowance_gib"]==0.
         assert packed_plan["training_reference_gib"] == (packed_plan["phase_peaks"]["train"]["gpu_gib"]
             if packed_plan["replay_anchor_model"] else packed_plan["display_peak_gb"])
@@ -872,6 +875,7 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
             use_history=False,previews=True)
     manual26 = user_plan(26)
     assert manual26["measured_phase_reference"], manual26["reason"]
+    assert manual26["phase_estimate_source"] == "calibrated_phases"
     assert manual26["total_gb"] == pytest.approx(8.30625)
     assert manual26["fits"] and manual26["phase_peaks"]["preview"]["gpu_gib"] < manual26["phase_peaks"]["train"]["gpu_gib"]
     automatic = user_plan(-1)

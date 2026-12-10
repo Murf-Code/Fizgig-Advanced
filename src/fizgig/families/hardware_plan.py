@@ -374,7 +374,7 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
                                selective_host_gib=0., selective_gpu_gib=0.,
                                refined_native_peak=None, history_by_precision=None,
                                calibrated_replay=False, pictures=1, batch_extra_gib=0., ema_host_gib=0.,
-                               matched_refined_26=False, replay_anchor_model=False, phase_model=None):
+                               replay_anchor_model=False, phase_model=None):
     """Provisional joint planner for ordinary replay, including higher rank/MP.
 
     The measured anchor is at 26 swaps, not a zero-swap calibration.
@@ -417,42 +417,49 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
             if c is None:
                 continue
             history = max(0., (history_by_precision or {}).get((p, n), (history_by_precision or {}).get(p, history_gib)))
-            # The calibrated recipe may omit the legacy floor below; neither
-            # path adds an arbitrary device reserve to the measured anchor.
-            gpu = (REPLAY_RESERVED_ANCHOR_GIB[p] + REPLAY_DEVICE_ALLOWANCE_GIB
-                   + c["gpu_main_weights_gib"] - anchor["gpu_main_weights_gib"]
-                   + adjustment + resolution_growth + batch_extra_gib)
-            if not global_replay:
-                # Standard retains checkpoint boundaries on device rather than
-                # Global Replay's CPU snapshots. The replay anchor is not a
-                # Standard measurement. Charge modeled boundary storage and
-                # keep the legacy native training estimate as a floor.
-                gpu += c["host_replay_modeled_gib"]
-            legacy = (refined_native_peak(n) if p == "refined_int4" and refined_native_peak is not None
-                      else native_peak(n))
-            # A matching Refined INT4 26-swap replay observation supports
-            # the replay anchor, not an unrelated legacy native floor. Never
-            # extend this exception to a different precision or layout.
-            anchor_only = global_replay and pictures == 1 and (
-                replay_anchor_model or calibrated_replay or (matched_refined_26 and p == "refined_int4" and n == 26))
-            if legacy is not None and not anchor_only:
-                if p == "int8" or not global_replay:
-                    if p == "refined_int4" and not global_replay:
+            # Calibrated candidates never consult the older family floor.
+            # History is charged once to each independent phase.
+            measured = phase_model(p, n, c, anchor) if phase_model is not None else None
+            if measured is not None:
+                load_gpu = measured["load"] + history
+                gpu = measured["train"] + history
+                preview_gpu = measured["preview"] + history if previews else 0.
+            else:
+                # The calibrated recipe may omit the legacy floor below; neither
+                # path adds an arbitrary device reserve to the measured anchor.
+                gpu = (REPLAY_RESERVED_ANCHOR_GIB[p] + REPLAY_DEVICE_ALLOWANCE_GIB
+                       + c["gpu_main_weights_gib"] - anchor["gpu_main_weights_gib"]
+                       + adjustment + resolution_growth + batch_extra_gib)
+                if not global_replay:
+                    # Standard retains checkpoint boundaries on device rather than
+                    # Global Replay's CPU snapshots. The replay anchor is not a
+                    # Standard measurement. Charge modeled boundary storage and
+                    # keep the legacy native training estimate as a floor.
+                    gpu += c["host_replay_modeled_gib"]
+                legacy = (refined_native_peak(n) if p == "refined_int4" and refined_native_peak is not None
+                          else native_peak(n))
+                # Older anchor evidence remains a provisional fallback only.
+                anchor_only = global_replay and pictures == 1 and (
+                    replay_anchor_model or calibrated_replay)
+                if legacy is not None and not anchor_only:
+                    if p == "int8" or not global_replay:
+                        if p == "refined_int4" and not global_replay:
+                            relative = replay_precision_delta(inventory, n, megapixels, rank)
+                            legacy += max(0., relative or 0.)
+                        gpu = max(gpu, legacy)
+                    else:
                         relative = replay_precision_delta(inventory, n, megapixels, rank)
-                        legacy += max(0., relative or 0.)
-                    gpu = max(gpu, legacy)
-                else:
-                    relative = replay_precision_delta(inventory, n, megapixels, rank)
-                    if relative is not None:
-                        # Compare against the same native baseline with a
-                        # matched precision delta. Never lower the existing
-                        # conservative packed anchor or Standard floor.
-                        gpu = max(gpu, legacy + relative)
-            # Preview overhead is an estimate, not a measured packed peak.
-            gpu = max(gpu, c["gpu_main_weights_gib"]) + max(0., selective_gpu_gib) + history
-            # Keep the existing preview allowance even on CPU-decode cards:
-            # denoising and transitions still need device memory.
-            preview_gpu = gpu + (1.0 + 4.*preview_growth if previews else 0.)
+                        if relative is not None:
+                            # Compare against the same native baseline with a
+                            # matched precision delta. Never lower the existing
+                            # conservative packed anchor or Standard floor.
+                            gpu = max(gpu, legacy + relative)
+                # Preview overhead is an estimate, not a measured packed peak.
+                gpu = max(gpu, c["gpu_main_weights_gib"]) + max(0., selective_gpu_gib) + history
+                # Uncalibrated preview contingency, not an observed allocation.
+                # Retained only when no independent measured phase model applies.
+                preview_gpu = gpu + (1.0 + 4.*preview_growth if previews else 0.)
+                load_gpu = gpu
             host_train = (c["host_masters_gib"] + c["host_staging_max_gib"]
                           + (c["host_replay_modeled_gib"] if global_replay else 0.) + aux
                           + REPLAY_HOST_ALLOWANCE_GIB + host_adjustment + max(0., selective_host_gib) + max(0., ema_host_gib))
@@ -495,14 +502,6 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
                 host_preview = max(host_train, c["main_weights_gib"] + aux
                                    + REPLAY_HOST_ALLOWANCE_GIB + host_adjustment + max(0., selective_host_gib) + max(0., ema_host_gib))
                 host_preview += 1. + 2.*preview_growth
-            measured = phase_model(p, n, c, anchor) if phase_model is not None else None
-            load_gpu = gpu
-            if measured is not None:
-                # Apply history to this candidate once. These phase budgets
-                # already include their independently derived allowances.
-                load_gpu = measured["load"] + history
-                gpu = measured["train"] + history
-                preview_gpu = measured["preview"] + history if previews else 0.
             candidates.append(Candidate(p, n, (
                 PhasePeak(load_gpu, host_load), PhasePeak(gpu, host_train),
                 PhasePeak(preview_gpu, host_preview)), native_load_mode=native_load_mode))
