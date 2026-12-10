@@ -878,10 +878,31 @@ class Krea2Driver(FamilyDriver):
             per = self.loss_at(dit, latents, torch.cat(noises), t, cond, loss_mask=loss_mask, per=True, **extra)
         return per.mean(), {"t": float(t.mean()), "per": per, "ts": [float(v) for v in t]}
 
+    def latent_forge_validate_stream(self, dit, device):
+        from fizgig.krea2.offloading import LoRAStreamOffloader
+        off = getattr(dit, "offloader", None)
+        if off is None:
+            return super().latent_forge_validate_stream(dit, device)
+        if (not isinstance(off, LoRAStreamOffloader) or not dit.blocks_to_swap
+                or getattr(dit, "_frozen_block_stream", None) is not None
+                or not off.forward_only or off.supports_backward or off.ring_param is None
+                or off.copier is None or off.device != torch.device(device)
+                or dit.gradient_checkpointing):
+            raise ValueError("Latent Forge requires a prepared forward-only H2D ring without checkpointing")
+        off._assert_epoch_ring()
+
+    def _latent_forge_stream_scope(self, dit, start):
+        from contextlib import nullcontext
+        return dit.offloader.latent_forge_forward(start) if dit.blocks_to_swap else nullcontext()
+
+    def latent_forge_predict(self, dit, state, cond):
+        with self._latent_forge_stream_scope(dit, 0):
+            return self.predict(dit, state, cond)
+
     def latent_forge_prefix_boundary(self, dit, names):
         # Only main block descendants have a qualified resume boundary.
         # Shared/aliased modules are rejected by the backend.
-        if dit.attn_mode != "torch" or dit.blocks_to_swap or dit.offloader is not None:
+        if dit.attn_mode != "torch":
             return None
         indices = []
         for name in names:
@@ -904,8 +925,9 @@ class Krea2Driver(FamilyDriver):
                 txt, txtmask = self._text(cond, device)
                 img, pos, mask = prepare(state["xt"], txt.shape[1], dit.config.patch, txtmask)
                 entry = KreaActivationCacheEntry([])
-                prediction = dit.forward_cached(img, txt, state["t"].to(DTYPE), pos, mask,
-                                                new_cache=entry, capture_only=boundary)
+                with self._latent_forge_stream_scope(dit, 0):
+                    prediction = dit.forward_cached(img, txt, state["t"].to(DTYPE), pos, mask,
+                                                    new_cache=entry, capture_only=boundary)
                 # Only one prefix boundary, plus the exact attention metadata.
                 # Keep on CPU, not a persistent accelerator allocation.
                 def cpu(t):
@@ -931,8 +953,9 @@ class Krea2Driver(FamilyDriver):
                     setattr(entry.attn_params, key, value.to(device))
             # Setup inputs are intentionally absent: the exact boundary
             # and all setup tensors were captured on the same challenge.
-            prediction = dit.forward_cached(None, None, None, None,
-                                            resume_from=boundary, cached=entry)
+            with self._latent_forge_stream_scope(dit, boundary):
+                prediction = dit.forward_cached(None, None, None, None,
+                                                resume_from=boundary, cached=entry)
             return prediction, cache, 0
 
     def latent_forge_readout_rows(self, dit, name, features, output, prediction):
