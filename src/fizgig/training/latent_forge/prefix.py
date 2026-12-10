@@ -78,7 +78,7 @@ class PrefixPredictor:
             raise ValueError("invalid prefix session")
         def full():
             self.fallbacks+=1
-            return b.driver.predict(b.model,_tree(case.state,b.device),_tree(case.conditioning,"cpu"))
+            return b.driver.latent_forge_predict(b.model,_tree(case.state,b.device),_tree(case.conditioning,"cpu"))
         if self.boundary is None or self.max_cache_bytes==0:
             return full()
         stamp=(_stamp(case.state),_stamp(case.conditioning))
