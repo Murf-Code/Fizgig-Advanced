@@ -84,3 +84,40 @@ def random_line_cycle(base,directions,discovery,selection,confirmation,predict,*
     delta=best[1].double()-base.double()
     return screen_candidates(base,((f,combine_directions(base,[delta],torch.ones(1),fraction=f)) for f in fractions),
                              banks[1],banks[2],predict,gate=gate)
+
+
+@torch.no_grad()
+def paired_factor_directions(group, packed, *, count=8, seed=0):
+    """Balanced orthonormal random directions for one explicit A/B pair.
+
+    At B=0, pure A perturbations have zero first-order effect. Allocate all
+    directions to B until it is nonzero; never spend half the response budget
+    on an exactly silent A factor. Once warm, split the same total direction
+    count across the two factors, subject to their dimensions. The Euclidean
+    radius is in packed-factor coordinates, not in effective B@A space.
+    """
+    from .solvers import random_factor_directions
+    if len(group.names)!=2 or not isinstance(group.names[0],tuple) or group.names[0]!=(group.names[1],"A"):
+        raise ValueError("paired directions require one A/B group ordered A then B")
+    if not isinstance(count,int) or not 1<=count<=32:
+        raise ValueError("invalid paired direction count")
+    a,b=tuple(group.unpack(packed).values())
+    cold=not bool(torch.count_nonzero(b))
+    if cold:
+        na,nb=0,count
+    else:
+        if count<2:
+            raise ValueError("warm joint directions require at least two directions")
+        na=min(a.numel(),count//2)
+        nb=min(b.numel(),count-na)
+        na=min(a.numel(),count-nb)
+    if na+nb!=count or nb>b.numel():
+        raise ValueError("insufficient factor dimensions for direction count")
+    directions=[]
+    if na:
+        for d in random_factor_directions(a,count=na,seed=seed):
+            directions.append(torch.cat((d.flatten(),torch.zeros(b.numel(),dtype=torch.float64))))
+    if nb:
+        for d in random_factor_directions(b,count=nb,seed=seed+1):
+            directions.append(torch.cat((torch.zeros(a.numel(),dtype=torch.float64),d.flatten())))
+    return tuple(directions)
