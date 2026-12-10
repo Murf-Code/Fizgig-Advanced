@@ -33,3 +33,8 @@ Reproduce frequency-aware patch selection alone against an equal-token random-se
 - Report equal-update and equal-wall-time comparisons, actual speed, VRAM, cache storage and preprocessing overhead.
 - Start with batch 1; qualify batch >1, Global Replay, Selective, ME optimizers, Refined INT4 and other families independently.
 - No default/UI integration until results justify it. Keep research isolated from the frozen-resolution LoRA branch and ongoing VRAM calibration.
+
+
+## Consolidated review addendum — 2026-12-09
+Canonical roadmap: https://github.com/Murf-Code/Fizgig-Advanced/blob/4c923e52dd26855dd96491fb83ce44be0092e592/docs/memory-bank/MULTISTAGE_LORA_RESEARCH.md
+Use shared paired gradient profiler before selecting safe resolution/noise routes. Record actual token grid, raw/shifted sigma and noise mapping; isolate resolution shift from resolution itself. Compare constant full resolution, mixed resolution with matched distribution, descending and ascending+polish on one adapter; freeze-stage comparisons belong to the separate branch. Do not assume published Anima windows transfer to Krea 2. Reuse detail-crop geometry/caption/mask code with deterministic cache keys and original-pixel VAE encoding. FaPS, timestep weighting, and approximate residual block skipping remain separate experiments. No additional claims of validated performance.
