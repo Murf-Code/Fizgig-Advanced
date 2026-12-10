@@ -318,6 +318,17 @@ class AnimaDriver(FrozenBlockStreamDriver, FamilyDriver):
         per = picture_losses((pred - (noise - x0)).pow(2).mean(dim=1).flatten(1), mw)
         return per.mean(), {"t": float(t.mean()), "per": per, "ts": [float(v) for v in t]}
 
+    def latent_forge_case(self, dit, latents, generator, *, min_t=0.0, max_t=1.0):
+        # Match training_loss: draw t before noise, retain frame axis and FP32 arithmetic.
+        x0 = latents.float()
+        if x0.dim() == 4:
+            x0 = x0.unsqueeze(2)
+        t = TS.logit_normal(torch.randn(x0.shape[0], generator=generator), self.timestep_spread, min_t, max_t)
+        t = (min_t + (max_t - min_t) * t).to(x0.device)
+        noise = torch.randn(x0.shape, generator=generator).to(x0.device)
+        tb = t.view(-1, 1, 1, 1, 1)
+        return {"xt": (1 - tb) * x0 + tb * noise, "t": t}, noise - x0, "flow_velocity", 1.0
+
     def noise_latents(self, latents, generator, *, min_t=0.0, max_t=1.0):
         x0 = latents.float()
         if x0.dim() == 4:
