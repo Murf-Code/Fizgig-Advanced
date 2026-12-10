@@ -388,3 +388,48 @@ def test_bound_visible_for_puresoap_across_families():
         assert "PURESOAP_BOUND" not in state["hidden"], desc.key
         assert state["force"]["PURESOAP_BOUND"] == "1024", desc.key
         assert "PURESOAP_BOUND" in form.state(desc, {**vals,"OPTIMIZER_TYPE":"adamw"})["hidden"], desc.key
+
+
+@pytest.mark.parametrize("width", [1536, 2048])
+@pytest.mark.parametrize("transpose", [False, True])
+def test_public_wide_axes_rank_deficient_updates(width, transpose):
+    # Krea2 K/V LoRA shape: narrow factor paired with a wide enabled axis.
+    # Sparse, correlated, tiny gradients model early LoRA updates and the
+    # rank-deficient initial covariance. Run through a QR refresh and resume.
+    g = torch.Generator().manual_seed(8919)
+    shape = (width, 32) if transpose else (32, width)
+    p = torch.nn.Parameter(torch.zeros(shape))
+    opt, _ = create_optimizer("puresoap", [p], .00025,
+        f"max_precond_dim={width} precondition_frequency=10 weight_decay=0")
+    calls = [0]
+    original = opt.project_back
+    def counted(*a, **kw):
+        calls[0] += 1
+        return original(*a, **kw)
+    opt.project_back = counted
+    for i in range(14):
+        left = torch.randn(32, 1, generator=g) * 1e-4
+        right = torch.zeros(1, width)
+        right[:, :32] = torch.randn(1, 32, generator=g)
+        grad = left @ right
+        if i % 3 == 0:
+            grad[:, 32:64] = left * 1e-3
+        p.grad = (grad.T if transpose else grad).contiguous()
+        old = p.detach().clone()
+        opt.step()
+        assert torch.isfinite(p).all()
+        assert (p.detach()-old).square().mean().sqrt() <= .0002501
+        state = opt.state[p]
+        assert torch.isfinite(state["exp_avg_sq"]).all()
+        assert (state["exp_avg_sq"] >= 0).all()
+        if i == 5:
+            # 5 update-direction rotations, no unnecessary moment round trips.
+            assert calls[0] == 5
+    other = torch.nn.Parameter(p.detach().clone())
+    resumed, _ = create_optimizer("puresoap", [other], .00025,
+        f"max_precond_dim={width} precondition_frequency=10 weight_decay=0")
+    resumed.load_state_dict(copy.deepcopy(opt.state_dict()))
+    other.grad = p.grad.clone()
+    opt.step()
+    resumed.step()
+    torch.testing.assert_close(other, p, atol=0, rtol=0)
