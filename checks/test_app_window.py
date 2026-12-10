@@ -148,6 +148,59 @@ def test_independent_desktop_splash_is_windows_only_and_optional():
     assert not launcher.desktop_splash_enabled("headless", False, "nt")
 
 
+
+def test_desktop_pigeon_does_not_pin_or_raise_itself(tmp_path, monkeypatch):
+    """A borderless loading screen must not trap other applications beneath it."""
+    import importlib.util
+    import json
+    import sys
+    from pathlib import Path
+    from types import ModuleType, SimpleNamespace
+    from unittest.mock import MagicMock, call
+
+    spec = importlib.util.spec_from_file_location(
+        "launch_native_test", Path(__file__).resolve().parents[1] / "launch_native.py")
+    launcher = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(launcher)
+    monkeypatch.setattr(launcher, "STATIC", tmp_path)
+    monkeypatch.delenv("FIZGIG_PARALLEL_WEBVIEW", raising=False)
+    (tmp_path / "pigeon-frames.json").write_text(json.dumps({
+        "cols": 1, "rows": 1, "duration_ms": 250,
+        "frames": [{"text": ["x"], "colors": [[0]]}], "palette": ["#ffffff"],
+    }), encoding="utf-8")
+    window = MagicMock()
+    window.winfo_screenwidth.return_value = 1920
+    window.winfo_screenheight.return_value = 1080
+    tk = ModuleType("tkinter")
+    tk.Tk = MagicMock(return_value=window)
+    tk.Canvas = MagicMock()
+    tk.font = ModuleType("tkinter.font")
+    tk.font.Font = MagicMock()
+    monkeypatch.setitem(sys.modules, "tkinter", tk)
+    monkeypatch.setitem(sys.modules, "tkinter.font", tk.font)
+    ready = tmp_path / "ready"
+
+    def finish_startup():
+        # The regular animation poll must dismiss the splash as soon as ready.
+        ready.touch()
+        delay, callback = window.after.call_args.args
+        assert delay == 20
+        callback()
+
+    window.mainloop.side_effect = finish_startup
+    launcher.splash(SimpleNamespace(poll=lambda: None), ready, desktop=True, prefs={})
+    window.overrideredirect.assert_called_once_with(True)
+    window.attributes.assert_called_once_with("-topmost", False)
+    assert window.mock_calls.index(call.attributes("-topmost", False)) < window.mock_calls.index(call.deiconify())
+    window.deiconify.assert_called_once()
+    window.mainloop.assert_called_once()
+    window.destroy.assert_called_once()
+    window.lift.assert_not_called()
+    window.focus_force.assert_not_called()
+    window.grab_set.assert_not_called()
+    window.grab_set_global.assert_not_called()
+
+
 def test_native_splash_ready_is_one_shot(tmp_path, monkeypatch):
     import os
     from fizgig.web.startup_ready import ready
