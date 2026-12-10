@@ -30,6 +30,20 @@ def _tree(value, device):
     raise TypeError(f"unsupported challenge state value: {type(value).__name__}")
 
 
+def factor_address(key):
+    """A plain module path denotes B; (path, "A") explicitly denotes A.
+
+    Keep the established B-only API and avoid two spellings for the same
+    factor, so a transaction cannot inadvertently edit one factor twice.
+    """
+    if isinstance(key, str) and key:
+        return key, 1
+    if (isinstance(key, tuple) and len(key) == 2
+            and isinstance(key[0], str) and key[0] and key[1] == "A"):
+        return key[0], 0
+    raise ValueError("invalid factor address: use module path for B or (path, 'A')")
+
+
 @dataclass(frozen=True)
 class FamilyChallenge:
     source_id: str
@@ -44,7 +58,7 @@ class FamilyChallenge:
 
 @dataclass(frozen=True)
 class FactorTarget:
-    name: str
+    name: str | tuple
     shape: tuple
     dtype: torch.dtype
     block: str | None
@@ -85,7 +99,8 @@ class FamilyBackend:
 
     def _factor(self, name):
         from fizgig.families.lora import LoRALinear
-        module = self.network.wrapped.get(name)
+        path, slot = factor_address(name)
+        module = self.network.wrapped.get(path)
         if not isinstance(module, LoRALinear) or self.adapter_name not in module.adapters:
             raise ValueError(f"missing standard linear adapter at {name}")
         adapter = module.adapters[self.adapter_name]
@@ -97,9 +112,9 @@ class FamilyBackend:
         b = adapter[1].weight
         if b.device != self.device or adapter[0].weight.device != self.device:
             raise ValueError(f"factor is not resident on research device: {name}")
-        return b, scale
+        return adapter[slot].weight, scale
 
-    def targets(self):
+    def targets(self, *, include_down=False):
         """Discover ordinary linear adapters from the existing family module map.
 
         Unsupported adapter kinds are omitted from this catalog; explicit
@@ -108,13 +123,15 @@ class FamilyBackend:
         with self._lock:
             self._assert_ready()
             result = []
-            for name in sorted(self.network.wrapped):
-                try:
-                    b, scale = self._factor(name)
-                except ValueError:
-                    continue
-                result.append(FactorTarget(name, tuple(b.shape), b.dtype,
-                                           self.driver.block_of(name), scale))
+            for path in sorted(self.network.wrapped):
+                keys = (path, (path, "A")) if include_down else (path,)
+                for name in keys:
+                    try:
+                        factor, scale = self._factor(name)
+                    except ValueError:
+                        continue
+                    result.append(FactorTarget(name, tuple(factor.shape), factor.dtype,
+                                               self.driver.block_of(path), scale))
             return tuple(result)
 
     @torch.no_grad()
@@ -158,7 +175,7 @@ class FamilyBackend:
 
     @torch.no_grad()
     def predict_many(self, case, edits, *, _prefix=None):
-        """Atomically evaluate a set of native output-factor edits.
+        """Atomically evaluate a set of native A/B factor edits.
 
         Validate all edits before writing any factor. Restore every factor
         even if a later write or the model forward raises. As elsewhere,
@@ -175,7 +192,7 @@ class FamilyBackend:
             for name, candidate in edits.items():
                 b, _ = self._factor(name)
                 if id(b) in seen:
-                    raise ValueError("aliased output factors cannot be edited twice")
+                    raise ValueError("aliased adapter factors cannot be edited twice")
                 seen.add(id(b))
                 if not isinstance(candidate, torch.Tensor) or candidate.shape != b.shape or candidate.dtype != b.dtype or not torch.isfinite(candidate).all():
                     raise ValueError("candidate must preserve native factor shape and dtype")
@@ -207,6 +224,8 @@ class FamilyBackend:
         """
         with self._lock:
             self._assert_ready()
+            if not isinstance(name, str):
+                raise ValueError("projection sampling requires a B factor path")
             self._factor(name)
             module = self.network.wrapped[name]
             down = module.adapters[self.adapter_name][0]
