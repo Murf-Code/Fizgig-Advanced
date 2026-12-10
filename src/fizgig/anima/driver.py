@@ -318,6 +318,45 @@ class AnimaDriver(FrozenBlockStreamDriver, FamilyDriver):
         per = picture_losses((pred - (noise - x0)).pow(2).mean(dim=1).flatten(1), mw)
         return per.mean(), {"t": float(t.mean()), "per": per, "ts": [float(v) for v in t]}
 
+    def latent_forge_prefix_boundary(self, dit, names):
+        if getattr(dit, "_frozen_block_stream", None) is not None:
+            return None
+        indices = []
+        for name in names:
+            parts = name.split(".")
+            if len(parts) < 3 or parts[0] != "blocks" or not parts[1].isdigit():
+                return None
+            i = int(parts[1])
+            if not 0 <= i < len(dit.blocks):
+                return None
+            indices.append(i)
+        return min(indices) if indices else None
+
+    def latent_forge_prefix_predict(self, dit, state, cond, boundary, cache=None):
+        from fizgig.training.latent_forge.family_backend import _tree
+        device = state["xt"].device
+        if cache is not None:
+            prediction = dit.forward_mini_train_dit(None, None, None, prefix_boundary=boundary,
+                                                     prefix_cache=_tree(cache, device))
+            return prediction, cache, 0
+        x, t = state["xt"], state["t"]
+        ctx = self._context(dit, cond, device)
+        if ctx.shape[0] != x.shape[0]:
+            ctx = ctx.expand(x.shape[0], -1, -1)
+        mask = torch.zeros(x.shape[0], 1, x.shape[-2], x.shape[-1], device=device, dtype=DTYPE)
+        capture = {}
+        prediction = dit.forward_mini_train_dit(x.to(DTYPE), t.to(device, DTYPE)[:, None], ctx,
+                                                 padding_mask=mask, prefix_boundary=boundary,
+                                                 prefix_capture=capture)
+        entry = _tree(capture, "cpu")
+        def tensor_bytes(v):
+            if torch.is_tensor(v):
+                return v.numel() * v.element_size()
+            if isinstance(v, dict):
+                return sum(tensor_bytes(x) for x in v.values())
+            return 0
+        return prediction, entry, tensor_bytes(entry)
+
     def latent_forge_case(self, dit, latents, generator, *, min_t=0.0, max_t=1.0):
         # Match training_loss: draw t before noise, retain frame axis and FP32 arithmetic.
         x0 = latents.float()
