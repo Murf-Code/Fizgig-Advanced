@@ -18,7 +18,13 @@ def test_paper_projection_on_adapter_matches_dense_reference():
     assert torch.allclose(result @ a, expected, atol=1e-12, rtol=1e-12)
     assert torch.equal(b, old)
     assert result.shape == b.shape
-    assert torch.linalg.matrix_rank(result - b) == 1
+    delta = result - b
+    expected_delta = -.05 * u[:, None] * (u @ b)[None, :]
+    assert torch.allclose(delta, expected_delta, atol=1e-12, rtol=1e-12)
+    # Subtraction of nearby matrices can introduce full-rank roundoff.
+    # Bound it by the scale of the original operands, not of their difference.
+    tol = 32 * torch.finfo(b.dtype).eps * max(b.shape) * max(b.norm().item(), result.norm().item())
+    assert torch.linalg.matrix_rank(delta, atol=tol, rtol=0) == 1
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
