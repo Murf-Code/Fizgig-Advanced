@@ -222,6 +222,17 @@ class SDXLDriver(FrozenBlockStreamDriver, FamilyDriver):
                    return_dict=False)[0]
 
     # ---- training -------------------------------------------------------------------------------
+    def latent_forge_case(self, dit, latents, generator, *, min_t=0.0, max_t=1.0):
+        # Inherits SDXL timestep draw and noise offset; Illustrious and Pony use this driver.
+        state = self.noise_latents(latents, generator, min_t=min_t, max_t=max_t)
+        target = self.map_target(latents, state)
+        weight = 1.0
+        gamma = float(self.options.get("min_snr") or 0.0)
+        if gamma:
+            snr = float(state["a"] / (1 - state["a"]))
+            weight = min(snr, gamma) / ((snr + 1) if self._v_pred() else snr)
+        return state, target, "ddpm_v" if self._v_pred() else "ddpm_epsilon", weight
+
     def noise_latents(self, latents, generator, *, min_t=0.0, max_t=1.0):
         """A noised training input: a uniform DDPM timestep in [min_t, max_t] and the noise it was made with. A
         Timestep focus preset (fizgig.training.timestep_spread) moves the even draw first; Default is the draw above."""
