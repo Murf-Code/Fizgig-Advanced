@@ -1546,7 +1546,7 @@ function trainingMoreCardVisible(card) {
 }
 const TRAINING_CORE_CARDS = [
   {id:"parameters",title:"Training parameters",keys:["FAMILY_KIND","NETWORK_DIM","NETWORK_ALPHA","LOKR_FACTOR","DATASET_MEGAPIXELS","MAX_TRAIN_EPOCHS","BATCH_SIZE","NETWORK_TYPE"]},
-  {id:"learning",title:"Optimizer & learning rate",keys:["OPTIMIZER_TYPE","LEARNING_RATE","POLORA_MAGNITUDE","PURESOAP_BOUND","ADAPTIVE_LR","FAMILY_EMA","KREA2_TRAINING_METHOD","LF_PRECISION","LF_PIXELS","LF_RANK","LF_BLOCK","LF_SWAP","LF_CYCLES","LF_SEED","LF_VRAM","LF_RESUME","KREA2_SELECTIVE_BLOCK_CHECK","KREA2_DIRECTION_EDIT","KREA2_DIRECTION_TARGET_TAGS"]},
+  {id:"learning",title:"Optimizer & learning rate",keys:["OPTIMIZER_TYPE","LEARNING_RATE","POLORA_MAGNITUDE","PURESOAP_BOUND","ADAPTIVE_LR","FAMILY_EMA","KREA2_TRAINING_METHOD","LF_PRECISION","LF_PIXELS","LF_RANK","LF_BLOCK","LF_SWAP","LF_CYCLES","LF_DIRECTIONS","LF_REUSE","LF_SEED","LF_VRAM","LF_RESUME","KREA2_SELECTIVE_BLOCK_CHECK","KREA2_DIRECTION_EDIT","KREA2_DIRECTION_TARGET_TAGS"]},
   {id:"distribution",title:"Training Step Distribution",keys:["TIMESTEP_SPREAD"]},
   {id:"memory",title:"Memory & precision",keys:["FAMILY_PRECISION","BLOCKS_SWAP"]}
 ];
@@ -4292,10 +4292,8 @@ function syncLatentForgeMethodUI(){
   if(title)title.textContent=on?"Training method — Latent Forge":"Optimizer & learning rate";
   const preset=$("presets")?.closest(".section-card");
   if(preset)preset.hidden=on;
-  const btn=$("btnStart");
-  if(btn){
-    btn.hidden=on;
-    // The ordinary run controls must never launch an analytical research test.
+  for(const id of ["btnStart","btnQueue","queueEditSave"]){
+    const btn=$(id);if(btn)btn.hidden=on;
   }
   for(const id of ["trainingModelOpen","trainingDataOpen"]){
     const node=$(id);if(on&&node)node.hidden=true;
