@@ -1350,6 +1350,40 @@ class LoRAStreamOffloader:
         _synchronize_device(self.device)
         _clean_memory_on_device(self.device)
 
+    @contextmanager
+    def latent_forge_forward(self, start_block: int):
+        """Exclusive forward-only suffix pass on the existing H2D ring.
+
+        Preload only the first needed streaming ranks. Do not wrap to rank
+        zero at the tail: the next challenge may resume elsewhere. Ordinary
+        training and Studio inference retain their existing scheduling.
+        """
+        self._assert_epoch_ring()
+        if (not self.forward_only or self.supports_backward or torch.is_grad_enabled()
+                or self.ring_param is None or self.copier is None):
+            raise ValueError("Latent Forge requires a prepared forward-only H2D ring")
+        if not isinstance(start_block, int) or not 0 <= start_block < self.num_blocks:
+            raise ValueError("invalid suffix start block")
+        if getattr(self, "_latent_forge_start", None) is not None:
+            raise ValueError("nested H2D suffix pass")
+        self._latent_forge_start = start_block
+        try:
+            ranks = [j for j, b in enumerate(self.stream_idx) if b >= start_block]
+            self._latent_forge_pending = ranks.copy()
+            for j in ranks[:self.B]:
+                self._load(j, j % self.B, "fwd")
+            yield
+            if self._latent_forge_pending:
+                raise RuntimeError("incomplete H2D suffix pass")
+        except BaseException:
+            # A block may have launched kernels but not recorded its free
+            # event. Never permit another pass to overwrite that slot.
+            self.epoch_ring_poisoned = True
+            raise
+        finally:
+            self._latent_forge_start = None
+            self._latent_forge_pending = None
+
     def wait_for_block(self, block_idx: int):
         if self.S == 0 or not self.is_stream[block_idx]:
             return
@@ -1358,6 +1392,9 @@ class LoRAStreamOffloader:
         if self.debug and ctx == "fwd" and block_idx == self.stream_idx[0]:
             self._dbg_boundary()  # a forward pass is starting -> finalize the previous step's stats
         j = self.rank[block_idx]
+        pending = getattr(self, "_latent_forge_pending", None)
+        if pending is not None and (not pending or pending[0] != j):
+            raise RuntimeError("H2D suffix block executed out of order")
         slot = j % self.B
         if self.in_slot[slot] != block_idx:
             # self-healing: not resident (cold start / inference pass boundary / same-direction restart)
@@ -1402,10 +1439,15 @@ class LoRAStreamOffloader:
         if self.S == 0 or not self.is_stream[block_idx]:
             return
         j = self.rank[block_idx]
+        pending = getattr(self, "_latent_forge_pending", None)
+        if pending is not None:
+            if not pending or pending[0] != j:
+                raise RuntimeError("H2D suffix block completion out of order")
+            pending.pop(0)
         self.free_event[j % self.B] = self._record()
         if j + self.B < self.S:
             self._load(j + self.B, (j + self.B) % self.B, "fwd")  # same slot as rank j; evicts rank j
-        elif self.forward_only and j == self.S - 1 and self.S > self.B:
+        elif self.forward_only and j == self.S - 1 and self.S > self.B and pending is None:
             # inference: no backward pass will consume the retained tail, and the next forward pass starts
             # from rank 0 again. Wrap around: all tail slots are free once the last streaming block is
             # consumed, so preload the first B ranks now. The H2D overlaps with the remaining (resident)
