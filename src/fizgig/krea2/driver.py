@@ -878,6 +878,63 @@ class Krea2Driver(FamilyDriver):
             per = self.loss_at(dit, latents, torch.cat(noises), t, cond, loss_mask=loss_mask, per=True, **extra)
         return per.mean(), {"t": float(t.mean()), "per": per, "ts": [float(v) for v in t]}
 
+    def latent_forge_prefix_boundary(self, dit, names):
+        # Only main block descendants have a qualified resume boundary.
+        # Shared/aliased modules are rejected by the backend.
+        if dit.attn_mode != "torch" or dit.blocks_to_swap or dit.offloader is not None:
+            return None
+        indices = []
+        for name in names:
+            parts = name.split(".")
+            if len(parts) < 3 or parts[0] != "blocks" or not parts[1].isdigit():
+                return None
+            index = int(parts[1])
+            if not 0 <= index < len(dit.blocks):
+                return None
+            indices.append(index)
+        return min(indices) if indices else None
+
+    def latent_forge_prefix_predict(self, dit, state, cond, boundary, cache=None):
+        from fizgig.krea2.model import KreaActivationCacheEntry
+        from fizgig.krea2.sampling import prepare
+        import copy
+        device = state["xt"].device
+        with torch.autocast(device_type=device.type, dtype=DTYPE):
+            if cache is None:
+                txt, txtmask = self._text(cond, device)
+                img, pos, mask = prepare(state["xt"], txt.shape[1], dit.config.patch, txtmask)
+                entry = KreaActivationCacheEntry([])
+                prediction = dit.forward_cached(img, txt, state["t"].to(DTYPE), pos, mask,
+                                                new_cache=entry, capture_only=boundary)
+                # Only one prefix boundary, plus the exact attention metadata.
+                # Keep on CPU, not a persistent accelerator allocation.
+                def cpu(t):
+                    return t.detach().to("cpu", copy=True)
+                entry.block_inputs = [cpu(t) if t is not None else None for t in entry.block_inputs]
+                entry.tvec, entry.t_emb, entry.freqs = map(cpu, (entry.tvec, entry.t_emb, entry.freqs))
+                entry.attn_params = copy.copy(entry.attn_params)
+                for key, value in vars(entry.attn_params).items():
+                    if torch.is_tensor(value):
+                        setattr(entry.attn_params, key, cpu(value))
+                    elif not isinstance(value, (str, int, float, bool, type(None))):
+                        raise ValueError("unsupported cached attention metadata")
+                tensors = [entry.block_inputs[boundary], entry.tvec, entry.t_emb, entry.freqs]
+                tensors += [v for v in vars(entry.attn_params).values() if torch.is_tensor(v)]
+                size = sum(t.numel() * t.element_size() for t in tensors)
+                return prediction, entry, size
+            if len(cache.block_inputs) != len(dit.blocks) or cache.block_inputs[boundary] is None:
+                raise ValueError("missing exact prefix boundary")
+            entry = copy.copy(cache)
+            entry.attn_params = copy.copy(cache.attn_params)
+            for key, value in vars(entry.attn_params).items():
+                if torch.is_tensor(value):
+                    setattr(entry.attn_params, key, value.to(device))
+            # Setup inputs are intentionally absent: the exact boundary
+            # and all setup tensors were captured on the same challenge.
+            prediction = dit.forward_cached(None, None, None, None,
+                                            resume_from=boundary, cached=entry)
+            return prediction, cache, 0
+
     def latent_forge_readout_rows(self, dit, name, features, output, prediction):
         if name != "last.linear":
             raise ValueError("Krea 2 direct readout requires last.linear")
