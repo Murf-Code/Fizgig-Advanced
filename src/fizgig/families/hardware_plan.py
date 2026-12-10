@@ -374,7 +374,7 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
                                selective_host_gib=0., selective_gpu_gib=0.,
                                refined_native_peak=None, history_by_precision=None,
                                calibrated_replay=False, pictures=1, batch_extra_gib=0., ema_host_gib=0.,
-                               matched_refined_26=False, replay_anchor_model=False):
+                               matched_refined_26=False, replay_anchor_model=False, phase_model=None):
     """Provisional joint planner for ordinary replay, including higher rank/MP.
 
     The measured anchor is at 26 swaps, not a zero-swap calibration.
@@ -495,8 +495,16 @@ def krea2_estimated_candidates(inventory, raw_gib, megapixels, *, native_peak,
                 host_preview = max(host_train, c["main_weights_gib"] + aux
                                    + REPLAY_HOST_ALLOWANCE_GIB + host_adjustment + max(0., selective_host_gib) + max(0., ema_host_gib))
                 host_preview += 1. + 2.*preview_growth
+            measured = phase_model(p, n, c, anchor) if phase_model is not None else None
+            load_gpu = gpu
+            if measured is not None:
+                # Apply history to this candidate once. These phase budgets
+                # already include their independently derived allowances.
+                load_gpu = measured["load"] + history
+                gpu = measured["train"] + history
+                preview_gpu = measured["preview"] + history if previews else 0.
             candidates.append(Candidate(p, n, (
-                PhasePeak(gpu, host_load), PhasePeak(gpu, host_train),
+                PhasePeak(load_gpu, host_load), PhasePeak(gpu, host_train),
                 PhasePeak(preview_gpu, host_preview)), native_load_mode=native_load_mode))
     return tuple(candidates)
 
