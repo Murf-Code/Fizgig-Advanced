@@ -488,7 +488,7 @@ def test_full_size_krea2_weight_storage_allocator_trace(monkeypatch, expandable,
 
 def test_krea2_no_hidden_device_allowance_and_single_configured_margin():
     from fizgig.families.hardware_plan import (krea2_estimated_candidates, assess, Budget,
-        REPLAY_RESERVED_ANCHOR_GIB, REPLAY_DEVICE_ALLOWANCE_GIB, REPLAY_HOST_MARGIN_GIB)
+        REPLAY_RESERVED_ANCHOR_GIB, REPLAY_DEVICE_ALLOWANCE_GIB, REPLAY_HOST_MARGIN_GIB, REPLAY_ANCHOR_MP)
     shapes = {"attn.wq": (6144,6144), "attn.wk": (1536,6144),
               "attn.wv": (1536,6144), "attn.gate": (6144,6144),
               "attn.wo": (6144,6144), "mlp.up": (16384,6144),
@@ -496,7 +496,7 @@ def test_krea2_no_hidden_device_allowance_and_single_configured_margin():
     inventory = [(f"blocks.{i}.{name}", shape) for i in range(28) for name,shape in shapes.items()]
     assert REPLAY_DEVICE_ALLOWANCE_GIB == 0.
     for trial in (False, True):
-        candidates = krea2_estimated_candidates(inventory, 24.48, 1.,
+        candidates = krea2_estimated_candidates(inventory, 24.48, REPLAY_ANCHOR_MP,
             native_peak=lambda n: None, refined_available=True, swaps=(26,),
             host_available_gib=48., host_total_gib=64., calibrated_replay=trial, previews=True)
         for c in candidates:
