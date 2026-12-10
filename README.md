@@ -1,6 +1,13 @@
-## Fizgig Advanced 1.7
+## Fizgig Advanced 1.8: More room to train
 
-Fizgig Advanced builds on [shootthesound/Fizgig](https://github.com/shootthesound/Fizgig), with added training, dataset and Studio tools. **Version 1.7** introduces **Caption Workbench**, live image/caption re-caching, visual per-image training-loss statuses, Krea 2 Text-fusion calibration and experimental block-based model blending. It builds on the Fizgig v9.7.6 base used for Advanced 1.6, with selected newer upstream 9.8.x features and fixes.
+Fizgig Advanced builds on [Fizgig](https://github.com/shootthesound/Fizgig) by Peter Neill ([@shootthesound](https://github.com/shootthesound)) and its contributors. Version 1.8 makes it easier to see what a run needs, fit it on your hardware, and fix problem images without leaving the training workflow.
+
+- **See where memory goes.** The VRAM and system RAM planner covers multiple model families. It shows how choices like optimizer, resolution and block swapping affect the estimate.
+- **More ways to fit a run.** Try Smart Bucketing and Balance Buckets, new optimizer options, or the optional training-tuned Refined INT4 path for supported Krea 2 RAW setups.
+- **Review problem images in context.** The Training tab's **Per-image loss** button opens the run in Caption Workbench. Image filters now narrow the All Tags counts to what you're actually reviewing.
+- **Better day-to-day tools.** Set a fixed seed per preview prompt, export a smaller Studio LoRA mix, and start on supported Windows and Linux systems with native launchers.
+
+Read the **[full 1.8 release notes with screenshots and contributor credits](docs/RELEASE_NOTES_advanced-1.8.md)**. For the original Caption Workbench launch and its contributor acknowledgments, see **[1.7](docs/RELEASE_NOTES_advanced-1.7.md)**.
 
 **Caption Workbench UI inspiration:** Thanks to **TagGUI** for inspiring the image-browsing, tag-management and visual-exploration interface. Fizgig Advanced adapts these ideas to its own training and caption systems. This acknowledgment is for design inspiration and does not imply affiliation or endorsement.
 
@@ -37,7 +44,7 @@ git fetch advanced
 git checkout -b fizgig-advanced advanced/fizgig-advanced
 ```
 
-**What's new in 1.7:** **Caption Workbench** replaces the old Captions layout with Tags, a full-width Waterfall gallery and an interactive Constellation; image editing, per-image loss-status colors, validation/sample image picks, duplicate detection and automatic next-epoch cache refresh are all in one workspace. Krea 2 adds **Text-fusion calibration**, Studio gains experimental multi-family block checkpoint mixing, and runs can save an optional rolling best checkpoint mid-epoch. See the **[1.7 release notes (with screenshots)](docs/RELEASE_NOTES_advanced-1.7.md)**, or earlier releases: [1.6](https://github.com/Murf-Code/Fizgig-Advanced/releases/tag/advanced-1.6), [1.5.2](docs/RELEASE_NOTES_advanced-1.5.2.md), [1.5.1](docs/RELEASE_NOTES_advanced-1.5.1.md).
+**Earlier releases:** [1.7](docs/RELEASE_NOTES_advanced-1.7.md), [1.6](https://github.com/Murf-Code/Fizgig-Advanced/releases/tag/advanced-1.6), [1.5.2](docs/RELEASE_NOTES_advanced-1.5.2.md), [1.5.1](docs/RELEASE_NOTES_advanced-1.5.1.md).
 
 Several of these features have been offered upstream: [#289](https://github.com/shootthesound/Fizgig/pull/289), [#290](https://github.com/shootthesound/Fizgig/pull/290), [#291](https://github.com/shootthesound/Fizgig/pull/291), [#292](https://github.com/shootthesound/Fizgig/pull/292), [#293](https://github.com/shootthesound/Fizgig/pull/293), [#294](https://github.com/shootthesound/Fizgig/pull/294).
 
