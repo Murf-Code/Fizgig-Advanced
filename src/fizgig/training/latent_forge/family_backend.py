@@ -175,6 +175,49 @@ class FamilyBackend:
                 if b is not None:
                     b.copy_(old)
 
+    @torch.no_grad()
+    def readout_sample(self, name, factor, case):
+        """Capture only low-rank features at a declared direct prediction head.
+
+        Hook is scoped to one forward and removed even on exceptions.
+        Recompute A(x) in the actual adapter branch's arithmetic. BF16
+        quantization/rounding means regression is a proposal, not exact
+        end-to-end equality; acceptance uses native forward evaluations.
+        """
+        with self._lock:
+            self._assert_ready()
+            self._factor(name)
+            module = self.network.wrapped[name]
+            down = module.adapters[self.adapter_name][0]
+            captured = []
+
+            def observe(_module, args, output):
+                if captured or len(args) != 1 or not torch.is_tensor(output):
+                    raise ValueError("direct readout must execute once as a linear projection")
+                x = args[0]
+                if (down.weight.requires_grad and down.weight.dtype != x.dtype
+                        and x.dtype in (torch.bfloat16, torch.float16)):
+                    q = torch.nn.functional.linear(x, down.weight.to(x.dtype))
+                else:
+                    q = down(x.to(down.weight.dtype))
+                captured.append((q.detach().to("cpu", copy=True),
+                                 output.detach().to("cpu", copy=True)))
+
+            handle = module.register_forward_hook(observe)
+            try:
+                prediction = self.predict(case, target_name=name, candidate=factor)
+            finally:
+                handle.remove()
+            if len(captured) != 1:
+                raise ValueError("direct readout was not executed")
+            q, output = self.driver.latent_forge_readout_rows(
+                self.model, name, *captured[0], prediction)
+            if output.shape != prediction.shape or not torch.equal(output, prediction):
+                raise ValueError("projection output is not the actual prediction")
+            if q.shape[:-1] != output.shape[:-1] or q.shape[-1] != factor.shape[1]:
+                raise ValueError("direct readout feature layout mismatch")
+            return q.reshape(-1, q.shape[-1]), prediction
+
     def predictor(self, name):
         """Bind a native factor to the generic solve_cycle predictor signature."""
         self._factor(name)
