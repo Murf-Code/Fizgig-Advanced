@@ -1546,7 +1546,7 @@ function trainingMoreCardVisible(card) {
 }
 const TRAINING_CORE_CARDS = [
   {id:"parameters",title:"Training parameters",keys:["FAMILY_KIND","NETWORK_DIM","NETWORK_ALPHA","LOKR_FACTOR","DATASET_MEGAPIXELS","MAX_TRAIN_EPOCHS","BATCH_SIZE","NETWORK_TYPE"]},
-  {id:"learning",title:"Optimizer & learning rate",keys:["OPTIMIZER_TYPE","LEARNING_RATE","POLORA_MAGNITUDE","PURESOAP_BOUND","ADAPTIVE_LR","FAMILY_EMA","KREA2_TRAINING_METHOD","KREA2_SELECTIVE_BLOCK_CHECK","KREA2_DIRECTION_EDIT","KREA2_DIRECTION_TARGET_TAGS"]},
+  {id:"learning",title:"Optimizer & learning rate",keys:["OPTIMIZER_TYPE","LEARNING_RATE","POLORA_MAGNITUDE","PURESOAP_BOUND","ADAPTIVE_LR","FAMILY_EMA","KREA2_TRAINING_METHOD","LF_PRECISION","LF_PIXELS","LF_RANK","LF_BLOCK","LF_SWAP","LF_CYCLES","LF_SEED","LF_VRAM","LF_RESUME","KREA2_SELECTIVE_BLOCK_CHECK","KREA2_DIRECTION_EDIT","KREA2_DIRECTION_TARGET_TAGS"]},
   {id:"distribution",title:"Training Step Distribution",keys:["TIMESTEP_SPREAD"]},
   {id:"memory",title:"Memory & precision",keys:["FAMILY_PRECISION","BLOCKS_SWAP"]}
 ];
@@ -1638,6 +1638,18 @@ function buildTrainingBento(host,strip,links) {
       body.append(buildVramVisualizer());
     }
     if(def.id==="learning"){
+      if(S.family==="krea2"){
+        body.append(el("div",{id:"latentForgeMethodActions",hidden:true},
+          el("p",{class:"field-hint",text:"Experimental full-size synthetic qualification. No optimizer or dataset training yet."}),
+          el("div",{class:"field-row"},
+            el("button",{type:"button",class:"btn btn-primary",text:"Save qualification configuration",onclick:saveLatentForgeConfig}),
+            el("span",{id:"latentForgeConfigStatus",class:"field-hint",role:"status"})),
+          el("p",{class:"field-hint",text:"Close Fizgig, open Test Latent Forge Full GPU.bat, and load the saved configuration. The GPU test is isolated from the live trainer."}),
+          el("div",{class:"field-row"},el("label",{for:"latentForgeReport",text:"Import qualification report"}),
+            el("input",{id:"latentForgeReport",type:"file",accept:".json,application/json"})),
+          el("div",{id:"latentForgeReportStatus",class:"field-hint",role:"status",text:"No hardware report imported."}),
+          el("pre",{id:"latentForgeReportBody",hidden:true,style:"white-space:pre-wrap;overflow-wrap:anywhere;max-height:320px;overflow:auto"})));
+      }
       body.prepend(el("button",{type:"button",id:"trainingModelOpen",
         class:"btn training-model-open",hidden:true,
         "aria-haspopup":"dialog","aria-controls":"trainingModelDialog","aria-expanded":"false",
@@ -4016,6 +4028,12 @@ function renderKreaBatchMemoryNote(plan) {
   note.textContent = message;
 }
 function renderOptimizerVram(plan, kind) {
+  if (latentForgeMethodSelected()) {
+    const panel=$("trainingMemoryVisualizer");
+    if(panel)panel.hidden=true;
+    S._lastMemoryEstimate=null;
+    return;
+  }
   renderKreaBatchMemoryNote(plan);
   const identity = memoryEstimateIdentity(kind);
   if (S._lastMemoryEstimate?.identity !== identity) S._lastMemoryEstimate = null;
@@ -4241,7 +4259,7 @@ async function reconcileForm(deferPreview) {
   const force = Object.keys(S.state.force || {});      // what a setting turns off (automagic3: Adaptive LR...)
   if (force.length) { Object.assign(S.values, S.state.force); syncInputs(force); saveStateSoon(); }
   applyFormDisplay();
-  turboFollow();
+  if(!latentForgeMethodSelected())turboFollow();
   renderFolderTable();
   const token = S.state.vram_plan?.preview_token;
   if (token) pollMemoryEstimate(token,requestId,
@@ -4251,6 +4269,38 @@ async function reconcileForm(deferPreview) {
 
 // Replay only presentation when a hidden view materializes. Never persist
 // settings or schedule a second planner poll from this path.
+function latentForgeMethodSelected() {
+  return S.family==="krea2" && ["latent forge","latent_forge"].includes(String(S.values?.KREA2_TRAINING_METHOD||"").trim().toLowerCase());
+}
+async function saveLatentForgeConfig(){
+  const status=$("latentForgeConfigStatus");
+  if(!latentForgeMethodSelected()||!status)return;
+  try{
+    const r=await api("/api/latent_forge/config",{family:S.family,values:S.values});
+    if(!r.config)throw new Error(r.error||"Configuration unavailable");
+    if(!latentForgeMethodSelected()||!status.isConnected)return;
+    const url=URL.createObjectURL(new Blob([JSON.stringify(r.config,null,2)],{type:"application/json"}));
+    const a=el("a",{href:url,download:"latent-forge-qualification.json"});
+    document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    status.textContent="Configuration saved. Load it in the GPU qualification launcher.";
+  }catch(e){if(status.isConnected)status.textContent=e.message;}
+}
+function syncLatentForgeMethodUI(){
+  const on=latentForgeMethodSelected(), actions=$("latentForgeMethodActions");
+  if(actions)actions.hidden=!on;
+  const card=$("sec-core-learning"),title=card?.querySelector(":scope > .card-title");
+  if(title)title.textContent=on?"Training method — Latent Forge":"Optimizer & learning rate";
+  const preset=$("presets")?.closest(".section-card");
+  if(preset)preset.hidden=on;
+  const btn=$("btnStart");
+  if(btn){
+    btn.hidden=on;
+    // The ordinary run controls must never launch an analytical research test.
+  }
+  for(const id of ["trainingModelOpen","trainingDataOpen"]){
+    const node=$(id);if(on&&node)node.hidden=true;
+  }
+}
 function applyFormDisplay() {
   const hidden = new Set(S.state.hidden), disabled = new Set(S.state.disabled);
   for (const [k, ph] of Object.entries(S.state.placeholders || {})) {   // what Fizgig found, greyed in the box
@@ -4354,6 +4404,7 @@ function applyFormDisplay() {
   });
   trainingCoreSync();
   trainingSettingsLinks();
+  syncLatentForgeMethodUI();
   if (!$("trainingSearchResults").contains(document.activeElement)) trainingSearch();
   trainingMotionScan();
   document.querySelectorAll(".extras-divider").forEach((d) => {    // no divider over nothing
@@ -5751,6 +5802,7 @@ function showWarnings(list, body) {
 }
 
 async function start(path, body) {
+  if(path==="/api/start"&&latentForgeMethodSelected()){showProblems(["Use the Latent Forge qualification controls in Setup. Dataset training is not qualified yet."]);return;}
   if (S.starting || S.stopPending) return; // one run action at a time
   S.starting = true;
   const btn = path === "/api/start" ? $("btnStart") : null;
