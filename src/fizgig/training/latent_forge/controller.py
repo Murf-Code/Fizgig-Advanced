@@ -44,8 +44,14 @@ def solve_cycle(base, directions, discovery, selection, confirmation, predict, *
 
     def vector(factor):
         # Normalize each source by its number of output components.
-        return torch.cat([predict(factor.clone(), c).detach().cpu().double().reshape(-1) / c.target.numel()**.5
-                          for c in banks[0]])
+        parts = []
+        for c in banks[0]:
+            prediction = predict(factor.clone(), c)
+            # Validate each case before flattening; total element count alone
+            # can hide incorrect layouts or cross-case mismatches.
+            residual(prediction, c.target)
+            parts.append(prediction.detach().cpu().double().reshape(-1) / c.target.numel()**.5)
+        return torch.cat(parts)
 
     target = torch.cat([c.target.detach().cpu().double().reshape(-1) / c.target.numel()**.5 for c in banks[0]])
     prediction, j = directional_response(vector, original, ds, step=step)
