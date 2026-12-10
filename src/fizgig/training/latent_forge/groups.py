@@ -1,6 +1,6 @@
 """Named multi-projection edit groups for the existing Latent Forge solver.
 
-One group packs same-dtype LoRA up factors, never base matrices. Mixed
+One group packs same-dtype LoRA A/B factors, never base matrices. Mixed
 precision groups are rejected rather than silently casting native factors.
 Group size is bounded and must be chosen by a memory-aware caller.
 """
@@ -23,7 +23,7 @@ class FactorGroup:
             raise ValueError("nonempty unique factor names required")
         if not isinstance(max_elements, int) or max_elements <= 0:
             raise ValueError("invalid group element budget")
-        catalog = {t.name: t for t in backend.targets()}
+        catalog = {t.name: t for t in backend.targets(include_down=True)}
         if any(n not in catalog for n in names):
             raise ValueError("unsupported factor in group")
         targets = tuple(catalog[n] for n in names)
@@ -35,6 +35,12 @@ class FactorGroup:
         if sum(sizes) > max_elements:
             raise MemoryError("factor group exceeds configured element budget")
         return cls(names, shapes, sizes, dtype)
+
+    @classmethod
+    def both(cls, backend, paths, *, max_elements=1_000_000):
+        """Explicit joint A/B groups, ordered A then B per module."""
+        return cls.create(backend, ((key) for path in paths for key in ((path,"A"),path)),
+                          max_elements=max_elements)
 
     def pack(self, backend):
         parts = []
