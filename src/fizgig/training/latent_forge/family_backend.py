@@ -74,7 +74,7 @@ class FamilyBackend:
             raise ValueError("driver options changed during Latent Forge session")
         if any(m.training for m in self.model.modules()):
             raise ValueError("Latent Forge requires an isolated eval model")
-        if getattr(self.driver, "global_replay", False) or getattr(self.model, "blocks_to_swap", 0) or getattr(self.model, "offloader", None) is not None:
+        if getattr(self.driver, "global_replay", False) or getattr(self.model, "blocks_to_swap", 0) or getattr(self.model, "offloader", None) is not None or getattr(self.model, "_frozen_block_stream", None) is not None:
             raise ValueError("initial Latent Forge backend requires unswapped Standard forward")
         if any(getattr(m, "_handles_checkpointing", False) or getattr(m, "_refined_compiled_math", None) is not None
                or hasattr(m, "_orig_mod") for m in self.model.modules()):
