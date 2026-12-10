@@ -474,7 +474,21 @@ class SingleStreamDiT(nn.Module):
         t: Tensor,
         pos: Tensor,
         mask: Tensor | None = None,
+        *,
+        tread_route=None,
     ) -> Tensor:
+        # Explicit research route only. No persistent switch, so ordinary inference
+        # and validation cannot accidentally inherit a previous training route.
+        if tread_route is not None:
+            if not self.training or not torch.is_grad_enabled():
+                raise ValueError("TREAD route is training-only")
+            if img.shape[0] != 1 or self.blocks_to_swap:
+                raise ValueError("initial TREAD prototype requires batch 1 without swap")
+            if any(getattr(b, "_handles_checkpointing", False) for b in self.blocks):
+                raise ValueError("compiled TREAD is not yet qualified")
+            tread_route.validate(len(self.blocks), img.shape[1])
+            if len(tread_route.keep) == img.shape[1]:
+                tread_route = None
         img = self.first(img)
         t = self.tmlp(temb(t, self.config.tdim, device=img.device, dtype=img.dtype))
         tvec = self.tproj(t)
@@ -502,6 +516,7 @@ class SingleStreamDiT(nn.Module):
         combined = torch.cat((img, context), dim=1)  # image first, then text
 
         fulllen = combined.shape[1]
+        full_pos = pos if tread_route is not None else None
         combined, pos, attn_params = self._prepare_main_attention(combined, pos, imglen, txtmask)
 
         freqs = self.posemb(pos)
@@ -510,6 +525,24 @@ class SingleStreamDiT(nn.Module):
         from fizgig.krea2.offloading import run_checkpointed_block
         offloader = self.offloader if self.blocks_to_swap else None
         for index, block in enumerate(self.blocks):
+            if tread_route is not None and index == tread_route.start:
+                # Save the full sequence at the entry, not detached. Text remains
+                # active, and original RoPE coordinates follow selected image rows.
+                bypass = combined[:, :fulllen]
+                route_indices = tread_route.joint_indices(txtmask.shape[1], combined.device)
+                combined = bypass.index_select(1, route_indices)
+                routed_pos = full_pos.index_select(1, route_indices)
+                combined, routed_pos, attn_params = self._prepare_main_attention(
+                    combined, routed_pos, len(tread_route.keep), txtmask)
+                freqs = self.posemb(routed_pos)
+                attn_probe.layout((0, len(tread_route.keep)), len(tread_route.keep),
+                                  combined.shape[1], route_indices.numel())
+            elif tread_route is not None and index == tread_route.end:
+                from fizgig.krea2.tread import restore_rows
+                combined = restore_rows(bypass, combined[:, :route_indices.numel()], route_indices)
+                combined, pos, attn_params = self._prepare_main_attention(combined, full_pos, imglen, txtmask)
+                freqs = self.posemb(pos)
+                attn_probe.layout((0, imglen), imglen, combined.shape[1], fulllen)
             if getattr(block, "_handles_checkpointing", False):
                 # torch.compile wraps blocks in a module that checkpoints itself, so the recompute
                 # is captured inside the compiled graph. Checkpointing again here would nest it.
