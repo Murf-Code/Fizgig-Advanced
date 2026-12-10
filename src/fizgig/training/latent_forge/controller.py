@@ -5,6 +5,7 @@ predictors must implement reversible evaluation themselves. A returned factor
 is a research candidate, not permission to modify an active training run.
 """
 from dataclasses import dataclass
+import math
 import torch
 
 from fizgig.training.lora_edit import LossGate, paired_gate, check_disjoint_sources
@@ -35,6 +36,13 @@ def solve_cycle(base, directions, discovery, selection, confirmation, predict, *
     check_disjoint_sources(*([c.source_id for c in bank] for bank in banks))
     if any(len({c.source_id for c in bank}) != len(bank) for bank in banks):
         raise ValueError("initial cycle requires one challenge per source in each split")
+    weights = {}
+    for bank in banks:
+        for c in bank:
+            w = float(getattr(c, "loss_weight", 1.0))
+            if not math.isfinite(w) or w <= 0:
+                raise ValueError("invalid challenge loss weight")
+            weights[c.source_id] = w
     ds = tuple(directions)
     if not ds or len(ds) > max_directions:
         raise ValueError("direction budget exceeded")
@@ -50,15 +58,15 @@ def solve_cycle(base, directions, discovery, selection, confirmation, predict, *
             # Validate each case before flattening; total element count alone
             # can hide incorrect layouts or cross-case mismatches.
             residual(prediction, c.target)
-            parts.append(prediction.detach().cpu().double().reshape(-1) / c.target.numel()**.5)
+            parts.append(prediction.detach().cpu().double().reshape(-1) * math.sqrt(weights[c.source_id] / c.target.numel()))
         return torch.cat(parts)
 
-    target = torch.cat([c.target.detach().cpu().double().reshape(-1) / c.target.numel()**.5 for c in banks[0]])
+    target = torch.cat([c.target.detach().cpu().double().reshape(-1) * math.sqrt(weights[c.source_id] / c.target.numel()) for c in banks[0]])
     prediction, j = directional_response(vector, original, ds, step=step)
     coeff = subspace_update(j, residual(prediction, target), damping=damping, radius=radius)
 
     def losses(factor, bank):
-        return [float(residual(predict(factor.clone(), c), c.target).square().mean()) for c in bank]
+        return [weights[c.source_id] * float(residual(predict(factor.clone(), c), c.target).square().mean()) for c in bank]
 
     before = losses(original, banks[1])
     attempts, winner = [], None
