@@ -2427,7 +2427,8 @@ def _calibration_run_ended(result, lora, starter):
     if vcal.is_case(values) and lora == values.get("LORA_NAME"):
         try:
             now = time.time()
-            vcal.result(values,result,reason=_run.get("calibration_guard_reason") or "",stats={
+            vcal.result(values,result,reason="",stats={
+                "pressure_warning":_run.get("calibration_pressure_warning") or None,
                 "device_name":_stats.get("device_name"), "device_peak_bytes":_stats.get("vram_peak"),
                 "system_ram_peak_bytes":_stats.get("ram_peak"),
                 "shared_gpu_peak_bytes":_stats.get("shared_gpu_peak_bytes"),
@@ -2578,7 +2579,7 @@ def _run_stages(stages, out_dir):
             "shared_gpu_bytes":_stats.get("shared_gpu_bytes")}
         _run["calibration_phase_peaks"] = {}
         _run["calibration_stress"] = vcal.is_stress(_run.get("values")) and vcal.is_case(_run.get("values"))
-        _run["calibration_guard_reason"] = ""
+        _run["calibration_pressure_warning"] = ""
         _stats["ram_peak"] = 0
         _stats["vram_peak"] = 0                # this run's peak, not the server's
         _stats["shared_gpu_peak_bytes"] = None
@@ -2704,11 +2705,8 @@ def _run_stages(stages, out_dir):
             history.end(_run.get("history_id"), "stopped", _run.get("progress"))
             _calibration_run_ended("stopped", _run.get("lora"), _queue_starter)
             return
-        guard_reason = _run.get("calibration_guard_reason") if _run.get("calibration_stress") else ""
-        if ret != 0 or guard_reason:
-            if guard_reason:
-                append_log("[calibration guard] " + guard_reason + "\n")
-            kind = oom.classify(ret, mem) if not guard_reason else None
+        if ret != 0:
+            kind = oom.classify(ret, mem)
             what = {"gpu": " - the GPU ran out of memory", "ram": " - system memory (RAM) ran out"}.get(kind, "")
             append_log(f"\n✖ {stage.name} failed (exit code {ret}){what}.\n" + _log_where())
             with _lock:
