@@ -9,7 +9,7 @@ import math
 import torch
 
 from fizgig.training.lora_edit import LossGate, paired_gate, check_disjoint_sources
-from .solvers import directional_response, subspace_update, combine_directions
+from .solvers import streaming_subspace_update, combine_directions
 from .challenges import residual
 
 
@@ -27,9 +27,9 @@ def solve_cycle(base, directions, discovery, selection, confirmation, predict, *
                 gate=LossGate(), max_directions=8, max_response_elements=2_000_000):
     """One teacher-free analytical learning cycle in a fixed small subspace.
 
-    predict(native_factor, challenge) returns its velocity prediction; it must
-    be deterministic and free of persistent side effects. Each source has
-    equal weight in the solve and selection (one challenge per source here).
+    predict(native_factor, challenge) returns its family-native prediction; it must
+    be deterministic and free of persistent side effects. Each source is normalized by its output size and weighted by the
+    family's native loss weight (one challenge per source here).
     Only the winning selection candidate is tested on confirmation.
     """
     banks = tuple(tuple(x) for x in (discovery, selection, confirmation))
@@ -46,24 +46,10 @@ def solve_cycle(base, directions, discovery, selection, confirmation, predict, *
     ds = tuple(directions)
     if not ds or len(ds) > max_directions:
         raise ValueError("direction budget exceeded")
-    if sum(c.target.numel() for c in banks[0]) * len(ds) > max_response_elements:
-        raise MemoryError("response matrix exceeds configured element budget")
     original = base.detach().cpu().clone()
-
-    def vector(factor):
-        # Normalize each source by its number of output components.
-        parts = []
-        for c in banks[0]:
-            prediction = predict(factor.clone(), c)
-            # Validate each case before flattening; total element count alone
-            # can hide incorrect layouts or cross-case mismatches.
-            residual(prediction, c.target)
-            parts.append(prediction.detach().cpu().double().reshape(-1) * math.sqrt(weights[c.source_id] / c.target.numel()))
-        return torch.cat(parts)
-
-    target = torch.cat([c.target.detach().cpu().double().reshape(-1) * math.sqrt(weights[c.source_id] / c.target.numel()) for c in banks[0]])
-    prediction, j = directional_response(vector, original, ds, step=step)
-    coeff = subspace_update(j, residual(prediction, target), damping=damping, radius=radius)
+    coeff = streaming_subspace_update(predict, original, ds, banks[0], step=step,
+                                     damping=damping, radius=radius,
+                                     max_response_elements=max_response_elements)
 
     return screen_candidates(original, ((f, combine_directions(original, ds, coeff, fraction=f)) for f in fractions),
                              banks[1], banks[2], predict, gate=gate)
