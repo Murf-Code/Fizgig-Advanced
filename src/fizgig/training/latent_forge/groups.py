@@ -4,6 +4,7 @@ One group packs same-dtype LoRA up factors, never base matrices. Mixed
 precision groups are rejected rather than silently casting native factors.
 Group size is bounded and must be chosen by a memory-aware caller.
 """
+from contextlib import contextmanager
 from dataclasses import dataclass
 import torch
 
@@ -54,3 +55,17 @@ class FactorGroup:
 
     def predictor(self, backend):
         return lambda packed, case: backend.predict_many(case, self.unpack(packed))
+
+
+    @contextmanager
+    def prefix_predictor(self, backend, *, max_cache_bytes=64*1024*1024,
+                         validation_source_major=True):
+        """Scoped packed-factor predictor with the earliest safe group boundary."""
+        from .prefix import PrefixPredictor
+        with PrefixPredictor(backend,self.names,max_cache_bytes=max_cache_bytes,
+                             validation_source_major=validation_source_major) as prefix:
+            def predict(packed,case):
+                return prefix.predict_edits(self.unpack(packed),case)
+            predict.validation_source_major=prefix.validation_source_major
+            predict.prefix=prefix
+            yield predict
