@@ -120,3 +120,69 @@ def combine_directions(base, directions, coefficients, *, fraction=1.0):
     if not torch.isfinite(result).all():
         raise ValueError("nonfinite native candidate")
     return result
+
+
+@torch.no_grad()
+def streaming_subspace_update(predict, base, directions, cases, *, step=1e-3,
+                              damping=1e-4, radius=1., max_response_elements=2_000_000):
+    """Accumulate weighted J^T J and J^T e one source at a time.
+
+    Same central differences and damped normal equations as the dense solver,
+    but response memory scales with the largest case, not the entire bank.
+    The element budget bounds one dense per-case response (not model memory,
+    transient copies, the input bank or direction storage).
+    """
+    _positive(damping, "damping")
+    _positive(radius, "radius")
+    _positive(step, "step")
+    ds, bank = tuple(directions), tuple(cases)
+    if not ds or not bank:
+        raise ValueError("nonempty directions and cases required")
+    k = len(ds)
+    if max(c.target.numel() for c in bank) * k > max_response_elements:
+        raise MemoryError("per-case response matrix exceeds configured element budget")
+    gram = torch.zeros(k, k, dtype=torch.float64)
+    cross = torch.zeros(k, dtype=torch.float64)
+    for case in bank:
+        weight = float(getattr(case, "loss_weight", 1.0))
+        _positive(weight, "challenge loss weight")
+        target = _cpu64(case.target)
+        if not target.numel():
+            raise ValueError("empty target")
+
+        def checked(factor):
+            result = predict(factor, case)
+            if result.shape != target.shape:
+                raise ValueError("prediction and target shapes differ")
+            return result
+
+        baseline, j = directional_response(checked, base, ds, step=step)
+        e = (target - baseline).reshape(-1)
+        w = weight / e.numel()
+        gram.addmm_(j.T, j, alpha=w)
+        cross.addmv_(j.T, e, alpha=w)
+    gram.diagonal().add_(damping)
+    coefficients = torch.linalg.solve(gram, cross)
+    if not torch.isfinite(coefficients).all():
+        raise ValueError("nonfinite subspace solution")
+    norm = float(coefficients.norm())
+    if norm > radius:
+        coefficients *= radius / norm
+    return coefficients
+
+
+@torch.no_grad()
+def random_factor_directions(base, *, count, seed):
+    """Deterministic orthonormal control basis in one native factor's space.
+
+    These are random exploration directions, not learned activation directions.
+    Generate on CPU with private RNG and reject excess basis dimensions.
+    At B=0 they permit additive learning, unlike attenuation of B itself.
+    """
+    b = _cpu64(base)
+    if not isinstance(count, int) or not 1 <= count <= min(b.numel(), 32):
+        raise ValueError("invalid random direction count")
+    g = torch.Generator(device="cpu").manual_seed(int(seed))
+    samples = torch.randn(b.numel(), count, generator=g, dtype=torch.float64)
+    q, _ = torch.linalg.qr(samples, mode="reduced")
+    return tuple(q[:, i].reshape(b.shape).contiguous() for i in range(count))
