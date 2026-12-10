@@ -76,3 +76,24 @@ def test_pressure_warning_without_validation():
     msg = w.observe(14.375,12.0096,657.47)
     assert "Possible system RAM spill" in msg and "reduce batch size" in msg
     assert w.observe(14.375,12.0096,657.47) is None
+
+
+def test_vesper_calibration_uses_canonical_recipe():
+    from fizgig.training import vesper
+    from fizgig.families import form, registry
+    short = dict(OPTIMIZER_TYPE="lora_tsd", OPTIMIZER_ARGS="research_r13=compact budget=snr_inv",
+                 LEARNING_RATE="0.0004", LORA_NAME="vcal-8919752a0104-008-krea2-optimizer-lora_tsd")
+    tagged = {**short,"__vram_calibration":"8919752a0104:8"}
+    corrected = vesper.normalize_calibration_case(tagged)
+    assert corrected["OPTIMIZER_ARGS"] == vesper.COMPACT_ARGS
+    assert corrected["LEARNING_RATE"] == "0.0004"
+    assert vesper.normalize_calibration_case(short) is short
+    resumed = {**tagged,"RESUME_TRAINING":"checkpoint"}
+    assert vesper.normalize_calibration_case(resumed) is resumed
+    assert not vesper.recipe_problems(args=corrected["OPTIMIZER_ARGS"],selective=True,
+        compensation=False,finetune=False,accumulation=1,rate=corrected["LEARNING_RATE"],ema=.98,
+        adaptive=False,per_image=False,recaption=False,early_stop=False,staged=False)
+    inputs = form.inputs(registry.get("krea2"),tagged,models={},python="python",repo_dir=".",
+        image_folder="synthetic",cache_root="cache",samples_dir="samples")
+    assert inputs["OPTIMIZER_ARGS"] == vesper.COMPACT_ARGS
+    assert inputs["LEARNING_RATE"] == .0004
