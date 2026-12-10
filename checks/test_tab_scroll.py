@@ -30,7 +30,9 @@ def test_preferences_opens_at_its_top():
     # each tab returns to its own scroll place (upstream's showTab), except Preferences: always its top
     show = _fn(_src(), "showTab")
     assert re.search(r'const \[py, wy\] = name === "prefs" \? \[0, 0\] : S\.tabScroll\["tab-" \+ name\]', show)
-    assert "put();" in show
+    assert "restoreTabScroll(name,pane,py,wy)" in show
+    restore = _fn(_src(), "restoreTabScroll")
+    assert "pane.scrollTop=py" in restore and "window.scrollTo(0,wy)" in restore and "put();" in restore
 
 
 def _rows_js(results):
@@ -55,5 +57,5 @@ def test_only_the_tabs_own_click_asks_for_it():
     assert 'if (name === "outputs") { S.runsToCurrent = true; return false; }' in _fn(src, "tabRunScroll")
     runs = _fn(src, "loadRuns")
     # read after the fetch, since the tab's click sets it just after showTab has started loadRuns
-    assert runs.index('await api("/api/runs")') < runs.index("const toCurrent = S.runsToCurrent")
+    assert runs.index('await api("/api/runs?summary=1")') < runs.index("const toCurrent = S.runsToCurrent")
     assert '"data-result": run.result' in runs and "if (toCurrent) runsScrollToCurrent(host);" in runs

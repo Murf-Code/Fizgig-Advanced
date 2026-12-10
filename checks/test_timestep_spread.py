@@ -16,7 +16,7 @@ from fizgig.families.registry import FAMILIES, get  # noqa: E402
 from fizgig.training import timestep_spread as TS  # noqa: E402
 
 SHAPES = {"krea2": (1, 16, 8, 8), "klein": (1, 128, 8, 8), "qwen_image21": (1, 16, 8, 8), "flux3": (1, 128, 8, 8),
-          "zimage": (1, 16, 8, 8), "anima": (1, 16, 8, 8), "sdxl": (1, 4, 8, 8)}
+          "zimage": (1, 16, 8, 8), "anima": (1, 16, 8, 8), "anima_29b": (1, 16, 8, 8), "sdxl": (1, 4, 8, 8)}
 OFFERED = set(SHAPES)
 
 
@@ -48,7 +48,7 @@ def _old_t(key, gen, n_tokens, min_t, max_t):
     if key == "zimage":
         s = _shift(torch.sigmoid(torch.randn(1, generator=gen)), 3.0)
         return float((min_t + (max_t - min_t) * s).reshape(-1)[0])
-    if key == "anima":
+    if key in ("anima", "anima_29b"):
         return float((min_t + (max_t - min_t) * torch.sigmoid(torch.randn(1, generator=gen))).reshape(-1)[0])
     if key == "sdxl":
         lo = int(round(min_t * 999))

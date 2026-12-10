@@ -264,6 +264,8 @@ jobs:
           python -m pytest -q checks/test_closeup_masks.py checks/test_continue.py checks/test_crop_or_separate.py
           checks/test_hf_token_retry.py checks/test_krea2_calibration_lifecycle.py checks/test_lora_training_metadata.py
           checks/test_reg_with_folder_table.py checks/test_save_stop.py
+          checks/test_style_score.py checks/test_style_default_on.py checks/test_tab_scroll.py
+          checks/test_timestep_spread.py checks/test_val_snapshot.py checks/test_val_block_swap.py
 
   windows_webview2_diag:
     name: Windows WebView2 diagnostic smoke
