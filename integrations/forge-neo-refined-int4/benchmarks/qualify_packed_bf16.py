@@ -79,7 +79,49 @@ def self_test(b, ext, cuda=False):
         for a,z in zip(got,ref):
             e=errors(a,z)
             assert e["finite"] and e["relative_l2"]<=.01,(modes,e)
+    if cuda:
+        ring_smoke(b)
     print("Synthetic codec, complement, slab, tail-shape and frozen/LoRA gradient checks passed; CUDA:",cuda)
+
+
+@torch.no_grad()
+def ring_smoke(b):
+    """Two-slot transfer/compute event smoke test, not Fizgig offloader parity.
+
+    Forward and input-gradient consume a slot before its release event.
+    Delayed autograd over overwritten slots is deliberately NOT tested here.
+    """
+    n,k,m=129,192,33
+    shape=(n,k)
+    masters=[synthetic(n,k,"cpu").pin_memory() for _ in range(6)]
+    x=torch.randn(m,k,device="cuda",dtype=torch.bfloat16)
+    dy=torch.randn(m,n,device="cuda",dtype=torch.bfloat16)
+    slots=[torch.empty_like(masters[0],device="cuda") for _ in range(2)]
+    copy=torch.cuda.Stream()
+    compute=torch.cuda.current_stream()
+    ready=[torch.cuda.Event() for _ in slots]
+    released=[torch.cuda.Event() for _ in slots]
+    results=[]
+    for i,master in enumerate(masters):
+        slot=i%2
+        with torch.cuda.stream(copy):
+            if i>=2:
+                copy.wait_event(released[slot])
+            slots[slot].copy_(master,non_blocking=True)
+            ready[slot].record(copy)
+        compute.wait_event(ready[slot])
+        y=b.fused(x,slots[slot],shape)
+        dx=b.fused(dy,slots[slot],shape,backward=True)
+        results.append((y,dx))
+        released[slot].record(compute)
+    torch.cuda.synchronize()
+    for master,(y,dx) in zip(masters,results):
+        p=master.to("cuda")
+        for actual,ref in ((y,b.dense_reference(x,p,shape)),
+                           (dx,b.dense_reference(dy,p,shape,backward=True))):
+            e=errors(actual,ref)
+            assert e["finite"] and e["relative_l2"]<=.01,e
+    print("Synthetic two-slot asynchronous H2D forward/input-GEMM smoke passed")
 
 
 @torch.inference_mode()
