@@ -2,14 +2,27 @@
 
 ![Animated ASCII pigeon with a steaming coffee mug](docs/assets/fizgig-advanced-banner.gif)
 
-**Train LoRAs and fine-tune models.** Watch validation and sample previews during a run, refine your dataset in Caption Workbench, and compare or adjust checkpoints in Studio.
+<h3 align="center">Train a LoRA you want to keep.</h3>
 
-[![Install Fizgig Advanced](https://img.shields.io/badge/Install%20Fizgig%20Advanced-5340A0?style=flat)](#install)
-[![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-342951?style=flat&logo=buymeacoffee&logoColor=FFDD00)](https://buymeacoffee.com/murf_)
+<p align="center">
+  Fine-tune models and follow validation and previews as you train.<br>
+  Refine your dataset in Caption Workbench and compare checkpoints in Studio.
+</p>
 
-[Supported models](#supported-models) · [Run on a cloud GPU](#rent-a-gpu) · [Video tutorial](#your-first-run) · [Release notes](#advanced-release-notes)
+<p align="center">
+  <a href="#install"><img src="docs/assets/readme-controls/install.png" alt="Install Fizgig Advanced" width="170" height="48"></a>&ensp;
+  <a href="#rent-a-gpu"><img src="docs/assets/readme-controls/runpod.png" alt="Set up Fizgig Advanced on RunPod" width="146" height="48"></a>&ensp;
+  <a href="https://buymeacoffee.com/murf_"><img src="docs/assets/readme-controls/coffee.png" alt="Buy Murf a coffee" width="174" height="48"></a>
+</p>
 
-**[Train](#training) · [Caption](#caption-workbench) · [Studio](#compare-repair-and-export)**
+<p align="center">
+  <strong><a href="#training">Training</a></strong>&ensp;·&ensp;
+  <strong><a href="#caption-workbench">Caption Workbench</a></strong>&ensp;·&ensp;
+  <strong><a href="#compare-repair-and-export">Studio &amp; tools</a></strong>&ensp;·&ensp;
+  <a href="#supported-models">Models</a>&ensp;·&ensp;
+  <a href="#your-first-run">Video tutorial</a>&ensp;·&ensp;
+  <a href="#advanced-release-notes">Release notes</a>
+</p>
 
 ## Training
 
