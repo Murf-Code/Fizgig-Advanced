@@ -9,7 +9,7 @@ def test_full_gpu_config_validates_and_never_chooses_auto():
     assert c["cycles"]==1 and c["rank"]==4
     for patch in ({"precision":"auto"},{"precision":"refined_int4"},{"swap":0},
                   {"pixels":1536},{"vram_gib":float("nan")},{"cycles":True},
-                  {"block":28},{"rank":64},{"extra":"unsupported"}):
+                  {"block":28},{"rank":65},{"extra":"unsupported"}):
         with pytest.raises(ValueError):
             validate_config({"raw":"model.safetensors","output":"results",**patch})
     q=validate_config({"raw":"raw.safetensors","archive":"refined.safetensors",
@@ -31,3 +31,30 @@ def test_native_mp_grid_and_optional_limit():
     for mp in (0.25,0.5,0.75,1.0,1.5):
         c=validate_config({"raw":"model","output":"results","pixels":train_side(mp),"rank":16,"alpha":8,"vram_gib":None})
         assert c["pixels"]==train_side(mp) and c["alpha"]==8 and c["vram_gib"] is None
+
+
+def test_qualification_suite_native_queue_plan(tmp_path):
+    import json
+    from fizgig.training.latent_forge.qualification_config import suite_values, qualification_plan, is_qualification
+    from fizgig.families.krea2 import KREA2
+    raw=tmp_path/"raw"; raw.touch()
+    packed=tmp_path/"packed"; packed.touch()
+    files={"dit":str(raw),"refined_int4_archive":str(packed)}
+    draft={"KREA2_TRAINING_METHOD":"Latent Forge","LORA_NAME":"original"}
+    vals=suite_values(draft,tmp_path,"test")
+    assert len(vals)==11 and len({v["LORA_NAME"] for v in vals})==11
+    assert draft["LORA_NAME"]=="original" and not is_qualification("krea2",draft)
+    assert all(is_qualification("krea2",v) for v in vals)
+    assert not is_qualification("anima",vals[0])
+    assert vals[7]["NETWORK_DIM"]=="64" and vals[8]["LF_REUSE"]=="0" and vals[9]["LF_REUSE"]=="1"
+    for i,v in enumerate(vals):
+        p=qualification_plan(KREA2,v,files,"python","repo",tmp_path)
+        assert not p.problems and len(p.stages)==(2 if i==10 else 1)
+        c=json.loads(p.files[0][1])
+        assert c["vram_gib"] is None and c["swap"]==26
+        assert p.stages[0].name=="Latent Forge GPU qualification"
+        if i==10:
+            resume=json.loads(p.files[1][1])
+            assert resume["resume"].endswith("latent-forge-resume.safetensors")
+    (tmp_path/vals[0]["LORA_NAME"]).mkdir()
+    assert qualification_plan(KREA2,vals[0],files,"python","repo",tmp_path).problems
