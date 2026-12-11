@@ -181,7 +181,7 @@ Peter Neill’s original Fizgig tutorial walks through installation, dataset pre
 | Run on a rented GPU | [RunPod and storage](docker/README.md) · [Vast.ai](docs/VAST.md) |
 | Report a problem | [Advanced issues](https://github.com/Murf-Code/Fizgig-Advanced/issues). Include your OS, GPU, Advanced version and the relevant error. Remove private paths and run names from shared logs. |
 
-The [unofficial Korean UI translation](https://github.com/ssain3d-lgtm/Fizgig-Korean-Translated-Ver) is maintained by @ssain3d-lgtm. See its repository for version compatibility.
+The [unofficial Korean UI translation](https://github.com/ssain3d-lgtm/Fizgig-Korean-Translated-Ver) of Fizgig is maintained by @ssain3d-lgtm. See its repository for version compatibility.
 
 ## Credits and support
 
