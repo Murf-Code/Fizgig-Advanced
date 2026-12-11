@@ -19,7 +19,7 @@ The extension does not change the source model, overwrite an existing output, or
 ## Source and output formats
 
 - Native Krea 2 DiT-only safetensors with bare or fully model.diffusion_model.-prefixed keys.
-- FP16, BF16, FP32; plain FP8 E4M3/E5M2 or explicit scalar/per-output-row scaled FP8; explicit scalar/per-output-row scaled INT8. Recognized Forge/Comfy metadata and legacy scale_weight are handled; unknown layouts, rotated INT8, packed sources, GGUF, and bundled pipelines are rejected. A 12 GB file does not identify its precision; inspect your actual file.
+- FP16, BF16, FP32; plain FP8 E4M3/E5M2 or explicit scalar/per-output-row scaled FP8; explicit scalar/per-output-row scaled INT8. Recognized Forge/Comfy metadata and legacy scale_weight are handled; INT8 ConvRot with explicit regular-Hadamard group metadata is now supported; unknown layouts, other rotated/packed formats, GGUF, and bundled pipelines are rejected. ConvRot is inverted in FP32 before applying Fizgig's distinct H64 transform. This does not recover the original unquantized model. A 12 GB file does not identify its precision; inspect your actual file.
 - Compact mode compresses all main block projections plus eligible text fusion, time/text MLP, tproj, first and last linear matrices. Norms, modulation vectors, biases and unsupported group widths retain higher precision. Non-packed FP8/INT8 weights are reconstructed as BF16.
 - Full-size Krea 2 architecture estimate: about 6.81 GB packed matrix payload, plus small remaining tensors and metadata. The UI computes actual per-file tensor payload. This is not measured Kroma file size or VRAM.
 - Original locked RAW archive exporter remains supported. The exact archive payload and identity are preserved in that path; it does not apply compact compression to other matrices.
@@ -45,7 +45,8 @@ Packed bytes remain uint8 during storage and transfer. One projection is decoded
 - [x] Forge UI and loader hooks, optional Triton decoder, online patch implementation.
 - [x] Synthetic CPU self-test code (codec, FP16/BF16, mixed FP8/INT8 file round trip, non-overwrite, online patch arithmetic).
 - [x] CPU workflow passed for the compact converter and generic online patch implementation ([run 48730719357](https://github.com/Murf-Code/Fizgig-Advanced/actions/runs/48730719357)).
-- [ ] Confirm the subsequent rank-factor LoRA and workspace change passes the same workflow.
+- [x] Rank-factor LoRA and workspace tests passed ([run 48731029938](https://github.com/Murf-Code/Fizgig-Advanced/actions/runs/48731029938)); reduced Forge integration and malformed input tests passed ([run 48732007384](https://github.com/Murf-Code/Fizgig-Advanced/actions/runs/48732007384)).
+- [ ] Qualify the new INT8 ConvRot conversion with the actual Kroma v20 checkpoint; CPU tests cover rotation and metadata variants.
 - [ ] Verify actual Kroma file metadata and convert; record bytes, RAM, time, reconstruction metrics.
 - [ ] Generate base image on RTX 4070 Ti and validate repeated loading, unloading, ordinary checkpoints and offload behavior.
 - [ ] Compare fixed-seed generation against source and measure peak dedicated VRAM at 1 MP.
