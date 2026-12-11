@@ -8,6 +8,8 @@ import importlib.util
 import json
 from pathlib import Path
 import sys
+import time
+import random
 import traceback
 import torch
 from safetensors import safe_open
@@ -30,6 +32,70 @@ def synthetic(n,k,device):
                       scales.view(torch.uint8).flatten()))
 
 
+def independent_decode(p,shape):
+    n,k=shape
+    cut=n*k//2
+    # Independent column-index arithmetic; no backend decoder or stack/join.
+    j=torch.arange(k,device=p.device)
+    q=p[:cut].reshape(n,k//2)[:,j//2].int()
+    code=((q >> (4*(j%2)))&15)-7
+    scale=p[cut:].view(torch.bfloat16).reshape(n,k//64)[:,j//64]
+    return (code.float()*scale.float()).bfloat16()
+
+
+def learning_test(b,ext,device,cuda):
+    # Independent dense autograd and output-dependent two-layer loss.
+    # Float32 optimizer parameters with BF16 forward casts, not fixed dy.
+    n,k,m,rank=64,128,9,4
+    shapes=[(n,k),(k,n)]
+    packs=[synthetic(*shape,device) for shape in shapes]
+    weights=[independent_decode(p,shape).float() for p,shape in zip(packs,shapes)]
+    h=ext.hadamard(torch.device(device))
+    hf=h.float()
+    x0=torch.randn(m,k,device=device,dtype=torch.bfloat16)
+    target=torch.randn(m,k,device=device)
+    for zero in (True,False):
+        initial=[]
+        for o,i in shapes:
+            initial.extend([torch.randn(rank,i,device=device)*.03,
+                            torch.zeros(o,rank,device=device) if zero else torch.randn(o,rank,device=device)*.03])
+        def trajectory(mode):
+            with torch.inference_mode(False), torch.enable_grad():
+                factors=[v.clone().requires_grad_(True) for v in initial]
+                opt=torch.optim.SGD(factors,lr=.001)
+                snapshots=[]
+                for _ in range(3):
+                    opt.zero_grad()
+                    x=x0.clone().requires_grad_(True)
+                    y=x
+                    for idx,shape in enumerate(shapes):
+                        if mode=="reference":
+                            rotated=(y.float().reshape(-1,64) @ hf.clone()).reshape(y.shape).bfloat16()
+                            base=(rotated.float() @ weights[idx].clone().T).bfloat16()
+                        else:
+                            base=b.frozen_linear(y.contiguous(),packs[idx].clone(),h.clone(),shape,
+                                                 forward_mode=mode,backward_mode=mode,slab_bytes=2*shape[0]*64)
+                        d,u=factors[2*idx:2*idx+2]
+                        y=base+torch.nn.functional.linear(torch.nn.functional.linear(y,d.bfloat16()),u.bfloat16())
+                        if idx==0:
+                            y=torch.tanh(y.float()).bfloat16()
+                    loss=(y.float()-target.clone()).square().mean()
+                    loss.backward()
+                    snap=[y.detach().clone(),loss.detach().reshape(1),x.grad.detach().clone()]
+                    snap.extend(v.grad.detach().clone() for v in factors)
+                    opt.step()
+                    snap.extend(v.detach().clone() for v in factors)
+                    snapshots.extend(snap)
+                return snapshots
+        reference=trajectory("reference")
+        for mode in ["dense","slabs"]+(["fused","paired"] if cuda else []):
+            for i,(a,z) in enumerate(zip(trajectory(mode),reference)):
+                e=errors(a,z)
+                # BF16 autograd reduction orders differ from explicit FP32;
+                # broad training smoke limit, strict raw checks are separate.
+                assert e["finite"] and e["relative_l2"]<=.02,(mode,zero,i,e)
+
+
 def self_test(b, ext, cuda=False):
     device = "cuda" if cuda else "cpu"
     torch.manual_seed(43)
@@ -40,7 +106,9 @@ def self_test(b, ext, cuda=False):
         cq,cs = b.complemented_view(p,(n,k))
         def unpack(v):
             return torch.stack((v&15,v>>4),dim=-1).reshape(n,k//64,64)
-        ref = ext.decode(p,(n,k))
+        ref = independent_decode(p,(n,k))
+        assert torch.equal(ref,ext.decode(p,(n,k)))
+        assert torch.equal(ref,b.decode_rect(q,s,0,n,0,k))
         complement = ((unpack(cq).float()-8)*cs.float()[:,:,None]).bfloat16().reshape(n,k)
         assert torch.equal(ref,complement)
         for back in (False, True):
@@ -51,10 +119,31 @@ def self_test(b, ext, cuda=False):
             e = errors(got,want)
             assert e["finite"] and e["relative_l2"] <= .01, e
             if cuda:
-                for tile in b.BACKWARD_TILES if back else b.FORWARD_TILES:
-                    got = b.fused(x,p,(n,k),backward=back,tile=tile)
-                    e = errors(got,want)
-                    assert e["finite"] and e["relative_l2"] <= .01, (tile,e)
+                oracle=(x.float() @ (ref.float() if back else ref.float().T)).bfloat16()
+                for paired,tiles in [(False,b.BACKWARD_TILES if back else b.FORWARD_TILES),
+                                      (True,b.PAIRED_BACKWARD_TILES if back else b.PAIRED_FORWARD_TILES)]:
+                    for tile in tiles:
+                        for group in ([0,4] if paired and tile==tiles[0] else [0]):
+                            got=b.fused(x,p,(n,k),backward=back,tile=tile,paired=paired,group=group)
+                            e=errors(got,oracle)
+                            assert e["finite"] and e["relative_l2"]<=.003,(paired,tile,group,e)
+                got=b.slabs(x,p,(n,k),backward=back,slab_bytes=budget,decoder="triton")
+                assert errors(got,oracle)["relative_l2"]<=.003
+                # Actual nonzero aligned storage offset; structured group edges.
+                codes=torch.arange(k,device=device,dtype=torch.int32).remainder(2)*15
+                codes=codes.to(torch.uint8).expand(n,k)
+                scales=torch.tensor([0.,.1259765625,2.],device=device,dtype=torch.bfloat16)
+                scales=scales[torch.arange(k//64,device=device)%3].expand(n,-1).contiguous()
+                raw=torch.cat(((codes[:,::2]|(codes[:,1::2]<<4)).flatten(),scales.view(torch.uint8).flatten()))
+                flat=torch.empty(raw.numel()+128,device=device,dtype=torch.uint8)
+                off=flat[128:]
+                off.copy_(raw)
+                ix=torch.eye(n if back else k,device=device,dtype=torch.bfloat16)
+                exact=independent_decode(off,(n,k))
+                exact=exact if back else exact.T
+                for paired in (False,True):
+                    got=b.fused(ix,off,(n,k),backward=back,paired=paired)
+                    assert torch.equal(got,exact),(paired,back,n,k)
             assert torch.equal(p,before)
     # Same LoRA residual, original coordinates, independently selected modes.
     n,k,m,rank=65,128,9,4
@@ -79,6 +168,7 @@ def self_test(b, ext, cuda=False):
         for a,z in zip(got,ref):
             e=errors(a,z)
             assert e["finite"] and e["relative_l2"]<=.01,(modes,e)
+    learning_test(b,ext,device,cuda)
     if cuda:
         ring_smoke(b)
     print("Synthetic codec, complement, slab, tail-shape and frozen/LoRA gradient checks passed; CUDA:",cuda)
@@ -243,6 +333,10 @@ def main():
     if a.warmup<1 or a.repeats<3: p.error("At least one warmup and three repeats")
     b=load_backend(a.backend.resolve(strict=True))
     ext=load_extension((a.extension or find_extension()).resolve(strict=True))
+    # Strict reference settings; benchmark separately records original settings.
+    if a.cuda_self_test:
+        torch.backends.cuda.matmul.allow_tf32=False
+        torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction=False
     if a.self_test or a.cuda_self_test: self_test(b,ext,cuda=a.cuda_self_test)
     elif a.checkpoint: run(a,b,ext)
     else: p.error("Supply --checkpoint or --self-test")
