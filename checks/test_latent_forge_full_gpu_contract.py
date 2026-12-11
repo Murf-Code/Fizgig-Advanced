@@ -85,3 +85,29 @@ def test_synthetic_suite_uses_native_queue_and_no_dataset(tmp_path, monkeypatch)
     queue._q["items"] = [{"id": "ordinary", "family": "krea2", "values": {}, "image_folder": ""}]
     queue.start_next(starter)
     assert len(launched) == 2 and queue.status()["held"]
+
+
+
+def test_rank64_qualification_group_uses_direction_budget():
+    import torch
+    from types import SimpleNamespace
+    from fizgig.training.latent_forge.family_backend import FactorTarget
+    from fizgig.training.latent_forge.session import SessionConfig
+    from fizgig.web import oom
+    from run_latent_forge_full_gpu import _qualification_group
+
+    # Representative full-width MLP: joint A/B exceeds the old 1M limit.
+    name = "blocks.24.mlp.down"
+    targets = (FactorTarget((name,"A"), (64,24576), torch.float32, "24", 1.),
+               FactorTarget(name, (6144,64), torch.float32, "24", 1.))
+    backend = SimpleNamespace(targets=lambda **kw: targets)
+    cfg = SessionConfig(directions=2, reuse=1, max_basis_elements=8_000_000)
+    group = _qualification_group(backend, name, cfg)
+    assert sum(group.sizes) == 1_966_080
+    assert sum(group.sizes)*cfg.directions <= cfg.max_basis_elements
+    with pytest.raises(ValueError, match="solver element budget") as error:
+        _qualification_group(backend, name, SessionConfig(directions=8, reuse=1,
+                             max_basis_elements=8_000_000))
+    watch = oom.Watch()
+    watch.feed("ValueError: " + str(error.value))
+    assert oom.classify(1, watch) is None
