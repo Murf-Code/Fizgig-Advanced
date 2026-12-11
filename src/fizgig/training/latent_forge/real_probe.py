@@ -44,7 +44,7 @@ def probe_values(draft, output, prefix, *, smoke=False):
         name=f"{prefix}-{kind}"
         result.append({**common,MARKER:kind,"LORA_NAME":name,
                        **({"SAMPLE_PROMPT":"\n".join(PROMPTS[:2])} if smoke else {}),
-                       "LORA_OUTPUT_DIR":str(Path(output)/name)})
+                       "LORA_OUTPUT_DIR":str(Path(output)/prefix/kind)})
     return result
 
 
