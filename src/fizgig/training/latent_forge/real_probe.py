@@ -16,7 +16,7 @@ SAMPLE_SIZE=768
 SAMPLE_STEPS=32
 
 
-def probe_values(draft, output, prefix, *, smoke=False):
+def probe_values(draft, output, prefix, *, smoke=False, capacity=False):
     from fizgig.families import form, launch
     # Only dataset path/caption extension and optional explicit holdout picks
     # come from the draft; prevent hidden advanced settings from contaminating
@@ -39,11 +39,14 @@ def probe_values(draft, output, prefix, *, smoke=False):
             "SAVE_EVERY_N_EPOCHS":"1","OPTIMIZER_TYPE":"muon_me","LEARNING_RATE":"0.00045",
             "OPTIMIZER_ARGS":"","FAMILY_EMA":"Off","ADAPTIVE_LR":False,
             "COMPILE_BLOCKS":"off","GRADIENT_CHECKPOINTING":"on","RESUME_TRAINING":""}
+    if smoke and capacity:
+        raise ValueError("Choose either sampling or capacity qualification")
     result=[]
-    for kind in (("smoke","native-smoke") if smoke else ("readout","muon")):
+    for kind in (("capacity",) if capacity else ("smoke","native-smoke") if smoke else ("readout","muon")):
         name=f"{prefix}-{kind}"
         result.append({**common,MARKER:kind,"LORA_NAME":name,
                        **({"SAMPLE_PROMPT":"\n".join(PROMPTS[:2])} if smoke else {}),
+                       **({"SAMPLE_ENABLED":False,"SAMPLE_AT_FIRST":False} if capacity else {}),
                        "LORA_OUTPUT_DIR":str(Path(output)/prefix/kind)})
     return result
 
@@ -69,6 +72,19 @@ def adapt_plan(inputs, plan, values):
             raise ValueError("Expected native training stage")
         def arg(key, default=None):
             return train.cmd[train.cmd.index(key)+1] if key in train.cmd else default
+        if values[MARKER]=="capacity":
+            cfg=dict(raw=arg("--dit"),archive=arg("--refined_int4_archive"),
+                     dataset_config=arg("--dataset_config"),output=arg("--output_dir"),
+                     name=arg("--output_name"),vae=arg("--vae"),te=arg("--text_encoder"),
+                     seed=42,rank=32,alpha=32,swap=26,holdout_paths=held["paths"])
+            if not all(cfg[k] and Path(cfg[k]).is_file() for k in ("raw","archive","vae","te")):
+                raise ValueError("Set the Krea 2 RAW, Refined INT4, VAE and text encoder files in Preferences.")
+            config_path=Path(cfg["output"])/"latent-forge-capacity-config.json"
+            plan.files.append((str(config_path),json.dumps(cfg,indent=2)))
+            script=Path(inputs["repo_dir"])/"checks"/"run_latent_forge_capacity.py"
+            plan.stages[-1]=Stage("Latent Forge head capacity diagnostic", [inputs["python"],"-u",str(script),str(config_path)])
+            plan.console.append("Capacity diagnostic: native parity, planted edit, matched random versus supervised rank-32 head; no training commits or previews. External holdout stays untouched.")
+            return plan
         # Krea 2 has a strength control, not necessarily a Turbo on/off
         # tick. Normalize the generated command rather than reject a plan
         # because Preferences contains a Turbo or other preview model.
