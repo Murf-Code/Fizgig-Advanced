@@ -1644,14 +1644,7 @@ function buildTrainingBento(host,strip,links) {
           el("button",{type:"button",class:"btn btn-primary",text:"Add automated GPU test queue",onclick:queueLatentForgeQualification}),
           el("p",{class:"field-hint",text:"Adds 11 synthetic tests to the existing queue. Use Start queue once to run them. Requires INT8 RAW and Refined INT4 files in Preferences."}),
           el("p",{class:"field-hint",text:"Uses the shared Setup resolution, rank, alpha, precision, seed and block swap. Dataset training, sampling and queue execution are not wired yet. Other settings are retained for the future integration."}),
-          el("div",{class:"field-row"},
-            el("button",{type:"button",class:"btn btn-primary",text:"Save qualification configuration",onclick:saveLatentForgeConfig}),
-            el("span",{id:"latentForgeConfigStatus",class:"field-hint",role:"status"})),
-          el("p",{class:"field-hint",text:"Close Fizgig, open Test Latent Forge Full GPU.bat, and load the saved configuration. The GPU test is isolated from the live trainer."}),
-          el("div",{class:"field-row"},el("label",{for:"latentForgeReport",text:"Import qualification report"}),
-            el("input",{id:"latentForgeReport",type:"file",accept:".json,application/json"})),
-          el("div",{id:"latentForgeReportStatus",class:"field-hint",role:"status",text:"No hardware report imported."}),
-          el("pre",{id:"latentForgeReportBody",hidden:true,style:"white-space:pre-wrap;overflow-wrap:anywhere;max-height:320px;overflow:auto"})));
+          el("p",{class:"field-hint",text:"Results and report paths are recorded in the ordinary run logs. A failed test does not automatically change its configuration."})));
       }
       body.prepend(el("button",{type:"button",id:"trainingModelOpen",
         class:"btn training-model-open",hidden:true,
@@ -4277,19 +4270,6 @@ async function queueLatentForgeQualification(){
     showProblems([], "Added "+r.count+" Latent Forge GPU tests. Press Start queue when ready.");
     await pollRun();
   }catch(e){showProblems([e.message]);}
-}
-async function saveLatentForgeConfig(){
-  const status=$("latentForgeConfigStatus");
-  if(!latentForgeMethodSelected()||!status)return;
-  try{
-    const r=await api("/api/latent_forge/config",{family:S.family,values:S.values});
-    if(!r.config)throw new Error(r.error||"Configuration unavailable");
-    if(!latentForgeMethodSelected()||!status.isConnected)return;
-    const url=URL.createObjectURL(new Blob([JSON.stringify(r.config,null,2)],{type:"application/json"}));
-    const a=el("a",{href:url,download:"latent-forge-qualification.json"});
-    document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
-    status.textContent="Configuration saved. Load it in the GPU qualification launcher.";
-  }catch(e){if(status.isConnected)status.textContent=e.message;}
 }
 function syncLatentForgeMethodUI(){
   const on=latentForgeMethodSelected(), actions=$("latentForgeMethodActions");
