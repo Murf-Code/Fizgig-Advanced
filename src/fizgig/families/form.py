@@ -1505,28 +1505,37 @@ def latent_forge_selected(desc, values):
     return desc.key == "krea2" and str((values or {}).get("KREA2_TRAINING_METHOD", "")).strip().lower() in ("latent forge", "latent_forge")
 
 
-def latent_forge_state(desc, values):
-    """Only controls actually consumed by the isolated qualification runner.
+def latent_forge_state(desc, values, **context):
+    """Reuse ordinary Setup visibility; only hide controls specific to gradient training.
 
-    Never force or overwrite hidden conventional values: switching methods
-    restores the original optimizer, dataset, preview and memory settings.
+    Until dataset execution is wired, keep the native form available for configuration
+    but never present the ordinary optimizer estimate as a Latent Forge estimate.
+    Evaluate a copy as Standard so method-specific gates cannot erase shared settings.
     """
-    keep = {"KREA2_TRAINING_METHOD", "LORA_OUTPUT_DIR", "LORA_NAME"}
-    keep.update(o.key for o in desc.options if o.key.startswith("LF_"))
-    hidden = set()
-    for section in form(desc)["sections"]:
-        rows = section["rows"]
-        visible = [r for r in rows if r and r["key"] in keep]
-        hidden.update(r["key"] for r in rows if r and r["key"] not in keep)
-        if not visible:
-            hidden.add(section["id"])
-    return {"hidden": sorted(hidden), "disabled": [], "notes": {},
-            "kind": "standard", "media": ["photo"], "turbo_file": False,
-            "force": {}, "actions": {}, "shown": {}, "checkpoint_file": False,
-            "labels": {}, "checkpoint_turbo": False, "disabled_choices": {},
-            "poll": False, "tips": {}, "folders": [], "folder_items": 0,
-            "latent_forge": True,
-            "vram_plan": {"unavailable": True, "reason": "Latent Forge GPU memory is not qualified."}}
+    ordinary = state(desc, {**values, "KREA2_TRAINING_METHOD": "Standard"}, **context)
+    hidden = set(ordinary["hidden"])
+    method_keys = {o.key for o in desc.options if o.key.startswith("LF_")}
+    hidden.difference_update(method_keys)
+    gradient_only = {"OPTIMIZER_TYPE", "OPTIMIZER_ARGS", "LEARNING_RATE",
+                     "ADAPTIVE_LR", "ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX",
+                     "POLORA_MAGNITUDE", "PURESOAP_BOUND", "FAMILY_EMA",
+                     "GRADIENT_ACCUMULATION", "MAX_GRAD_NORM",
+                     "INT8_ROTATED_BACKWARD", "KREA2_PER_IMAGE_LR",
+                     "KREA2_SELECTIVE_BLOCK_CHECK", "KREA2_SELECTIVE_COMPENSATION"}
+    hidden.update(gradient_only)
+    shared = {"KREA2_TRAINING_METHOD", "LORA_OUTPUT_DIR", "LORA_NAME",
+              "DATASET_MEGAPIXELS", "NETWORK_DIM", "NETWORK_ALPHA",
+              "FAMILY_PRECISION", "BLOCKS_SWAP", "SEED"}
+    hidden.difference_update(shared)
+    disabled = set(ordinary["disabled"]) - shared - method_keys
+    notes = {k: v for k, v in ordinary["notes"].items() if k not in gradient_only and k not in shared}
+    notes["FAMILY_PRECISION"] = "GPU qualification supports explicit INT8 or Refined INT4; Auto is not qualified yet."
+    notes["BLOCKS_SWAP"] = "GPU qualification supports explicit H2D swap counts 1–26; Auto is not qualified yet."
+    notes["DATASET_MEGAPIXELS"] = "Qualification uses a synthetic square at this target area. Dataset training is not connected yet."
+    ordinary.update(hidden=sorted(hidden), disabled=sorted(disabled), notes=notes,
+                    force={}, actions={}, latent_forge=True,
+                    vram_plan={"unavailable": True, "reason": "Latent Forge memory has not been GPU-calibrated; no conventional optimizer estimate is shown."})
+    return ordinary
 
 
 def state(desc, values, image_folder="", captioner="", speed_file=False, checkpoint_file=False, base_file="",
@@ -1536,7 +1545,11 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
     (auto-recaption needs it); speed_file: the preview Turbo LoRA is set and on disk; checkpoint_file: the preview
     checkpoint (Klein's Distilled) is."""
     if latent_forge_selected(desc, values):
-        return latent_forge_state(desc, values)
+        return latent_forge_state(desc, values, image_folder=image_folder, captioner=captioner,
+                                  speed_file=speed_file, checkpoint_file=checkpoint_file,
+                                  base_file=base_file, checkpoint_path=checkpoint_path,
+                                  look_file=look_file, look_fetch=look_fetch,
+                                  recaption_with=recaption_with, speed_missing=speed_missing)
     hidden, disabled, notes, force, actions = set(), set(), {}, {}, {}
     disabled_choices = {}                         # {key: {choice: why}}: single choices greyed in a row of pills
     tips = {}                                     # {key: why}: a greyed row's reason, on hover
