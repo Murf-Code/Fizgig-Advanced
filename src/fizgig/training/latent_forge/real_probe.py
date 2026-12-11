@@ -73,9 +73,13 @@ def adapt_plan(inputs, plan, values):
         def arg(key, default=None):
             return train.cmd[train.cmd.index(key)+1] if key in train.cmd else default
         if values[MARKER]=="capacity":
+            from fizgig.families.launch import _model
+            from fizgig.families.registry import get
+            desc=get("krea2")
             cfg=dict(raw=arg("--dit"),archive=arg("--refined_int4_archive"),
                      dataset_config=arg("--dataset_config"),output=arg("--output_dir"),
-                     name=arg("--output_name"),vae=arg("--vae"),te=arg("--text_encoder"),
+                     name=arg("--output_name"),vae=arg("--vae") or _model(inputs,desc,"vae"),
+                     te=arg("--text_encoder") or _model(inputs,desc,"text_encoder"),
                      seed=42,rank=32,alpha=32,swap=26,holdout_paths=held["paths"])
             if not all(cfg[k] and Path(cfg[k]).is_file() for k in ("raw","archive","vae","te")):
                 raise ValueError("Set the Krea 2 RAW, Refined INT4, VAE and text encoder files in Preferences.")
