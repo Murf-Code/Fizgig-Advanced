@@ -8,7 +8,7 @@ Review images and captions in **Caption Workbench**, compare saved epochs on the
 
 **[Install Fizgig Advanced](#install)** · [Run on a cloud GPU](#rent-a-gpu) · [Your first run](#your-first-run) · [Supported models](#supported-models) · [Release notes](#advanced-release-notes)
 
-Maintained by [Murf-Code](https://github.com/Murf-Code). Built on [Fizgig](https://github.com/shootthesound/Fizgig) by [Peter Neill](https://github.com/shootthesound) and contributors.
+Maintained by [Chris (Murf_) Murphy](https://github.com/Murf-Code). Built on [Fizgig](https://github.com/shootthesound/Fizgig) by [Peter Neill](https://github.com/shootthesound) and contributors.
 
 ## Advanced release notes
 
@@ -187,17 +187,15 @@ The [unofficial Korean UI translation](https://github.com/ssain3d-lgtm/Fizgig-Ko
 
 <img src="docs/assets/fizgig-advanced-hero.webp" alt="Cosmic Pigeon, the Fizgig Advanced mascot, with a purple galaxy mane" width="120" height="120">
 
-Peter Neill created Fizgig. [Murf-Code](https://github.com/Murf-Code) maintains Fizgig Advanced. Thank you to **TagGUI** for helping inspire Caption Workbench and to [ZenTrainer](https://github.com/Nynxz/ZenTrainer) for ideas used in the original Fizgig. Thanks to [@spaghettified26](https://github.com/spaghettified26) for the Pillow and PNG-reading improvements adapted from upstream [#398](https://github.com/shootthesound/Fizgig/pull/398) and [#399](https://github.com/shootthesound/Fizgig/pull/399), and to Peter for [benchmarking the Advanced Auto VRAM planner](https://github.com/Murf-Code/Fizgig-Advanced/issues/2).
+[Chris (Murf_) Murphy](https://github.com/Murf-Code) maintains Fizgig Advanced. Peter Neill created the original Fizgig. Thank you to **TagGUI** for helping inspire Caption Workbench and to [ZenTrainer](https://github.com/Nynxz/ZenTrainer) for ideas used in the original Fizgig. Thanks to [@spaghettified26](https://github.com/spaghettified26) for the Pillow and PNG-reading improvements adapted from upstream [#398](https://github.com/shootthesound/Fizgig/pull/398) and [#399](https://github.com/shootthesound/Fizgig/pull/399), and to Peter for [benchmarking the Advanced Auto VRAM planner](https://github.com/Murf-Code/Fizgig-Advanced/issues/2).
 
 [Contributors](docs/CONTRIBUTORS.md) · [Support Fizgig Advanced](https://buymeacoffee.com/murf_) · [Support Peter’s original Fizgig](https://buymeacoffee.com/lorasandlenses) · [Sponsor Peter on GitHub](https://github.com/sponsors/shootthesound)
 
-## Working with me
+### Contact and support
 
-*Peter Neill, creator of the original Fizgig*
+For Fizgig Advanced bug reports, feature requests, and usage questions, open a [GitHub issue](https://github.com/Murf-Code/Fizgig-Advanced/issues).
 
-I'm available for consulting on local AI training pipelines, custom workflow tooling, and
-private model work — the same engineering that's in Fizgig, applied to your studio's
-hardware and IP. Get in touch: **peter@shootthesound.com**.
+Peter Neill offers consulting on local AI training pipelines, custom workflow tooling, and private model work. Contact details are available through the [original Fizgig project](https://github.com/shootthesound/Fizgig).
 
 ## License and legal notices
 
