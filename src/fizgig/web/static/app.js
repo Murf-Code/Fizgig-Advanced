@@ -38,6 +38,8 @@ function installFieldProximityBorders(doc) {
   const metricSelector='#tab-training :is(.run-tile,.lg-metric)';
   const actionSelector='#tab-training .training-live-actions :is(#btnQueue,#btnSampleNow,#btnSaveNow,#btnReclaimNow,#btnMove)';
   const selector='input:not([type]),input:is([type="text"],[type="number"],[type="password"],[type="search"],[type="email"],[type="url"],[type="tel"],[type="date"],[type="time"],[type="datetime-local"]),select,textarea,'+metricSelector+','+actionSelector;
+  // Caption Workbench and its portaled dialogs retain their own field styling.
+  const excludedScope="#tab-captions,.caption-settings-backdrop,.caption-removal-backdrop,[inert]";
   const range=60, offsets=Array.from({length:9},(_,i)=>(i-4)*15);
   const active=new Set();
   let frame=0, point=null;
@@ -55,7 +57,7 @@ function installFieldProximityBorders(doc) {
       const px=x+dx,py=y+dy;
       if(px<0||py<0||px>=win.innerWidth||py>=win.innerHeight)continue;
       const field=doc.elementFromPoint(px,py)?.closest(selector);
-      if(field&&!field.matches(":disabled,[readonly],[aria-disabled=true],:focus")&&!field.closest("[inert]")&&field.getClientRects().length)found.add(field);
+      if(field&&!field.matches(":disabled,[readonly],[aria-disabled=true],:focus")&&!field.closest(excludedScope)&&field.getClientRects().length)found.add(field);
     }
     const next=new Set(), pending=[];
     // Read layout and styles first, then write, avoiding interleaved reflows.

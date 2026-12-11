@@ -595,6 +595,46 @@ const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default
     }finally{await hoverPage.close();}
   }
 
+  // Caption Workbench opts out while an adjacent field in another tab keeps
+  // the same pointer-driven styling. Caption dialogs live outside the tab.
+  {
+    const captionPage=await browser.newPage({viewport:{width:900,height:480},reducedMotion:"no-preference"});
+    try{
+      await captionPage.setContent('<style>'+css+'</style><style>'+
+        'body{display:block!important;padding:20px;height:auto!important} '+
+        '#tab-captions,#tab-training{display:block!important} .proximity-test{display:flex;gap:20px;margin:20px} '+
+        '.proximity-test input,.proximity-test select,.proximity-test textarea{width:180px;height:42px;border:1px solid #555;background-color:#262235} '+
+        '.caption-find-backdrop{position:static!important;display:block!important}</style>'+
+        '<section id="tab-training" class="active"><div class="proximity-test"><input id="trainingField" type="text"></div></section>'+
+        '<section id="tab-captions" class="active"><div class="proximity-test">'+
+        '<input type="search" aria-label="Search All Tags"><select aria-label="Sort All Tags by"><option>Frequency</option></select>'+
+        '<textarea aria-label="Caption text"></textarea></div></section>'+
+        '<div class="caption-settings-backdrop caption-find-backdrop"><div class="proximity-test"><input type="text" aria-label="Find exact text"></div></div>');
+      await captionPage.addScriptTag({content:slice("function installFieldProximityBorders(","// Shared choice picker.")});
+      const training=captionPage.locator("#trainingField");
+      await training.hover();
+      await captionPage.waitForFunction(()=>document.querySelector("#trainingField").classList.contains("fg-field-proximity"));
+      const nextPaint=()=>captionPage.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+      const search=captionPage.getByRole("searchbox",{name:"Search All Tags"});
+      for(const field of [search,captionPage.getByLabel("Sort All Tags by"),captionPage.getByLabel("Caption text"),captionPage.getByLabel("Find exact text")]){
+        const before=await field.evaluate(n=>getComputedStyle(n).backgroundImage);
+        const box=await field.boundingBox();
+        await captionPage.mouse.move(box.x-8,box.y+box.height/2);
+        await nextPaint();
+        assert.equal(await field.evaluate(n=>n.classList.contains("fg-field-proximity")),false);
+        await field.hover();
+        await nextPaint();
+        assert.equal(await field.evaluate(n=>n.classList.contains("fg-field-proximity")),false);
+        assert.equal(await field.evaluate(n=>n.style.getPropertyValue("--fg-near-alpha")),"");
+        assert.equal(await field.evaluate(n=>getComputedStyle(n).backgroundImage),before);
+      }
+      await search.focus();
+      await captionPage.keyboard.type("portrait");
+      assert.equal(await search.inputValue(),"portrait");
+      assert.equal(await search.evaluate(n=>n===document.activeElement),true);
+    }finally{await captionPage.close();}
+  }
+
   // Actual layered-leaf geometry and pointer interaction, independent of the trainer.
   {
     const resizePage=await browser.newPage({viewport:{width:1500,height:800},reducedMotion:"reduce"});
