@@ -6,7 +6,7 @@ Fizgig Advanced connects image preparation, caption editing, training, and check
 
 Maintained by [Murf-Code](https://github.com/Murf-Code). Built on [Fizgig](https://github.com/shootthesound/Fizgig), created by [Peter Neill](https://github.com/shootthesound) and developed with its contributors.
 
-[Install](#install) · [Your first run](#your-first-run) · [Caption Workbench](#caption-workbench) · [Training](#training) · [Supported models](#supported-models) · [1.8 development preview](#18-development-preview)
+[Install](#install) · [Your first run](#your-first-run) · [Caption Workbench](#caption-workbench) · [Training](#training) · [Supported models](#supported-models) · [Release notes](#advanced-release-notes)
 
 <p align="center">
   <a href="#install"><img src="https://img.shields.io/badge/Install%20Advanced-6B4EC4?style=for-the-badge&amp;logo=git&amp;logoColor=white" alt="Install Fizgig Advanced"></a>
@@ -31,11 +31,14 @@ Maintained by [Murf-Code](https://github.com/Murf-Code). Built on [Fizgig](https
 
 ## Advanced release notes
 
-- **1.7 · Current release** — Caption Workbench adds Tags, Waterfall, and Constellation, plus per-image loss colors and next-epoch cache refresh for supported edits. [Release notes](docs/RELEASE_NOTES_advanced-1.7.md) · [GitHub release](https://github.com/Murf-Code/Fizgig-Advanced/releases/tag/advanced-1.7)
-- **1.6** — Added MiniMax H3 Image training and support for multiple Image Validation groups. [Release notes](https://github.com/Murf-Code/Fizgig-Advanced/releases/tag/advanced-1.6)
-- **1.5.2** — Auto Blocks Swap can use observed VRAM peaks from prior runs to improve its estimate. [Release notes](docs/RELEASE_NOTES_advanced-1.5.2.md)
+**Fizgig Advanced 1.8 · More room to train**
 
-[All Advanced releases](https://github.com/Murf-Code/Fizgig-Advanced/releases) · [1.8 development preview](#18-development-preview)
+- See estimated VRAM, optimizer memory, and system RAM alongside your training settings.
+- Review validation, checkpoints, and sample previews in the live Training workspace. Open **Per-image loss** to inspect that run’s images in Caption Workbench.
+- Fit your workload with Smart Bucketing, additional optimizers, and Refined INT4 for supported Krea 2 RAW setups.
+- Give sample prompts fixed seeds and export compact Studio mixes where supported.
+
+[Full 1.8 release notes](https://github.com/Murf-Code/Fizgig-Advanced/blob/2b43a5451fe7e34c423ccd0b7623df4445d41978/docs/RELEASE_NOTES_advanced-1.8.md) · [Release history](https://github.com/Murf-Code/Fizgig-Advanced/releases)
 
 ## Install
 
@@ -82,7 +85,7 @@ On RunPod, add the **300 GB Volume disk** during deployment. Once the log says *
 
 ## Caption Workbench
 
-The **Captions** tab gives you three ways to inspect the same dataset. The screenshots show the 1.8 development UI. All three views are available in 1.7.
+The **Captions** tab gives you three ways to inspect the same dataset.
 
 ### Tags
 
@@ -109,8 +112,6 @@ Select a tag to explore the tags it occurs with and find the corresponding image
 - Sort or filter by per-image loss to decide what to review. Examine the image and caption together before making changes.
 - Add supported stills to a running dataset when their shape fits an existing training bucket. New bucket shapes and unsupported media changes can require a restart.
 
-[Caption Workbench release notes](docs/RELEASE_NOTES_advanced-1.7.md#caption-workbench-in-pictures)
-
 ## Training
 
 | Workflow | Controls |
@@ -119,10 +120,10 @@ Select a tag to explore the tags it occurs with and find the corresponding image
 | Work within your hardware | Precision and block swap options vary by model. Use the model guide to balance resolution, batch size, VRAM and system RAM. |
 | Tune the update | Choose from optimizers including Prodigy, Muon, Automagic v4 and PoLoRA where supported. Adaptive LR can follow validation loss on eligible recipes. |
 | Control what the model learns | Use subject masks, regularisation datasets, tag shuffle, timestep presets, and LoRA Isolation on compatible model paths. A frozen Context LoRA can supply an existing style or subject during training. |
-| Follow the run | Watch loss, validation and sample previews. Use early stopping or keep a rolling best checkpoint, including the optional mid-epoch save in 1.7. |
+| Follow the run | Watch loss, validation and sample previews. Use early stopping or keep a rolling best checkpoint, with optional mid-epoch saves. |
 | Manage several jobs | Pause and resume from saved state, queue runs, and revisit graphs, previews and checkpoints from **Runs & outputs**. |
 
-Advanced 1.7 also includes **Krea 2 Text-fusion calibration**. See the [training guide](docs/TRAINING.md), [Krea 2 guide](docs/KREA2.md), [training maps](docs/TRAINING_MAPS.md) and [LoRA Isolation](docs/LORA_ISOLATION.md).
+Krea 2 supports **Text-fusion calibration**. See the [training guide](docs/TRAINING.md), [Krea 2 guide](docs/KREA2.md), [training maps](docs/TRAINING_MAPS.md) and [LoRA Isolation](docs/LORA_ISOLATION.md).
 
 ### Image Prep and captioning
 
@@ -138,7 +139,7 @@ Make crops from text prompts, carry tags into the cropped images, and create mas
 | **Profiler** | Inspect which blocks contribute to a LoRA and use that report in Studio. |
 | **Extract** | Make a lower-rank copy of a LoRA. |
 
-The tools can work on your own runs and compatible LoRAs from elsewhere. Advanced 1.7 also includes experimental same-family base-checkpoint blending for selected models. [Studio guide](docs/STUDIO.md) · [Experimental model mixing](docs/EXPERIMENTAL_MODEL_MIXING.md)
+The tools can work on your own runs and compatible LoRAs from elsewhere. Experimental same-family base-checkpoint blending is available for selected models. [Studio guide](docs/STUDIO.md) · [Experimental model mixing](docs/EXPERIMENTAL_MODEL_MIXING.md)
 
 ## Supported models
 
@@ -162,13 +163,13 @@ LoKR, slider and edit training, full fine-tuning, and preview tools vary by mode
 
 All listed models support LoRA training.
 
-## 1.8 development preview
+## Training Setup and live monitoring
 
-These screenshots and features are from the upcoming 1.8 work. The install commands above follow the public Advanced branch.
+Use **Setup** to choose the model, training method, optimizer, and precision. Switch to **Training** to follow the run and inspect its results.
 
 ![Full Advanced 1.8 Setup page showing Krea 2 model and preset selection, LoRA parameters, optimizer, timestep distribution, and memory and precision controls](docs/assets/screenshots/readme/training-setup.png)
 
-*Training Setup in the 1.8 development build, showing custom settings and an example VRAM estimate.*
+*Training Setup with custom Krea 2 settings and an example VRAM estimate.*
 
 ![Advanced 1.8 live Training workspace with progress, validation charts, and the Per-image loss button](docs/assets/screenshots/readme/training.webp)
 
@@ -176,17 +177,15 @@ These screenshots and features are from the upcoming 1.8 work. The install comma
 - **From loss to the dataset.** Open the run in Caption Workbench from **Per-image loss**. **All Tags** follows the image filter so you can see which tags are present in the images you’re reviewing.
 - **See where memory goes.** Inspect estimated VRAM, optimizer memory and system RAM as you adjust the training recipe. Supported paths add Refined INT4 for Krea 2 RAW and optimizer choices such as Muon-ME, Polaris-ME, Vesper-ME, PureSOAP and CAME.
 - **Fill batches more deliberately.** Smart Bucketing groups compatible shapes. Balance Buckets uses controlled repeats to fill partial batches.
-- **Repeat sample settings and choose your export.** Add `--seed 77` to sample prompts to give them the same seed. Studio adds an optional compact export for eligible LoRA mixes alongside exact export.
+- **Repeat sample settings and choose your export.** Add `--seed 77` to sample prompts to give them the same seed. Studio offers an optional compact export for eligible LoRA mixes alongside exact export.
 
 <img src="docs/assets/screenshots/readme/memory-planner.webp" alt="Training Setup memory planner with Total VRAM, Optimizer, and System RAM views" width="503">
 
-*Illustrative memory breakdown from the development preview.*
+*Example memory breakdown for a separate configuration.*
 
 ![Studio block controls with the optional compact LoRA mix export](docs/assets/screenshots/readme/studio.webp)
 
 <img src="docs/assets/screenshots/readme/pigeon-coffee.gif" alt="Animated ASCII pigeon with a steaming coffee mug" width="320">
-
-[Full 1.8 development notes and contributor credits](https://github.com/Murf-Code/Fizgig-Advanced/blob/2b43a5451fe7e34c423ccd0b7623df4445d41978/docs/RELEASE_NOTES_advanced-1.8.md)
 
 ## Documentation and help
 
