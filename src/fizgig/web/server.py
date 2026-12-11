@@ -5546,11 +5546,12 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json({"problems":["Finish the active run and queue before adding the real-data pair."]})
                 vals=_draft_values(b.get("values"))
                 output=str(vals.get("LORA_OUTPUT_DIR") or default_output_dir())
-                prefix="ferwildir-compare-"+datetime.datetime.now().strftime("%Y%m%d-%H%M%S")+"-"+secrets.token_hex(3)
+                smoke=b.get("smoke") is True
+                prefix=("ferwildir-sampling-" if smoke else "ferwildir-compare-")+datetime.datetime.now().strftime("%Y%m%d-%H%M%S")+"-"+secrets.token_hex(3)
                 entries=[]
                 held=None
                 try:
-                    for v in probe_values(vals,output,prefix):
+                    for v in probe_values(vals,output,prefix,smoke=smoke):
                         if held is not None:
                             v["VALIDATION_PICKED"]=held["names"]
                             v[HOLDOUT]=held["paths"]

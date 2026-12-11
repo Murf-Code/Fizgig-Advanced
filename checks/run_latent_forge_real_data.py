@@ -6,6 +6,7 @@ never used for fitting or acceptance.
 """
 import argparse
 import datetime
+import faulthandler
 import json
 import os
 from pathlib import Path
@@ -79,6 +80,13 @@ def atomic_json(path, report):
     os.replace(tmp,path)
 
 
+def smoke_progress(config, message):
+    print(message,flush=True)
+    if config.get("smoke"):
+        # A bounded diagnostic only; never terminate a normal learning run.
+        faulthandler.dump_traceback_later(300,repeat=False,exit=True)
+
+
 def decode_preview(driver, vae, lat, width, height, device, *, emit=print):
     """Try GPU decode with measured free memory; never alter the DiT ring."""
     # Retain the generated latent on CPU for a possible retry. VAE weights
@@ -129,6 +137,7 @@ def render(driver, model, layer, factor, vae, encoded, config, epoch):
     old=b.detach().cpu().clone()
     paths=[]
     try:
+        smoke_progress(config,f"[sample] epoch {epoch}: initial ring fence")
         model.offloader.fence_epoch_ring()
         b.copy_(factor)
         ts=datetime.datetime.now().strftime("%Y%m%d%H%M%S")
@@ -136,7 +145,7 @@ def render(driver, model, layer, factor, vae, encoded, config, epoch):
             seed=seed_at(config["sample_seed"],i)
             prefix=f"[sample] epoch {epoch}, image {i+1}/{len(encoded)}"
             def emit(message):
-                print(f"{prefix}: {message}",flush=True)
+                smoke_progress(config,f"{prefix}: {message}")
             started=time.perf_counter()
             emit(f"generating seed {seed}")
             def progress(step,total):
@@ -156,6 +165,7 @@ def render(driver, model, layer, factor, vae, encoded, config, epoch):
             emit(f"saved; image total {time.perf_counter()-started:.2f}s")
         _record_prompts(str(out),config["name"],epoch,config["prompts"])
     finally:
+        smoke_progress(config,f"[sample] epoch {epoch}: restoring factor after ring fence")
         model.offloader.fence_epoch_ring()
         b.copy_(old)
     print(f"[sample] epoch {epoch}: {len(paths)} preview(s) -> {out}",flush=True)
@@ -200,7 +210,8 @@ def run(c):
                 config=c,train_sources=[k for k,_ in rows],holdout_sources=[k for k,_ in validation],
                 epochs=[])
     atomic_json(report_path,report)
-    print(f"[dataset] {len(rows)} training images, {len(validation)} untouched validation images",flush=True)
+    smoke_progress(c,f"[dataset] {len(rows)} training images, {len(validation)} untouched validation images")
+    smoke_progress(c,"[sample] loading text encoder and encoding prompts")
     te=driver.load_text_encoder(c["te"],device)
     try:
         encoded=driver.encode_text(te,c["prompts"])
@@ -209,7 +220,9 @@ def run(c):
         del te
         torch.cuda.empty_cache()
     # VAE parked on CPU during fitting and denoising; GPU decode is opportunistic.
+    smoke_progress(c,"[sample] loading CPU-parked VAE")
     vae=driver.load_vae(c["vae"],torch.device("cpu"))
+    smoke_progress(c,"[sample] loading native Refined INT4 base and H2D ring")
     model,swap=load_refined_base(driver,c["raw"],c["archive"],device,c["swap"],
                          supports_backward=False,send_only=True,research_forward_only=True)
     off=model.offloader
@@ -231,7 +244,7 @@ def run(c):
         hold=[]
         for j in range(4):
             hold.extend(bank_for(backend,validation,42+j*997,0,label=f"holdout{j}"))
-        print("[validation] evaluating untouched baseline (16 challenges)",flush=True)
+        smoke_progress(c,"[validation] evaluating untouched baseline (16 challenges)")
         report["baseline_loss"]=loss_mean(predict,factor,hold)
         atomic_json(report_path,report)
         print(f"[validation] baseline loss: {report['baseline_loss']:.8f}",flush=True)
@@ -261,10 +274,13 @@ def run(c):
             print(json.dumps(row,sort_keys=True),flush=True)
             row["samples"]=render(driver,model,layer,group.unpack(factor)[name],vae,encoded,c,epoch)
             atomic_json(report_path,report)
-        report["status"]="completed"
-        atomic_json(report_path,report)
     finally:
+        smoke_progress(c,"[cleanup] retiring H2D ring")
         off.retire()
+    report["status"]="completed"
+    atomic_json(report_path,report)
+    if c.get("smoke"):
+        print("[qualification] PASS: both consecutive samples saved and H2D ring retired",flush=True)
 
 
 def main():
@@ -273,8 +289,11 @@ def main():
     args=p.parse_args()
     config=json.loads(args.config.read_text(encoding="utf-8-sig"))
     try:
+        smoke_progress(config,"[research] starting sampling qualification" if config.get("smoke") else "[research] starting real-data learning")
         run(config)
     finally:
+        if config.get("smoke"):
+            faulthandler.cancel_dump_traceback_later()
         _give_back_holdout(config["dataset_config"])
 
 

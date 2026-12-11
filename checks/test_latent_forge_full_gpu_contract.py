@@ -298,3 +298,37 @@ def test_real_preview_unrelated_decode_error_is_not_swallowed(monkeypatch):
     with pytest.raises(ValueError,match="decode defect"):
         decode_preview(SimpleNamespace(decode=decode),vae,torch.zeros(1),512,512,"cuda")
     assert moves==["cuda","cpu"]
+
+
+
+def test_sampling_smoke_is_one_job_with_no_learning_epochs(tmp_path):
+    import json
+    from fizgig.training.latent_forge.real_probe import probe_values,adapt_plan,MARKER,PROMPTS
+    from fizgig.families.launch import LaunchPlan,Stage
+    vals=probe_values({},tmp_path,"smoke",smoke=True)
+    assert len(vals)==1 and vals[0][MARKER]=="smoke"
+    assert vals[0]["SAMPLE_PROMPT"].splitlines()==list(PROMPTS[:2])
+    models=[tmp_path/k for k in ("raw","archive","vae","te")]
+    for x in models: x.touch()
+    held=[str(tmp_path/f"{i}.png") for i in range(4)]
+    cmd=["python","train","--dataset_config","data.toml","--output_dir",str(tmp_path),"--output_name","smoke"]
+    for flag,path in zip(("--dit","--refined_int4_archive","--vae","--text_encoder"),models):
+        cmd.extend([flag,str(path)])
+    plan=LaunchPlan(files=[("data_holdout.json",json.dumps({"paths":held,"names":held}))],
+                    stages=[Stage("Training",cmd)])
+    plan=adapt_plan({"repo_dir":".","python":"python"},plan,vals[0])
+    assert not plan.problems
+    assert plan.stages[-1].name=="Latent Forge sampling qualification"
+    c=json.loads(plan.files[-1][1])
+    assert c["epochs"]==0 and c["smoke"] and c["steps"]==16 and len(c["prompts"])==2
+
+
+def test_sampling_watchdog_only_arms_for_diagnostic(monkeypatch):
+    import faulthandler
+    from run_latent_forge_real_data import smoke_progress
+    calls=[]
+    monkeypatch.setattr(faulthandler,"dump_traceback_later",lambda *a,**kw:calls.append((a,kw)))
+    smoke_progress({"smoke":False},"normal")
+    assert not calls
+    smoke_progress({"smoke":True},"diagnostic")
+    assert calls==[((300,),{"repeat":False,"exit":True})]
