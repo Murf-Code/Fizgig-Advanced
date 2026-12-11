@@ -693,6 +693,8 @@ def _draft_values(values):
     out = dict(values or {})
     out.pop(PIN_KEY, None)
     out.pop("__continue", None)
+    out.pop("LF_QUALIFICATION", None)
+    out.pop("LF_RESUME_TEST", None)
     return out
 
 
@@ -1321,7 +1323,17 @@ def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=
         raise ValueError(f"Unknown family: {family_key}")
     prefs = load_prefs()
     values = dict(values or {})
+    from fizgig.training.latent_forge.qualification_config import is_qualification, qualification_plan
     from fizgig.krea2.refined_int4_archive import pinned_models, PIN_KEY
+    if is_qualification(family_key, values):
+        model_paths = {**{k: pref_path(prefs, k) for k in form.model_keys(desc)},
+                       **(models or {}), **pinned_models(family_key, values)}
+        files = {f.role: model_paths.get(f.pref_key, "") for f in desc.model_files}
+        output = str(values.get("LORA_OUTPUT_DIR") or default_output_dir())
+        name = str(values.get("LORA_NAME") or "latent_forge")
+        plan = qualification_plan(desc, values, files, sys.executable, BASE_DIR, output)
+        return desc, {"LORA_OUTPUT_DIR": os.path.join(output, name), "LORA_NAME": name,
+                      "models": model_paths, "refined_on_demand": False}, plan
     models = {**(models or {}), **pinned_models(family_key, values)}
     if resume:
         values["RESUME_TRAINING"] = resume
@@ -2327,8 +2339,10 @@ def _start_one(family_key, values, image_folder, resume, ft_continue, note, mode
                 f.write(text)
     except OSError as e:
         return {"error": _folder_problem(e, out_dir)}
-    helpers.share_cache_plan(                # a training share can make the cache on the helper the same way
-        out_dir, inputs["LORA_NAME"], [s.cmd for s in plan.stages])
+    from fizgig.training.latent_forge.qualification_config import is_qualification
+    if not is_qualification(family_key, values):
+        helpers.share_cache_plan(                # a training share can make the cache on the helper the same way
+            out_dir, inputs["LORA_NAME"], [s.cmd for s in plan.stages])
     for f in (SLIDER_LIVE, SLIDER_LIVE_APPLIED):     # an earlier run's live slider prompts are not this one's (a resume
         try:                                         # has the latest in its own values); cleared before it launches, so
             os.remove(os.path.join(out_dir, f))      # an Apply while it loads waits for its first epoch, not deleted
@@ -2613,7 +2627,7 @@ def _run_stages(stages, out_dir):
             with _lock:
                 _run.update(state="failed", proc=None, ended_at=time.time())
             history.end(_run.get("history_id"), "failed", _run.get("progress"))
-            if kind and _oom_recover(kind, stage.name, mem.plan):
+            if kind and not stage.name.startswith("Latent Forge ") and _oom_recover(kind, stage.name, mem.plan):
                 return                           # it carries on by itself: the queue waits for that run
             push_notifications.emit("oom" if kind else "failed", _run.get("lora"))
             if not _resume_failed_before_training(out_dir):
@@ -5499,6 +5513,31 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json({"error": f"{name} is already there."}, 400)
                 os.makedirs(new)
                 return self.json({"ok": True, "path": new})
+            if path == "/api/latent_forge/queue":
+                from fizgig.training.latent_forge.qualification_config import suite_values
+                from fizgig.krea2.refined_int4_archive import pin_launch
+                if b.get("family") != "krea2" or not form.latent_forge_selected(get_family("krea2"), b.get("values") or {}):
+                    return self.json({"problems": ["Select Krea 2 Latent Forge first."]})
+                with _lock:
+                    busy = (_run["proc"] is not None and _run["proc"].poll() is None
+                            or _run["state"] in ("starting", "running") or _stop_pending(_run))
+                if busy or webqueue.status()["items"]:
+                    return self.json({"problems": ["Finish the current run and queue before adding the qualification suite."]})
+                vals = _draft_values(b.get("values"))
+                output = str(vals.get("LORA_OUTPUT_DIR") or default_output_dir())
+                prefix = "latent-forge-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(3)
+                entries = []
+                for v in suite_values(vals, output, prefix):
+                    desc, inputs, plan = _plan("krea2", v, "")
+                    if plan.problems:
+                        return self.json({"problems": plan.problems})
+                    v = pin_launch(v, inputs["models"], allow_download=False)
+                    entries.append(("krea2", v, inputs["LORA_NAME"], inputs["LORA_OUTPUT_DIR"]))
+                try:
+                    items = webqueue.add_qualification_batch(entries)
+                except ValueError as exc:
+                    return self.json({"problems": [str(exc)]})
+                return self.json({"ok": True, "count": len(items)})
             if path in ("/api/queue/add", "/api/queue/update"):   # Add to queue (or a queued run edited): checked
                 fam, vals, folder = b.get("family", ""), b.get("values") or {}, b.get("image_folder") or ""  # like Start
                 editing = str(b.get("id") or "") if path == "/api/queue/update" else ""
@@ -5508,6 +5547,10 @@ class Handler(BaseHTTPRequestHandler):
                                                "this as a new one instead."}, 400)
                 from fizgig.krea2.refined_int4_archive import pin_launch, PIN_KEY, preserve_edit_pin
                 was = (existing or {}).get("values") or {}
+                from fizgig.training.latent_forge.qualification_config import is_qualification
+                if is_qualification((existing or {}).get("family"), was):
+                    return self.json({"problems": ["Qualification suite jobs are fixed; remove a job or add a new suite instead."]})
+                vals = {k: v for k, v in vals.items() if k not in ("LF_QUALIFICATION", "LF_RESUME_TEST")}
                 if not editing:
                     vals = _draft_values(vals)
                     if _fresh_precision(fam, vals):
