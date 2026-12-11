@@ -301,6 +301,8 @@ def run(c):
         print(f"[validation] baseline loss: {report['baseline_loss']:.8f}",flush=True)
         report["baseline_samples"]=render(driver,model,layer,group.unpack(factor)[name],vae,encoded,c,0)
         atomic_json(report_path,report)
+        holdout_loss=report["baseline_loss"]
+        sample_epoch=0
         for epoch in range(1,c["epochs"]+1):
             print(f"Latent Forge real-data epoch {epoch}/{c['epochs']}",flush=True)
             bank=bank_for(backend,rows,c["seed"],epoch,label="train")
@@ -310,11 +312,14 @@ def run(c):
             result=fit_readout_cycle(backend,name,base,[bank[i] for i in d],
                        [bank[i] for i in s],[bank[i] for i in v],
                        damping=1e-5,radius=16.,gate=LossGate(.002,.10))
-            if result.accepted:
-                factor=result.factor.reshape(-1).clone()
-            print(f"[learning] correction accepted={result.accepted}; evaluating untouched holdout",flush=True)
+            candidate=result.factor.reshape(-1)
+            changed=result.accepted and not torch.equal(candidate,factor)
+            if changed:
+                factor=candidate.clone()
+                holdout_loss=loss_mean(predict,factor,hold)
+            print(f"[learning] correction accepted={result.accepted}; weights changed={changed}",flush=True)
             row=dict(epoch=epoch,accepted=result.accepted,selection=result.selection,
-                     confirmation=result.confirmation,holdout_loss=loss_mean(predict,factor,hold),
+                     confirmation=result.confirmation,holdout_loss=holdout_loss,
                      changed_elements=int(torch.count_nonzero(factor-original)),
                      factor_change_norm=float((factor.double()-original.double()).norm()))
             path=output/f"{c['name']}_e{epoch:06d}.safetensors"
@@ -323,7 +328,12 @@ def run(c):
             report["epochs"].append(row)
             atomic_json(report_path,report)
             print(json.dumps(row,sort_keys=True),flush=True)
-            row["samples"]=render(driver,model,layer,group.unpack(factor)[name],vae,encoded,c,epoch)
+            if changed:
+                row["samples"]=render(driver,model,layer,group.unpack(factor)[name],vae,encoded,c,epoch)
+                sample_epoch=epoch
+            else:
+                row["samples"]=[]
+                row["samples_reused_from_epoch"]=sample_epoch
             atomic_json(report_path,report)
     finally:
         smoke_progress(c,"[cleanup] retiring H2D ring")

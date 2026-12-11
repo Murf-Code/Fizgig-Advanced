@@ -129,7 +129,7 @@ def suite_values(values, output, prefix):
         # Explicit conservative swap, not Auto or a claimed memory fit.
         result.append({**values, "KREA2_TRAINING_METHOD": "Latent Forge",
                        "LF_QUALIFICATION": QUALIFICATION, "LF_RESUME_TEST": label == "11-resume",
-                       "LORA_OUTPUT_DIR": str(output), "LORA_NAME": prefix + "-" + label,
+                       "LORA_OUTPUT_DIR": str(Path(output) / prefix), "LORA_NAME": prefix + "-" + label,
                        "FAMILY_PRECISION": PRECISION_LABELS[precision], "BLOCKS_SWAP": "26",
                        "DATASET_MEGAPIXELS": str(mp), "NETWORK_DIM": str(rank),
                        "NETWORK_ALPHA": str(rank), "SEED": "42", "LF_BLOCK": "24",
@@ -174,7 +174,7 @@ def learning_suite_values(values, output, prefix):
     for i,(label,precision,mp,rank,cycles,directions,experiment,target,step,radius,damping,scheme,seed,block,resume) in enumerate(specs,1):
         result.append({**values,"KREA2_TRAINING_METHOD":"Latent Forge",
             "LF_QUALIFICATION":QUALIFICATION,"LF_RESUME_TEST":resume,
-            "LORA_OUTPUT_DIR":str(output),"LORA_NAME":f"{prefix}-{i:02d}-{label}",
+            "LORA_OUTPUT_DIR":str(Path(output)/prefix),"LORA_NAME":f"{prefix}-{i:02d}-{label}",
             "FAMILY_PRECISION":PRECISION_LABELS[precision],"BLOCKS_SWAP":"26",
             "DATASET_MEGAPIXELS":str(mp),"NETWORK_DIM":str(rank),"NETWORK_ALPHA":str(rank),
             "SEED":str(seed),"LF_BLOCK":str(block),"LF_CYCLES":str(cycles),

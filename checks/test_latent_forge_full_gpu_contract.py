@@ -1,4 +1,6 @@
 """CPU contract tests for full GPU qualification inputs; no CUDA claim."""
+from pathlib import Path
+
 import pytest
 from run_latent_forge_full_gpu import validate_config
 
@@ -52,11 +54,12 @@ def test_qualification_suite_native_queue_plan(tmp_path):
         assert not p.problems and len(p.stages)==(2 if i==10 else 1)
         c=json.loads(p.files[0][1])
         assert c["vram_gib"] is None and c["swap"]==26
+        assert Path(c["output"]).parent == tmp_path / "test"
         assert p.stages[0].name=="Latent Forge GPU qualification"
         if i==10:
             resume=json.loads(p.files[1][1])
             assert resume["resume"].endswith("latent-forge-resume.safetensors")
-    (tmp_path/vals[0]["LORA_NAME"]).mkdir()
+    (tmp_path/"test"/vals[0]["LORA_NAME"]).mkdir(parents=True)
     assert qualification_plan(KREA2,vals[0],files,"python","repo",tmp_path).problems
 
 
@@ -67,7 +70,7 @@ def test_synthetic_suite_uses_native_queue_and_no_dataset(tmp_path, monkeypatch)
                         "waiting": "", "timer": None, "for_pause": False, "failed": [], "batch": False})
     monkeypatch.setattr(queue, "_save", lambda: None)
     vals = suite_values({}, tmp_path, "native")
-    entries = [("krea2", v, v["LORA_NAME"], str(tmp_path/v["LORA_NAME"])) for v in vals]
+    entries = [("krea2", v, v["LORA_NAME"], str(Path(v["LORA_OUTPUT_DIR"])/v["LORA_NAME"])) for v in vals]
     items = queue.add_qualification_batch(entries)
     assert len(items) == 11 and queue.status()["held"]
     with pytest.raises(ValueError, match="existing queue"):
@@ -131,6 +134,7 @@ def test_overnight_learning_plan_and_target_controls(tmp_path):
         c=json.loads(plan.files[0][1])
         configs.append(c)
         assert c["vram_gib"] is None and c["swap"]==26
+        assert Path(c["output"]).parent == tmp_path / "night"
         assert len(plan.stages)==(2 if v["LF_RESUME_TEST"] else 1)
         if v["LF_RESUME_TEST"]:
             resumed=json.loads(plan.files[1][1])
@@ -176,7 +180,7 @@ def test_real_probe_fixed_settings_and_split(tmp_path):
     from run_latent_forge_real_data import split_indices
     vals=probe_values({"MASKED_TRAINING":True,"OPTIMIZER_TYPE":"other"},tmp_path,"test")
     assert [v[MARKER] for v in vals]==["readout","muon"]
-    assert vals[0]["LORA_OUTPUT_DIR"]!=vals[1]["LORA_OUTPUT_DIR"]
+    assert [Path(v["LORA_OUTPUT_DIR"]) for v in vals] == [tmp_path/"test"/"readout", tmp_path/"test"/"muon"]
     for v in vals:
         assert v["SAMPLE_PROMPT"].splitlines()==list(PROMPTS)
         assert v["NETWORK_DIM"]=="32" and v["DATASET_MEGAPIXELS"]=="0.5"

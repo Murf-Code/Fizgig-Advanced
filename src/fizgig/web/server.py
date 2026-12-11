@@ -383,8 +383,9 @@ def append_log(text: str):
             _run_log["file"] = None
 
 
-def _open_run_log(lora):
-    """A new run's log file, user_data/logs/<date>_<time>_<lora>.log; only the newest LOGS_KEPT are kept."""
+def _open_run_log(lora, *, research_dir=None):
+    """Keep research logs with the run and rotate the ordinary shared logs."""
+    directory = research_dir or LOGS_DIR
     with _lock:
         if _run_log["file"] is not None:
             try:
@@ -393,12 +394,14 @@ def _open_run_log(lora):
                 pass
         _run_log.update(file=None, path="", bar_at=0.0)
         try:
-            os.makedirs(LOGS_DIR, exist_ok=True)
+            os.makedirs(directory, exist_ok=True)
             name = re.sub(r"[^\w.-]+", "_", lora or "run")[:80]
-            path = os.path.join(LOGS_DIR, f"{datetime.datetime.now():%Y-%m-%d_%H%M%S}_{name}.log")
+            path = os.path.join(directory, f"{datetime.datetime.now():%Y-%m-%d_%H%M%S}_{name}.log")
             _run_log.update(file=open(path, "w", encoding="utf-8"), path=path)
         except OSError:
             return
+    if research_dir:
+        return
     for p in sorted((p for p in os.listdir(LOGS_DIR) if p.endswith(".log")), reverse=True)[LOGS_KEPT:]:
         try:
             os.remove(os.path.join(LOGS_DIR, p))
@@ -1316,7 +1319,12 @@ def _multi_person_notes(vals, image_folder, multi_person=True):
     return notes
 
 
-def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=None):
+def _run_dataset_config(name, out_dir, *, research_layout=False):
+    directory = out_dir if research_layout else DATASET_DIR
+    return os.path.join(directory, f"{_safe(name)}_web.toml")
+
+
+def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=None, *, research_layout=False):
     """models: {pref key: path} in place of Preferences' (a run moved here trains on the files it was checked on)."""
     if family_key == refmod.KEY:
         return _refmod_plan(values, image_folder)
@@ -1331,7 +1339,7 @@ def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=
         from fizgig.training.latent_forge.real_probe import adapt_plan
         ordinary={k:v for k,v in values.items() if k not in ("LF_REAL_PROBE","LF_REAL_HOLDOUT")}
         ordinary["KREA2_TRAINING_METHOD"]="Standard"
-        desc,inputs,plan=_plan(family_key,ordinary,image_folder,resume,ft_continue,models)
+        desc,inputs,plan=_plan(family_key,ordinary,image_folder,resume,ft_continue,models,research_layout=True)
         return desc,inputs,adapt_plan(inputs,plan,values)
     if is_qualification(family_key, values):
         model_paths = {**{k: pref_path(prefs, k) for k in form.model_keys(desc)},
@@ -1356,7 +1364,7 @@ def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=
         values[f"DOP_FOLDER_TRIGGER{i}"] = subject_trigger(concept, ext) if concept else ""
     name = str(values.get("LORA_NAME") or "").strip() or "my_lora"
     out_dir = str(values.get("LORA_OUTPUT_DIR") or "").strip() or default_output_dir()
-    values.update(LORA_OUTPUT_DIR=out_dir, DATASET_CONFIG=os.path.join(DATASET_DIR, f"{_safe(name)}_web.toml"))
+    values.update(LORA_OUTPUT_DIR=out_dir, DATASET_CONFIG=_run_dataset_config(name, out_dir, research_layout=research_layout))
     captioner = captioner_for(prefs)
     raw_ovr = prefs.get("caption_qwen_instructions")
     inputs = form.inputs(
@@ -1867,7 +1875,7 @@ def _record_pause(out_dir):
     if not path:
         return False
     side = {"mode": "ft" if ft else "state", "state_path": path, "output_name": name,
-            "dataset_config": os.path.join(DATASET_DIR, f"{_safe(name)}_web.toml"),
+            "dataset_config": _run_dataset_config(name, out_dir, research_layout=bool(values.get("LF_REAL_PROBE"))),
             "network_dim": str(values.get("NETWORK_DIM", "")), "network_alpha": str(values.get("NETWORK_ALPHA", "")),
             "max_train_epochs": str(values.get("MAX_TRAIN_EPOCHS", "")), "run": None,
             "web": {"family": fam, "values": values, "image_folder": folder}}
@@ -2372,7 +2380,8 @@ def _start_one(family_key, values, image_folder, resume, ft_continue, note, mode
     with _lock:
         _run["history_id"] = hid
     append_log(LOG_CLEAR)                    # this run's log on a clean console
-    _open_run_log(inputs["LORA_NAME"])
+    research_run = bool(values.get("LF_REAL_PROBE")) or is_qualification(family_key, values)
+    _open_run_log(inputs["LORA_NAME"], research_dir=out_dir if research_run else None)
     if note:
         append_log(note + "\n")
     for line in plan.console:
