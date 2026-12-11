@@ -1335,6 +1335,20 @@ def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=
     values = dict(values or {})
     from fizgig.training.latent_forge.qualification_config import is_qualification, qualification_plan
     from fizgig.krea2.refined_int4_archive import pinned_models, PIN_KEY
+    if family_key=="krea2" and values.get("LF_REAL_PROBE")=="identity":
+        from fizgig.training.latent_forge.identity_comparison import make_plan
+        from fizgig.krea2.refined_int4_archive import MODEL_KEYS
+        plan=make_plan(values,sys.executable,BASE_DIR,DATASET_DIR,image_folder)
+        model_paths={**{k:pref_path(prefs,k) for k in form.model_keys(desc)},**(models or {})}
+        if not plan.problems:
+            cfg=json.loads(plan.files[0][1])
+            historical=dict(zip(MODEL_KEYS,(cfg["raw"],cfg["archive"])))
+            pinned=pinned_models(family_key,values)
+            if pinned and any(os.path.normcase(os.path.abspath(pinned[k]))!=os.path.normcase(os.path.abspath(v)) for k,v in historical.items()):
+                plan.problems.append("Queued base differs from historical comparison base.")
+            model_paths.update(historical)
+        return desc,{"LORA_OUTPUT_DIR":values["LORA_OUTPUT_DIR"],"LORA_NAME":values["LORA_NAME"],
+                     "models":model_paths,"refined_on_demand":False},plan
     if family_key=="krea2" and values.get("LF_REAL_PROBE"):
         from fizgig.training.latent_forge.real_probe import adapt_plan
         ordinary={k:v for k,v in values.items() if k not in ("LF_REAL_PROBE","LF_REAL_HOLDOUT")}
@@ -5555,6 +5569,20 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json({"problems":["Finish the active run and queue before adding the real-data pair."]})
                 vals=_draft_values(b.get("values"))
                 output=str(vals.get("LORA_OUTPUT_DIR") or default_output_dir())
+                if b.get("identity") is True:
+                    prefix="ferwildir-identity-"+datetime.datetime.now().strftime("%Y%m%d-%H%M%S")+"-"+secrets.token_hex(3)
+                    v={**form.DEFAULTS,"LF_REAL_PROBE":"identity","KREA2_TRAINING_METHOD":"Standard",
+                       "FAMILY_PRECISION":launch.PRECISION_LABELS["refined_int4"],"BLOCKS_SWAP":"26",
+                       "LORA_NAME":prefix,"LORA_OUTPUT_DIR":os.path.join(output,prefix,"identity"),
+                       "FAMILY_PREVIEW_LOOK":False,"SAMPLE_ENABLED":False,"RESUME_TRAINING":""}
+                    try:
+                        desc,inputs,plan=_plan("krea2",v,folder)
+                        if plan.problems: return self.json({"problems":plan.problems})
+                        v=pin_launch(v,inputs["models"],allow_download=False)
+                        items=webqueue.add_qualification_batch([("krea2",v,inputs["LORA_NAME"],inputs["LORA_OUTPUT_DIR"])],image_folder=folder)
+                    except (ValueError,OSError) as exc:
+                        return self.json({"problems":[str(exc)]})
+                    return self.json({"ok":True,"count":len(items)})
                 smoke=b.get("smoke") is True
                 capacity=b.get("capacity") is True
                 accumulation=b.get("accumulation") is True
