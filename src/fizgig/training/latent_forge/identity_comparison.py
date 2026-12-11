@@ -83,7 +83,7 @@ def provenance(root,dataset_dir,selected_folder):
         raise ValueError("Muon-ME checkpoint metadata does not match the predeclared control")
     with safe_open(str(forge),framework="pt",device="cpu") as sf:
         fm=sf.metadata() or {}
-        if fm.get("ss_training_method")!="latent_forge":
+        if fm.get("ss_training_method")!="latent_forge_readout_research":
             raise ValueError("Forge checkpoint is not a Latent Forge export")
     mt=one([dataset_dir/(muon_name+"_web.toml")]+[d/(muon_name+"_web.toml") for d in muon_dirs],"Muon-ME dataset TOML")
     rt=one([root/(PAIR+"-readout")/"latent-forge-real-report.json",root/PAIR/"readout"/"latent-forge-real-report.json"],"original paired readout report")
@@ -134,10 +134,6 @@ def make_plan(desc,values,models,python,repo_dir,dataset_dir,image_folder):
         out=Path(values["LORA_OUTPUT_DIR"]).resolve()
         # New output is root / unique batch / identity; prior batches are siblings.
         p=provenance(out.parent.parent,dataset_dir,image_folder)
-        for role,key in (("dit","raw"),("refined_int4","archive"),("vae","vae"),("text_encoder","te")):
-            # RAW/archive already pinned by the old records; verify current prefs
-            # where the descriptor exposes the same role. Runner uses recorded files.
-            pass
         cfg=dict(p,output=str(out),width=768,height=768,steps=32,cfg=1.,swap=26,
                  manifest=blind_manifest())
         cp=out/"identity-config.json"
