@@ -11,7 +11,7 @@ from .solvers import _cpu64
 
 
 @contextmanager
-def capture_writes(sites, masks, *, max_summary_bytes=32*1024*1024):
+def capture_writes(sites, masks, *, max_summary_bytes=32*1024*1024, max_trailing_padding=0):
     """Capture pre-gate output writes for one batch-one forward.
 
     sites: {name: module}; masks: {name: {region: bool[1,L]}}.
@@ -23,6 +23,8 @@ def capture_writes(sites, masks, *, max_summary_bytes=32*1024*1024):
         raise ValueError("unique sites with explicit masks required")
     if not isinstance(max_summary_bytes,int) or max_summary_bytes<=0:
         raise ValueError("invalid summary budget")
+    if not isinstance(max_trailing_padding,int) or max_trailing_padding<0:
+        raise ValueError("invalid trailing padding allowance")
     clean={}
     for name,regions in masks.items():
         if not regions:
@@ -44,15 +46,24 @@ def capture_writes(sites, masks, *, max_summary_bytes=32*1024*1024):
                 raise ValueError("expected batch-one token writes")
             regions={}
             for region,mask in clean[name].items():
-                if mask.shape!=out.shape[:2]:
+                padding=out.shape[1]-mask.shape[1]
+                if not 0<=padding<=max_trailing_padding:
                     raise ValueError("token mask does not align with projection")
+                if padding:
+                    mask=torch.nn.functional.pad(mask,(0,padding),value=False)
                 needed=out.shape[-1]*4+8
                 if used+needed>max_summary_bytes:
                     raise MemoryError("pooled representation summary budget exceeded")
                 # Process region sequentially, not a retained full activation bank.
-                values=out.detach()[mask.to(out.device)].float()
-                mean=values.mean(0).cpu()
-                rms=float(values.square().mean().sqrt())
+                indices=mask[0].nonzero().flatten().to(out.device)
+                total=torch.zeros(out.shape[-1],device=out.device,dtype=torch.float32)
+                squares=total.new_zeros(())
+                for idx in indices.split(128):
+                    values=out.detach()[0].index_select(0,idx).float()
+                    total+=values.sum(0)
+                    squares+=values.square().sum()
+                mean=(total/indices.numel()).cpu()
+                rms=float((squares/(indices.numel()*out.shape[-1])).sqrt())
                 if not torch.isfinite(mean).all() or not torch.isfinite(torch.tensor(rms)):
                     raise ValueError("nonfinite representation")
                 regions[region]=dict(mean=mean,rms=rms,tokens=int(mask.sum()))
