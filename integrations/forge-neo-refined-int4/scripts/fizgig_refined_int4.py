@@ -218,6 +218,8 @@ def source_rotation(config, shape):
     enabled = config.get("convrot", params.get("convrot", False))
     if type(enabled) is not bool:
         raise ValueError("ConvRot flag must be boolean")
+    if "convrot" in config and "convrot" in params and config["convrot"] != params["convrot"]:
+        raise ValueError("Conflicting ConvRot metadata")
     if not enabled:
         return None
     if config.get("format") != "int8_tensorwise":
@@ -669,6 +671,9 @@ def build_transformer(guess, state_dict, *, _test_cpu=False):
     required = projection_keys(config.get("layers", 28))
     if not required <= markers or any(k not in required and not EXTRA_LINEAR.fullmatch(k) for k in markers):
         raise ValueError("Refined INT4 transformer projection inventory mismatch")
+    # Match the upstream transformer loader's reset of the operation mode.
+    from backend.args import dynamic_args
+    dynamic_args.ops = None
     # Build on meta and assign packed/ordinary weights directly from CPU.
     with torch.device("meta"):
         with using_forge_operations(device=torch.device("meta"), dtype=torch.bfloat16,
