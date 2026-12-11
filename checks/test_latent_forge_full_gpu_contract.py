@@ -422,3 +422,48 @@ def test_accumulation_queue_is_one_grouped_job_with_endpoint_prompts(tmp_path, m
     assert config["holdout_paths"]==held and config["rank"]==32
     assert len(config["prompts"])==3 and "Ferwildir" not in config["prompts"][-1]
     assert config["steps"]==32 and config["width"]==768
+
+
+def test_directional_queue_grouped_single_job_no_previews(tmp_path,monkeypatch):
+    import json
+    from fizgig.training.latent_forge.real_probe import probe_values,adapt_plan,MARKER
+    from fizgig.families import launch
+    from fizgig.families.launch import LaunchPlan,Stage
+    values=probe_values({},tmp_path,"dir-test",directional=True)
+    assert len(values)==1
+    v=values[0]
+    assert v[MARKER]=="directional" and not v["SAMPLE_ENABLED"] and not v["SAMPLE_AT_FIRST"]
+    assert v["NETWORK_DIM"]==v["NETWORK_ALPHA"]=="1"
+    out=tmp_path/"dir-test"/"directional"
+    assert Path(v["LORA_OUTPUT_DIR"])==out
+    models={k:tmp_path/k for k in ("raw","archive","vae","text_encoder")}
+    for p in models.values(): p.touch()
+    monkeypatch.setattr(launch,"_model",lambda inputs,desc,role:str(models[role]))
+    held=[str(tmp_path/f"{i}.png") for i in range(4)]
+    plan=LaunchPlan(files=[("data_holdout.json",json.dumps({"paths":held,"names":held}))],
+        stages=[Stage("Cache Preparation",["cache"]),Stage("Training",["python","train",
+          "--dit",str(models["raw"]),"--refined_int4_archive",str(models["archive"]),
+          "--dataset_config",str(out/"data.toml"),"--output_dir",str(out),"--output_name","directional"])])
+    plan=adapt_plan({"repo_dir":".","python":"python"},plan,v)
+    assert not plan.problems and plan.stages[0].name=="Cache Preparation"
+    assert plan.stages[-1].name=="Latent Forge native directional qualification"
+    assert Path(plan.stages[-1].cmd[-2]).name=="run_latent_forge_directional_gpu.py"
+    assert Path(plan.files[-1][0]).parent==out
+    c=json.loads(plan.files[-1][1])
+    assert c["rank"]==c["alpha"]==1 and c["swap"]==26 and c["holdout_paths"]==held
+    assert "prompts" not in c
+    with pytest.raises(ValueError,match="one research"):
+        probe_values({},tmp_path,"bad",capacity=True,directional=True)
+
+
+def test_directional_response_metrics_reject_noop_and_prefix_or_reload_mismatch():
+    import torch
+    from run_latent_forge_directional_gpu import response_metrics
+    base=torch.zeros(4)
+    edited=torch.ones(4)*.1
+    assert response_metrics(base,base,edited,edited,edited,edited)["passed"]
+    assert not response_metrics(base,base,base,base,base,base)["passed"]
+    assert not response_metrics(base,base,edited,base,base,base)["passed"]
+    assert not response_metrics(base,base,edited,edited,base,edited)["passed"]
+    assert not response_metrics(base,base,edited,edited,edited,base)["passed"]
+    assert not response_metrics(base,edited,edited,edited,edited,edited)["passed"]
