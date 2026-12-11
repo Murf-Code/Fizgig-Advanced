@@ -373,6 +373,51 @@ def run(args,b,ext):
                         del x,a,ref,ref_full,funcs
                         if "fn" in locals(): del fn
                         torch.cuda.empty_cache()
+                    # Projection-local replay pair. Same initial x and dy,
+                    # forward+immediate backward, cached competitor actually
+                    # retains decoded bytes across the pair. No block/ring claim.
+                    if b.triton is not None:
+                        x=torch.randn(m,k,device="cuda",dtype=torch.bfloat16)
+                        dy=torch.randn(m,n,device="cuda",dtype=torch.bfloat16)
+                        def replay(fwd,back,cache=False):
+                            xr=ext.rotate(x).contiguous()
+                            w=ext.decode_runtime(p,shape) if cache else None
+                            if fwd=="dense":
+                                y=torch.nn.functional.linear(xr,w if cache else ext.decode_runtime(p,shape))
+                            else:
+                                y=b.fused(xr,p,shape,paired=True,tile=b.PAIRED_FORWARD_TILES[1])
+                            if back=="dense":
+                                dx=dy@(w if cache else ext.decode_runtime(p,shape))
+                            else:
+                                dx=b.fused(dy,p,shape,backward=True,paired=True,tile=b.PAIRED_BACKWARD_TILES[1])
+                            return y,inverse(dx)
+                        strategies={"uncached_dense":("dense","dense",False),
+                                    "paired_both":("paired","paired",False),
+                                    "dense_paired":("dense","paired",False),
+                                    "paired_dense":("paired","dense",False)}
+                        if 2*n*k<=256*2**20:
+                            strategies["cached_dense"]=("dense","dense",True)
+                        pair={"key":key,"shape":list(shape),"rows":m,"direction":"projection_replay_pair",
+                              "note":"Isolated pair; actual 256 MiB block-wide greedy cache, LoRA and offloader not simulated.","routes":{}}
+                        ry,rdx=replay("dense","dense")
+                        for label,params in strategies.items():
+                            row={}
+                            pair["routes"][label]=row
+                            try:
+                                y,dx=replay(*params)
+                                row["forward_parity"]=errors(y,ry)
+                                row["gradient_parity"]=errors(dx,rdx)
+                                del y,dx
+                                row["pair"]=measure(lambda:replay(*params),args.warmup,args.repeats)
+                                row["status"]="measured"
+                            except Exception as e:
+                                row.update(status="error",error=repr(e))
+                                torch.cuda.empty_cache()
+                            print(key,m,"projection_replay_pair",label,row.get("status"),row.get("pair",{}).get("median_ms"),flush=True)
+                        report["cases"].append(pair)
+                        persist(report,args.output)
+                        del x,dy,ry,rdx
+                        torch.cuda.empty_cache()
                 del p
                 torch.cuda.empty_cache()
         report["status"]="finished"
