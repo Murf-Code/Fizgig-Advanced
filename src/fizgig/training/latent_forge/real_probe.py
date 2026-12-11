@@ -16,7 +16,7 @@ SAMPLE_SIZE=768
 SAMPLE_STEPS=32
 
 
-def probe_values(draft, output, prefix, *, smoke=False, capacity=False):
+def probe_values(draft, output, prefix, *, smoke=False, capacity=False, accumulation=False):
     from fizgig.families import form, launch
     # Only dataset path/caption extension and optional explicit holdout picks
     # come from the draft; prevent hidden advanced settings from contaminating
@@ -39,14 +39,14 @@ def probe_values(draft, output, prefix, *, smoke=False, capacity=False):
             "SAVE_EVERY_N_EPOCHS":"1","OPTIMIZER_TYPE":"muon_me","LEARNING_RATE":"0.00045",
             "OPTIMIZER_ARGS":"","FAMILY_EMA":"Off","ADAPTIVE_LR":False,
             "COMPILE_BLOCKS":"off","GRADIENT_CHECKPOINTING":"on","RESUME_TRAINING":""}
-    if smoke and capacity:
-        raise ValueError("Choose either sampling or capacity qualification")
+    if sum(map(bool,(smoke,capacity,accumulation)))>1:
+        raise ValueError("Choose either sampling, capacity or accumulation qualification")
     result=[]
-    for kind in (("capacity",) if capacity else ("smoke","native-smoke") if smoke else ("readout","muon")):
+    for kind in (("accumulation",) if accumulation else ("capacity",) if capacity else ("smoke","native-smoke") if smoke else ("readout","muon")):
         name=f"{prefix}-{kind}"
         result.append({**common,MARKER:kind,"LORA_NAME":name,
                        **({"SAMPLE_PROMPT":"\n".join(PROMPTS[:2])} if smoke else {}),
-                       **({"SAMPLE_ENABLED":False,"SAMPLE_AT_FIRST":False} if capacity else {}),
+                       **({"SAMPLE_ENABLED":False,"SAMPLE_AT_FIRST":False} if capacity or accumulation else {}),
                        "LORA_OUTPUT_DIR":str(Path(output)/prefix/kind)})
     return result
 
@@ -72,7 +72,7 @@ def adapt_plan(inputs, plan, values):
             raise ValueError("Expected native training stage")
         def arg(key, default=None):
             return train.cmd[train.cmd.index(key)+1] if key in train.cmd else default
-        if values[MARKER]=="capacity":
+        if values[MARKER] in ("capacity","accumulation"):
             from fizgig.families.launch import _model
             from fizgig.families.registry import get
             desc=get("krea2")
@@ -83,6 +83,16 @@ def adapt_plan(inputs, plan, values):
                      seed=42,rank=32,alpha=32,swap=26,holdout_paths=held["paths"])
             if not all(cfg[k] and Path(cfg[k]).is_file() for k in ("raw","archive","vae","te")):
                 raise ValueError("Set the Krea 2 RAW, Refined INT4, VAE and text encoder files in Preferences.")
+            if values[MARKER]=="accumulation":
+                cfg.update(prompts=[PROMPTS[0],
+                    "Ferwildir, anthro wolf male, walking outdoors, three quarter view, detailed fur, soft daylight",
+                    PROMPTS[-1]],sample_seed=1234,width=SAMPLE_SIZE,height=SAMPLE_SIZE,steps=SAMPLE_STEPS)
+                config_path=Path(cfg["output"])/"latent-forge-accumulation-config.json"
+                plan.files.append((str(config_path),json.dumps(cfg,indent=2)))
+                script=Path(inputs["repo_dir"])/"checks"/"run_latent_forge_accumulation.py"
+                plan.stages[-1]=Stage("Latent Forge cumulative supervised head", [inputs["python"],"-u",str(script),str(config_path)])
+                plan.console.append("Four supervised-A correction cycles, fresh draws, fixed development panels, final holdout once after endpoint lock, three baseline/final prompts only.")
+                return plan
             config_path=Path(cfg["output"])/"latent-forge-capacity-config.json"
             plan.files.append((str(config_path),json.dumps(cfg,indent=2)))
             script=Path(inputs["repo_dir"])/"checks"/"run_latent_forge_capacity.py"
