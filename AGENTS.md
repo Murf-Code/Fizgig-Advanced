@@ -100,7 +100,7 @@ Treat Astra as an independent technical research reviewer, particularly for comp
 - Designing GPU memory optimizations.
 - Reviewing substantial architectural changes before implementation.
 - Investigating persistent bugs when conventional solutions have failed.
-- Reviewing experimental features before integration into WIP.
+- Reviewing experimental features before integration into Fizgig-wip.
 
 Routine bug fixes and small UI changes do not require Astra review. If Astra is not directly accessible, prepare a self-contained review request for the user to submit; do not claim a review occurred before receiving actual feedback.
 
@@ -139,7 +139,7 @@ For particularly complex research, follow an iterative cycle of implementation, 
 ## 7. Git and branch management
 
 - `fizgig-advanced` is the production branch.
-- Use `WIP` for integration and development.
+- Use `Fizgig-wip` for integration and development.
 - Use dedicated branches for substantial experimental changes.
 - Verify the current branch before editing or pushing.
 - Do not overwrite unrelated changes.
@@ -159,8 +159,8 @@ For particularly complex research, follow an iterative cycle of implementation, 
 
 ## 9. Project continuity
 
-- Read [RESEARCH_STATUS.md](RESEARCH_STATUS.md) and the linked experiment records before proposing, repeating or changing research. Check the canonical WIP ledger for newer entries when working on a research branch.
-- Update the canonical WIP research ledger after substantive findings, including negative results, evidence provenance, remaining gates and branch ownership. Synchronize active branch copies without merging unrelated code. Do not silently reopen closed research.
+- Read [RESEARCH_STATUS.md](RESEARCH_STATUS.md) and the linked experiment records before proposing, repeating or changing research. Check the canonical Fizgig-wip ledger for newer entries when working on a research branch.
+- Update the canonical Fizgig-wip research ledger after substantive findings, including negative results, evidence provenance, remaining gates and branch ownership. Synchronize active branch copies without merging unrelated code. Do not silently reopen closed research.
 
 - Consult existing research reports before repeating experiments.
 - Preserve previously validated findings and user-approved design decisions.
