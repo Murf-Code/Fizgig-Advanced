@@ -359,7 +359,7 @@ def test_capacity_queue_is_one_grouped_no_preview_job(tmp_path, monkeypatch):
     assert not vals[0]["SAMPLE_ENABLED"] and not vals[0]["SAMPLE_AT_FIRST"]
     out=tmp_path/"capacity-test"/"capacity"
     assert Path(vals[0]["LORA_OUTPUT_DIR"])==out
-    with pytest.raises(ValueError,match="either"):
+    with pytest.raises(ValueError,match="Choose one research qualification"):
         probe_values({},tmp_path,"bad",capacity=True,smoke=True)
     models={k:tmp_path/k for k in ("raw","archive","vae","text_encoder")}
     for p in models.values(): p.touch()
