@@ -17,7 +17,7 @@ def run(c):
         raise ValueError("Locked comparison settings changed")
     private=out/"private"; private.mkdir(exist_ok=False)
     images=out/"blind"/"images"; images.mkdir(parents=True,exist_ok=False)
-    scoring_files(out,c["manifest"])
+    scoring_files(out,c["manifest"],c["references"])
     atomic_json(private/"unblind-key.json",{"manifest":c["manifest"],"muon":c["muon"],"forge":c["forge"]})
     start=time.perf_counter()
     report=dict(status="running",scope="inference only; not a training benchmark",
@@ -63,7 +63,9 @@ def run(c):
                     # Compare loader's parsed inventory with applied inventory;
                     # the two known experiments have 224 vs one projection.
                     parsed=network.read_file(c[arm])
-                    expected=set(network.targets) if arm=="muon" else {"last.linear"}
+                    expected={k for k in network.targets if k.startswith("blocks.")} if arm=="muon" else {"last.linear"}
+                    if arm=="muon" and len(expected)!=224:
+                        raise RuntimeError("Expected 224 main-block projections for the prior control")
                     if set(parsed)!=expected or any(v[0]!="lora" for v in parsed.values()):
                         raise RuntimeError(f"{arm}: adapter projection inventory differs from the historical run")
                     if not any(torch.count_nonzero(v[2]).item() for v in parsed.values()):
@@ -74,6 +76,8 @@ def run(c):
                     if n!=len(expected):
                         raise RuntimeError(f"{arm}: not all adapter projections loaded")
                     model.eval()
+                    report.setdefault("loaded_modules",{})[arm]=n
+                    save()
                 for row in rows:
                     i=row["id"]; started=time.perf_counter()
                     print(f"[identity] sample {report['completed']+1}/{report['total']} ({i})",flush=True)
