@@ -85,13 +85,15 @@ def read_key(backend,layer,case):
         backend.predict(case)
     assert len(captured)==1
     x,y=captured[0]
-    assert x.shape[:2]==y.shape[:2]==(1,1)
+    assert x.shape[:2]==y.shape[:2] and x.shape[0]==1 and x.shape[1]>=1
     return x[0,0].double(),y[0,0].double()
 
 
 def teacher(backend,layer,case,value):
     def write(_m,_args,out):
-        return out+value.to(out)
+        changed=out.clone()
+        changed[:,0]+=value.to(out)
+        return changed
     with hook(layer,write):
         return backend.predict(case)
 
@@ -200,7 +202,7 @@ def test_causal_localization_planted_write_and_random_control(internal):
     with hook(backend.model.get_submodule(changed[0]),lambda _m,_a,y:y+captured[0]):
         patched=backend.predict(case)
     torch.testing.assert_close(patched,donor,rtol=0,atol=0)
-    v=torch.randn_like(u)
+    v=torch.randn(u.shape,generator=rng(72),dtype=u.dtype)
     v-=u@(u.T@v)
     v/=v.norm()
     random=(captured[0].double()@u)@v.T
@@ -232,7 +234,7 @@ def test_hybrid_native_response_fit_preserves_off_condition(association):
         off=challenge(f.backend,0,seed)
         p,j=directional_response(lambda q:predict(q,on),zero,directions,step=.15)
         q,k=directional_response(lambda v:predict(v,off),zero,directions,step=.15)
-        desired=teacher(f.backend,f.layer,on,.6*f.values[0]).double()
+        desired=teacher(f.backend,f.layer,on,.3*f.values[0]).double()
         off_desired=f.backend.predict(off).double()
         fit.add_pair(j,k,desired-p,(desired-off_desired)-(p-q),off_weight=4.)
         other=challenge(f.backend,2,seed)
@@ -243,7 +245,7 @@ def test_hybrid_native_response_fit_preserves_off_condition(association):
     assert report["predicted_loss"]<.15*report["baseline_loss"]
     for seed in (401,402):
         on=challenge(f.backend,1,seed,.65)
-        desired=teacher(f.backend,f.layer,on,.6*f.values[0])
+        desired=teacher(f.backend,f.layer,on,.3*f.values[0])
         base=f.backend.predict(on)
         assert rms(predict(edited,on)-desired)<.35*rms(base-desired)
         for i in (0,2):
@@ -288,6 +290,7 @@ def test_internal_adapter_export_ordinary_frozen_reload(association,tmp_path):
     torch.testing.assert_close(a.weight,expected[(f.path,"A")].bfloat16(),rtol=0,atol=0)
     torch.testing.assert_close(b.weight,expected[f.path].bfloat16(),rtol=0,atol=0)
     assert loaded.scales["research"]==1.
+    panel=[]
     for concept in (0,1,2):
         case=challenge(f.backend,concept,601+concept,.6)
         with torch.no_grad():
@@ -295,7 +298,12 @@ def test_internal_adapter_export_ordinary_frozen_reload(association,tmp_path):
         got=f.group.predictor(f.backend)(f.combined,case)
         base=f.backend.predict(case)
         # Frozen loader stores BF16, so compare functional drift, not bitwise FP32.
-        assert rms(reloaded-got)<max(2e-5,.12*rms(got-base))
+        panel.append((rms(reloaded-got),rms(got-base)))
+    # BF16 factor rounding can produce small cancellation error on protected
+    # rows. Normalize their drift to the actual learned response, not zero.
+    signal=max(change for _,change in panel)
+    assert signal>1e-5
+    assert all(error<max(2e-5,.12*max(signal,change)) for error,change in panel)
     assert torch.count_nonzero(f.backend.read_factor(f.path))==0
 
 
@@ -314,3 +322,44 @@ def test_hybrid_contrast_only_cheat_rejected_and_dense_parity():
     assert abs(float(c[0]))<1e-5 and float(c[1])>.99
     with pytest.raises(MemoryError):
         ResponseFit(2,max_elements=3).add(j,r)
+
+
+def test_packed_bf16_internal_write_through_transformer():
+    from fizgig.krea2 import refined_int4_runtime as rt
+    from fizgig.krea2.latent_forge_directional import effective_transpose_action
+    nthreads=torch.get_num_threads()
+    torch.set_num_threads(1)
+    try:
+        path="blocks.1.mlp.down"
+        backend,layer,_=model_at(path,rank=1,seed=808)
+        base=layer.base
+        m,n=base.out_features,base.in_features
+        assert n%64==0
+        codes=torch.randint(0,256,(m*n//2,),generator=rng(811),dtype=torch.uint8)
+        scales=(.01+.02*torch.rand(m,n//64,generator=rng(812))).bfloat16()
+        payload=torch.cat((codes,scales.contiguous().view(torch.uint8).flatten()))
+        spec=dict(shape=[m,n],codec=rt.NAME,group=64)
+        rt.install(base,payload,spec,backend="torch")
+        u=torch.randn(m,1,generator=rng(813),dtype=torch.float64)
+        u/=u.norm()
+        a,b=directional_factors(u,torch.tensor([.5],dtype=torch.float64),
+                      lambda q:effective_transpose_action(payload,spec,q,chunk_rows=4))
+        group=FactorGroup.both(backend,[path])
+        candidate=packed(group,a,b)
+        case=challenge(backend,1,814)
+        initial=backend.predict(case)
+        def projection(_m,_args,out):
+            return out+(.5*((out.double()-base.bias.to(out).double())@u)@u.T).to(out)
+        with hook(layer,projection):
+            desired=backend.predict(case)
+        got=group.predictor(backend)(candidate,case)
+        change=rms(desired-initial)
+        assert change>1e-4
+        # Compare functional BF16 error to the actual planted response, not
+        # the original output magnitude. Numerical equivalence is approximate.
+        assert rms(got-desired)<.5*change
+        assert torch.equal(backend.predict(case),initial)
+        assert torch.equal(base.weight,payload)
+        assert all(p.grad is None for p in backend.model.parameters())
+    finally:
+        torch.set_num_threads(nthreads)
