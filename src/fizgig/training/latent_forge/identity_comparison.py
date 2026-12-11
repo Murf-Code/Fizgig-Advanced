@@ -10,7 +10,7 @@ import html
 import json
 import random
 from pathlib import Path
-import tomllib
+import toml
 
 PAIR="ferwildir-compare-20261211-053755-f805a4"
 FORGE="ferwildir-accumulation-20261211-123203-5676e0"
@@ -50,7 +50,7 @@ def same(a,b):
     return Path(a).resolve()==Path(b).resolve()
 
 def dataset_record(path):
-    d=tomllib.loads(Path(path).read_text(encoding="utf-8-sig"))
+    d=toml.loads(Path(path).read_text(encoding="utf-8-sig"))
     g=d["general"]; ds=d["datasets"]
     if len(ds)!=1 or g.get("num_repeats")!=1 or g.get("batch_size")!=1 or list(g.get("resolution",[]))!=[704,704]:
         raise ValueError("Historical dataset layout differs from the locked pilot")
@@ -104,6 +104,8 @@ def provenance(root,dataset_dir,selected_folder):
     df,hf=dataset_record(c["dataset_config"]); dm,hm=dataset_record(mt)
     if df!=dm or df!=Path(selected_folder).resolve() or hf!=hm or hf!={Path(x).resolve() for x in c["holdout_paths"]}:
         raise ValueError("Dataset/holdout mismatch; select original Ferwildir folder")
+    if {Path(x).resolve() for x in rc["holdout_paths"]}!=hf:
+        raise ValueError("Original paired holdout differs from cumulative holdout")
     fs={x for group in f["splits"].values() for x in group}
     if len(fs)!=28 or fs!=set(r["train_sources"]):
         raise ValueError("Recorded paired/cumulative source inventories differ")
@@ -148,12 +150,13 @@ def make_plan(values,python,repo_dir,dataset_dir,image_folder):
         plan.dirs.append(str(out))
         plan.files.append((str(cp),json.dumps(cfg,indent=2)))
         plan.stages.append(Stage("Latent Forge locked identity comparison",[python,"-u",str(Path(repo_dir)/"checks"/"run_latent_forge_identity.py"),str(cp)]))
+        plan.console.append("Locked existing Muon-ME epoch 4 and Forge final adapter. Historical records agree; historical source bytes cannot be independently recovered.")
         plan.console.append("Inference only: 96 target + 24 trigger-off images; three exported arms, matched seeds, no training or cache changes.")
     except (OSError,ValueError,KeyError,TypeError,RuntimeError) as exc:
         plan.problems.append(str(exc))
     return plan
 
-def scoring_files(out,manifest):
+def scoring_files(out,manifest,references=()):
     """Blind HTML and CSV expose only pair labels; key is in separate folder."""
     out=Path(out)
     public=out/"blind"; public.mkdir(exist_ok=True)
@@ -162,6 +165,16 @@ def scoring_files(out,manifest):
         for row in manifest: w.writerow([row[k] for k in ("id","family","kind","seed")]+["","","",""])
     parts=["<!doctype html><meta charset=utf-8><title>Blind Ferwildir comparison</title><style>body{font:16px system-ui;background:#151515;color:#eee;margin:24px}section{margin:24px 0}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}img{width:100%;height:auto}figure{margin:0}p{max-width:90ch}</style>",
         "<h1>Blind identity comparison</h1><p>Use character references chosen before reviewing the grid. Rate identity and prompt adherence independently (1=clear pass, 0=fail or ambiguous); mark near-copies. For trigger-off images, identity=1 means leakage, not success. Record scores.csv before opening the private key. Group seeds by prompt family.</p>"]
+    if references:
+        from PIL import Image
+        refs=public/"references"; refs.mkdir(exist_ok=False)
+        parts.append("<h2>Historical identity references</h2><p>These four were previously held out of training but have informed earlier research; they are not a new independent test set.</p><div class='grid'>")
+        for i,p in enumerate(references):
+            name=f"reference-{i+1}.png"
+            with Image.open(p) as im:
+                image=im.convert("RGB"); image.info.clear(); image.thumbnail((768,768)); image.save(refs/name)
+            parts.append(f'<figure><img src="references/{name}"><figcaption>Reference {i+1}</figcaption></figure>')
+        parts.append("</div>")
     for pair in sorted({r["pair"] for r in manifest}):
         group=[r for r in manifest if r["pair"]==pair];r=group[0]
         parts.append(f'<section><h2>Pair {pair:02d} · {r["kind"]} · seed {r["seed"]}</h2><p>{html.escape(r["prompt"])}</p><div class="grid">')
