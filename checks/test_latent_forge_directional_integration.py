@@ -363,3 +363,25 @@ def test_packed_bf16_internal_write_through_transformer():
         assert all(p.grad is None for p in backend.model.parameters())
     finally:
         torch.set_num_threads(nthreads)
+
+
+def test_source_disjoint_localization_rejects_spurious_and_lexical_sites():
+    from fizgig.training.latent_forge.representation import shortlist_interactions,paired_interaction
+    # Large lexical shifts cancel in matched target/decoy contrast.
+    lexical=torch.tensor([[100.,0.,0.]]).repeat(6,1)
+    identity=torch.tensor([[0.,1.,0.]]).repeat(6,1)
+    zeros=torch.zeros_like(identity)
+    stable=paired_interaction(lexical+identity,zeros,lexical,zeros)["pairs"]
+    d={"site-stable":stable,"site-spurious":10*stable,"site-lexical":zeros,
+       "site-second":.5*stable,"site-third":.25*stable}
+    v={"site-stable":.8*stable,"site-spurious":-stable,"site-lexical":zeros,
+       "site-second":.4*stable,"site-third":.2*stable}
+    scales={name:1. for name in d}
+    ids=[f"discovery-{i}" for i in range(6)]
+    held=[f"development-{i}" for i in range(6)]
+    chosen,rows=shortlist_interactions(d,v,ids,held,scales)
+    assert [row["site"] for row in chosen]==["site-stable","site-second"]
+    assert not next(row for row in rows if row["site"]=="site-spurious")["passed"]
+    assert not next(row for row in rows if row["site"]=="site-lexical")["passed"]
+    with pytest.raises(ValueError,match="distinct source"):
+        shortlist_interactions(d,v,ids,ids,scales)
