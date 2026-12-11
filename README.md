@@ -2,24 +2,117 @@
 
 ![Animated ASCII pigeon with a steaming coffee mug](docs/assets/fizgig-advanced-banner.gif)
 
-**Prepare datasets, train adapters, and compare checkpoints in one app.**
+**Train LoRAs and fine-tune models, refine your captions, and compare or repair your results in one app.**
 
-Review images and captions in **Caption Workbench**, compare saved epochs on the same seed in **LoRA Royale**, and adjust or blend LoRAs in **Studio**.
+Set up training and follow loss, validation, and previews as the run progresses. Review images and captions in **Caption Workbench**, then compare checkpoints in **LoRA Royale** or adjust and blend LoRAs in **Studio**.
 
-**[Install Fizgig Advanced](#install)** · [Run on a cloud GPU](#rent-a-gpu) · [Your first run](#your-first-run) · [Supported models](#supported-models) · [Release notes](#advanced-release-notes)
+**[Install Fizgig Advanced](#install)** · [Training](#training) · [Caption Workbench](#caption-workbench) · [Studio and tools](#compare-repair-and-export) · [Supported models](#supported-models) · [Release notes](#advanced-release-notes)
 
 Maintained by [Chris (Murf_) Murphy](https://github.com/Murf-Code). Built on [Fizgig](https://github.com/shootthesound/Fizgig) by [Peter Neill](https://github.com/shootthesound) and contributors.
 
-## Advanced release notes
+## Training
 
-**Fizgig Advanced 1.8 · More room to train**
+| Workflow | Controls |
+| --- | --- |
+| Choose what to train | Per-model presets for LoRA. Eligible models also support LoKR, slider or edit adapters, or experimental full fine-tuning. |
+| Work within your hardware | Precision and block swap options vary by model. Use the model guide to balance resolution, batch size, VRAM and system RAM. |
+| Tune the update | Choose from optimizers including Prodigy, Muon, Automagic v4 and PoLoRA where supported. Adaptive LR can follow validation loss on eligible recipes. |
+| Control what the model learns | Use subject masks, regularisation datasets, tag shuffle, timestep presets, and LoRA Isolation on compatible model paths. A frozen Context LoRA can supply an existing style or subject during training. |
+| Follow the run | Watch loss, validation and sample previews. Use early stopping or keep a rolling best checkpoint, with optional mid-epoch saves. |
+| Manage several jobs | Pause and resume from saved state, queue runs, and revisit graphs, previews and checkpoints from **Runs & outputs**. |
 
-- See estimated VRAM, optimizer memory, and system RAM alongside your training settings.
-- Review validation, checkpoints, and sample previews in the live Training workspace. Open **Per-image loss** to inspect that run’s images in Caption Workbench.
-- Fit your workload with Smart Bucketing, additional optimizers, and Refined INT4 for supported Krea 2 RAW setups.
-- Give sample prompts fixed seeds and export compact Studio mixes where supported.
+Krea 2 supports **Text-fusion calibration**. See the [training guide](docs/TRAINING.md), [Krea 2 guide](docs/KREA2.md), [training maps](docs/TRAINING_MAPS.md) and [LoRA Isolation](docs/LORA_ISOLATION.md).
 
-[Full 1.8 release notes](https://github.com/Murf-Code/Fizgig-Advanced/blob/2b43a5451fe7e34c423ccd0b7623df4445d41978/docs/RELEASE_NOTES_advanced-1.8.md) · [Release history](https://github.com/Murf-Code/Fizgig-Advanced/releases)
+### Training Setup and live monitoring
+
+Use **Setup** to choose the model, training method, optimizer, and precision. Switch to **Training** to follow the run and inspect its results.
+
+![Full Advanced 1.8 Setup page showing Krea 2 model and preset selection, LoRA parameters, optimizer, timestep distribution, and memory and precision controls](docs/assets/screenshots/readme/training-setup.png)
+
+*Training Setup with custom Krea 2 settings and an example VRAM estimate.*
+
+![Advanced 1.8 live Training workspace with progress, validation charts, and the Per-image loss button](docs/assets/screenshots/readme/training.webp)
+
+- **Training and validation together.** Switch between Setup and the live monitor. Expand charts, inspect loss and learning rate, and see the retained best checkpoint marked on the epoch graph.
+- **From loss to the dataset.** Open the run in Caption Workbench from **Per-image loss**. **All Tags** follows the image filter so you can see which tags are present in the images you’re reviewing.
+- **See where memory goes.** Inspect estimated VRAM, optimizer memory and system RAM as you adjust the training recipe. Supported paths add Refined INT4 for Krea 2 RAW and optimizer choices such as Muon-ME, Polaris-ME, Vesper-ME, PureSOAP and CAME.
+- **Fill batches more deliberately.** Smart Bucketing groups compatible shapes. Balance Buckets uses controlled repeats to fill partial batches.
+- **Repeat sample settings.** Add `--seed 77` to sample prompts to give them the same seed.
+
+<img src="docs/assets/screenshots/readme/memory-planner.webp" alt="Training Setup memory planner with Total VRAM, Optimizer, and System RAM views" width="503">
+
+*Example memory breakdown for a separate configuration.*
+
+### Supported models
+
+LoKR, slider and edit training, full fine-tuning, and preview tools vary by model. Use the individual guides to check the supported checkpoint variants, training modes and memory requirements for your workload.
+
+| Model | Dataset and setup | LoKR | Slider / Edit | Full fine-tune |
+| --- | --- | --- | --- | --- |
+| [Krea 2](docs/KREA2.md) | Still images. See the RAW base, precision and adapter options. | Yes | Slider | Experimental |
+| [Anima](docs/ANIMA.md) | Still images. See checkpoint and preview settings. | Yes | Slider | Experimental |
+| [SDXL](docs/SDXL.md) | Still images. See compatible checkpoints, including Illustrious, and presets. | Yes | Slider | Experimental |
+| [Flux 2 Klein 9B](docs/KLEIN.md) | Still images, including paired edit datasets. | Yes | Slider + edit | Experimental |
+| [Flux 3 Image Klein](docs/FLUX3.md) | Still images, including paired edit datasets. See experimental paths. | Yes | Slider + edit | Experimental |
+| [Fibo 2.0](docs/FIBO2.md) | Still images. See model file and edit-training requirements. | — | Slider + edit | Experimental |
+| [Qwen Image 2.1](docs/QWEN_IMAGE.md) | Still images. Train on Base and preview on Qwen’s Turbo model. | Yes | Slider + edit | Experimental |
+| [MOSS-Image](docs/MOSS_IMAGE.md) | Still images. See Base training and SFT previews. | Yes | Slider | Experimental |
+| [Z-Image Turbo](docs/ZIMAGE.md) | Still images. The guide also covers Z-Image Base setup. | Yes | Slider | Experimental |
+| [MiniMax H3 Image](docs/MINIMAX_IMAGE.md) | Still images, with its own training and preview setup. | Yes | Slider + edit | — |
+| [MiniMax H3](docs/MINIMAX_H3.md) | Stills, video clips, audio and voice. Includes [RefMods](docs/REFMOD_HOWDOI.md). | Yes | Slider | Experimental |
+| [Vimoo 1.0 Lite](docs/VIMOO.md) | Stills and video clips. See the clip and preview settings. | Yes | Slider | Experimental |
+| [ACE-Step 1.5 XL](docs/ACESTEP.md) | Music. Studio and Extract are available. | — | Slider | Experimental |
+
+All listed models support LoRA training.
+
+## Caption Workbench
+
+The **Captions** tab gives you three ways to inspect the same dataset.
+
+### Tags
+
+Review an image and its tokens side by side. Edit individual tags, write a natural-language caption, search the dataset-wide tag index, or review duplicates. When a caption has tags on its first line and prose below, bulk tag edits preserve the prose.
+
+![Caption Workbench Tags view with a selected image, its caption tags, and the All Tags index](docs/assets/screenshots/readme/caption-workbench.webp)
+
+### Waterfall
+
+Scan the dataset as a continuous gallery. With **Loss Status** enabled for a tracked run, the colored outlines show which images are easy, still learning, or worth investigating.
+
+![Waterfall gallery displaying a mixed-aspect-ratio dataset](docs/assets/screenshots/readme/waterfall.webp)
+
+### Constellation
+
+Select a tag to explore the tags it occurs with and find the corresponding images. The shared tag palette helps you follow the same groups across the map and tag lists.
+
+![Constellation map focused on the upper body tag, with related tags and images arranged around it](docs/assets/screenshots/readme/constellation.webp)
+
+### Take action on images
+
+- Crop or remove an object in place. In supported runs, saved changes to images and captions refresh the affected cache entries at the next epoch. Edited masks and paired references can also refresh where supported.
+- Right-click pictures in Tags or Waterfall to use them for **Image Validation** or **Sample Images**. A sample pairing starts with the image’s caption as its preview prompt.
+- Sort or filter by per-image loss to decide what to review. Examine the image and caption together before making changes.
+- Add supported stills to a running dataset when their shape fits an existing training bucket. New bucket shapes and unsupported media changes can require a restart.
+
+### Image Prep and captioning
+
+Make crops from text prompts, carry tags into the cropped images, and create masks for photos, drawn characters and watermarks. For captioning, choose a natural-language captioner or a tagger such as WD EVA02 or JTP-3 Hydra. Face detection, look consistency and likeness scoring offer options for photos, anime, furry and fursuit datasets. [Face backends and setup](docs/FACE_BACKENDS.md) · [Masked training](docs/MASKED_TRAINING.md)
+
+## Compare, repair and export
+
+| Tool | What you can do |
+| --- | --- |
+| **Samples** | Follow the same prompts across checkpoints and use the available likeness and style scores alongside your visual review. |
+| **LoRA Royale** | Render saved epochs with a fixed seed to see what changed. Make comparison sheets or export progressions where supported. |
+| **Studio** | Compare baseline and adjusted renders, change block strengths, try variations, blend compatible LoRAs, and save the result as a new `.safetensors` file. Eligible mixes support optional compact export alongside exact export. |
+| **Profiler** | Inspect which blocks contribute to a LoRA and use that report in Studio. |
+| **Extract** | Make a lower-rank copy of a LoRA. |
+
+The tools can work on your own runs and compatible LoRAs from elsewhere. Experimental same-family base-checkpoint blending is available for selected models. [Studio guide](docs/STUDIO.md) · [Experimental model mixing](docs/EXPERIMENTAL_MODEL_MIXING.md)
+
+![Fizgig Advanced Studio with baseline and tweaked sunset previews above the master and per-block controls](docs/assets/screenshots/readme/studio.webp)
+
+*Studio layout with example baseline and tweaked renders.*
 
 ## Install
 
@@ -66,109 +159,16 @@ Peter Neill’s original Fizgig tutorial walks through installation, dataset pre
 
 [Training guide](docs/TRAINING.md) · [Masked training](docs/MASKED_TRAINING.md) · [Face backends](docs/FACE_BACKENDS.md)
 
-## Caption Workbench
+## Advanced release notes
 
-The **Captions** tab gives you three ways to inspect the same dataset.
+**Fizgig Advanced 1.8 · More room to train**
 
-### Tags
+- See estimated VRAM, optimizer memory, and system RAM alongside your training settings.
+- Review validation, checkpoints, and sample previews in the live Training workspace. Open **Per-image loss** to inspect that run’s images in Caption Workbench.
+- Fit your workload with Smart Bucketing, additional optimizers, and Refined INT4 for supported Krea 2 RAW setups.
+- Give sample prompts fixed seeds and export compact Studio mixes where supported.
 
-Review an image and its tokens side by side. Edit individual tags, write a natural-language caption, search the dataset-wide tag index, or review duplicates. When a caption has tags on its first line and prose below, bulk tag edits preserve the prose.
-
-![Caption Workbench Tags view with a selected image, its caption tags, and the All Tags index](docs/assets/screenshots/readme/caption-workbench.webp)
-
-### Waterfall
-
-Scan the dataset as a continuous gallery. With **Loss Status** enabled for a tracked run, the colored outlines show which images are easy, still learning, or worth investigating.
-
-![Waterfall gallery displaying a mixed-aspect-ratio dataset](docs/assets/screenshots/readme/waterfall.webp)
-
-### Constellation
-
-Select a tag to explore the tags it occurs with and find the corresponding images. The shared tag palette helps you follow the same groups across the map and tag lists.
-
-![Constellation map focused on the upper body tag, with related tags and images arranged around it](docs/assets/screenshots/readme/constellation.webp)
-
-### Take action on images
-
-- Crop or remove an object in place. In supported runs, saved changes to images and captions refresh the affected cache entries at the next epoch. Edited masks and paired references can also refresh where supported.
-- Right-click pictures in Tags or Waterfall to use them for **Image Validation** or **Sample Images**. A sample pairing starts with the image’s caption as its preview prompt.
-- Sort or filter by per-image loss to decide what to review. Examine the image and caption together before making changes.
-- Add supported stills to a running dataset when their shape fits an existing training bucket. New bucket shapes and unsupported media changes can require a restart.
-
-## Training
-
-| Workflow | Controls |
-| --- | --- |
-| Choose what to train | Per-model presets for LoRA. Eligible models also support LoKR, slider or edit adapters, or experimental full fine-tuning. |
-| Work within your hardware | Precision and block swap options vary by model. Use the model guide to balance resolution, batch size, VRAM and system RAM. |
-| Tune the update | Choose from optimizers including Prodigy, Muon, Automagic v4 and PoLoRA where supported. Adaptive LR can follow validation loss on eligible recipes. |
-| Control what the model learns | Use subject masks, regularisation datasets, tag shuffle, timestep presets, and LoRA Isolation on compatible model paths. A frozen Context LoRA can supply an existing style or subject during training. |
-| Follow the run | Watch loss, validation and sample previews. Use early stopping or keep a rolling best checkpoint, with optional mid-epoch saves. |
-| Manage several jobs | Pause and resume from saved state, queue runs, and revisit graphs, previews and checkpoints from **Runs & outputs**. |
-
-Krea 2 supports **Text-fusion calibration**. See the [training guide](docs/TRAINING.md), [Krea 2 guide](docs/KREA2.md), [training maps](docs/TRAINING_MAPS.md) and [LoRA Isolation](docs/LORA_ISOLATION.md).
-
-### Image Prep and captioning
-
-Make crops from text prompts, carry tags into the cropped images, and create masks for photos, drawn characters and watermarks. For captioning, choose a natural-language captioner or a tagger such as WD EVA02 or JTP-3 Hydra. Face detection, look consistency and likeness scoring offer options for photos, anime, furry and fursuit datasets. [Face backends and setup](docs/FACE_BACKENDS.md) · [Masked training](docs/MASKED_TRAINING.md)
-
-## Compare, repair and export
-
-| Tool | What you can do |
-| --- | --- |
-| **Samples** | Follow the same prompts across checkpoints and use the available likeness and style scores alongside your visual review. |
-| **LoRA Royale** | Render saved epochs with a fixed seed to see what changed. Make comparison sheets or export progressions where supported. |
-| **Studio** | Compare baseline and adjusted renders, change block strengths, try variations, blend compatible LoRAs, and save the result as a new `.safetensors` file. |
-| **Profiler** | Inspect which blocks contribute to a LoRA and use that report in Studio. |
-| **Extract** | Make a lower-rank copy of a LoRA. |
-
-The tools can work on your own runs and compatible LoRAs from elsewhere. Experimental same-family base-checkpoint blending is available for selected models. [Studio guide](docs/STUDIO.md) · [Experimental model mixing](docs/EXPERIMENTAL_MODEL_MIXING.md)
-
-![Fizgig Advanced Studio with baseline and tweaked sunset previews above the master and per-block controls](docs/assets/screenshots/readme/studio.webp)
-
-*Studio layout with example baseline and tweaked renders.*
-
-## Supported models
-
-LoKR, slider and edit training, full fine-tuning, and preview tools vary by model. Use the individual guides to check the supported checkpoint variants, training modes and memory requirements for your workload.
-
-| Model | Dataset and setup | LoKR | Slider / Edit | Full fine-tune |
-| --- | --- | --- | --- | --- |
-| [Krea 2](docs/KREA2.md) | Still images. See the RAW base, precision and adapter options. | Yes | Slider | Experimental |
-| [Anima](docs/ANIMA.md) | Still images. See checkpoint and preview settings. | Yes | Slider | Experimental |
-| [SDXL](docs/SDXL.md) | Still images. See compatible checkpoints, including Illustrious, and presets. | Yes | Slider | Experimental |
-| [Flux 2 Klein 9B](docs/KLEIN.md) | Still images, including paired edit datasets. | Yes | Slider + edit | Experimental |
-| [Flux 3 Image Klein](docs/FLUX3.md) | Still images, including paired edit datasets. See experimental paths. | Yes | Slider + edit | Experimental |
-| [Fibo 2.0](docs/FIBO2.md) | Still images. See model file and edit-training requirements. | — | Slider + edit | Experimental |
-| [Qwen Image 2.1](docs/QWEN_IMAGE.md) | Still images. Train on Base and preview on Qwen’s Turbo model. | Yes | Slider + edit | Experimental |
-| [MOSS-Image](docs/MOSS_IMAGE.md) | Still images. See Base training and SFT previews. | Yes | Slider | Experimental |
-| [Z-Image Turbo](docs/ZIMAGE.md) | Still images. The guide also covers Z-Image Base setup. | Yes | Slider | Experimental |
-| [MiniMax H3 Image](docs/MINIMAX_IMAGE.md) | Still images, with its own training and preview setup. | Yes | Slider + edit | — |
-| [MiniMax H3](docs/MINIMAX_H3.md) | Stills, video clips, audio and voice. Includes [RefMods](docs/REFMOD_HOWDOI.md). | Yes | Slider | Experimental |
-| [Vimoo 1.0 Lite](docs/VIMOO.md) | Stills and video clips. See the clip and preview settings. | Yes | Slider | Experimental |
-| [ACE-Step 1.5 XL](docs/ACESTEP.md) | Music. Studio and Extract are available. | — | Slider | Experimental |
-
-All listed models support LoRA training.
-
-## Training Setup and live monitoring
-
-Use **Setup** to choose the model, training method, optimizer, and precision. Switch to **Training** to follow the run and inspect its results.
-
-![Full Advanced 1.8 Setup page showing Krea 2 model and preset selection, LoRA parameters, optimizer, timestep distribution, and memory and precision controls](docs/assets/screenshots/readme/training-setup.png)
-
-*Training Setup with custom Krea 2 settings and an example VRAM estimate.*
-
-![Advanced 1.8 live Training workspace with progress, validation charts, and the Per-image loss button](docs/assets/screenshots/readme/training.webp)
-
-- **Training and validation together.** Switch between Setup and the live monitor. Expand charts, inspect loss and learning rate, and see the retained best checkpoint marked on the epoch graph.
-- **From loss to the dataset.** Open the run in Caption Workbench from **Per-image loss**. **All Tags** follows the image filter so you can see which tags are present in the images you’re reviewing.
-- **See where memory goes.** Inspect estimated VRAM, optimizer memory and system RAM as you adjust the training recipe. Supported paths add Refined INT4 for Krea 2 RAW and optimizer choices such as Muon-ME, Polaris-ME, Vesper-ME, PureSOAP and CAME.
-- **Fill batches more deliberately.** Smart Bucketing groups compatible shapes. Balance Buckets uses controlled repeats to fill partial batches.
-- **Repeat sample settings and choose your export.** Add `--seed 77` to sample prompts to give them the same seed. Studio offers an optional compact export for eligible LoRA mixes alongside exact export.
-
-<img src="docs/assets/screenshots/readme/memory-planner.webp" alt="Training Setup memory planner with Total VRAM, Optimizer, and System RAM views" width="503">
-
-*Example memory breakdown for a separate configuration.*
+[Full 1.8 release notes](https://github.com/Murf-Code/Fizgig-Advanced/blob/2b43a5451fe7e34c423ccd0b7623df4445d41978/docs/RELEASE_NOTES_advanced-1.8.md) · [Release history](https://github.com/Murf-Code/Fizgig-Advanced/releases)
 
 ## Documentation and help
 
