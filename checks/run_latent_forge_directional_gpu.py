@@ -22,7 +22,7 @@ from safetensors.torch import save_file
 
 BLOCK=24
 SITE=f"blocks.{BLOCK}.mlp.down"
-STRENGTH=.25
+STRENGTH=.5
 CASES=8
 
 
@@ -126,11 +126,14 @@ def run(c):
         records=[]
         gpu_u=u.to(device,dtype=torch.float32)
         def output_projection(_module,_args,out):
-            centered=out.float()
-            if base.bias is not None:
-                centered=centered-base.bias.to(out.dtype).float()
-            delta=(centered@gpu_u)@gpu_u.T
-            return (out.float()+STRENGTH*delta).to(out.dtype)
+            # Evaluate the reference projector in FP32, not autocast BF16.
+            # This is a numerical reference, not a bitwise-equivalent kernel.
+            with torch.autocast(device_type=out.device.type,enabled=False):
+                centered=out.float()
+                if base.bias is not None:
+                    centered=centered-base.bias.to(out.dtype).float()
+                delta=(centered@gpu_u)@gpu_u.T
+                return (out.float()+STRENGTH*delta).to(out.dtype)
         for i,(key,case) in enumerate(bank):
             print(f"[directional] case {i+1}/{CASES}: profile, repeat, hook, LoRA, prefix",flush=True)
             baseline,profile=profile_case(backend,case)
@@ -155,7 +158,7 @@ def run(c):
                 raise RuntimeError("Factor transaction did not restore baseline")
             metrics=response_metrics(baseline,repeat,hooked,edited,cached)
             metrics.update(source=key,seed=case.seed,t=case.state["t"].tolist(),
-                profile_sites=len(profile),profile_regions={site:{r:{"rms":s["rms"],"tokens":s["tokens"]}
+                profile_sites=len(profile),profile_summary_bytes=sum(s["mean"].numel()*s["mean"].element_size() for regions in profile.values() for s in regions.values()),profile_regions={site:{r:{"rms":s["rms"],"tokens":s["tokens"]}
                   for r,s in regions.items()} for site,regions in profile.items()},
                 prefix_capture_error_rms=rms(capture.double()-baseline.double()))
             metrics["passed"]=metrics["passed"] and metrics["prefix_capture_error_rms"]<=metrics["repeat_floor"]
@@ -163,6 +166,9 @@ def run(c):
             records.append((case,baseline,repeat,hooked,edited,cached))
             save()
         save_file(summaries,str(output/"directional-profile.safetensors"))
+        report["profile_summary_bytes"]=sum(t.numel()*t.element_size() for t in summaries.values())
+        report["profile_summary_file"]="directional-profile.safetensors"
+        save()
         print("[directional] reload through ordinary frozen family adapter loader",flush=True)
         if network.add_file(str(export_path),"directional-reload")!=1:
             raise RuntimeError("Export did not reload exactly one projection")
