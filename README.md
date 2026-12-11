@@ -1,8 +1,6 @@
 # Fizgig Advanced
 
-<p align="center">
-  <img src="docs/assets/fizgig-advanced-hero.webp" alt="Cosmic Pigeon, the Fizgig Advanced mascot, with a purple galaxy mane" width="240" height="240">
-</p>
+![Animated ASCII pigeon with a steaming coffee mug](docs/assets/fizgig-advanced-banner.gif)
 
 **Prepare datasets, train adapters, and compare checkpoints in one app.**
 
@@ -170,8 +168,6 @@ Use **Setup** to choose the model, training method, optimizer, and precision. Sw
 
 ![Studio block controls with the optional compact LoRA mix export](docs/assets/screenshots/readme/studio.webp)
 
-<img src="docs/assets/screenshots/readme/pigeon-coffee.gif" alt="Animated ASCII pigeon with a steaming coffee mug" width="320">
-
 ## Documentation and help
 
 | Where to start | Guides |
@@ -186,6 +182,8 @@ Use **Setup** to choose the model, training method, optimizer, and precision. Sw
 The [unofficial Korean UI translation](https://github.com/ssain3d-lgtm/Fizgig-Korean-Translated-Ver) is maintained by @ssain3d-lgtm. See its repository for version compatibility.
 
 ## Credits and support
+
+<img src="docs/assets/fizgig-advanced-hero.webp" alt="Cosmic Pigeon, the Fizgig Advanced mascot, with a purple galaxy mane" width="120" height="120">
 
 Peter Neill created Fizgig. [Murf-Code](https://github.com/Murf-Code) maintains Fizgig Advanced. Thank you to **TagGUI** for helping inspire Caption Workbench and to [ZenTrainer](https://github.com/Nynxz/ZenTrainer) for ideas used in the original Fizgig. Thanks to [@spaghettified26](https://github.com/spaghettified26) for the Pillow and PNG-reading improvements adapted from upstream [#398](https://github.com/shootthesound/Fizgig/pull/398) and [#399](https://github.com/shootthesound/Fizgig/pull/399), and to Peter for [benchmarking the Advanced Auto VRAM planner](https://github.com/Murf-Code/Fizgig-Advanced/issues/2).
 
