@@ -1,33 +1,14 @@
 # Fizgig Advanced
 
-**Prepare a dataset, train an adapter, and compare checkpoints in one app.**
+![The Fizgig Advanced pigeon beside a coffee mug in violet studio light](docs/assets/fizgig-advanced-hero.webp)
 
-Fizgig Advanced connects image preparation, caption editing, training, and checkpoint review. Use **Caption Workbench** to see which images the model is struggling with, **LoRA Royale** to compare epochs on the same seed, and **Studio** to adjust a LoRA block by block and export the result.
+**Prepare datasets, train adapters, and compare checkpoints in one app.**
 
-Maintained by [Murf-Code](https://github.com/Murf-Code). Built on [Fizgig](https://github.com/shootthesound/Fizgig), created by [Peter Neill](https://github.com/shootthesound) and developed with its contributors.
+Review images and captions in **Caption Workbench**, compare saved epochs on the same seed in **LoRA Royale**, and adjust or blend LoRAs in **Studio**.
 
-[Install](#install) · [Your first run](#your-first-run) · [Caption Workbench](#caption-workbench) · [Training](#training) · [Supported models](#supported-models) · [Release notes](#advanced-release-notes)
+**[Install Fizgig Advanced](#install)** · [Run on a cloud GPU](#rent-a-gpu) · [Your first run](#your-first-run) · [Supported models](#supported-models) · [Release notes](#advanced-release-notes)
 
-<p align="center">
-  <a href="#install"><img src="https://img.shields.io/badge/Install%20Advanced-6B4EC4?style=for-the-badge&amp;logo=git&amp;logoColor=white" alt="Install Fizgig Advanced"></a>
-  <a href="https://console.runpod.io/deploy?type=GPU&amp;gpu=RTX+5090&amp;count=1&amp;template=bdrdew7hxw&amp;ref=vkb387ep"><img src="https://img.shields.io/badge/Deploy%20on%20RunPod-42336C?style=for-the-badge&amp;logo=runpod&amp;logoColor=white" alt="Deploy the Fizgig template on RunPod"></a>
-  <a href="https://buymeacoffee.com/lorasandlenses"><img src="https://img.shields.io/badge/Buy%20Peter%20a%20coffee-42336C?style=for-the-badge&amp;logo=buymeacoffee&amp;logoColor=white" alt="Buy Peter Neill a coffee"></a>
-  <a href="https://github.com/sponsors/shootthesound"><img src="https://img.shields.io/badge/Sponsor%20Peter-42336C?style=for-the-badge&amp;logo=githubsponsors&amp;logoColor=white" alt="Sponsor Peter Neill on GitHub"></a>
-</p>
-
-<p align="center"><sub>
-  New to RunPod? <a href="https://console.runpod.io/deploy?type=GPU&amp;gpu=RTX+5090&amp;count=1&amp;template=bdrdew7hxw&amp;ref=vkb387ep">Sign up with Google through Peter’s referral link</a> to support the original Fizgig.
-  <br>Before deploying, <a href="docker/README.md#give-it-a-disk-on-runpods-deploy-page">add a 300 GB Volume disk</a> and <a href="#rent-a-gpu">configure the template for Advanced</a>.
-</sub></p>
-
-<p align="center">
-  <a href="https://www.youtube.com/watch?v=yrz0l6URGGk"><img src="docs/assets/fizgig_v8.jpg" alt="Original Fizgig v8 splash artwork, linked to the full YouTube tutorial" width="700"></a>
-</p>
-
-<p align="center">
-  <a href="https://www.youtube.com/watch?v=yrz0l6URGGk"><img src="https://img.shields.io/badge/Watch%20the%20full%20tutorial-6B4EC4?style=for-the-badge&amp;logo=youtube&amp;logoColor=white" alt="Watch Peter Neill’s full Fizgig tutorial on YouTube"></a>
-  <br><sub>Peter Neill’s original Fizgig walkthrough covers installation, dataset prep, captioning, training, and the workbench. <a href="https://youtu.be/F8F-vuiZd88">Watch the shorter app tour</a>.</sub>
-</p>
+Maintained by [Murf-Code](https://github.com/Murf-Code). Built on [Fizgig](https://github.com/shootthesound/Fizgig) by [Peter Neill](https://github.com/shootthesound) and contributors.
 
 ## Advanced release notes
 
@@ -64,16 +45,18 @@ Close Fizgig first. On Windows, run `update_fizgig.bat` for NVIDIA or `update_fi
 
 ### Rent a GPU
 
-The upstream RunPod and Vast.ai templates can run Advanced. Set these environment variables before deploying.
+The upstream RunPod and Vast.ai templates can run Advanced. Set these environment variables before deploying. [Open the RunPod template](https://console.runpod.io/deploy?type=GPU&gpu=RTX+5090&count=1&template=bdrdew7hxw&ref=vkb387ep) (Peter’s referral link, which can also be used to sign up).
 
 ```text
 FIZGIG_REPO=https://github.com/Murf-Code/Fizgig-Advanced.git
 FIZGIG_REF=fizgig-advanced
 ```
 
-On RunPod, add the **300 GB Volume disk** during deployment. Once the log says **Ready**, open **Connect → HTTP port 8081**, sign in with the password from the log, and get your model from **Preferences**. Upload the dataset on **Start**. A pod pinned to a release keeps that version until you change its pin. [RunPod quick start](docker/README.md#quick-start-nothing-installed-on-your-computer) · [Storage and version pinning](docker/README.md) · [Vast.ai](docs/VAST.md)
+On RunPod, add the [**300 GB Volume disk**](docker/README.md#give-it-a-disk-on-runpods-deploy-page) during deployment. Once the log says **Ready**, open **Connect → HTTP port 8081**, sign in with the password from the log, and get your model from **Preferences**. Upload the dataset on **Start**. A pod pinned to a release keeps that version until you change its pin. [RunPod quick start](docker/README.md#quick-start-nothing-installed-on-your-computer) · [Storage and version pinning](docker/README.md) · [Vast.ai](docs/VAST.md)
 
 ## Your first run
+
+Peter Neill’s original Fizgig tutorial walks through installation, dataset prep, captioning, training, and the workbench. [Full YouTube tutorial](https://www.youtube.com/watch?v=yrz0l6URGGk) · [Short app tour](https://youtu.be/F8F-vuiZd88) · [Original tutorial artwork](docs/assets/fizgig_v8.jpg)
 
 1. **Start** — choose your dataset folder. For images, use **Image Prep** to crop, resize, filter for visual consistency, or make training masks.
 2. **Captions** — review the images and captions in **Caption Workbench**. Add the trigger words you intend to use and check that tags describe the differences you want the model to learn.
