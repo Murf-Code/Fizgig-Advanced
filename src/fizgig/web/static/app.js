@@ -20780,7 +20780,15 @@ function renderCaptionStudio(host,items,ext){
   // True virtualization: preserve the complete scroll extent using two
   // size-contained spacers, recycling only rows near the visible viewport.
   let matchedTagRows=[],tagRowHeight=29,tagWindowFrame=0,tagQueryFrame=0,tagResizeObserver=null;
-  let displayedTagQuery=null;
+  let displayedTagQuery=null,pendingTagScroll=null;
+  // Image filtering rebuilds Tags but no longer changes the All Tags index.
+  // Scope the saved position to the dataset, tag search and sort, not images.
+  const tagScrollKey=()=>JSON.stringify([captionMapKey(ext),sorting,displayedTagQuery]);
+  const rememberTagScroll=()=>{
+    if(pendingTagScroll!==null||displayedTagQuery===null||
+       !index.isConnected||!index.clientWidth||!index.clientHeight)return;
+    S.cap.studioAllTagScroll={key:tagScrollKey(),row:index.scrollTop/tagRowHeight};
+  };
   const mountedTags=new Map();
   const tagTop=el("li",{class:"studio-tag-spacer",role:"presentation","aria-hidden":"true"});
   const tagBottom=el("li",{class:"studio-tag-spacer",role:"presentation","aria-hidden":"true"});
@@ -20841,6 +20849,12 @@ function renderCaptionStudio(host,items,ext){
         index.scrollTop=anchor*height;
       }
     }
+    // Restore only once the virtual list has a real viewport and scroll range.
+    // Hidden gallery views must not replace the saved position with zero.
+    if(index.isConnected&&pendingTagScroll!==null){
+      index.scrollTop=pendingTagScroll*tagRowHeight;
+      pendingTagScroll=null;
+    }
     const viewport=index.isConnected?Math.min(index.clientHeight,window.innerHeight||index.clientHeight):450;
     const [start,end]=CaptionThumbRail.fixedWindow(matchedTagRows.length,index.scrollTop,viewport,tagRowHeight,8);
     if(tagEditing){
@@ -20867,7 +20881,10 @@ function renderCaptionStudio(host,items,ext){
     const search=indexSearch.value.trim().toLocaleLowerCase();
     if(search===displayedTagQuery)return;
     if(tagEditing){tagEditing.entry.blur();if(tagEditing)return;}
+    const initialQuery=displayedTagQuery===null;
     displayedTagQuery=search;
+    const saved=S.cap.studioAllTagScroll;
+    pendingTagScroll=initialQuery&&saved?.key===tagScrollKey()?saved.row:0;
     S.cap.studioIndexSearch=indexSearch.value;
     matchedTagRows=CaptionStudioTags.findTagMatches(searchableSorted,search);
     for(const row of mountedTags.values())row.remove();
@@ -21714,6 +21731,7 @@ function renderCaptionStudio(host,items,ext){
     }
   };
   S.cap.studioStageDispose=()=>{
+    rememberTagScroll();
     rememberConstellation();
     clearExploreStage();
     clearTimeout(prefetchTimer);
@@ -21737,7 +21755,8 @@ function renderCaptionStudio(host,items,ext){
     // Reopening the already-mounted view must be a no-op. A dataset refresh
     // rebuilds the stage through renderCaptions, not through this button.
     if(mountedExploreView===view)return;
-    // Preserve the map before either direct navigation or a full rebuild.
+    // Preserve the map and the list before either direct navigation or a rebuild.
+    rememberTagScroll();
     rememberConstellation();
     // A fast click on Waterfall must not discard the delayed single-click
     // filter, nor mount a gallery from the previous unfiltered item array.
@@ -21759,6 +21778,7 @@ function renderCaptionStudio(host,items,ext){
       layout.hidden=false;
       mountedExploreView=view;
       applySizes();
+      queueTagWindow();
       // Match TagBench's active-image reveal when returning from Waterfall.
       requestAnimationFrame(()=>{
         if(host.isConnected&&S.cap.studioExploreMode==="list")

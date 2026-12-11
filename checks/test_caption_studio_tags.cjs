@@ -182,3 +182,51 @@ console.log("Background dataset index uses exact existing tag parsing and per-im
     [["subject",285],["outside filter",263],["worth checking",21],["just edited",1]]);
   assert.deepEqual(full,expected,"sorting must not mutate the cached dataset index");
 }
+
+// All Tags virtual scroll must survive filter-driven rebuilds and gallery
+// navigation. Exercise the real scroll capture, search and paint functions
+// against a simulated viewport (including hidden/detached states).
+{
+  const fs=require("node:fs");
+  const source=fs.readFileSync("src/fizgig/web/static/app.js","utf8");
+  const slice=(a,b)=>{const start=source.indexOf(a),end=source.indexOf(b,start);
+    assert(start>=0&&end>start);return source.slice(start,end);};
+  const state=slice("  let displayedTagQuery=null", "  const mountedTags=new Map();");
+  const paint=slice("  const paintTagWindow=()=>", "  const queueTagWindow=()=>");
+  const query=slice("  const tagRows=()=>", "  const scheduleTagRows=()=>");
+  const rail=require("../src/fizgig/web/static/caption_thumb_rail.js");
+  const make=new Function("S","ext","sorting","captionMapKey","CaptionStudioTags","CaptionThumbRail",
+    "index","indexSearch","searchableSorted","getComputedStyle","window",
+    'let matchedTagRows=[],tagRowHeight=29,tagEditing=null;'+state+
+    'const mountedTags=new Map(),tagTop={style:{}},tagBottom={style:{}},tagCount={};'+
+    'const createTagRow=position=>({position,style:{},remove(){}});const sorted=searchableSorted;'+
+    paint+query+'return {tagRows,paintTagWindow,rememberTagScroll,tagCount,tagBottom,tagTop};');
+  const S={cap:{}},rows=Array.from({length:1438},(_,i)=>["tag"+i,1,"tag"+i]);
+  const mount=(folder="A",search="",sorting="frequency")=>{
+    const index={isConnected:false,clientWidth:0,clientHeight:0,scrollTop:0,dataset:{}};
+    const input={value:search},ranges=[];
+    const viewport=make(S,".txt",sorting,ext=>folder+"|"+ext,T,
+      {fixedWindow:rail.fixedWindow,reconcile:(host,mounted,start,end)=>ranges.push([start,end])},
+      index,input,rows,()=>({getPropertyValue:()=>"13"}),{innerHeight:900});
+    viewport.tagRows();
+    const show=()=>{index.isConnected=true;index.clientWidth=300;index.clientHeight=300;viewport.paintTagWindow();};
+    return {...viewport,index,input,ranges,show};
+  };
+  const first=mount();first.show();first.index.scrollTop=8700;first.rememberTagScroll();
+  assert.equal(S.cap.studioAllTagScroll.row,300);
+  const rebuilt=mount();rebuilt.rememberTagScroll(); // detached must not overwrite saved scroll
+  assert.equal(S.cap.studioAllTagScroll.row,300);
+  rebuilt.show();assert.equal(rebuilt.index.scrollTop,8700);
+  assert.equal(rebuilt.ranges.at(-1)[0],292);
+  assert.equal(rebuilt.tagCount.textContent,"1438 / 1438 Tags");
+  rebuilt.index.clientHeight=0;rebuilt.index.scrollTop=0;rebuilt.rememberTagScroll();
+  assert.equal(S.cap.studioAllTagScroll.row,300);
+  const returning=mount();returning.show();assert.equal(returning.index.scrollTop,8700);
+  const otherDataset=mount("B");otherDataset.show();assert.equal(otherDataset.index.scrollTop,0);
+  const otherSort=mount("A","","alpha");otherSort.show();assert.equal(otherSort.index.scrollTop,0);
+  returning.input.value="tag12";returning.tagRows();assert.equal(returning.index.scrollTop,0);
+  returning.rememberTagScroll();
+  assert.equal(S.cap.studioAllTagScroll.row,0);
+  assert(source.includes("S.cap.studioStageDispose=()=>{\\n    rememberTagScroll();".replace("\\n","\n")));
+  assert(source.includes("rememberTagScroll();\n    rememberConstellation();"));
+}
