@@ -112,8 +112,10 @@ def export(backend, group, factor, path):
     a=backend.read_factor((name,"A"))
     b=group.unpack(factor)[name]
     ka,kb,kal=family_keys(backend.driver.description,name)
-    save_finite_safetensors({ka:a.contiguous(),kb:b.contiguous(),kal:torch.tensor(float(a.shape[0]))},
-           str(path),metadata={"ss_training_method":"latent_forge_readout_research"})
+    sd={ka:a.contiguous(),kb:b.contiguous(),kal:torch.tensor(float(a.shape[0]))}
+    if backend.driver.description.lora.save_fused:
+        sd=backend.driver.export_lora_state_dict(sd)
+    save_finite_safetensors(sd,str(path),metadata={"ss_training_method":"latent_forge_readout_research"})
 
 
 @torch.no_grad()

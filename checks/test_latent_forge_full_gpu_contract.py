@@ -190,3 +190,32 @@ def test_real_probe_fixed_settings_and_split(tmp_path):
     assert (d,s,c)!=split_indices(20,42,2)
     with pytest.raises(ValueError,match="12"):
         split_indices(11,42,1)
+
+
+
+def test_real_probe_adapts_native_cache_plan_and_keeps_control(tmp_path):
+    import json
+    from fizgig.families.launch import Stage,LaunchPlan
+    from fizgig.training.latent_forge.real_probe import adapt_plan,MARKER,HOLDOUT
+    paths=[str(tmp_path/f"image{i}.png") for i in range(4)]
+    models={k:str(tmp_path/k) for k in ("raw","archive","vae","te")}
+    for path in models.values():
+        from pathlib import Path
+        Path(path).touch()
+    def plan():
+        return LaunchPlan(files=[("run_holdout.json",json.dumps({"paths":paths,"names":[f"image{i}.png" for i in range(4)]}))],
+            stages=[Stage("Cache Preparation",["cache"]),Stage("Training",["python","train",
+                "--dit",models["raw"],"--refined_int4_archive",models["archive"],
+                "--vae",models["vae"],"--text_encoder",models["te"],
+                "--dataset_config","dataset.toml","--output_dir",str(tmp_path),
+                "--output_name","test","--speed_lora","turbo","--speed_lora_strength","0"])])
+    inputs={"repo_dir":".","python":"python"}
+    p=adapt_plan(inputs,plan(),{MARKER:"readout",HOLDOUT:paths})
+    assert not p.problems and p.stages[0].name=="Cache Preparation"
+    assert p.stages[-1].name=="Latent Forge real dataset"
+    c=json.loads(p.files[-1][1])
+    assert c["holdout_paths"]==paths and c["rank"]==32 and c["steps"]==16
+    p=adapt_plan(inputs,plan(),{MARKER:"muon",HOLDOUT:paths})
+    assert not p.problems and p.stages[-1].name=="Training"
+    assert "--speed_lora" not in p.stages[-1].cmd
+    assert adapt_plan(inputs,plan(),{MARKER:"muon",HOLDOUT:paths[::-1]}).problems

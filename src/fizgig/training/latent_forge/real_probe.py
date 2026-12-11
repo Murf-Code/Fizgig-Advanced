@@ -66,8 +66,15 @@ def adapt_plan(inputs, plan, values):
             raise ValueError("Expected native training stage")
         def arg(key, default=None):
             return train.cmd[train.cmd.index(key)+1] if key in train.cmd else default
-        if "--speed_lora" in train.cmd or "--preview_checkpoint" in train.cmd:
+        if ("--speed_lora" in train.cmd and float(arg("--speed_lora_strength",1))!=0) or "--preview_checkpoint" in train.cmd:
             raise ValueError("Real-data comparison requires native base sampling without a preview adapter.")
+        if "--speed_lora" in train.cmd:
+            # Native plan retains the disabled Turbo path for live controls.
+            # Remove it from this fixed comparison so it cannot affect samples.
+            for flag in ("--speed_lora","--speed_lora_strength"):
+                if flag in train.cmd:
+                    i=train.cmd.index(flag)
+                    del train.cmd[i:i+2]
         if values[MARKER]=="readout":
             cfg=dict(raw=arg("--dit"),archive=arg("--refined_int4_archive"),
                      dataset_config=arg("--dataset_config"),output=arg("--output_dir"),
