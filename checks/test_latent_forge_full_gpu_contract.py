@@ -24,3 +24,10 @@ def test_no_hardware_is_not_qualified(monkeypatch):
     monkeypatch.setattr(torch.cuda,"is_available",lambda:False)
     with pytest.raises(RuntimeError,match="CUDA"):
         qualify({"raw":"missing.safetensors","output":"unused"})
+
+
+def test_native_mp_grid_and_optional_limit():
+    from fizgig.families.launch import train_side
+    for mp in (0.25,0.5,0.75,1.0,1.5):
+        c=validate_config({"raw":"model","output":"results","pixels":train_side(mp),"rank":16,"alpha":8,"vram_gib":None})
+        assert c["pixels"]==train_side(mp) and c["alpha"]==8 and c["vram_gib"] is None
