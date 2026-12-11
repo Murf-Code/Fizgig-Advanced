@@ -61,12 +61,13 @@ def run(c):
             try:
                 if arm!="base":
                     # Compare loader's parsed inventory with applied inventory;
-                    # the two known experiments have 224 vs one projection.
+                    # The conventional checkpoint can cover the whole block map
+                    # (Standard) or exactly the main stack (replay). Record actual scope.
                     parsed=network.read_file(c[arm])
-                    expected={k for k in network.targets if k.startswith("blocks.")} if arm=="muon" else {"last.linear"}
-                    if arm=="muon" and len(expected)!=224:
-                        raise RuntimeError("Expected 224 main-block projections for the prior control")
-                    if set(parsed)!=expected or any(v[0]!="lora" for v in parsed.values()):
+                    expected=set(parsed)
+                    main={k for k in network.targets if k.startswith("blocks.")}
+                    valid=(expected in (main,set(network.targets)) and len(main)==224) if arm=="muon" else expected=={"last.linear"}
+                    if not valid or any(v[0]!="lora" for v in parsed.values()):
                         raise RuntimeError(f"{arm}: adapter projection inventory differs from the historical run")
                     if not any(torch.count_nonzero(v[2]).item() for v in parsed.values()):
                         raise RuntimeError(f"{arm}: zero adapter, identity comparison invalid")
@@ -77,6 +78,7 @@ def run(c):
                         raise RuntimeError(f"{arm}: not all adapter projections loaded")
                     model.eval()
                     report.setdefault("loaded_modules",{})[arm]=n
+                    report.setdefault("loaded_module_names",{})[arm]=sorted(expected)
                     save()
                 for row in rows:
                     i=row["id"]; started=time.perf_counter()
